@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use stav::{
     AttrPath, Checked, Diagnostics, Evaluated, FieldName, FileDiagnostic, Host, HostModule,
-    HostValues, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value, check,
+    HostValues, ImportRoot, Limits, MemoryLoader, RootSpec, Source, SymbolType, Value, check,
 };
 
 /// The schema of the root, in the prelude of both phases.
@@ -50,6 +50,7 @@ struct Root<'a> {
     files: Vec<(&'a str, String)>,
     prelude: Vec<(&'a str, String)>,
     host_modules: Vec<HostModule>,
+    symbols: Vec<SymbolType>,
     root: &'a str,
     entries: Vec<PathBuf>,
 }
@@ -60,6 +61,7 @@ impl<'a> Root<'a> {
             files: vec![("main.stav", main.into())],
             prelude: vec![("schema.stav", SCHEMA.to_owned())],
             host_modules: Vec::new(),
+            symbols: Vec::new(),
             root: "Root",
             entries: vec![PathBuf::from("app/main.stav")],
         }
@@ -73,6 +75,18 @@ impl<'a> Root<'a> {
     /// Adds `name`, a file of the root, as an entry file after the others.
     fn entry(mut self, name: &str) -> Self {
         self.entries.push(PathBuf::from(format!("app/{name}")));
+        self
+    }
+
+    /// Adds a symbol type named `name`, written as strings.
+    fn symbol(mut self, name: &str) -> Self {
+        self.symbols.push(SymbolType {
+            name: name.to_owned(),
+            words: false,
+            strings: true,
+            constructor: name.to_owned(),
+            parse: |text| Ok(text.to_owned()),
+        });
         self
     }
 
@@ -98,6 +112,7 @@ impl<'a> Root<'a> {
             .chain(prelude.iter().map(|(name, text)| Source::new(*name, *text)))
             .collect();
         host.host_modules = self.host_modules.clone();
+        host.symbols = self.symbols.clone();
         let mut root = RootSpec::new(
             self.root,
             self.entries.clone(),
@@ -519,6 +534,122 @@ fn a_selection_holds_only_the_selected_attributes() {
         rendered.push_str(&diagnostics.to_string());
     }
     insta::assert_snapshot!("opaque_selections_name_fields", rendered);
+}
+
+#[test]
+fn the_outermost_selected_attribute_is_the_one_that_needs_the_field() {
+    let checked = Root::new(entry("", CORE)).first();
+    let (root, system, repos) = (AttrPath::root(), path("system"), path("system.repos"));
+    for (first, second, selected) in [
+        (
+            vec![repos.clone(), root.clone()],
+            vec![root, repos.clone()],
+            "the root",
+        ),
+        (
+            vec![repos.clone(), system.clone()],
+            vec![system, repos],
+            "`system`",
+        ),
+    ] {
+        let rendered = |paths: Vec<AttrPath>| {
+            error(checked.eval_selected(&Limits::default(), &HostValues::new(), &paths))
+                .0
+                .to_string()
+        };
+        let (a, b) = (rendered(first), rendered(second));
+        assert_eq!(a, b, "the order of the paths changes nothing");
+        assert!(
+            a.contains(&format!(
+                "error[E0619]: {selected} needs the opaque field `System.package`"
+            )),
+            "{a}"
+        );
+    }
+}
+
+#[test]
+fn a_sibling_of_the_attribute_that_needs_the_field_is_not_named() {
+    let checked = Root::new(entry("", CORE)).first();
+    for list in [
+        &["system.repos", "system.views"][..],
+        &["system.views", "system.repos"],
+        &["system.repos", "system.views", "system.zero"],
+    ] {
+        let (diagnostics, first) = error(select(&checked, list));
+        assert_eq!(
+            first.diagnostic.message, "`system.views` needs the opaque field `View.package`",
+            "{list:?}\n{diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn a_selected_attribute_inside_another_changes_no_diagnostic() {
+    let schema = "struct Pkgs { mesa: Mesa = Mesa {} }\n\
+                  struct Mesa { x11: Bool = true }\n\
+                  struct System { package: Pkgs = Pkgs {}, inner: Inner = Inner {} }\n\
+                  struct Extra { n: Int = 0 }\n\
+                  struct Inner { extra: Option<Extra>, plain: Int = 0 }\n\
+                  struct Root { system: System = System {} }\n";
+    let presence = "system {\n  inner { extra = force(if self.package.mesa.x11 { none } else { Extra {} }) }\n}\n";
+    let contribution_schema = "struct Pkgs { mesa: Mesa = Mesa {} }\n\
+                                  struct Mesa { x11: Bool = true }\n\
+                                  struct System { package: Pkgs = Pkgs {}, inner: Inner = Inner {} }\n\
+                                  struct Sub { n: Int = 0 }\n\
+                                  struct Inner { sub: Sub = Sub {}, plain: Int = 0 }\n\
+                                  struct Root { system: System = System {} }\n";
+    let contribution = "fn mk(b: Bool) -> Sub = Sub { n = if b { 1 } else { 2 } }\n\
+                        system { inner { sub = force(mk(self.package.mesa.x11)) } }\n";
+    for (schema, main, inner, note) in [
+        (
+            schema,
+            presence,
+            "system.inner.extra.n",
+            "whether `system.inner.extra` is present is needed for the selected attribute `system.inner`",
+        ),
+        (
+            contribution_schema,
+            contribution,
+            "system.inner.sub.n",
+            "`system.inner.sub` is needed for the selected attribute `system.inner`",
+        ),
+    ] {
+        let checked = Root::new(main)
+            .schema(schema)
+            .check(&[("System", "package")], &[])
+            .unwrap_or_else(|d| panic!("the first phase must check:\n{d}"));
+        let rendered = |list: &[&str]| error(select(&checked, list)).0.to_string();
+        let alone = rendered(&["system.inner"]);
+        assert!(
+            alone.contains("error[E0619]: `system.inner` needs the opaque field `System.package`")
+                && alone.contains(note),
+            "{alone}"
+        );
+        for list in [vec!["system.inner", inner], vec![inner, "system.inner"]] {
+            assert_eq!(rendered(&list), alone, "{list:?}");
+        }
+    }
+}
+
+#[test]
+fn symbols_come_in_the_order_of_the_value_whatever_the_order_of_the_paths() {
+    let checked = Root::new("a { p = editor }\nb = [shell]\n")
+        .schema(
+            "struct A { p: Pkg = editor }\n\
+             struct Root { a: A = A {}, b: List<Pkg> = [] }\n",
+        )
+        .symbol("Pkg")
+        .check(&[], &[])
+        .unwrap_or_else(|d| panic!("the program checks:\n{d}"));
+    for list in [["a.p", "b"], ["b", "a.p"]] {
+        let found = select(&checked, &list).expect("the attributes evaluate");
+        let found: Vec<String> = found
+            .symbol_paths("Pkg")
+            .map(|(text, path, _)| format!("{path}: {text}"))
+            .collect();
+        assert_eq!(found, ["a.p: editor", "b.0: shell"], "{list:?}");
+    }
 }
 
 #[test]

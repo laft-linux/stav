@@ -2595,6 +2595,21 @@ impl<'c> Eval<'c> {
         out
     }
 
+    /// Returns the indexes of the fields that lead from the root to `n`,
+    /// which order the attributes as the value holds them.
+    pub(crate) fn field_indexes(&self, n: NodeId) -> Vec<u32> {
+        let mut indexes = Vec::new();
+        let mut current = Some(n);
+        while let Some(c) = current {
+            if let Some(Seg::Field(i)) = self.merge.node(c).seg {
+                indexes.push(i);
+            }
+            current = self.merge.node(c).parent;
+        }
+        indexes.reverse();
+        indexes
+    }
+
     /// Returns where each attribute of the final value came from, for the
     /// attributes `roots` and everything inside them, none holding another.
     pub(crate) fn walk_spans(&self, roots: &[NodeId]) -> SpanTree {

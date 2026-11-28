@@ -453,7 +453,9 @@ impl Checked {
     /// the errors of [`Checked::eval_with`] that the selected attributes
     /// meet. `E0619` stops the evaluation when it needs an opaque field: a
     /// selected attribute needs it, or an evaluated statement, function or
-    /// default reads it.
+    /// default reads it. The attributes are computed from the outermost one,
+    /// so an opaque field that several of them need is reported for the
+    /// outermost, whatever order the paths are in.
     ///
     /// # Examples
     ///
@@ -499,8 +501,12 @@ impl Checked {
                 items: errors,
             });
         }
+        let mut chosen: Vec<(&AttrPath, Vec<Seg>)> = paths.iter().zip(fields).collect();
+        chosen.sort_by_key(|(path, _)| path.keys().len());
+        let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
+        let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
         let mut eval = Eval::new(self, *limits);
-        eval.selection.paths = paths.to_vec();
+        eval.selection.paths = paths;
         let inputs = eval.host_inputs(values);
         eval.inputs = inputs;
         let result = eval.run(&fields);

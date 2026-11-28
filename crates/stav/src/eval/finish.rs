@@ -50,14 +50,20 @@ impl<'c> Eval<'c> {
             })
             .collect();
         let value = self.partial(self.c.root, &ends);
-        let roots: Vec<NodeId> = found
+        let nodes: Vec<NodeId> = found
             .iter()
             .filter_map(|(selected, _)| match selected {
                 Selected::Node(n) => Some(*n),
                 _ => None,
             })
             .collect();
-        let roots = self.outermost(&roots);
+        let mut roots: Vec<(Vec<u32>, NodeId)> = self
+            .outermost(&nodes)
+            .into_iter()
+            .map(|n| (self.field_indexes(n), n))
+            .collect();
+        roots.sort_by(|a, b| a.0.cmp(&b.0));
+        let roots: Vec<NodeId> = roots.into_iter().map(|(_, n)| n).collect();
         for &n in &roots {
             if let Some(value) = self.final_value(n) {
                 let mut path = self.attr_path(n).keys().to_vec();

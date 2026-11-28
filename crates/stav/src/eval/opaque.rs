@@ -241,17 +241,26 @@ impl Eval<'_> {
         diagnostic
     }
 
-    /// Returns the selected attribute that needs `n`, and the contribution
-    /// whose `self` read made it needed.
+    /// Returns the selected attribute that needs `n` and the contribution
+    /// whose `self` read made it needed. A selected attribute that holds
+    /// `n` needs what `n` needs, and so does the one whose need reached
+    /// `n`. The paths name the outermost attribute first, so the smallest
+    /// of their indexes is the outermost: the one that holds the other.
     fn reason(&self, n: NodeId) -> (usize, Option<SourceSpan>) {
+        let path = self.attr_path(n);
+        let holding = self
+            .selection
+            .paths
+            .iter()
+            .position(|selected| path.keys().starts_with(selected.keys()));
         let mut current = Some(n);
         while let Some(c) = current {
-            if let Some(&reason) = self.selection.reasons.get(&c) {
-                return reason;
+            if let Some(&(index, read_by)) = self.selection.reasons.get(&c) {
+                return (holding.map_or(index, |holding| holding.min(index)), read_by);
             }
             current = self.merge.parent(c);
         }
-        (0, None)
+        (holding.unwrap_or(0), None)
     }
 
     /// Returns the opaque field as `Struct.field`.

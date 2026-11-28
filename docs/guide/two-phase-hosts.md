@@ -61,7 +61,7 @@ An evaluation stops with [E0619](/reference/error-codes#e0619) when it needs the
 
 The presence of an `Option` can depend on an unchecked contribution too, because a block inside it may hold statements of any priority. Such a presence stays undecided, without a conflict, and needing it stops with E0619.
 
-The diagnostic names the selected attribute and the opaque field, points at the read or the contribution that needed it, and labels the bindings it went through. A host can map it to a code of its own when it has a rule to state.
+The diagnostic names the selected attribute and the opaque field, points at the read or the contribution that needed it, and labels the bindings it went through. When one selected attribute contains another, the outermost one is named, whatever the order of the paths. A host can map it to a code of its own when it has a rule to state.
 
 ## The second phase
 
