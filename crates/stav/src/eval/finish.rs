@@ -45,8 +45,8 @@ impl<'c> Eval<'c> {
             .zip(paths)
             .map(|((selected, value), path)| match *selected {
                 Selected::Node(_) => (path.as_slice(), End::Value(value)),
-                Selected::Absent(depth) => (&path[..depth], End::Absent),
-                Selected::Missing(depth) => (&path[..depth], End::Missing),
+                Selected::Absent(depth, _) => (&path[..depth], End::Absent),
+                Selected::Missing(depth, _) => (&path[..depth], End::Missing),
             })
             .collect();
         let value = self.partial(self.c.root, &ends);

@@ -537,6 +537,150 @@ fn a_selection_holds_only_the_selected_attributes() {
 }
 
 #[test]
+fn an_option_on_the_way_that_is_none_is_none_in_the_value() {
+    let schema = "struct Sub { x: Int = 7, req: Str }\n\
+                  struct Extra { repos: Map<Str, Str> = {}, n: Int = 0, sub: Option<Sub> = none, whole: Sub }\n\
+                  struct Inner { deep: Option<Extra>, n: Int = 0 }\n\
+                  struct System { zero: Int = 0, extra: Option<Extra>, inner: Inner = Inner {} }\n\
+                  struct Root { system: System = System {} }\n";
+    let mkx = "fn mkx(z: Int) -> Option<Extra> = if z == 0 { none } else { Extra { repos = { a = \"b\" }, whole = Sub { req = \"r\" } } }\n";
+    for (body, at) in [
+        ("  extra = none", "system.extra"),
+        ("  extra = force(none)", "system.extra"),
+        ("  extra = force(mkx(self.zero))", "system.extra"),
+        ("  extra = default(mkx(self.zero))", "system.extra"),
+        ("  extra = mkx(self.zero)", "system.extra"),
+        (
+            "  extra = if self.zero == 0 { none } else { mkx(self.zero) }",
+            "system.extra",
+        ),
+        (
+            "  inner { deep = force(mkx(self.zero)) }",
+            "system.inner.deep",
+        ),
+        ("  inner { deep = mkx(self.zero) }", "system.inner.deep"),
+    ] {
+        let main = format!("{mkx}system {{\n{body}\n}}\n");
+        let root = Root::new(main).schema(schema);
+        let checked = root
+            .check(&[], &[])
+            .unwrap_or_else(|d| panic!("`{body}` checks:\n{d}"));
+        let whole = checked
+            .eval(&Limits::default())
+            .unwrap_or_else(|d| panic!("`{body}` evaluates:\n{d}"));
+        assert_eq!(json(&whole, at), json!(null), "`{body}`");
+        let under = format!("{at}.repos");
+        let stopped = format!("{at}.sub.x");
+        let deep = at == "system.extra";
+        let lists = [
+            (vec![under.as_str(), "system.zero"], under.as_str()),
+            (vec![stopped.as_str(), "system.zero"], stopped.as_str()),
+            (
+                vec![if deep {
+                    "system.extra.whole.req"
+                } else {
+                    "system.inner.deep.whole.req"
+                }],
+                if deep {
+                    "system.extra.whole.req"
+                } else {
+                    "system.inner.deep.whole.req"
+                },
+            ),
+        ];
+        for (list, absent) in lists {
+            let found = select(&checked, &list)
+                .unwrap_or_else(|d| panic!("`{body}` selects `{}`:\n{d}", list.join(", ")));
+            let value: Json =
+                serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+            let mut expected = match at {
+                "system.extra" => json!({"system": {"extra": null}}),
+                _ => json!({"system": {"inner": {"deep": null}}}),
+            };
+            if list.contains(&"system.zero") {
+                expected["system"]["zero"] = json!(0);
+            }
+            assert_eq!(value, expected, "`{body}` selects `{}`", list.join(", "));
+            let missing = found
+                .value_at(&path(absent))
+                .expect_err("nothing lies under an `Option` that is `none`");
+            assert_eq!(
+                missing.iter().next().map(|d| d.diagnostic.code),
+                Some("E0805"),
+                "`{body}` selects `{}`\n{missing}",
+                list.join(", ")
+            );
+            assert!(found.spans(&path(absent)).is_empty(), "`{body}`");
+            assert_eq!(found.priority(&path(absent)), None, "`{body}`");
+        }
+    }
+}
+
+#[test]
+fn an_attribute_under_a_struct_that_a_deferred_value_supplies_is_selected() {
+    let schema = "struct Sub { x: Int = 7, req: Str }\n\
+                  struct Extra { n: Int = 0, sub: Option<Sub> = none, whole: Sub }\n\
+                  struct System { zero: Int = 0, extra: Option<Extra> }\n\
+                  struct Root { system: System = System {} }\n";
+    let mkx = "fn mkx(z: Int) -> Option<Extra> = if z == 0 { none } else { Extra { whole = Sub { req = \"r\" } } }\n";
+    let at = path("system.extra.whole.req");
+    for (body, expected) in [
+        (
+            "  extra = force(mkx(1))",
+            json!({"system": {"extra": {"whole": {"req": "r"}}}}),
+        ),
+        (
+            "  extra = force(mkx(self.zero + 1))",
+            json!({"system": {"extra": {"whole": {"req": "r"}}}}),
+        ),
+        (
+            "  extra = default(mkx(self.zero + 1))",
+            json!({"system": {"extra": {"whole": {"req": "r"}}}}),
+        ),
+        (
+            "  extra = force(mkx(0))",
+            json!({"system": {"extra": null}}),
+        ),
+        (
+            "  extra = force(mkx(self.zero))",
+            json!({"system": {"extra": null}}),
+        ),
+    ] {
+        let main = format!("{mkx}system {{\n{body}\n}}\n");
+        let checked = Root::new(main)
+            .schema(schema)
+            .check(&[], &[])
+            .unwrap_or_else(|d| panic!("`{body}` checks:\n{d}"));
+        let whole = checked
+            .eval(&Limits::default())
+            .unwrap_or_else(|d| panic!("`{body}` evaluates:\n{d}"));
+        let found = select(&checked, &["system.extra.whole.req"])
+            .unwrap_or_else(|d| panic!("`{body}` selects:\n{d}"));
+        let value: Json =
+            serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+        assert_eq!(value, expected, "`{body}`");
+        if expected["system"]["extra"].is_null() {
+            let missing = found.value_at(&at).expect_err("the `Option` is `none`");
+            assert_eq!(
+                missing.iter().next().map(|d| d.diagnostic.code),
+                Some("E0805"),
+                "`{body}`\n{missing}"
+            );
+            assert!(found.spans(&at).is_empty(), "`{body}`");
+            assert_eq!(found.priority(&at), None, "`{body}`");
+        } else {
+            assert_eq!(
+                json(&found, "system.extra.whole.req"),
+                json!("r"),
+                "`{body}`"
+            );
+            assert_eq!(found.spans(&at), whole.spans(&at), "`{body}`");
+            assert_eq!(found.priority(&at), whole.priority(&at), "`{body}`");
+        }
+    }
+}
+
+#[test]
 fn the_outermost_selected_attribute_is_the_one_that_needs_the_field() {
     let checked = Root::new(entry("", CORE)).first();
     let (root, system, repos) = (AttrPath::root(), path("system"), path("system.repos"));
@@ -628,6 +772,160 @@ fn a_selected_attribute_inside_another_changes_no_diagnostic() {
         );
         for list in [vec!["system.inner", inner], vec![inner, "system.inner"]] {
             assert_eq!(rendered(&list), alone, "{list:?}");
+        }
+    }
+}
+
+#[test]
+fn a_selected_attribute_that_has_no_value_is_absent() {
+    let schema = "struct Extra { req: Int, opt: Option<Int>, m: Int = 0 }\n\
+                  struct System { extra: Extra, list: List<Int> }\n\
+                  struct Root { system: System = System {} }\n";
+    let set = "system { extra { m = 1 } }\n";
+    for (main, absent, codes, value) in [
+        (
+            "",
+            "system.extra",
+            ["E0801", "E0801"],
+            json!({ "system": {} }),
+        ),
+        (
+            "",
+            "system.extra.req",
+            ["E0801", "E0801"],
+            json!({ "system": {} }),
+        ),
+        (
+            "",
+            "system.list",
+            ["E0801", "E0801"],
+            json!({ "system": {} }),
+        ),
+        (
+            set,
+            "system.extra.req",
+            ["E0801", "E0801"],
+            json!({ "system": { "extra": {} } }),
+        ),
+    ] {
+        let checked = Root::new(main)
+            .schema(schema)
+            .check(&[], &[])
+            .unwrap_or_else(|d| panic!("the program checks:\n{d}"));
+        let whole = checked
+            .eval(&Limits::default())
+            .expect_err("a required field has no value");
+        assert_eq!(
+            whole.iter().map(|d| d.diagnostic.code).collect::<Vec<_>>(),
+            codes,
+            "{whole}"
+        );
+        let found = select(&checked, &[absent])
+            .unwrap_or_else(|d| panic!("nothing is needed for `{absent}`:\n{d}"));
+        let found_value: Json =
+            serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+        assert_eq!(found_value, value, "`{absent}`");
+        let missing = found
+            .value_at(&path(absent))
+            .expect_err("`{absent}` has no value");
+        assert_eq!(
+            missing.iter().next().map(|d| d.diagnostic.code),
+            Some("E0805"),
+            "`{absent}`\n{missing}"
+        );
+    }
+    let set = Root::new(set)
+        .schema(schema)
+        .check(&[], &[])
+        .unwrap_or_else(|d| panic!("the program checks:\n{d}"));
+    let (diagnostics, first) = error(select(&set, &["system.extra"]));
+    assert_eq!(
+        first.diagnostic.code, "E0801",
+        "a selected struct reports its required fields\n{diagnostics}"
+    );
+    let found = select(&set, &["system.extra.opt"]).expect("nothing is needed");
+    assert_eq!(
+        json(&found, "system.extra.opt"),
+        json!(null),
+        "an `Option` that nothing sets is `none`"
+    );
+}
+
+#[test]
+fn an_attribute_that_names_nothing_needs_nothing_around_it() {
+    let schema = "struct Extra { req: Int, m: Str = \"\" }\n\
+                  struct System { zero: Int = 0, extra: Extra }\n\
+                  struct Root { system: System = System {} }\n";
+    let main = "system { extra { m = force(\"#{1 / self.zero}\") } }\n";
+    let checked = Root::new(main)
+        .schema(schema)
+        .check(&[], &[])
+        .unwrap_or_else(|d| panic!("the program checks:\n{d}"));
+    let found = select(&checked, &["system.extra.req"])
+        .unwrap_or_else(|d| panic!("nothing around `system.extra.req` is needed:\n{d}"));
+    let value: Json =
+        serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+    assert_eq!(value, json!({"system": {"extra": {}}}), "{found:?}");
+    let missing = found
+        .value_at(&path("system.extra.req"))
+        .expect_err("nothing lies at `system.extra.req`");
+    assert_eq!(
+        missing.iter().next().map(|d| d.diagnostic.code),
+        Some("E0805"),
+        "{missing}"
+    );
+    let (_, first) = error(select(&checked, &["system.extra.m"]));
+    assert_eq!(
+        first.diagnostic.code, "E0603",
+        "the sibling is needed once selected"
+    );
+}
+
+#[test]
+fn a_deferred_value_above_an_absent_option_is_evaluated() {
+    let schema = "struct Sub { x: Int = 7 }\n\
+                  struct Extra { sub: Option<Sub> = none, m: Int = 0, req: Int = 0 }\n\
+                  struct System { extra: Extra, n: Int = 0, zero: Int = 0 }\n\
+                  struct Root { system: System = System {} }\n";
+    let mk = "fn mk(a: Int) -> Extra = Extra { m = a }\n";
+    for (body, code, selected) in [
+        (
+            "extra = force(mk(self.system.n)), n = self.system.extra.m",
+            "E0607",
+            Some("E0607"),
+        ),
+        (
+            "extra = force(Extra { req = self.system.extra.req })",
+            "E0607",
+            None,
+        ),
+        ("extra = force(mk(1 / self.zero))", "E0603", Some("E0603")),
+    ] {
+        let main = format!("{mk}system {{ {body} }}\n");
+        let checked = Root::new(main)
+            .schema(schema)
+            .check(&[], &[])
+            .unwrap_or_else(|d| panic!("the program checks:\n{d}"));
+        let whole = checked
+            .eval(&Limits::default())
+            .expect_err("the whole evaluation fails");
+        assert_eq!(
+            whole.iter().next().map(|d| d.diagnostic.code),
+            Some(code),
+            "{body}\n{whole}"
+        );
+        let list = ["system.extra.sub.x", "system.zero"];
+        let found = select(&checked, &list);
+        match selected {
+            Some(code) => {
+                let (diagnostics, first) = error(found);
+                assert_eq!(first.diagnostic.code, code, "{body}\n{diagnostics}");
+            }
+            None => {
+                let found =
+                    found.unwrap_or_else(|d| panic!("the cycle is outside the selection:\n{d}"));
+                assert_eq!(json(&found, "system.extra.sub"), json!(null), "{body}");
+            }
         }
     }
 }

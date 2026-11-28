@@ -407,11 +407,12 @@ enum Presence {
 pub(crate) enum Selected {
     /// The attribute.
     Node(NodeId),
-    /// The `Option` at this many steps of the path is `none`.
-    Absent(usize),
-    /// The struct at this many steps of the path has no value, or nothing
-    /// sets the attribute at this many steps.
-    Missing(usize),
+    /// The `Option`, at this many steps of the path, is `none`.
+    Absent(usize, NodeId),
+    /// Nothing lies at this many steps of the path, or the attribute there
+    /// is no struct to step into. The node is the last attribute of the
+    /// path that exists.
+    Missing(usize, NodeId),
 }
 
 impl<'c> Eval<'c> {
@@ -462,6 +463,13 @@ impl<'c> Eval<'c> {
                 _ => None,
             })
             .collect();
+        let stops: Vec<NodeId> = selected
+            .iter()
+            .filter_map(|s| match s {
+                Selected::Absent(_, n) | Selected::Missing(_, n) => Some(*n),
+                Selected::Node(_) => None,
+            })
+            .collect();
         let mut fallback_owners: BTreeSet<NodeId> = self
             .merge
             .nodes
@@ -477,7 +485,8 @@ impl<'c> Eval<'c> {
                     .or_insert_with(|| self.fallback_creator(boundary))
             })
         });
-        let order = self.check_cycles(NodeId::ROOT, &fallback_owners, &targets)?;
+        let mut order = self.check_cycles(NodeId::ROOT, &fallback_owners, &targets, &stops)?;
+        order.retain(|n| !stops.contains(n));
         self.merge.fallback_creators = None;
         if !self.errors.is_empty() {
             return Ok(Vec::new());
@@ -499,34 +508,75 @@ impl<'c> Eval<'c> {
             }
         }
         let mut found = Vec::with_capacity(selected.len());
-        for s in selected {
+        for (i, s) in selected.into_iter().enumerate() {
+            let s = match s {
+                Selected::Node(_) => s,
+                Selected::Absent(_, n) | Selected::Missing(_, n) => {
+                    self.settle(n)?;
+                    self.select(i, &paths[i])?
+                }
+            };
             let value = match s {
                 Selected::Node(n) => self.finalize(n)?,
-                Selected::Absent(_) | Selected::Missing(_) => Val::None,
+                Selected::Absent(..) | Selected::Missing(..) => Val::None,
+            };
+            let s = match s {
+                Selected::Node(n) => match self.none_above(n) {
+                    Some(none) => Selected::Absent(self.merge.node(none).depth as usize, none),
+                    None => s,
+                },
+                _ => s,
+            };
+            // Nothing sets the attribute and it has no default, so it has
+            // no value, unless it is an `Option`, which is `none`.
+            let s = match s {
+                Selected::Node(n)
+                    if self.is_missing(n) && !matches!(self.merge.node(n).shape, Shape::Absent) =>
+                {
+                    Selected::Missing(self.merge.node(n).depth as usize, n)
+                }
+                _ => s,
             };
             found.push((s, value));
         }
         Ok(found)
     }
 
+    /// Returns the outermost `Option` above `n` that is `none`. Its
+    /// presence is known only once the deferred contributions around `n`
+    /// are settled, so `select` could not see it.
+    fn none_above(&self, n: NodeId) -> Option<NodeId> {
+        let mut none = None;
+        let mut current = self.merge.node(n).parent;
+        while let Some(c) = current {
+            if matches!(self.merge.node(c).shape, Shape::Absent) {
+                none = Some(c);
+            }
+            current = self.merge.node(c).parent;
+        }
+        none
+    }
+
     /// Returns what the field path `path`, the selected attribute `index`,
-    /// names once the structure of the root is known. Stops with `E0619`
-    /// when a presence on the path depends on an unchecked contribution.
+    /// names once the structure of the root is known. The deferred
+    /// contributions are not settled yet, so a path that names nothing may
+    /// name an attribute once they are. Stops with `E0619` when a presence
+    /// on the path depends on an unchecked contribution.
     fn select(&mut self, index: usize, path: &[Seg]) -> R<Selected> {
         let mut n = NodeId::ROOT;
         for (depth, seg) in path.iter().enumerate() {
             self.selection.reasons.entry(n).or_insert((index, None));
             match self.merge.node(n).shape {
-                Shape::Absent => return Ok(Selected::Absent(depth)),
+                Shape::Absent => return Ok(Selected::Absent(depth, n)),
                 Shape::Undecided(none, unchecked) => {
                     return Err(self.opaque_need(n, Need::Presence { none, unchecked }));
                 }
                 Shape::Struct(_) => {}
-                _ => return Ok(Selected::Missing(depth)),
+                _ => return Ok(Selected::Missing(depth, n)),
             }
             match self.merge.child(n, seg) {
                 Some(child) => n = child,
-                None => return Ok(Selected::Missing(depth + 1)),
+                None => return Ok(Selected::Missing(depth + 1, n)),
             }
         }
         self.selection.reasons.entry(n).or_insert((index, None));
@@ -2224,13 +2274,14 @@ impl<'c> Eval<'c> {
         top: NodeId,
         fallback_owners: &BTreeSet<NodeId>,
         targets: &[NodeId],
+        stops: &[NodeId],
     ) -> R<Vec<NodeId>> {
         let mut pending = Vec::new();
         for n in self.merge.reached(top) {
             pending.extend(self.computed_literals(n).into_iter().map(|id| (n, id)));
         }
         if pending.is_empty() {
-            return self.dependency_order(top, fallback_owners, targets);
+            return self.dependency_order(top, fallback_owners, targets, stops);
         }
         let graph = self.merge.clone();
         let original = std::mem::replace(&mut self.merge, graph);
@@ -2291,7 +2342,7 @@ impl<'c> Eval<'c> {
                         .or_insert_with(|| self.fallback_creator(boundary))
                 })
             });
-            self.dependency_order(top, &owners, targets)
+            self.dependency_order(top, &owners, targets, stops)
         })();
         self.merge = original;
         self.selection
@@ -2333,14 +2384,17 @@ impl<'c> Eval<'c> {
     /// for the attributes that `targets` need, at and inside `top`, and stops
     /// when there is one. Otherwise returns the needed attributes in an order
     /// where each comes after the attributes it depends on, and records why
-    /// each is needed. A shared static fallback-owner snapshot avoids
-    /// rescanning each owner per field. Finalizing in dependency order never
-    /// recurses along a long chain of dependencies.
+    /// each is needed. The paths at `stops` name nothing yet: their reads
+    /// are checked for cycles, but the attributes they hold are not needed.
+    /// A shared static fallback-owner snapshot avoids rescanning each owner
+    /// per field. Finalizing in dependency order never recurses along a long
+    /// chain of dependencies.
     fn dependency_order(
         &mut self,
         top: NodeId,
         fallback_owners: &BTreeSet<NodeId>,
         targets: &[NodeId],
+        stops: &[NodeId],
     ) -> R<Vec<NodeId>> {
         let nodes = self.merge.reached(top);
         let mut index = BTreeMap::new();
@@ -2405,7 +2459,7 @@ impl<'c> Eval<'c> {
                 targets
             })
             .collect();
-        let needed = self.needed(&nodes, &index, &edges, targets);
+        let needed = self.needed(&nodes, &index, &edges, targets, stops);
         let mut found: Vec<FileDiagnostic> = Vec::new();
         let components: Vec<Vec<usize>> = graph::components(&adj)
             .into_iter()
@@ -2473,43 +2527,48 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns which of `nodes` the attributes `targets` need: the nodes
-    /// that `edges` reach from them. Records, for each, the target that
-    /// needs it and the last contribution on the way whose `self` read
-    /// needed it.
+    /// that `edges` reach from them, and that the reads of `stops` reach.
+    /// Records, for each, the target that needs it and the last contribution
+    /// on the way whose `self` read needed it.
     fn needed(
         &mut self,
         nodes: &[NodeId],
         index: &BTreeMap<NodeId, usize>,
         edges: &[Vec<(usize, Option<u32>)>],
         targets: &[NodeId],
+        stops: &[NodeId],
     ) -> Vec<bool> {
         let mut needed = vec![false; nodes.len()];
         let mut reasons: Vec<(usize, Option<SourceSpan>)> = vec![(0, None); nodes.len()];
-        let mut queue = std::collections::VecDeque::new();
-        for &target in targets {
-            let Some(&i) = index.get(&target) else {
-                continue;
-            };
-            if !needed[i] {
-                needed[i] = true;
-                reasons[i] = self
-                    .selection
-                    .reasons
-                    .get(&target)
-                    .copied()
-                    .unwrap_or((0, None));
-                queue.push_back(i);
+        let mut queue: std::collections::VecDeque<(usize, bool)> = Default::default();
+        let mut start = |start: &[NodeId], whole: bool, needed: &mut Vec<bool>| {
+            for &target in start {
+                let Some(&i) = index.get(&target) else {
+                    continue;
+                };
+                if !needed[i] {
+                    needed[i] = true;
+                    reasons[i] = self
+                        .selection
+                        .reasons
+                        .get(&target)
+                        .copied()
+                        .unwrap_or((0, None));
+                    queue.push_back((i, whole));
+                }
             }
-        }
-        while let Some(i) = queue.pop_front() {
+        };
+        start(targets, true, &mut needed);
+        start(stops, false, &mut needed);
+        while let Some((i, whole)) = queue.pop_front() {
             for &(j, via) in &edges[i] {
-                if needed[j] {
+                if needed[j] || via.is_none() && !whole {
                     continue;
                 }
                 needed[j] = true;
                 let read_by = via.map(|id| self.merge.contrib(id).at());
                 reasons[j] = (reasons[i].0, read_by.or(reasons[i].1));
-                queue.push_back(j);
+                queue.push_back((j, true));
             }
         }
         for (i, &n) in nodes.iter().enumerate() {

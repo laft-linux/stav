@@ -439,8 +439,11 @@ impl Checked {
     /// The result holds the root struct with only the fields that lead to
     /// the selected attributes, in declaration order, and each selected
     /// attribute with its whole value. An `Option` on the way that is
-    /// `none` is `none` in the value. Its methods answer for paths at or
-    /// under a selected attribute, and give `E0805` or nothing elsewhere.
+    /// `none` is `none` in the value. A struct on the way that has no
+    /// value, and a selected attribute that has none, are left out of the
+    /// value, unless they are an `Option`, which is `none`. Its methods
+    /// answer for paths at or under a selected attribute, and give `E0805`
+    /// or nothing elsewhere.
     ///
     /// This is how a host evaluates a root with opaque fields (see
     /// [`RootSpec::opaque`](crate::RootSpec::opaque)): it selects the
