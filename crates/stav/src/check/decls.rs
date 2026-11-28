@@ -1388,19 +1388,28 @@ impl<'p> Checker<'p> {
     }
 
     /// Returns the struct named `name` among the structs of the prelude
-    /// and the entry files, as the root struct is found.
-    pub(super) fn entry_struct(&self, name: &str) -> Option<StructId> {
+    /// and the entry files, as the root struct is found: the first item of
+    /// that name that is a struct. An alias that the prelude or an entry
+    /// file declares names the struct it stands for.
+    pub(super) fn entry_struct(&mut self, name: &str) -> Option<StructId> {
         let prelude = self.prelude.types.get(name).copied();
         let entries = self
             .program
             .entries
             .iter()
             .map(|entry| self.scopes[entry.index()].types.get(name).copied());
-        std::iter::once(prelude)
-            .chain(entries)
-            .flatten()
+        let items: Vec<TypeItem> = std::iter::once(prelude).chain(entries).flatten().collect();
+        items
+            .into_iter()
             .find_map(|item| match self.expand_alias(item) {
                 TypeItem::Struct(s) => Some(s),
+                TypeItem::Alias(alias) => {
+                    let ty = self.resolve_alias(alias)?;
+                    match self.types.get(self.types.peel(ty)) {
+                        Type::Struct(s) => Some(*s),
+                        _ => None,
+                    }
+                }
                 _ => None,
             })
     }

@@ -2,6 +2,8 @@
 //! and compares the selected attributes with a second evaluation of the
 //! same sources in which the opaque fields have real types.
 
+use std::path::PathBuf;
+
 use serde_json::{Value as Json, json};
 use stav::{
     AttrPath, Checked, Diagnostics, Evaluated, FieldName, FileDiagnostic, Host, HostModule,
@@ -42,13 +44,14 @@ fn entry(extra: &str, core: &str) -> String {
     )
 }
 
-/// A root to check: the files of the import root `app`, the first one the
-/// entry file, and the prelude.
+/// A root to check: the files of the import root `app`, its entry files, the
+/// first one `main.stav`, and the prelude.
 struct Root<'a> {
     files: Vec<(&'a str, String)>,
     prelude: Vec<(&'a str, String)>,
     host_modules: Vec<HostModule>,
     root: &'a str,
+    entries: Vec<PathBuf>,
 }
 
 impl<'a> Root<'a> {
@@ -58,11 +61,18 @@ impl<'a> Root<'a> {
             prelude: vec![("schema.stav", SCHEMA.to_owned())],
             host_modules: Vec::new(),
             root: "Root",
+            entries: vec![PathBuf::from("app/main.stav")],
         }
     }
 
     fn file(mut self, name: &'a str, text: impl Into<String>) -> Self {
         self.files.push((name, text.into()));
+        self
+    }
+
+    /// Adds `name`, a file of the root, as an entry file after the others.
+    fn entry(mut self, name: &str) -> Self {
+        self.entries.push(PathBuf::from(format!("app/{name}")));
         self
     }
 
@@ -90,7 +100,7 @@ impl<'a> Root<'a> {
         host.host_modules = self.host_modules.clone();
         let mut root = RootSpec::new(
             self.root,
-            vec!["app/main.stav".into()],
+            self.entries.clone(),
             vec![ImportRoot::new("app")],
         );
         root.opaque = opaque
@@ -199,6 +209,74 @@ fn an_opaque_field_that_names_nothing_fails_the_check() {
         assert_eq!(codes, ["E0302"], "{errors}");
         assert!(errors.to_string().contains(name), "{errors}");
     }
+}
+
+#[test]
+fn an_opaque_struct_is_found_through_an_alias() {
+    let schema = "struct P { x: Bool = true }\n\
+                  struct Real { pkg: P = P {}, n: Int = 0 }\n\
+                  fn built(r: Real) -> Bool = r.n > 0\n\
+                  type Plain = Real\n\
+                  type Chain = Plain\n\
+                  type Refined = Real where built\n\
+                  struct Root { r: Real = Real {} }\n";
+    let main = "r { pkg { x = nothing } }\n";
+    let mut roots = vec![
+        (Root::new(main).schema(schema), "Plain"),
+        (Root::new(main).schema(schema), "Chain"),
+        (Root::new(main).schema(schema), "Refined"),
+        (
+            Root::new(format!("type Local = Real\n{main}")).schema(schema),
+            "Local",
+        ),
+    ];
+    for (root, name) in &mut roots {
+        let checked = root
+            .check(&[(name, "pkg")], &[])
+            .unwrap_or_else(|d| panic!("`{name}` names the struct:\n{d}"));
+        let found = select(&checked, &["r.n"])
+            .unwrap_or_else(|d| panic!("the block under `pkg` is unchecked:\n{d}"));
+        assert_eq!(json(&found, "r.n"), json!(0));
+    }
+    let errors = Root::new("r { n = 1 }\n")
+        .schema(format!("{schema}type NotAStruct = Int\n"))
+        .check(&[("NotAStruct", "pkg")], &[])
+        .expect_err("an alias of `Int` names no struct");
+    let codes: Vec<&str> = errors.iter().map(|d| d.diagnostic.code).collect();
+    assert_eq!(codes, ["E0302"], "{errors}");
+}
+
+#[test]
+fn a_type_that_is_no_struct_does_not_hide_the_struct_of_a_later_file() {
+    let body = "struct Real { pkg: P = P {}, n: Int = 0 }\n\
+                struct Root { r: Real = Real {} }\n\
+                r { n = 1 }\n";
+    let root = Root::new("type Real = Int\ntype Root = Int\n")
+        .file("body.stav", body)
+        .entry("body.stav")
+        .schema("struct P { x: Bool = true }\n");
+    let whole = root
+        .check(&[], &[])
+        .unwrap_or_else(|d| panic!("the root struct is the one of the second file:\n{d}"));
+    let value = whole.eval(&Limits::default()).expect("the root evaluates");
+    assert_eq!(json(&value, "r.n"), json!(1));
+    let checked = root
+        .check(&[("Real", "pkg")], &[])
+        .unwrap_or_else(|d| panic!("the alias of `Int` hides nothing:\n{d}"));
+    let found = select(&checked, &["r.n"]).expect("`r.n` evaluates");
+    assert_eq!(json(&found, "r.n"), json!(1));
+}
+
+#[test]
+fn a_shadowed_name_reports_no_missing_root_struct() {
+    let errors = Root::new("n = 1\n")
+        .file("body.stav", "struct Root { n: Int = 0 }\n")
+        .entry("body.stav")
+        .schema("type Root = Int\n")
+        .check(&[], &[])
+        .expect_err("an entry file does not shadow the prelude");
+    let codes: Vec<&str> = errors.iter().map(|d| d.diagnostic.code).collect();
+    assert_eq!(codes, ["E0304"], "{errors}");
 }
 
 #[test]
