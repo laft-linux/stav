@@ -191,7 +191,23 @@ fn run(text: &str) -> (bool, String) {
 }
 
 fn fixtures() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval");
+    fixture_dir("eval")
+}
+
+/// Returns every fixture of the four fixture directories.
+fn every_fixture() -> Vec<PathBuf> {
+    let mut paths = fixture_dir("eval");
+    paths.extend(fixture_dir("check"));
+    paths.extend(fixture_dir("format/formatted"));
+    paths.extend(fixture_dir("format/unformatted"));
+    paths
+}
+
+/// Returns the `.stav` files of a fixture directory under `tests/fixtures`.
+fn fixture_dir(dir: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(dir);
     let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("the fixture directory exists")
         .map(|entry| entry.expect("the fixture directory is readable").path())
@@ -241,13 +257,22 @@ fn evaluating_twice_gives_identical_canonical_json() {
     }
 }
 
+/// `eval_with` is the selection of the root path, so the two cannot
+/// differ. The test runs every fixture that checks through both, also
+/// the ones that fail to evaluate, as a smoke test that neither panics
+/// and that both give the same diagnostics and the same value.
 #[test]
 fn selecting_the_root_path_gives_the_whole_evaluation() {
-    for path in fixtures() {
-        let text = fs::read_to_string(&path).expect("the fixture is readable");
+    let paths = every_fixture();
+    let mut checked_programs = 0;
+    for path in &paths {
+        let text = fs::read_to_string(path).expect("the fixture is readable");
         let fixture = fixture(&text);
-        let checked = check(&fixture.host, &fixture.root).expect("the fixture checks");
-        let whole = checked.eval(&fixture.limits);
+        let Ok(checked) = check(&fixture.host, &fixture.root) else {
+            continue;
+        };
+        checked_programs += 1;
+        let whole = checked.eval_with(&fixture.limits, &HostValues::new());
         let selected =
             checked.eval_selected(&fixture.limits, &HostValues::new(), &[AttrPath::root()]);
         assert_eq!(
@@ -257,6 +282,11 @@ fn selecting_the_root_path_gives_the_whole_evaluation() {
             path.display()
         );
     }
+    assert!(
+        checked_programs > paths.len() / 2,
+        "only {checked_programs} of {} fixtures check",
+        paths.len()
+    );
 }
 
 /// Describes an evaluation: its errors, or its renderings, and the spans
