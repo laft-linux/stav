@@ -3,8 +3,9 @@
 //!
 //! A definition is the smallest unit of code that a read makes unchecked:
 //! a right-hand side, an entry of a split literal, a `let` value, a
-//! function body with its parameter defaults, a default, or the head of a
-//! statement. Checking a definition records a mark first. When a read
+//! function body with its parameter defaults, a default, or the head of an
+//! `if`, `for` or `include` statement or the interpolated label of a
+//! block. Checking a definition records a mark first. When a read
 //! turns up inside it, everything the definition added since the mark is
 //! taken back: its diagnostics, its call graph edges, its `self` graph
 //! edges and the part files and predicates it queued. The definition keeps

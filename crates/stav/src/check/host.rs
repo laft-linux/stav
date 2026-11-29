@@ -271,8 +271,9 @@ pub struct RootSpec {
     ///
     /// What the root writes for an opaque field is parsed but not checked,
     /// and so is every definition that reads one: a right-hand side, a
-    /// `let` value, a function body, a field default or the head of a
-    /// statement. Building a value of a struct that holds an opaque field
+    /// `let` value, a function body, a field default, or the head of an
+    /// `if`, `for` or `include` statement or the interpolated label of a
+    /// block. Building a value of a struct that holds an opaque field
     /// counts as a read. Evaluation stops with `E0619` when it needs an
     /// opaque field or reaches code that reads one, so a host evaluates
     /// such a root with [`Checked::eval_selected`](crate::Checked::eval_selected),
@@ -285,6 +286,23 @@ impl RootSpec {
     /// Returns a root whose entry files `entries` are bodies of the struct
     /// named `root_struct`, and whose files may reference the directories
     /// `import_roots`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    ///
+    /// use stav::{ImportRoot, RootSpec};
+    ///
+    /// let root = RootSpec::new(
+    ///     "Config",
+    ///     vec![PathBuf::from("etc/app.stav")],
+    ///     vec![ImportRoot::new("etc")],
+    /// );
+    /// assert_eq!(root.root_struct.as_deref(), Some("Config"));
+    /// assert_eq!(root.entries, [PathBuf::from("etc/app.stav")]);
+    /// assert!(root.opaque.is_empty());
+    /// ```
     pub fn new(
         root_struct: impl Into<String>,
         entries: Vec<PathBuf>,
