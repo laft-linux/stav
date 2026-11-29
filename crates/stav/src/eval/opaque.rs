@@ -26,8 +26,10 @@ pub(crate) enum Phase {
 /// The selected attributes, and why each needed attribute is needed.
 #[derive(Debug, Default)]
 pub(crate) struct Selection {
-    /// The paths of the selected attributes.
+    /// The paths of the selected attributes, outermost first.
     pub(crate) paths: Vec<AttrPath>,
+    /// The paths of the selected attributes, in the order of the host.
+    pub(crate) listed: Vec<AttrPath>,
     /// For each needed attribute, the index of the selected attribute that
     /// needs it, and the contribution whose `self` read needed it last on
     /// the way, if any.
@@ -201,12 +203,12 @@ impl Eval<'_> {
     fn every_evaluation(&self, what: &str) -> String {
         let paths: Vec<String> = self
             .selection
-            .paths
+            .listed
             .iter()
             .filter(|p| !p.keys().is_empty())
             .map(|p| format!("`{p}`"))
             .collect();
-        if paths.is_empty() || paths.len() < self.selection.paths.len() {
+        if paths.is_empty() || paths.len() < self.selection.listed.len() {
             return format!("every evaluation {what}");
         }
         format!(

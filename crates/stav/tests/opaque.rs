@@ -418,6 +418,27 @@ fn an_eager_call_of_an_unchecked_function_stops_every_evaluation() {
 }
 
 #[test]
+fn the_note_of_every_evaluation_keeps_the_order_of_the_host() {
+    let main = format!(
+        "fn pick() -> Str = \"#{{(System {{}}).package.mesa.x11}}\"\n{}",
+        entry("", "repo core { url = pick() }")
+    );
+    let checked = Root::new(main).first();
+    for list in [
+        &["system.repos", "system"][..],
+        &["system", "system.repos"][..],
+    ] {
+        let (diagnostics, _) = error(select(&checked, list));
+        let listed: Vec<String> = list.iter().map(|p| format!("`{p}`")).collect();
+        let note = format!("also one that selects only {}", listed.join(", "));
+        assert!(
+            diagnostics.to_string().contains(&note),
+            "{list:?}\n{diagnostics}"
+        );
+    }
+}
+
+#[test]
 fn self_cycles_outside_the_selection_are_not_reported() {
     let schema = SCHEMA.replace(
         "zero: Int = 0",

@@ -505,12 +505,14 @@ impl Checked {
                 items: errors,
             });
         }
+        let listed: Vec<AttrPath> = paths.to_vec();
         let mut chosen: Vec<(&AttrPath, Vec<Seg>)> = paths.iter().zip(fields).collect();
         chosen.sort_by_key(|(path, _)| path.keys().len());
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
         let mut eval = Eval::new(self, *limits);
         eval.selection.paths = paths;
+        eval.selection.listed = listed;
         let inputs = eval.host_inputs(values);
         eval.inputs = inputs;
         let result = eval.run(&fields);
