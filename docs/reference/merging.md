@@ -59,7 +59,7 @@ Struct and map literals at statically typed paths split into child contributions
 
 ## Priorities
 
-Each contribution has one of four priorities, from lowest to highest:
+Each contribution has one of five priorities, from lowest to highest:
 
 | Priority | Written as |
 |---|---|
@@ -67,6 +67,7 @@ Each contribution has one of four priorities, from lowest to highest:
 | `default` | `attribute = default(expr)` |
 | plain | `attribute = expr` |
 | `force` | `attribute = force(expr)` |
+| `exact` | `attribute = exact(expr)` |
 
 At every scalar or collection leaf, only the contributions with the highest priority present take part in the merge. Structs merge per field and maps per key, so a higher contribution does not discard unmentioned fields or keys. Priorities are known before deferred values run, so a losing value that reads `self` is never evaluated and adds no dependency. An eager value still runs when its statement is evaluated, even if it later loses. The [`self` guide](/guide/self#how-it-fits-with-eager-evaluation) demonstrates both cases.
 
@@ -100,7 +101,7 @@ forced = force(4)
 }
 ```
 
-`default(...)` and `force(...)` are priority markers, not functions. They are valid only as the whole right side of an attribute statement. Anywhere else they are [`E0441`](/reference/error-codes#e0441):
+`default(...)`, `force(...)` and `exact(...)` are priority markers, not functions. They are valid only as the whole right side of an attribute statement. Anywhere else they are [`E0441`](/reference/error-codes#e0441):
 
 <!-- file: marker.stav -->
 
@@ -122,7 +123,7 @@ error[E0441]: `default` is a priority marker, valid only as the whole right side
   = help: write `attribute = default(...)`
 ```
 
-A call of the bare name `default` or `force` is always the marker, so no declaration can change how a file merges. The name `exact` is reserved the same way for a marker that is not available yet, so a call `exact(...)` is [`E0302`](/reference/error-codes#e0302). A top-level function or a payload variant with one of these names is [`E0301`](/reference/error-codes#e0301). A `let`, a parameter or an import with one of these names is allowed and stays usable as a value, but calling the bare name while it is in scope is [`E0307`](/reference/error-codes#e0307), because the call would not mean the binding:
+A call of the bare name `default`, `force` or `exact` is always the marker, so no declaration can change how a file merges. A top-level function or a payload variant with one of these names is [`E0301`](/reference/error-codes#e0301). A `let`, a parameter or an import with one of these names is allowed and stays usable as a value, but calling the bare name while it is in scope is [`E0307`](/reference/error-codes#e0307), because the call would not mean the binding:
 
 <!-- file: marker-binding.stav -->
 
@@ -174,6 +175,139 @@ settings = { a = 3, b = 4 }
   }
 }
 ```
+
+### Replacing a value as a whole
+
+`force` wins the contributions at its own path and below it that have a lower priority, but a struct still merges per field and a list still concatenates. `exact` replaces the value as a whole: every contribution at or under the path with a lower priority is discarded, whatever its type, and the value is complete, like an element of a list. No declared default inside it takes part, so a struct written in `exact(...)` gets the declared defaults of its own fields.
+
+<!-- file: exact.stav -->
+
+```stav
+struct Root { env: Map<Str, Str> = {}, l: List<Int> = [1, 2], s: Settings = Settings { a = 10 } }
+
+struct Settings { a: Int = 1, b: Int = 2 }
+
+env = { PATH = "/bin" }
+env = exact({ HOME = "/root" })
+l   = [3]
+l   = exact([9])
+s   = Settings { b = 200 }
+s   = exact(Settings { a = 100 })
+```
+
+<!-- run: eval exact.stav -->
+
+```json
+{
+  "env": {
+    "HOME": "/root"
+  },
+  "l": [
+    9
+  ],
+  "s": {
+    "a": 100,
+    "b": 2
+  }
+}
+```
+
+Two `exact` contributions at one path merge with each other by the rules of the type, so two scalars must be equal and two lists concatenate. A late `exact` value never breaks the [rule of late whole values](#late-whole-values), because every other contribution at or under its path is discarded.
+
+### Deleting a map entry
+
+`absent` deletes the entry of a map at the priority of its statement. It is valid only as the value of a map entry: as the whole right side of an attribute statement whose path ends in a map key, or as the value of an entry of a map literal. Anywhere else it is [`E0449`](/reference/error-codes#e0449), also inside `exact(...)`, whose value is whole. At an entry of type `Option`, `absent` removes the key, where `none` keeps it.
+
+<!-- file: absent.stav -->
+
+```stav
+struct Service { exec: Str = "/bin/true", port: Int = 80 }
+struct Root { services: Map<Str, Service> = {} block service }
+
+service getty { exec = "/sbin/agetty" }
+service sshd { exec = "/usr/bin/sshd" }
+services.getty = absent
+```
+
+<!-- run: eval absent.stav -->
+
+```json
+{
+  "services": {
+    "sshd": {
+      "exec": "/usr/bin/sshd",
+      "port": 80
+    }
+  }
+}
+```
+
+When no contribution at or under the entry has a higher priority, the entry is left out and every contribution at or under it is discarded, also one of the same priority. A contribution of a higher priority at or under the entry creates the entry as usual, and the contributions that `absent` deletes stay deleted. The other fields then come from their declared defaults:
+
+<!-- file: absent-kept.stav -->
+
+```stav
+struct Service { exec: Str = "/bin/true", port: Int = 80 }
+struct Root { services: Map<Str, Service> = {} block service }
+
+service getty { exec = "/sbin/agetty" }
+services.getty = absent
+services.getty.port = force(8080)
+```
+
+<!-- run: eval absent-kept.stav -->
+
+```json
+{
+  "services": {
+    "getty": {
+      "exec": "/bin/true",
+      "port": 8080
+    }
+  }
+}
+```
+
+### Removing list elements
+
+`remove(x)` removes the elements equal to `x` from a list or a set. It is valid only as the whole right side of an attribute of type `List<T>` or `Set<T>`, the entry of a map of lists included, with `x` of type `T`, and it follows the [rule of the builtins](/reference/builtins#calling-builtins): a binding or a top-level function named `remove` shadows it. Anywhere else it is [`E0449`](/reference/error-codes#e0449).
+
+The list merges first, without the removals. A removal then takes part when its priority is at least that of the contributions that merged, the declared default included, and a removal of a lower priority is discarded.
+
+<!-- file: remove.stav -->
+
+```stav
+struct Root {
+  ports:  List<Int> = [80, 443]
+  opened: List<Int> = []
+  forced: List<Int> = []
+}
+
+ports = remove(80)
+opened = [80, 8080]
+opened = remove(80)
+forced = force([80, 8080])
+forced = remove(80)
+forced = force(remove(80))
+```
+
+<!-- run: eval remove.stav -->
+
+```json
+{
+  "ports": [
+    443
+  ],
+  "opened": [
+    8080
+  ],
+  "forced": [
+    8080
+  ]
+}
+```
+
+`x` may read `self`, and it is evaluated only when the removal takes part. A removal alone does not create the entry of a map: `m.k = remove(1)` leaves `k` out when nothing else sets it.
 
 ## Declared defaults
 
@@ -438,7 +572,7 @@ replaced = ["f"]
 zones = ["east", "north", "west"]
 ```
 
-The declared default `["declared"]` of `tags` is not part of the result, because the two plain contributions outrank it.
+The declared default `["declared"]` of `tags` is not part of the result, because the two plain contributions outrank it. Two `exact(...)` lists at one path concatenate with each other, and the removals of [`remove(x)`](#removing-list-elements) are applied to the result.
 
 ### Structs, maps and literals
 

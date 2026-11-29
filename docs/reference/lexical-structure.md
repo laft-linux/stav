@@ -117,7 +117,7 @@ These words are reserved and cannot be used as identifiers:
 
 ```text
 let fn struct type match if else for in import include as part self
-true false none where block
+true false none absent where block
 ```
 
 A keyword cannot name a binding, a field, a variant or a bare label. To use a keyword as a map key or a block label, quote it:
@@ -150,6 +150,8 @@ plain = 3
 [services.in]
 port = 1
 ```
+
+`absent` is a keyword because it deletes a map entry instead of giving a value. Stav 0.2.0 still reads it as an identifier, so a program that used it as a name renames the name or quotes it.
 
 The names of the built-in types are not keywords, but they are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301).
 

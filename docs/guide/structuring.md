@@ -158,7 +158,7 @@ error[E0501]: conflicting values for `port`
 
 ## Priorities
 
-Every contribution has one of four priorities, from weakest to strongest:
+Every contribution has one of five priorities, from weakest to strongest:
 
 | Priority | Written as |
 | --- | --- |
@@ -166,8 +166,9 @@ Every contribution has one of four priorities, from weakest to strongest:
 | default | `port = default(8080)` |
 | plain | `port = 8080` |
 | force | `port = force(443)` |
+| exact | `port = exact(443)` |
 
-At each path, only the contributions with the highest priority take part in the merge. The others are discarded. A plain assignment therefore beats a `default(...)`, and `force(...)` beats everything:
+At each path, only the contributions with the highest priority take part in the merge. The others are discarded. A plain assignment therefore beats a `default(...)`, and `force(...)` beats the rest:
 
 <!-- file: priorities.stav -->
 
@@ -199,6 +200,8 @@ hosts = force(["only.example.org"])
 `force` on a list replaces it, because the plain contributions no longer take part.
 
 `default(...)` and `force(...)` are markers, not functions. They are only allowed as the whole right-hand side of an attribute. Around a struct or map literal, a marker applies to every field the literal sets.
+
+Three more rules build on priorities: `exact(...)` replaces a value as a whole, `absent` deletes a map entry, and `remove(x)` removes elements from a list or a set. The [merging reference](/reference/merging#replacing-a-value-as-a-whole) explains them.
 
 ## Parts
 

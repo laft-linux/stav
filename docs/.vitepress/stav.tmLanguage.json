@@ -136,7 +136,7 @@
     "block-headers": {
       "patterns": [
         {
-          "match": "(?:^|(?<=\\{))\\s*(?!(?:let|fn|struct|type|match|if|else|for|in|import|include|as|part|self|true|false|none|where|block)\\b)([a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)\\s+(?!(?:in)\\b)([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*)\\s*(?=\\{)",
+          "match": "(?:^|(?<=\\{))\\s*(?!(?:let|fn|struct|type|match|if|else|for|in|import|include|as|part|self|true|false|none|absent|where|block)\\b)([a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)\\s+(?!(?:in)\\b)([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*)\\s*(?=\\{)",
           "captures": {
             "1": {
               "name": "entity.name.tag.block.stav"
@@ -147,7 +147,7 @@
           }
         },
         {
-          "match": "(?:^|(?<=\\{))\\s*(?!(?:let|fn|struct|type|match|if|else|for|in|import|include|as|part|self|true|false|none|where|block)\\b)([a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)(?=\\s+(?:r?\"|\\{))",
+          "match": "(?:^|(?<=\\{))\\s*(?!(?:let|fn|struct|type|match|if|else|for|in|import|include|as|part|self|true|false|none|absent|where|block)\\b)([a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)(?=\\s+(?:r?\"|\\{))",
           "captures": {
             "1": {
               "name": "entity.name.tag.block.stav"
@@ -251,7 +251,7 @@
         },
         {
           "name": "constant.language.none.stav",
-          "match": "\\bnone\\b"
+          "match": "\\b(none|absent)\\b"
         },
         {
           "name": "variable.language.wildcard.stav",
@@ -279,7 +279,7 @@
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|lower|upper|startsWith|endsWith|contains|matches|lines|indent|map|filter|fold|flatten|sort|unique|reverse|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|lower|upper|startsWith|endsWith|contains|matches|lines|indent|map|filter|fold|flatten|sort|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",
@@ -329,7 +329,7 @@
       "patterns": [
         {
           "name": "constant.other.symbol.stav",
-          "match": "\\b[A-Z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:@[A-Za-z0-9._~]+(?::[a-z][a-z0-9_]*)?|:[a-z][a-z0-9_]*)|\\b(?!(?:if|else|match|for|in|let|fn|struct|type|import|include|as|part|where|block|self|true|false|none)\\b)[a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:(?:@[A-Za-z0-9._~]+)?(?::[a-z][a-z0-9_]*)?)?(?:\\{(?:[^#\"{}\\n]|\"(?:[^\"\\\\\\n]|\\\\.)*\")*\\})|\\b[a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:@[A-Za-z0-9._~]+(?::[a-z][a-z0-9_]*)?|:[a-z][a-z0-9_]*)"
+          "match": "\\b[A-Z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:@[A-Za-z0-9._~]+(?::[a-z][a-z0-9_]*)?|:[a-z][a-z0-9_]*)|\\b(?!(?:if|else|match|for|in|let|fn|struct|type|import|include|as|part|where|block|self|true|false|none|absent)\\b)[a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:(?:@[A-Za-z0-9._~]+)?(?::[a-z][a-z0-9_]*)?)?(?:\\{(?:[^#\"{}\\n]|\"(?:[^\"\\\\\\n]|\\\\.)*\")*\\})|\\b[a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*(?:@[A-Za-z0-9._~]+(?::[a-z][a-z0-9_]*)?|:[a-z][a-z0-9_]*)"
         }
       ]
     },

@@ -1,6 +1,6 @@
 # Builtins
 
-Stav has 45 built-in functions. They are in scope in every file without an import, and they are the only generic functions in the language: the types of their earlier arguments decide what the later ones are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
+Stav has 47 built-in functions. They are in scope in every file without an import, and they are the only generic functions in the language: the types of their earlier arguments decide what the later ones are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
 
 ## Calling builtins
 
@@ -46,9 +46,13 @@ The signatures below use type parameters such as `A` and `K` to show how the typ
 |---|---|
 | `default<T>(x: T) -> T` | Gives an attribute statement the `default` priority. |
 | `force<T>(x: T) -> T` | Gives an attribute statement the `force` priority. |
+| `exact<T>(x: T) -> T` | Gives an attribute statement the `exact` priority, which replaces the value as a whole. |
+| `remove<A>(x: A) -> List<A>` | Removes the elements equal to `x` from a list or a set. |
 | `fail<T>(message: Str) -> T` | Stops evaluation with [`E0608`](/reference/error-codes#e0608) and the message. |
 
-`default` and `force` are valid only as the whole right side of an attribute statement, as in `port = default(8080)`. Anywhere else they are [`E0441`](/reference/error-codes#e0441). A call of either bare name is always the marker, even where a binding of that name is in scope, which is [`E0307`](/reference/error-codes#e0307). [Merging rules](/reference/merging) explains what the priorities do.
+`default`, `force` and `exact` are valid only as the whole right side of an attribute statement, as in `port = default(8080)`. Anywhere else they are [`E0441`](/reference/error-codes#e0441). A call of a bare marker name is always the marker, even where a binding of that name is in scope, which is [`E0307`](/reference/error-codes#e0307). [Merging rules](/reference/merging) explains what the priorities do.
+
+`remove` is valid only as the whole right side of an attribute of type `List<A>` or `Set<A>`. Anywhere else it is [`E0449`](/reference/error-codes#e0449). Unlike the markers, it is an ordinary builtin, so a binding or a top-level function named `remove` shadows it.
 
 `fail` has the type its position expects, so it fits in any branch of an `if` or a `match`. Where nothing is expected, its type cannot be inferred ([`E0430`](/reference/error-codes#e0430)). Evaluation stops at the first `fail` it reaches, and the diagnostic shows the calls that led there.
 

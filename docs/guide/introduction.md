@@ -45,7 +45,7 @@ The other half of Stav is about how configuration is organized.
 
 - **Blocks.** A configuration reads like a document of nested blocks, such as `server { port = 8080 }` or `upstream primary { ... }`. Each block maps onto a field of the schema, so its contents are type checked against the struct it fills.
 - **Merging.** Every file, block and part contributes values to paths in one final value. Lists concatenate, sets combine, maps merge per key, and single values settle by priority. Two contributions that disagree at the same priority are a reported conflict, never a silent override.
-- **Priorities.** A declared default is the weakest value, then `default(...)`, then a plain assignment, then `force(...)`. A shared part can offer defaults that a user overrides without ceremony.
+- **Priorities.** A declared default is the weakest value, then `default(...)`, then a plain assignment, then `force(...)`, then `exact(...)`, which replaces a value as a whole. A shared part can offer defaults that a user overrides without ceremony.
 - **Parts.** A part is a typed, reusable fragment of a body. Parts are written as functions that take parameters or as separate files, and they are included wherever their struct fits.
 
 ## Where Stav fits
