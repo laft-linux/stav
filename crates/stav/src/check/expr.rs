@@ -191,6 +191,18 @@ impl<'p> Checker<'p> {
                 let text = literal.token().map_or("", |t| t.text());
                 (TypeId::PATH, self.path_literal(cx, text, span))
             }
+            LiteralKind::Absent => {
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0449",
+                        span,
+                        "`absent` deletes an entry of a map, so it is valid only as the value of a map entry",
+                    )
+                    .with_help("write `services.web = absent`, or give an entry of a map literal the value `absent`"),
+                );
+                (expected.unwrap_or(TypeId::ERROR), Meaning::Plain)
+            }
             LiteralKind::None => match expected {
                 Some(exp) if self.types.unwrap_option(exp).is_some() => {
                     (self.types.peel(exp), Meaning::Plain)
@@ -1085,7 +1097,7 @@ impl<'p> Checker<'p> {
         for entry in entries {
             if let Some(v) = entry.value() {
                 if partial {
-                    self.contribution(cx, v, value);
+                    self.contribution(cx, v, value, true);
                 } else {
                     self.expr(cx, v, Some(value));
                 }
@@ -1219,7 +1231,7 @@ impl<'p> Checker<'p> {
             if let Some(v) = value {
                 let ty = field_ty.unwrap_or(TypeId::ERROR);
                 if partial {
-                    self.contribution(cx, v, ty);
+                    self.contribution(cx, v, ty, false);
                 } else {
                     self.expr(cx, v, Some(ty));
                 }

@@ -146,6 +146,8 @@ pub enum TokenKind {
     FalseKw,
     /// The keyword `none`.
     NoneKw,
+    /// The keyword `absent`.
+    AbsentKw,
     /// The keyword `where`.
     WhereKw,
     /// The keyword `block`.
@@ -255,6 +257,7 @@ impl TokenKind {
             "true" => Self::TrueKw,
             "false" => Self::FalseKw,
             "none" => Self::NoneKw,
+            "absent" => Self::AbsentKw,
             "where" => Self::WhereKw,
             "block" => Self::BlockKw,
             _ => return None,

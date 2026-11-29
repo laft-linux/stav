@@ -1,0 +1,11 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:1:32
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `remove(...)` removes elements from a list or a set, so it is valid only as the whole right side of an attribute of that type
+  --> app/main.stav:1:55
+  help: write `ports = remove(22)`

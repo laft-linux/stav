@@ -1,0 +1,8 @@
+struct Box { m: Map<Str, Int> = {}, l: List<Int> = [] }
+struct Root { k: Str = "x", cfg: Box, l2: List<Int> = [] }
+fn mk(k: Str) -> Box = Box { m = { a = 1, b = 2 }, l = [1, 2] }
+cfg     = mk(self.k)
+cfg.m.a = absent
+cfg.l   = remove(1)
+l2      = mk(self.k).l
+l2      = remove(2)

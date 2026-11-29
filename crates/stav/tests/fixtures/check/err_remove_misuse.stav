@@ -1,0 +1,17 @@
+struct S { a: Int = 1, l: List<Int> = [] }
+struct Root {
+  s: S
+  x: Int = 1
+  l: List<Int> = [1]
+  m: Map<Str, Int> = {}
+  o: Option<List<Int>> = none
+}
+
+let y = remove(1)
+s   = S { a = remove(1), l = remove(1) }
+s.a = remove(1)
+x   = remove(1)
+l   = remove("a")
+m   = remove(1)
+fn g(x: Int) -> Int = remove(1)
+o = remove(1)

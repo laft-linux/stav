@@ -674,7 +674,7 @@ fn literal_ctor(expr: Expr<'_>) -> Option<(Ctor, TypeId)> {
                 LiteralKind::False => (Ctor::False, TypeId::BOOL),
                 LiteralKind::None => (Ctor::None, TypeId::ERROR),
                 LiteralKind::Int => (Ctor::Int(parse_int(text).unwrap_or(0)), TypeId::INT),
-                LiteralKind::Float | LiteralKind::Path => return None,
+                LiteralKind::Float | LiteralKind::Path | LiteralKind::Absent => return None,
             })
         }
         Expr::Unary(unary) if unary.op() == Some(UnaryOp::Neg) => {

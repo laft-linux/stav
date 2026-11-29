@@ -1,0 +1,24 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "m": {
+    "b": 3
+  },
+  "d": {
+    "b": 3
+  },
+  "l": [
+    9
+  ],
+  "s": [
+    5
+  ],
+  "lm": {
+    "k": [
+      2
+    ]
+  }
+}

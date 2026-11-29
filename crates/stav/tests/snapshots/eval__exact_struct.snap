@@ -1,0 +1,21 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "s": {
+    "a": 100,
+    "b": 2
+  },
+  "t": {
+    "a": 100,
+    "b": 2
+  },
+  "late": {
+    "a": 5,
+    "b": 2
+  },
+  "plain": 3,
+  "late_scalar": 4
+}

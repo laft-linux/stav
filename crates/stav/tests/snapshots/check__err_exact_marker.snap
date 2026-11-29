@@ -3,9 +3,8 @@ source: crates/stav/tests/check.rs
 expression: output
 ---
 --- errors
-error[E0302]: unknown function `exact`
-  --> app/main.stav:3:5
-  help: `exact` is reserved for a priority marker
-error[E0302]: unknown function `exact`
+error[E0441]: `exact` is a priority marker, valid only as the whole right side of an attribute
   --> app/main.stav:4:9
-  help: `exact` is reserved for a priority marker
+  help: write `attribute = exact(...)`
+error[E0302]: unknown name `exact`
+  --> app/main.stav:5:9

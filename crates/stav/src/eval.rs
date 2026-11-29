@@ -223,10 +223,10 @@ impl Evaluated {
     }
 
     /// Returns the priority that won the merge of the attribute at `path`:
-    /// [`Priority::Force`] when it was set with `force(...)`,
-    /// [`Priority::Default`] with `default(...)`, [`Priority::Declared`]
-    /// when only the declared default of its field set it, and
-    /// [`Priority::Plain`] otherwise. An attribute that nothing but its
+    /// [`Priority::Exact`] when it was set with `exact(...)`,
+    /// [`Priority::Force`] with `force(...)`, [`Priority::Default`] with
+    /// `default(...)`, [`Priority::Declared`] when only the declared
+    /// default of its field set it, and [`Priority::Plain`] otherwise. An attribute that nothing but its
     /// declared default sets directly, such as a map whose keys are set
     /// one by one, returns the highest priority of the attributes inside
     /// it. Paths
@@ -238,8 +238,8 @@ impl Evaluated {
     /// ```
     /// use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, Priority, RootSpec};
     ///
-    /// let source = "struct Root { a: Int = 0, b: Int = 0, c: Int = 0, d: Int = 0 }\n\
-    ///               a = force(1)\nb = default(2)\nc = 3\n";
+    /// let source = "struct Root { a: Int = 0, b: Int = 0, c: Int = 0, d: Int = 0, e: Int = 0 }\n\
+    ///               a = force(1)\nb = default(2)\nc = 3\ne = exact(5)\n";
     /// let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
     /// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
     /// let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
@@ -248,7 +248,8 @@ impl Evaluated {
     /// assert_eq!(priority("b"), Some(Priority::Default));
     /// assert_eq!(priority("c"), Some(Priority::Plain));
     /// assert_eq!(priority("d"), Some(Priority::Declared));
-    /// assert_eq!(priority("e"), None);
+    /// assert_eq!(priority("e"), Some(Priority::Exact));
+    /// assert_eq!(priority("f"), None);
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn priority(&self, path: &AttrPath) -> Option<Priority> {

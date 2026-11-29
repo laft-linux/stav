@@ -1,0 +1,27 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "lower": [
+    3
+  ],
+  "equal": [
+    3
+  ],
+  "higher": [
+    3,
+    4
+  ],
+  "raised": [
+    1
+  ],
+  "via_default": [
+    2
+  ],
+  "at_exact": [
+    2,
+    3
+  ]
+}

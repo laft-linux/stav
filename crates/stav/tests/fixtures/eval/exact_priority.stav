@@ -1,0 +1,22 @@
+#! render json
+type Level = info | warn
+struct Root {
+  forced:      Int = 1
+  exact_first: Int = 1
+  two:         Int = 1
+  level:       Level = info
+  later:       Level = info
+  early:       Level = info
+}
+
+forced      = force(2)
+forced      = exact(3)
+exact_first = exact(3)
+exact_first = force(2)
+two         = exact(3)
+two         = exact(3)
+level       = exact(warn)
+later       = exact(warn)
+later       = default(info)
+early       = default(info)
+early       = exact(warn)

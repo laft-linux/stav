@@ -114,7 +114,7 @@ impl<'c> Eval<'c> {
         let span = |i: usize| spans.get(i).copied().unwrap_or(at);
         let (a, b0, c0) = (arg(0), arg(1), arg(2));
         match b {
-            Builtin::Default | Builtin::Force => Ok(a),
+            Builtin::Default | Builtin::Force | Builtin::Exact | Builtin::Remove => Ok(a),
             Builtin::Fail => {
                 let message = a.text(&self.c.types);
                 Err(self.fail(at, "E0608", format!("evaluation failed: {message}")))

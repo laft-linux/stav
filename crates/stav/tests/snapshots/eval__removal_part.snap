@@ -1,0 +1,16 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "off": 99,
+  "services": {
+    "web": {
+      "off": 22,
+      "ports": [
+        80
+      ]
+    }
+  }
+}

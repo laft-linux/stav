@@ -1,0 +1,13 @@
+#! render json
+struct Svc { exec: Str = "run", args: List<Str> = ["a"] }
+struct Root { services: Map<Str, Svc> = {} block service }
+
+service web { exec = force("bash") }
+services.web = absent
+
+services.db = absent
+service db { exec = "sh" }
+
+service cache { args = ["x"] }
+services.cache = default(absent)
+service cache { args = ["y"] }

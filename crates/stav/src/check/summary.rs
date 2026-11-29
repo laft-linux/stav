@@ -353,5 +353,6 @@ fn priority_name(priority: Priority) -> &'static str {
         Priority::Default => "default",
         Priority::Plain => "plain",
         Priority::Force => "force",
+        Priority::Exact => "exact",
     }
 }

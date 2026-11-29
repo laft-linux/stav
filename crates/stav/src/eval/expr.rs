@@ -355,6 +355,9 @@ impl<'c> Eval<'c> {
             LiteralKind::True => Val::Bool(true),
             LiteralKind::False => Val::Bool(false),
             LiteralKind::None => Val::None,
+            LiteralKind::Absent => {
+                return Err(self.bug(cx.file, at.span, "`absent` is evaluated as a value"));
+            }
             LiteralKind::Path => match meaning {
                 Meaning::Path { root, rel } => Val::Path(Rc::new(PathVal {
                     root: *root,

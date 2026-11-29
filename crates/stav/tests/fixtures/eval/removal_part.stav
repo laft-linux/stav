@@ -1,0 +1,6 @@
+struct Svc { off: Int = 22, ports: List<Int> = [22, 80] }
+struct Root { off: Int = 99, services: Map<Str, Svc> = {} block service }
+
+fn p() -> Part<Svc> = part { ports = remove(self.off) }
+
+service web { include p() }

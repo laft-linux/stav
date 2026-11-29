@@ -44,6 +44,7 @@ pub(crate) fn whole_match_regex(pattern: &str) -> Result<regex::Regex, String> {
 pub(crate) enum Builtin {
     Default,
     Force,
+    Exact,
     Fail,
     ToStr,
     ToFloat,
@@ -61,6 +62,7 @@ pub(crate) enum Builtin {
     EndsWith,
     Contains,
     Matches,
+    Remove,
     Lines,
     Indent,
     Map,
@@ -89,9 +91,10 @@ pub(crate) enum Builtin {
     Abs,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 45] = [
+const BUILTINS: [(&str, Builtin, usize); 47] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
+    ("exact", Builtin::Exact, 1),
     ("fail", Builtin::Fail, 1),
     ("toStr", Builtin::ToStr, 1),
     ("toFloat", Builtin::ToFloat, 1),
@@ -109,6 +112,7 @@ const BUILTINS: [(&str, Builtin, usize); 45] = [
     ("endsWith", Builtin::EndsWith, 2),
     ("contains", Builtin::Contains, 2),
     ("matches", Builtin::Matches, 2),
+    ("remove", Builtin::Remove, 1),
     ("lines", Builtin::Lines, 1),
     ("indent", Builtin::Indent, 2),
     ("map", Builtin::Map, 2),
@@ -145,8 +149,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builtin> {
         .map(|(_, b, _)| *b)
 }
 
-/// The names whose bare calls are always priority markers. `exact` is
-/// reserved for a marker that is not available yet.
+/// The names whose bare calls are always priority markers.
 pub(crate) const PRIORITY_MARKERS: [&str; 3] = ["default", "force", "exact"];
 
 /// Returns the names of every built-in function.
@@ -205,7 +208,7 @@ impl<'p> Checker<'p> {
         let name = format!("`{}`", b.name());
         if !self.arity(cx, args, b.arity(), &name, span) {
             return match b {
-                Builtin::Fail | Builtin::Default | Builtin::Force => {
+                Builtin::Fail | Builtin::Default | Builtin::Force | Builtin::Exact => {
                     expected.unwrap_or(TypeId::ERROR)
                 }
                 _ => TypeId::ERROR,
@@ -218,7 +221,7 @@ impl<'p> Checker<'p> {
         };
         let s = Some(TypeId::STR);
         match b {
-            Builtin::Default | Builtin::Force => {
+            Builtin::Default | Builtin::Force | Builtin::Exact => {
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -229,6 +232,19 @@ impl<'p> Checker<'p> {
                     .with_help(format!("write `attribute = {}(...)`", b.name())),
                 );
                 arg(self, cx, 0, expected)
+            }
+            Builtin::Remove => {
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0449",
+                        span,
+                        "`remove(...)` removes elements from a list or a set, so it is valid only as the whole right side of an attribute of that type",
+                    )
+                    .with_help("write `ports = remove(22)`"),
+                );
+                arg(self, cx, 0, None);
+                TypeId::ERROR
             }
             Builtin::Fail => {
                 arg(self, cx, 0, s);

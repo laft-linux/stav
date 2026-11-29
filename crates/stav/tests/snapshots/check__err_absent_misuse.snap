@@ -1,0 +1,29 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:8:9
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:9:15
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:10:7
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:11:7
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:12:7
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:13:7
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:14:19
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  --> app/main.stav:15:13
+  help: write `services.web = absent`, or give an entry of a map literal the value `absent`

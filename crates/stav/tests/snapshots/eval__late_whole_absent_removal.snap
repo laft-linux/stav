@@ -1,0 +1,19 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "k": "x",
+  "cfg": {
+    "m": {
+      "b": 2
+    },
+    "l": [
+      2
+    ]
+  },
+  "l2": [
+    1
+  ]
+}

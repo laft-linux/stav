@@ -1,0 +1,7 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:3:11

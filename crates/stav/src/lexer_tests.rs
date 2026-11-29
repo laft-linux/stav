@@ -105,7 +105,7 @@ fn identifiers_starting_uppercase_are_type_identifiers() {
 #[test]
 fn keywords_are_not_identifiers() {
     assert_snapshot!(
-        render("let fn struct type match if else for in import include as part self true false none where block self-test lets"),
+        render("let fn struct type match if else for in import include as part self true false none where block self-test lets absent"),
         @r#"
     0..3     "let" LetKw
     3..4     " " Whitespace
@@ -148,7 +148,9 @@ fn keywords_are_not_identifiers() {
     96..105  "self-test" Ident
     105..106 " " Whitespace
     106..110 "lets" Ident
-    110..110 "" Eof
+    110..111 " " Whitespace
+    111..117 "absent" AbsentKw
+    117..117 "" Eof
     "#
     );
 }

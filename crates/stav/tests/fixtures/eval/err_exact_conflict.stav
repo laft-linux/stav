@@ -1,0 +1,4 @@
+struct Root { a: Int = 1 }
+
+a = exact(2)
+a = exact(3)

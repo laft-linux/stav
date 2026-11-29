@@ -1,0 +1,26 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "services": {
+    "db": {
+      "image": "latest",
+      "port": 5432
+    }
+  },
+  "kept": {},
+  "env": {
+    "B": "2"
+  },
+  "merged": {
+    "A": "x"
+  },
+  "from_literal": {
+    "n": 2
+  },
+  "opt": {
+    "c": null
+  }
+}

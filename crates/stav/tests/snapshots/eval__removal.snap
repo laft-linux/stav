@@ -1,0 +1,36 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "ports": [
+    443
+  ],
+  "hosts": [
+    "b"
+  ],
+  "hosts_d": [
+    "a"
+  ],
+  "forced": [
+    2
+  ],
+  "tags": [
+    "api"
+  ],
+  "levels": [
+    1
+  ],
+  "missed": [
+    1
+  ],
+  "absent_element": [
+    "x"
+  ],
+  "by_name": {
+    "k": [
+      2
+    ]
+  }
+}

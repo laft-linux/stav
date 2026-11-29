@@ -928,7 +928,7 @@ fn suspended_literal_siblings_keep_nested_maps_structs_and_options() {
       map: Map<Str, Inner> = { first = Inner { a = 1, b = 2 } }
       nested: Nest = { child = { a = 3, b = 4 } }
       optional: Option<Inner> = Inner { a = 5, b = 6 }
-      absent: Option<Inner> = none
+      missing: Option<Inner> = none
       flag: Int
     }
     struct Root { k: Int = 1, m: Map<Str, Item> }
@@ -943,7 +943,7 @@ fn suspended_literal_siblings_keep_nested_maps_structs_and_options() {
             "map": {"first": {"a": 1, "b": 2}},
             "nested": {"child": {"a": 3, "b": 4}},
             "optional": {"a": 5, "b": 6},
-            "absent": null,
+            "missing": null,
             "flag": 7,
         }),
     );

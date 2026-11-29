@@ -1,0 +1,14 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "build": {
+    "native": {
+      "features": [
+        "base"
+      ]
+    }
+  }
+}

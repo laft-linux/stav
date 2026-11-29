@@ -1,0 +1,19 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "x": 1,
+  "k": "a",
+  "cfg": {
+    "ports": []
+  },
+  "by_name": [],
+  "late_ports": [
+    5
+  ],
+  "tags": [
+    "b"
+  ]
+}

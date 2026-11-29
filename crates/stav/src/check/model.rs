@@ -243,6 +243,7 @@ pub(crate) enum Priority {
     Default,
     Plain,
     Force,
+    Exact,
 }
 
 /// One step of an attribute path.
@@ -269,6 +270,9 @@ pub(crate) struct AttrFact {
     /// The `self` fields the value reads. A contribution that reads `self`
     /// is late, and evaluated after merging.
     pub(crate) reads: Vec<SelfRead>,
+    /// The statement is `remove(x)`, which removes elements from a list or
+    /// a set, and `value` is `x`.
+    pub(crate) removal: bool,
 }
 
 /// What the body of a block statement is typed against.

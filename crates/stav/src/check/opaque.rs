@@ -265,8 +265,8 @@ impl Checker<'_> {
 }
 
 /// Returns the priority that the marker of a right-hand side gives, read
-/// from the syntax alone: a call of the bare name `default` or `force` is
-/// always a marker.
+/// from the syntax alone: a call of the bare name `default`, `force` or
+/// `exact` is always a marker.
 pub(super) fn written_priority(value: Expr<'_>) -> Priority {
     let Expr::Call(call) = value else {
         return Priority::Plain;
@@ -277,6 +277,7 @@ pub(super) fn written_priority(value: Expr<'_>) -> Priority {
     match name.token().map(|t| t.text()) {
         Some("default") => Priority::Default,
         Some("force") => Priority::Force,
+        Some("exact") => Priority::Exact,
         _ => Priority::Plain,
     }
 }

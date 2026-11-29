@@ -1,0 +1,1 @@
+struct Root { o: Option<Int> = absent, l: List<Int> = remove(1) }

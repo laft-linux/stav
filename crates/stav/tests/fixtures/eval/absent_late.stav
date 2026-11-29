@@ -1,0 +1,8 @@
+#! render json
+struct Box { m: Map<Str, Int> = { a = 1 } }
+struct Root { k: Str = "x", cfg: Box }
+
+fn mk(k: Str) -> Box = Box { m = { a = 1 } }
+
+cfg   = default(mk(self.k))
+cfg.m = { a = absent }

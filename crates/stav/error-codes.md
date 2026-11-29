@@ -77,12 +77,13 @@ The first digits of a code name the area it belongs to.
 | [E0438](#e0438) | a label on a block that takes none |
 | [E0439](#e0439) | a tagged block label that names no variant |
 | [E0440](#e0440) | an unknown block kind |
-| [E0441](#e0441) | `default` or `force` inside an expression |
+| [E0441](#e0441) | `default`, `force` or `exact` inside an expression |
 | [E0442](#e0442) | a part included into a body of another struct |
 | [E0443](#e0443) | a block name shared by fields |
 | [E0444](#e0444) | wrong arguments in a call or a type |
 | [E0447](#e0447) | a `block` clause on a field of the wrong type |
 | [E0448](#e0448) | a `match` binding that looks like a misspelled variant |
+| [E0449](#e0449) | `absent` or `remove(...)` where they contribute nothing |
 | [E0501](#e0501) | conflicting values at equal priority |
 | [E0502](#e0502) | tagged blocks that select different variants |
 | [E0503](#e0503) | `Data` values of different shapes at equal priority |
@@ -1568,7 +1569,7 @@ Use one of the block kinds the struct offers. The help lists the closest ones.
 
 ### E0441
 
-`default(...)` or `force(...)` appears inside an expression. They are priority markers, not functions, and are valid only as the whole right side of an attribute statement.
+`default(...)`, `force(...)` or `exact(...)` appears inside an expression. They are priority markers, not functions, and are valid only as the whole right side of an attribute statement.
 
 <!-- file: e0441.stav -->
 
@@ -1738,6 +1739,55 @@ error[E0448]: `debgu` binds every value
 ```
 
 Write the variant you meant. If the name is meant to bind every value, start it with `_`, as in `_debgu`.
+
+### E0449
+
+`absent` or `remove(...)` appears where it cannot contribute. `absent` deletes an entry of a map, so it is valid only as the value of a map entry: the whole right side of an attribute statement whose path ends in a map key, or the value of an entry of a map literal. `remove(...)` removes the elements of a list or a set, so it is valid only as the whole right side of an attribute of type `List<T>` or `Set<T>`. The value of `exact(...)` is whole, so it cannot hold an `absent` entry either.
+
+<!-- file: e0449.stav -->
+
+```stav
+struct Service { exec: Str = "/bin/true" }
+struct Root {
+  services: Map<Str, Service> = {} block service
+  exec:     Str = "/bin/sh"
+}
+
+let gone = absent
+
+exec = absent
+exec = remove("/bin/true")
+```
+
+<!-- run: check e0449.stav -->
+
+```text
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  ┌─ e0449.stav:7:12
+  │
+7 │ let gone = absent
+  │            ^^^^^^
+  │
+  = help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+
+error[E0449]: `absent` deletes an entry of a map, so it is valid only as the value of a map entry
+  ┌─ e0449.stav:9:8
+  │
+9 │ exec = absent
+  │        ^^^^^^
+  │
+  = help: write `services.web = absent`, or give an entry of a map literal the value `absent`
+
+error[E0449]: `remove(...)` removes elements from a list or a set, but this attribute has the type `Str`
+   ┌─ e0449.stav:10:8
+   │
+10 │ exec = remove("/bin/true")
+   │        ^^^^^^^^^^^^^^^^^^^
+   │
+   = help: `remove(...)` is valid only for an attribute of type `List<T>` or `Set<T>`
+```
+
+To delete a map entry, write its path, as in `services.web = absent`. To remove list elements, give the element in the type of the list, as in `ports = remove(80)`.
 
 ## Merging
 

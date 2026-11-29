@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::body::{
-    Body, Contrib, DefaultFragment, Deferred, DeferredForm, Kind, Parts, Pending, Prio, Written,
+    Body, Contrib, DefaultFragment, Deferred, DeferredForm, Kind, Parts, Pending, Prio, Removal,
+    Written,
 };
 use super::call::Building;
 use super::env::Env;
@@ -78,6 +79,8 @@ enum Shape {
     Open,
     /// An option that is `none`.
     Absent,
+    /// A map entry that `absent` deletes: nothing lies at its path.
+    Deleted,
     /// A struct or map that nothing sets.
     Unset,
     /// Contributions that conflict, already reported.
@@ -130,7 +133,7 @@ struct Node {
     /// The strongest whole value that replaced lower parts at this boundary.
     replacement: Option<Prio>,
     state: State,
-    coverage: Cell<[Option<bool>; 4]>,
+    coverage: Cell<[Option<bool>; PRIORITIES]>,
 }
 
 impl Node {
@@ -151,10 +154,13 @@ impl Node {
             late_whole: false,
             replacement: None,
             state: State::Open,
-            coverage: Cell::new([None; 4]),
+            coverage: Cell::new([None; PRIORITIES]),
         }
     }
 }
+
+/// The number of priority levels, for the coverage cache of a node.
+const PRIORITIES: usize = 5;
 
 /// The contribution trie.
 #[derive(Debug, Clone, Default)]
@@ -498,6 +504,12 @@ impl<'c> Eval<'c> {
                     .winners
                     .iter()
                     .any(|&id| matches!(self.merge.contrib(id).kind, Kind::Deferred(_)))
+                || node.contribs.iter().any(|&id| {
+                    matches!(
+                        self.merge.contrib(id).kind,
+                        Kind::Remove(Removal::Deferred(_))
+                    )
+                })
                 || !node.checks.is_empty()
                     && node
                         .parent
@@ -718,6 +730,9 @@ impl<'c> Eval<'c> {
             self.merge.set_shape(n, Shape::Opaque);
             return Ok(());
         }
+        if self.replace_or_delete(n) {
+            return Ok(());
+        }
         let types = &self.c.types;
         let option = types.unwrap_option(ty).is_some();
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
@@ -854,6 +869,88 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Replaces or deletes the attribute, and returns whether it is deleted.
+    /// An `exact` value at `n` discards every contribution of a lower
+    /// priority at or under it. An `absent` that no contribution at or under
+    /// it outranks leaves the entry out and discards every other
+    /// contribution there, also one of its own priority, and one that a
+    /// higher contribution outranks is discarded itself.
+    fn replace_or_delete(&mut self, n: NodeId) -> bool {
+        let live = |merge: &Merge, id: u32| !matches!(merge.contrib(id).kind, Kind::Spent);
+        let at: Vec<u32> = self
+            .merge
+            .node(n)
+            .contribs
+            .iter()
+            .copied()
+            .filter(|&id| live(&self.merge, id))
+            .collect();
+        if at
+            .iter()
+            .any(|&id| self.merge.contrib(id).prio == Prio::Exact)
+        {
+            self.replace_lower(n, Prio::Exact);
+            let lower: Vec<u32> = self
+                .merge
+                .node(n)
+                .contribs
+                .iter()
+                .copied()
+                .chain(self.merge.below(n))
+                .filter(|&id| live(&self.merge, id) && self.merge.contrib(id).prio < Prio::Exact)
+                .collect();
+            for id in lower {
+                self.merge.set_kind(id, Kind::Spent);
+            }
+        }
+        let absent = |merge: &Merge, id: u32| {
+            live(merge, id) && matches!(merge.contrib(id).kind, Kind::Absent)
+        };
+        let absents: Vec<u32> = at
+            .iter()
+            .copied()
+            .filter(|&id| absent(&self.merge, id))
+            .collect();
+        if absents.is_empty() {
+            return false;
+        }
+        let top = absents
+            .iter()
+            .map(|&id| self.merge.contrib(id).prio)
+            .max()
+            .unwrap_or(Prio::Declared);
+        let higher = |id: &u32| {
+            let c = self.merge.contrib(*id);
+            live(&self.merge, *id) && c.prio > top
+        };
+        let kept = at.iter().any(|id| higher(id) && !absent(&self.merge, *id))
+            || self.merge.below(n).iter().any(higher);
+        if kept {
+            for id in absents {
+                self.merge.set_kind(id, Kind::Spent);
+            }
+            self.replace_lower(n, top.successor());
+            return false;
+        }
+        self.replace_lower(n, top);
+        let ids: Vec<u32> = self
+            .merge
+            .node(n)
+            .contribs
+            .iter()
+            .copied()
+            .chain(self.merge.node(n).checks.iter().copied())
+            .chain(self.merge.below(n))
+            .chain(self.merge.checks_below(n))
+            .filter(|&id| live(&self.merge, id) && !absent(&self.merge, id))
+            .collect();
+        for id in ids {
+            self.merge.set_kind(id, Kind::Spent);
+        }
+        self.merge.set_shape(n, Shape::Deleted);
+        true
+    }
+
     /// Types fixed paths before coverage queries, optionally validating wholes.
     /// Absent options and unselected variants are included, but late values are not.
     fn static_paths(&mut self, n: NodeId, ty: TypeId, validate: bool) {
@@ -946,7 +1043,9 @@ impl<'c> Eval<'c> {
         let at = self.merge.static_at(n);
         for &id in &at {
             let contrib = self.merge.contrib(id);
-            if !matches!(&contrib.kind, Kind::Deferred(d) if d.is_late()) {
+            if !matches!(&contrib.kind, Kind::Deferred(d) if d.is_late())
+                || contrib.prio == Prio::Exact
+            {
                 continue;
             }
             let mut competitors: Vec<u32> = at
@@ -954,8 +1053,10 @@ impl<'c> Eval<'c> {
                 .copied()
                 .chain(self.merge.below(n))
                 .filter(|&other| {
+                    let other_contrib = self.merge.contrib(other);
                     other != id
-                        && self.merge.contrib(other).prio != Prio::Declared
+                        && !matches!(other_contrib.kind, Kind::Absent | Kind::Remove(_))
+                        && other_contrib.prio != Prio::Declared
                         && !(self.c.types.unwrap_option(self.merge.node(n).ty).is_some()
                             && at.contains(&other)
                             && (matches!(self.merge.contrib(other).kind, Kind::Value(Val::None))
@@ -1003,7 +1104,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Whether higher contributions, including supplied whole-value parts,
-    /// determine every part of `n`. Four priority slots make each node's
+    /// determine every part of `n`. One slot per priority makes each node's
     /// recursive coverage scan run once per unchanged set of higher contributions.
     /// Mutations invalidate only affected nodes and ancestors, never value
     /// memoization or winner selection.
@@ -1651,7 +1752,7 @@ impl<'c> Eval<'c> {
         self.settle(n)?;
         let at = self.node_at(n);
         match self.merge.node(n).shape.clone() {
-            Shape::Open | Shape::Unset => Ok(None),
+            Shape::Open | Shape::Unset | Shape::Deleted => Ok(None),
             Shape::Absent => Ok(self.merge.is_set(n).then_some(Val::None)),
             Shape::Conflict => Ok(Some(Val::None)),
             Shape::Struct(s) => {
@@ -1941,12 +2042,39 @@ impl<'c> Eval<'c> {
         if values.iter().all(|(v, _)| v.is_none()) {
             return Ok(Some(Val::None));
         }
+        let mut removed: Vec<Val> = Vec::new();
+        for id in self.removals(n) {
+            let removal = match &self.merge.contrib(id).kind {
+                Kind::Remove(removal) => removal.clone(),
+                _ => continue,
+            };
+            let value = match removal {
+                Removal::Value(value) => value,
+                Removal::Deferred(deferred) => {
+                    let contrib = self.merge.contrib(id).clone();
+                    let out = self.run_deferred(&deferred, &contrib)?;
+                    let value = out
+                        .into_iter()
+                        .find(|p| p.path.is_empty())
+                        .and_then(|p| match p.contrib.kind {
+                            Kind::Value(v) => Some(v),
+                            _ => None,
+                        })
+                        .unwrap_or(Val::None);
+                    self.merge
+                        .set_kind(id, Kind::Remove(Removal::Value(value.clone())));
+                    value
+                }
+            };
+            removed.push(value);
+        }
         match self.c.types.get(inner) {
             Type::Data => self.merge_data(n, &mut Vec::new(), values, at).map(Some),
             Type::List(_) | Type::Set(_) if values.iter().all(|(v, _)| !v.is_none()) => {
                 let items: Vec<Val> = values
                     .iter()
                     .flat_map(|(v, _)| v.items().iter().cloned())
+                    .filter(|item| !removed.iter().any(|x| x.equals(item)))
                     .collect();
                 if matches!(self.c.types.get(inner), Type::Set(_)) {
                     self.new_set(items, at).map(Some)
@@ -2096,6 +2224,15 @@ impl<'c> Eval<'c> {
         }
         let Some(&first) = ids.first() else { return };
         let primary = self.merge.contrib(first).at();
+        let win = if code == "E0501"
+            && ids
+                .iter()
+                .all(|&id| self.merge.contrib(id).prio == Prio::Exact)
+        {
+            "keep one of them, or mark the one that should win with `exact(...)`"
+        } else {
+            "keep one of them, or mark the one that should win with `force(...)`"
+        };
         let (message, help) = match code {
             "E0502" => (
                 format!("tagged blocks select different variants of `{path}`"),
@@ -2111,10 +2248,7 @@ impl<'c> Eval<'c> {
                 format!("`Data` values of different shapes for `{path}`"),
                 "a higher priority contribution replaces the others: mark one with `force(...)`, or the others with `default(...)`",
             ),
-            _ => (
-                format!("conflicting values for `{path}`"),
-                "keep one of them, or mark the one that should win with `force(...)`",
-            ),
+            _ => (format!("conflicting values for `{path}`"), win),
         };
         let mut diagnostic = Diagnostic::error(code, primary.span, message).with_help(help);
         for (i, &id) in ids.iter().enumerate() {
@@ -2144,6 +2278,8 @@ impl<'c> Eval<'c> {
                 (None, Kind::Present | Kind::Spent) => "present".to_owned(),
                 (None, Kind::Deferred(_)) => "a value that reads `self`".to_owned(),
                 (None, Kind::Unchecked(_)) => "an unchecked value".to_owned(),
+                (None, Kind::Absent) => "`absent`".to_owned(),
+                (None, Kind::Remove(_)) => "a removal".to_owned(),
             };
             let mut label = format!("{what} ({})", contrib.prio.name());
             if let Some(site) = contrib.via.as_ref().and_then(|v| v.first()) {
@@ -2410,6 +2546,7 @@ impl<'c> Eval<'c> {
             }
             let node = self.merge.node(n);
             let mut leaf_deferred = node.winners.clone();
+            leaf_deferred.extend(self.removals(n));
             if node
                 .parent
                 .is_some_and(|owner| fallback_owners.contains(&owner))
@@ -2579,10 +2716,26 @@ impl<'c> Eval<'c> {
         needed
     }
 
+    /// Returns the removals at `n` that take part: their priority is at
+    /// least that of the winning contributions.
+    fn removals(&self, n: NodeId) -> Vec<u32> {
+        let node = self.merge.node(n);
+        let top = node
+            .winners
+            .iter()
+            .map(|&id| self.merge.contrib(id).prio)
+            .max();
+        let takes_part = |id: &&u32| {
+            let c = self.merge.contrib(**id);
+            matches!(c.kind, Kind::Remove(_)) && top.is_none_or(|top| c.prio >= top)
+        };
+        node.contribs.iter().filter(takes_part).copied().collect()
+    }
+
     /// Returns the attributes a deferred contribution reads through
     /// `self`.
     fn read_targets(&self, id: u32) -> Vec<NodeId> {
-        let Kind::Deferred(deferred) = &self.merge.contrib(id).kind else {
+        let Some(deferred) = self.merge.contrib(id).kind.deferred() else {
             return Vec::new();
         };
         deferred

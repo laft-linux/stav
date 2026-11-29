@@ -1,0 +1,13 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "forced": 3,
+  "exact_first": 3,
+  "two": 3,
+  "level": "warn",
+  "later": "warn",
+  "early": "warn"
+}

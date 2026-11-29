@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0501]: conflicting values for `a`
+  --> app/main.stav:3:11
+  label: app/main.stav:3:11: 2 (exact)
+  label: app/main.stav:4:11: 3 (exact)
+  help: keep one of them, or mark the one that should win with `exact(...)`

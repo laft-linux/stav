@@ -7,6 +7,6 @@ expression: output
   "x": 0,
   "mode": "fast",
   "optional": "fast",
-  "absent": null,
+  "missing": null,
   "covered": "fast"
 }

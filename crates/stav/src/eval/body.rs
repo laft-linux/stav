@@ -21,8 +21,8 @@ use super::{Eval, R};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
 use crate::check::model::{
-    BlockRule, Callee, Fact, IncludeFact, LabelFact, LetFact, Meaning, OpaqueFact, Priority, Read,
-    ReadKind, SelfRead, Step, Target, UnitId,
+    AttrFact, BlockRule, Callee, Fact, IncludeFact, LabelFact, LetFact, Meaning, OpaqueFact,
+    Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
 };
 use crate::check::types::{Type, TypeId};
 use crate::span::{SourceSpan, Span};
@@ -42,6 +42,9 @@ pub enum Prio {
     Plain,
     /// A right side written as `force(...)`.
     Force,
+    /// A right side written as `exact(...)`, which replaces every lower
+    /// contribution at or under its path.
+    Exact,
 }
 
 impl Prio {
@@ -51,6 +54,17 @@ impl Prio {
             Prio::Default => "default",
             Prio::Plain => "plain",
             Prio::Force => "force",
+            Prio::Exact => "exact",
+        }
+    }
+
+    /// The priority just above `self`.
+    pub(crate) fn successor(self) -> Prio {
+        match self {
+            Prio::Declared => Prio::Default,
+            Prio::Default => Prio::Plain,
+            Prio::Plain => Prio::Force,
+            Prio::Force | Prio::Exact => Prio::Exact,
         }
     }
 }
@@ -61,6 +75,7 @@ impl From<Priority> for Prio {
             Priority::Default => Prio::Default,
             Priority::Plain => Prio::Plain,
             Priority::Force => Prio::Force,
+            Priority::Exact => Prio::Exact,
         }
     }
 }
@@ -82,6 +97,29 @@ pub(crate) enum Kind {
     /// An unchecked contribution: it has a priority but no value, and the
     /// merge stops with `E0619` where it would need one.
     Unchecked(Rc<Unchecked>),
+    /// The right side is `absent`: the entry is left out when no higher
+    /// contribution at or under its path outranks it.
+    Absent,
+    /// The right side is `remove(x)`: `x` is removed from the list or set
+    /// when no contribution of a higher priority merged into it.
+    Remove(Removal),
+}
+
+impl Kind {
+    /// Returns the suspended expression of the contribution, if it has one.
+    pub(crate) fn deferred(&self) -> Option<&Rc<Deferred>> {
+        match self {
+            Kind::Deferred(deferred) | Kind::Remove(Removal::Deferred(deferred)) => Some(deferred),
+            _ => None,
+        }
+    }
+}
+
+/// The `x` of a right side `remove(x)`.
+#[derive(Debug, Clone)]
+pub(crate) enum Removal {
+    Value(Val),
+    Deferred(Rc<Deferred>),
 }
 
 /// What is known of an unchecked contribution.
@@ -536,8 +574,50 @@ impl<'c> Eval<'c> {
         let value = self.expr_at(body.unit, fact.value)?;
         let span = value.syntax().span();
         let prio = Prio::from(fact.priority);
-        let template = body.contrib(prio, Kind::Present, span);
+        if fact.removal {
+            return self.removal(body, path, fact, value, prio, out);
+        }
+        let template = Contrib {
+            complete: prio == Prio::Exact,
+            ..body.contrib(prio, Kind::Present, span)
+        };
         self.contribute(body, path, fact.ty, value, &template, out)
+    }
+
+    /// Contributes `remove(x)` at `path`: the value of `x`, or its suspended
+    /// expression when it reads `self`.
+    fn removal(
+        &mut self,
+        body: &Body,
+        path: Vec<Seg>,
+        fact: &AttrFact,
+        x: Expr<'c>,
+        prio: Prio,
+        out: &mut Vec<Pending>,
+    ) -> R<()> {
+        let (ty, reads) = (fact.ty, &fact.reads);
+        let span = x.syntax().span();
+        let kind = if let Fact::Unchecked(read) = self.fact(body.unit, x.syntax().index()) {
+            Kind::Unchecked(Rc::new(Unchecked::new(read)))
+        } else if reads.is_empty() {
+            let (value, _) = self.written(&body.cx(), x)?;
+            Kind::Remove(Removal::Value(value))
+        } else {
+            Kind::Remove(Removal::Deferred(Rc::new(Deferred {
+                form: DeferredForm::Value,
+                unit: body.unit,
+                node: x.syntax().index(),
+                env: body.env.clone(),
+                frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
+                ty,
+                reads: reads.to_vec(),
+            })))
+        };
+        out.push(Pending {
+            path,
+            contrib: body.contrib(prio, kind, span),
+        });
+        Ok(())
     }
 
     /// Contributes the value of `e` at `path`: a struct or map literal one
@@ -601,7 +681,7 @@ impl<'c> Eval<'c> {
                 Ok(())
             }
             (Expr::StructLit(_) | Expr::Map(_), Type::Struct(s))
-                if meaning == Some(&Meaning::Struct(s)) =>
+                if meaning == Some(&Meaning::Struct(s)) && !template.complete =>
             {
                 out.push(Pending {
                     path: path.clone(),
@@ -633,7 +713,7 @@ impl<'c> Eval<'c> {
                 }
                 Ok(())
             }
-            (Expr::Map(map), Type::Map(_, _)) => {
+            (Expr::Map(map), Type::Map(_, _)) if !template.complete => {
                 let mut reads = Vec::new();
                 let mut computed_keys = false;
                 if body.defer_values {
@@ -681,6 +761,14 @@ impl<'c> Eval<'c> {
                         ));
                     }
                 };
+                if matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::Absent))
+                {
+                    out.push(Pending {
+                        path,
+                        contrib: template.with(Kind::Absent),
+                    });
+                    return Ok(());
+                }
                 if body.defer_values
                     && matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::None))
                 {
@@ -1118,7 +1206,12 @@ impl<'c> Eval<'c> {
         let mut inner = contrib.via.as_deref().cloned().unwrap_or_default();
         inner.extend(chain.iter().copied());
         contrib.via = Some(Rc::new(inner));
-        if let Kind::Deferred(d) = &contrib.kind {
+        let deferred = match &contrib.kind {
+            Kind::Deferred(d) => Some((d, false)),
+            Kind::Remove(Removal::Deferred(d)) => Some((d, true)),
+            _ => None,
+        };
+        if let Some((d, removal)) = deferred {
             let frames = d
                 .frames
                 .iter()
@@ -1128,7 +1221,7 @@ impl<'c> Eval<'c> {
                     full.into()
                 })
                 .collect();
-            contrib.kind = Kind::Deferred(Rc::new(Deferred {
+            let deferred = Rc::new(Deferred {
                 form: d.form,
                 unit: d.unit,
                 node: d.node,
@@ -1136,7 +1229,12 @@ impl<'c> Eval<'c> {
                 frames,
                 ty: d.ty,
                 reads: d.reads.clone(),
-            }));
+            });
+            contrib.kind = if removal {
+                Kind::Remove(Removal::Deferred(deferred))
+            } else {
+                Kind::Deferred(deferred)
+            };
         }
         Pending { path, contrib }
     }

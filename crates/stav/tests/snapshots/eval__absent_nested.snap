@@ -1,0 +1,22 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "services": {
+    "cache": {
+      "exec": "run",
+      "args": [
+        "x",
+        "y"
+      ]
+    },
+    "web": {
+      "exec": "bash",
+      "args": [
+        "a"
+      ]
+    }
+  }
+}

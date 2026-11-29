@@ -1,0 +1,15 @@
+struct S { a: Int = 1 }
+struct Root {
+  s: S
+  o: Option<Int> = none
+  m: Map<Str, Int> = {}
+}
+
+let x = absent
+s   = S { a = absent }
+s.a = absent
+o   = absent
+m   = absent
+s   = absent
+m   = exact({ k = absent })
+m   = exact(absent)

@@ -1,0 +1,18 @@
+#! render json
+struct Root {
+  m:  Map<Str, Int> = { a = 1 }
+  d:  Map<Str, Int> = { a = 1 }
+  l:  List<Int> = [1, 2]
+  s:  Set<Int> = [1]
+  lm: Map<Str, List<Int>> = {}
+}
+
+m    = { a = 2 }
+m    = exact({ b = 3 })
+d    = exact({ b = 3 })
+d    = { c = 4 }
+l    = [3]
+l    = exact([9])
+s    = exact([5])
+lm   = { k = [1] }
+lm.k = exact([2])

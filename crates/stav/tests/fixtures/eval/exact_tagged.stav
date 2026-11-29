@@ -1,0 +1,6 @@
+#! render json
+type Build = native(features: List<Str> = ["base"]) | script(cmd: Str)
+struct Root { build: Build = script(cmd = "make") }
+
+build native { features = ["x"] }
+build = exact(native())

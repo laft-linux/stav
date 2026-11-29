@@ -8,8 +8,8 @@ use super::decls::{GlobalKind, ValueItem};
 use super::graph;
 use super::load::FileId;
 use super::model::{
-    AttrFact, BlockFact, BlockRule, Fact, ForFact, IncludeFact, LabelFact, LetFact, OpaqueFact,
-    Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
+    AttrFact, BlockFact, BlockRule, ExprFact, Fact, ForFact, IncludeFact, LabelFact, LetFact,
+    Meaning, OpaqueFact, Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
 };
 use super::opaque::written_priority;
 use super::suggest::did_you_mean;
@@ -378,9 +378,21 @@ impl<'p> Checker<'p> {
         let Some((priority, value)) = self.marker(cx, value) else {
             return;
         };
+        let entry = matches!(steps.last(), Some(Step::Key(_)));
+        let removal = ty.and_then(|ty| self.removal(cx, value, ty));
+        let value = removal.unwrap_or(value);
         let saved = std::mem::take(&mut cx.reads);
         let definition = self.begin_definition(cx);
-        let mut unchecked = self.contribution(cx, value, ty.unwrap_or(TypeId::ERROR));
+        let mut unchecked = match removal {
+            Some(_) => {
+                self.removal_argument(cx, value, ty.unwrap_or(TypeId::ERROR));
+                false
+            }
+            None if priority == Priority::Exact => {
+                self.definition(cx, value, ty.unwrap_or(TypeId::ERROR))
+            }
+            None => self.contribution(cx, value, ty.unwrap_or(TypeId::ERROR), entry),
+        };
         if let Some(read) = self.end_definition(cx, definition) {
             self.fact(cx, value.syntax(), Fact::Unchecked(read));
             unchecked = true;
@@ -400,8 +412,60 @@ impl<'p> Checker<'p> {
                 priority,
                 value: value.syntax().index(),
                 reads,
+                removal: removal.is_some(),
             }),
         );
+    }
+
+    /// Returns the argument of a right-hand side `remove(x)` at an
+    /// attribute of type `ty`: a removal when a binding or a function named
+    /// `remove` does not shadow the built-in. Reports `E0449` when `ty` is
+    /// neither a list nor a set.
+    fn removal(&mut self, cx: &mut Cx, value: Expr<'p>, ty: TypeId) -> Option<Expr<'p>> {
+        let Expr::Call(call) = unparen(value) else {
+            return None;
+        };
+        let Some(Expr::Name(name)) = call.callee() else {
+            return None;
+        };
+        let text = name.token().map(|t| t.text())?;
+        if text != "remove"
+            || cx.lookup(text).is_some()
+            || self.lookup_value(cx.file, text).is_some()
+        {
+            return None;
+        }
+        let args: Vec<ast::Arg<'p>> = call.args().map(|a| a.args().collect()).unwrap_or_default();
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let argument = arg.value()?;
+        if !matches!(
+            self.types.get(self.types.peel(ty)),
+            Type::List(_) | Type::Set(_)
+        ) {
+            let rendered = self.types.render_plain(ty);
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0449",
+                    call.syntax().span(),
+                    format!("`remove(...)` removes elements from a list or a set, but this attribute has the type `{rendered}`"),
+                )
+                .with_help("`remove(...)` is valid only for an attribute of type `List<T>` or `Set<T>`"),
+            );
+        }
+        Some(argument)
+    }
+
+    /// Checks the `x` of a right-hand side `remove(x)` at an attribute of
+    /// type `ty`, against the type of its elements.
+    fn removal_argument(&mut self, cx: &mut Cx, argument: Expr<'p>, ty: TypeId) {
+        let element = match self.types.get(self.types.peel(ty)) {
+            Type::List(t) | Type::Set(t) => *t,
+            _ => TypeId::ERROR,
+        };
+        self.expr(cx, argument, Some(element));
     }
 
     /// Checks an expression that the merge contributes per field or key
@@ -409,13 +473,40 @@ impl<'p> Checker<'p> {
     /// attribute statement, a declared default, or an entry of such a
     /// literal. An expression that is not such a literal is a definition
     /// of its own. Returns whether it is unchecked.
-    pub(super) fn contribution(&mut self, cx: &mut Cx, e: Expr<'p>, ty: TypeId) -> bool {
+    pub(super) fn contribution(
+        &mut self,
+        cx: &mut Cx,
+        e: Expr<'p>,
+        ty: TypeId,
+        entry: bool,
+    ) -> bool {
+        if (entry || cx.partial)
+            && let Expr::Literal(literal) = unparen(e)
+            && literal.kind() == Some(ast::LiteralKind::Absent)
+        {
+            self.fact(
+                cx,
+                literal.syntax(),
+                Fact::Expr(ExprFact {
+                    ty,
+                    meaning: Meaning::Plain,
+                    reads: Vec::new(),
+                }),
+            );
+            return false;
+        }
         if self.splits(e, ty) {
             cx.partial = true;
             self.expr(cx, e, Some(ty));
             cx.partial = false;
             return false;
         }
+        self.definition(cx, e, ty)
+    }
+
+    /// Checks an expression that the merge takes as one whole value, such
+    /// as the argument of `exact(...)`. Returns whether it is unchecked.
+    fn definition(&mut self, cx: &mut Cx, e: Expr<'p>, ty: TypeId) -> bool {
         let definition = self.begin_definition(cx);
         self.expr(cx, e, Some(ty));
         match self.end_definition(cx, definition) {
@@ -441,7 +532,8 @@ impl<'p> Checker<'p> {
     }
 
     /// Returns the priority of a right-hand side and the contributed value:
-    /// the argument of `default(...)` or `force(...)`, or the whole side.
+    /// the argument of `default(...)`, `force(...)` or `exact(...)`, or the
+    /// whole side.
     /// Returns `None` after reporting a marker with the wrong arguments.
     fn marker(&mut self, cx: &mut Cx, value: Expr<'p>) -> Option<(Priority, Expr<'p>)> {
         let plain = Some((Priority::Plain, value));
@@ -457,6 +549,7 @@ impl<'p> Checker<'p> {
         let priority = match token.text() {
             "default" => Priority::Default,
             "force" => Priority::Force,
+            "exact" => Priority::Exact,
             _ => return plain,
         };
         self.marker_shadowed(cx, token);
@@ -1067,7 +1160,7 @@ impl<'p> Checker<'p> {
                     continue;
                 }
                 let definition = self.begin_definition(&mut cx);
-                self.contribution(&mut cx, e, field.ty);
+                self.contribution(&mut cx, e, field.ty, false);
                 if let Some(read) = self.end_definition(&mut cx, definition) {
                     self.fact(&cx, e.syntax(), Fact::Unchecked(read));
                 }
@@ -1188,4 +1281,14 @@ fn key_text(key: Key<'_>) -> Option<String> {
         Key::Name(token) => Some(token.text().to_owned()),
         Key::Str(string) => string.value(),
     }
+}
+
+/// Returns the expression without its parentheses.
+fn unparen(mut e: Expr<'_>) -> Expr<'_> {
+    while let Expr::Paren(paren) = e
+        && let Some(inner) = paren.expr()
+    {
+        e = inner;
+    }
+    e
 }

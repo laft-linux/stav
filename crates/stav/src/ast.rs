@@ -752,7 +752,7 @@ fn loop_names(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxToken<'_>> {
 choice! {
     /// An expression.
     Expr {
-        /// An integer, float, path, `true`, `false` or `none`.
+        /// An integer, float, path, `true`, `false`, `none` or `absent`.
         Literal(Literal),
         /// A string.
         Str(Str),
@@ -798,7 +798,7 @@ choice! {
 }
 
 node! {
-    /// An integer, float, path, `true`, `false` or `none`.
+    /// An integer, float, path, `true`, `false`, `none` or `absent`.
     Literal = Literal
 }
 
@@ -817,6 +817,8 @@ pub enum LiteralKind {
     False,
     /// `none`.
     None,
+    /// `absent`, which deletes a map entry.
+    Absent,
 }
 
 impl<'a> Literal<'a> {
@@ -834,6 +836,7 @@ impl<'a> Literal<'a> {
             TokenKind::TrueKw => LiteralKind::True,
             TokenKind::FalseKw => LiteralKind::False,
             TokenKind::NoneKw => LiteralKind::None,
+            TokenKind::AbsentKw => LiteralKind::Absent,
             _ => return None,
         })
     }

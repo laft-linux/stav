@@ -591,12 +591,12 @@ fn spans_point_at_list_elements_and_literal_entries() {
 
 #[test]
 fn priorities_report_how_attributes_were_set() {
-    use stav::Priority::{Declared, Default, Force, Plain};
+    use stav::Priority::{Declared, Default, Exact, Force, Plain};
     let text = "struct Server { host: Str = \"localhost\", port: Int = 80 }\n\
-                struct Root {\n  server: Server\n  tags: List<Str> = []\n  \
+                struct Root {\n  server: Server\n  tags: List<Str> = []\n  n: Int = 0\n  \
                 env: Map<Str, Str> = {}\n}\n\
                 server { port = default(8080) }\nserver.port = force(443)\n\
-                tags = default([\"a\"])\nenv.LANG = default(\"C\")\n";
+                tags = default([\"a\"])\nenv.LANG = default(\"C\")\nn = exact(5)\n";
     let evaluated = evaluate(text);
     let cases = [
         ("server", Some(Plain)),
@@ -606,6 +606,7 @@ fn priorities_report_how_attributes_were_set() {
         ("tags.0", Some(Default)),
         ("env", Some(Default)),
         ("env.LANG", Some(Default)),
+        ("n", Some(Exact)),
         ("missing", None),
     ];
     for (path, expected) in cases {
