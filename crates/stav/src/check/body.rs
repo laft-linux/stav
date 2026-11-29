@@ -1118,6 +1118,32 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Checks the clauses of a struct. One that reads an opaque field is
+    /// unchecked as a whole, condition and message.
+    fn struct_checks(&mut self, cx: &mut Cx, tree: &'p crate::SyntaxTree, sid: StructId) {
+        let str = self.types.intern(Type::Str);
+        let checks = self.types.structs[sid.index()].checks.clone();
+        for check in checks {
+            let mut read = None;
+            for (node, ty) in [(check.condition, TypeId::BOOL), (check.message, str)] {
+                let Some(e) = tree.node(node).and_then(Expr::cast) else {
+                    continue;
+                };
+                let definition = self.begin_definition(cx);
+                self.expr(cx, e, Some(ty));
+                read = read.or(self.end_definition(cx, definition));
+            }
+            if let Some(read) = read {
+                for node in [check.condition, check.message] {
+                    if let Some(e) = tree.node(node).and_then(Expr::cast) {
+                        self.fact(cx, e.syntax(), Fact::Unchecked(read.clone()));
+                    }
+                }
+            }
+            cx.reads.clear();
+        }
+    }
+
     fn file_declarations(&mut self, id: FileId) {
         let file = self.program.file(id);
         let unit = self.file_unit(id);
@@ -1166,6 +1192,7 @@ impl<'p> Checker<'p> {
                 }
                 cx.reads.clear();
             }
+            self.struct_checks(&mut cx, &file.parsed.tree, sid);
         }
         for s in 0..self.types.sums.len() {
             if self.types.sums[s].file != id {

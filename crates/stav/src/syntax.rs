@@ -30,6 +30,8 @@ pub enum NodeKind {
     Struct,
     /// A field of a struct: `name: Type = default block kind`.
     Field,
+    /// A check of a struct: `check condition : message`.
+    StructCheck,
     /// `type Name = variant | variant`.
     TypeDecl,
     /// A variant of a sum type, with an optional parameter list.

@@ -1274,6 +1274,7 @@ Some checks need the final value, so they run after merging:
 
 - A required field, one without a default whose type is not an `Option`, must have a value ([`E0801`](/reference/error-codes#e0801)).
 - Refinements of struct fields are checked on the merged value ([`E0803`](/reference/error-codes#e0803)).
+- Every [`check` clause](/reference/types#checks) of a struct runs on the merged value of an instance of it ([`E0806`](/reference/error-codes#e0806)).
 - Every `Ref<T>` must name a block that exists in the merged value, or a label the host declares ([`E0802`](/reference/error-codes#e0802)).
 
 <!-- file: refs.stav -->

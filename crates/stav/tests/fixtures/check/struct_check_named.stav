@@ -1,0 +1,9 @@
+type State = idle | check(cmd: List<Str>, interval: Int = 1)
+struct Tool {
+  check:                Int = 0
+  state:                State = idle
+  check self.check == 0 : "a tool checks nothing"
+}
+struct Root { tool: Tool = Tool {} }
+
+tool.state = check(cmd = ["probe"])

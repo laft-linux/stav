@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0806]: a check of `S` fails
+  --> app/main.stav:4:16
+  label: app/main.stav:4:16: `a` must be above 0, not 0
+  label: app/main.stav:1:24: check declared here
+  label: app/main.stav:2:22: in this call of `mk`

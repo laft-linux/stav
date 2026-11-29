@@ -1,0 +1,4 @@
+struct S { b: Int where 1..=2 = 2, check self.b < 2 : "`b` must be below 2" }
+struct Root { s: S }
+
+s.b = 3

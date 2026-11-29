@@ -952,6 +952,54 @@ fn a_deferred_value_above_an_absent_option_is_evaluated() {
 }
 
 #[test]
+fn a_check_that_uses_an_unchecked_binding_is_never_evaluated() {
+    let main = "import \"app/defaults\" as defaults\n\
+                struct Checked { url: Str, check defaults.base != none : \"never read\" }\n\
+                struct Root { system: System = System {}, extra: Checked = Checked {} }\n\
+                extra = Checked { url = \"u\" }\n"
+        .to_owned()
+        + &entry("", CORE);
+    let schema = SCHEMA
+        .trim_end()
+        .rsplit_once('\n')
+        .map_or(SCHEMA, |(rest, _)| rest);
+    let mut root = Root::new(main).schema(schema);
+    root.host_modules.push(HostModule {
+        path: "app/defaults".to_owned(),
+        source: "let base: Option<View> = none\n".to_owned(),
+    });
+    let checked = root.first();
+    let view = Value::Struct {
+        name: "View".to_owned(),
+        fields: vec![("package".to_owned(), Value::Int(3))],
+    };
+    let values = HostValues::new().with("app/defaults", "base", view);
+    let found = checked
+        .eval_selected(&Limits::default(), &values, &[path("extra")])
+        .expect("the check is unchecked");
+    assert_eq!(json(&found, "extra.url"), json!("u"));
+}
+
+#[test]
+fn a_check_of_a_selected_struct_fails_in_both_phases() {
+    let schema = SCHEMA.replacen(
+        "struct Repo { url: Str }",
+        "struct Repo { url: Str, check len(self.url) > 30 : \"a url is long\" }",
+        1,
+    );
+    let root = Root::new(entry("", "repo core { url = \"ab\" }")).schema(schema);
+    for checked in [root.first(), root.second()] {
+        let (diagnostics, first) = error(select(&checked, &["system.repos"]));
+        assert_eq!(first.diagnostic.code, "E0806", "{diagnostics}");
+        assert!(
+            diagnostics.to_string().contains("a url is long"),
+            "{diagnostics}"
+        );
+        select(&checked, &["system.zero"]).expect("a check outside the selection does not run");
+    }
+}
+
+#[test]
 fn symbols_come_in_the_order_of_the_value_whatever_the_order_of_the_paths() {
     let checked = Root::new("a { p = editor }\nb = [shell]\n")
         .schema(

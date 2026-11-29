@@ -10,8 +10,8 @@ use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{
-    AliasId, FieldDef, GlobalId, Number, ParamDef, Predicate, Refinement, RefinementId, StructDef,
-    StructId, SumDef, SumId, SymbolDef, SymbolId, Type, TypeId, VariantDef,
+    AliasId, CheckDef, FieldDef, GlobalId, Number, ParamDef, Predicate, Refinement, RefinementId,
+    StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId, Type, TypeId, VariantDef,
 };
 use super::{Checker, Cx, SelfMode, graph};
 use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
@@ -261,6 +261,7 @@ impl<'p> Checker<'p> {
                         file: id,
                         span,
                         fields: Vec::new(),
+                        checks: Vec::new(),
                         doc: ast::doc_comment(decl.syntax()),
                     });
                     scope.types.insert(name, TypeItem::Struct(sid));
@@ -552,7 +553,20 @@ impl<'p> Checker<'p> {
                 opaque,
             });
         }
+        let checks = decl
+            .checks()
+            .filter_map(|check| {
+                let condition = check.condition()?.syntax().index();
+                let message = check.message()?.syntax().index();
+                Some(CheckDef {
+                    condition,
+                    message,
+                    span: check.syntax().span(),
+                })
+            })
+            .collect();
         self.types.structs[sid.index()].fields = fields;
+        self.types.structs[sid.index()].checks = checks;
     }
 
     fn check_field_type(&mut self, file: FileId, ty: TypeId, span: Span) {

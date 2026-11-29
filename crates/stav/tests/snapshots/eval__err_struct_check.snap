@@ -1,0 +1,21 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0806]: a check of `Service` fails
+  --> app/main.stav:10:1
+  label: app/main.stav:10:1: a longrun needs `exec`
+  label: app/main.stav:5:3: check declared here
+error[E0806]: a check of `Service` fails
+  --> app/main.stav:10:1
+  label: app/main.stav:10:1: give a longrun `exec`
+  label: app/main.stav:6:3: check declared here
+error[E0806]: a check of `Service` fails
+  --> app/main.stav:12:26
+  label: app/main.stav:12:26: a longrun needs `exec`
+  label: app/main.stav:5:3: check declared here
+error[E0806]: a check of `Service` fails
+  --> app/main.stav:12:26
+  label: app/main.stav:12:26: give a longrun `exec`
+  label: app/main.stav:6:3: check declared here

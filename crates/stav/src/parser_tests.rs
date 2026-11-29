@@ -244,6 +244,31 @@ server "#{name}" {
 }
 
 #[test]
+fn a_check_of_a_struct_is_its_own_node() {
+    let parsed = parse("struct S { a: Int = 0, check a > 0 : \"m\" }");
+    let file = crate::ast::SourceFile::cast(parsed.tree.root()).unwrap();
+    let Some(crate::ast::Item::Struct(decl)) = file.items().next() else {
+        panic!("the file holds a struct");
+    };
+    let checks: Vec<_> = decl.checks().collect();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].condition().unwrap().syntax().text(), "a > 0");
+    assert_eq!(checks[0].message().unwrap().syntax().text(), "\"m\"");
+    assert_eq!(decl.fields().count(), 1);
+}
+
+#[test]
+fn a_field_may_be_named_check() {
+    let parsed = parse("struct S { check: Int = 0, other: Int }");
+    let file = crate::ast::SourceFile::cast(parsed.tree.root()).unwrap();
+    let Some(crate::ast::Item::Struct(decl)) = file.items().next() else {
+        panic!("the file holds a struct");
+    };
+    assert_eq!(decl.checks().count(), 0);
+    assert_eq!(decl.fields().count(), 2);
+}
+
+#[test]
 fn declarations_at_the_top_level() {
     assert_snapshot!(render(r##"import "std/desktop" as desktop
 ## A service.

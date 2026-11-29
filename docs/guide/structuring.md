@@ -203,6 +203,8 @@ hosts = force(["only.example.org"])
 
 Three more rules build on priorities: `exact(...)` replaces a value as a whole, `absent` deletes a map entry, and `remove(x)` removes elements from a list or a set. The [merging reference](/reference/merging#replacing-a-value-as-a-whole) explains them.
 
+A struct can also declare a rule on its own fields, with a `check` clause that runs on every final value of the struct. The [types reference](/reference/types#checks) explains it.
+
 ## Parts
 
 A **part** is a reusable, typed fragment of a body. `part { ... }` is an expression of type `Part<S>`, where `S` is the struct whose body it belongs to. Parts are usually returned from functions, so that they can take parameters:

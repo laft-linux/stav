@@ -1,0 +1,31 @@
+#! render json toml
+#! entries a.stav b.stav
+#- file a.stav
+fn short(name: Str) -> Bool = len(name) < 10
+type ServiceKind = longrun | oneshot
+struct Service {
+  kind: ServiceKind = longrun
+  exec: Option<List<Str>>
+  check self.kind != longrun || self.exec != none : "a longrun needs `exec`, not #{self.kind}"
+  check len(self.exec ?? []) < 4 : "at most three commands"
+}
+struct Job {
+  name:  Str
+  check: Int = 0
+  check len(self.name) > 0 : "a job has a name"
+  check short(self.name) : "a job name is short"
+  check self.check == 0 : "a job checks nothing"
+}
+struct Root {
+  services: Map<Str, Service> = {} block service
+  jobs:     List<Job> = []
+  tools:    Map<Str, Job> = {}
+}
+
+service web { kind = longrun, exec = ["nginx"] }
+service ssh { kind = oneshot }
+service cron { exec = [] }
+jobs      = [Job { name = "dump" }, Job { name = "fsck" }]
+tools.tar = { name = "tar" }
+#- file b.stav
+service web { exec = force(["nginx", "-g", "daemon off;"]) }

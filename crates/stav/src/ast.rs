@@ -407,6 +407,28 @@ impl<'a> StructDecl<'a> {
     pub fn fields(self) -> impl Iterator<Item = Field<'a>> {
         children(self.0)
     }
+
+    /// Returns the checks in declaration order.
+    pub fn checks(self) -> impl Iterator<Item = StructCheck<'a>> {
+        children(self.0)
+    }
+}
+
+node! {
+    /// A check of a struct: `check condition : message`.
+    StructCheck = StructCheck
+}
+
+impl<'a> StructCheck<'a> {
+    /// Returns the condition, which holds for every valid value.
+    pub fn condition(self) -> Option<Expr<'a>> {
+        child(self.0)
+    }
+
+    /// Returns the message, shown when the condition does not hold.
+    pub fn message(self) -> Option<Expr<'a>> {
+        child_after(self.0, TokenKind::Colon, &[])
+    }
 }
 
 node! {

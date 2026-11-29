@@ -358,7 +358,14 @@ impl<'c> Eval<'c> {
                 }
             }
         }
+        let mut found = Vec::new();
+        let frames = [Frame::Building(index)];
+        let checked = self.struct_checks(id, &frames, at, &mut found);
         self.caches.building.truncate(index);
+        checked?;
+        if let Some(first) = found.into_iter().next() {
+            return Err(self.stop(at, first));
+        }
         self.new_struct_set(id, values, set, at)
     }
 

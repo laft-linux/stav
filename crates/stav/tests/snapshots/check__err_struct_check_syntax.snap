@@ -1,0 +1,7 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0210]: expected `:` and a message, found `}`
+  --> app/main.stav:1:35

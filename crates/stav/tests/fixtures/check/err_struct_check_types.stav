@@ -1,0 +1,9 @@
+struct S {
+  a:               Int = 0
+  check 1          : "a check"
+  check true       : 1
+  check self.nope  : "a message"
+  check self.a > 0 : "#{self.nope}"
+  check self       : "a message"
+}
+struct Root { s: S }

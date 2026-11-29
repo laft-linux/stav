@@ -128,7 +128,7 @@ impl Parser<'_> {
         self.type_name_decl();
         if self.at(T::LBrace) {
             let opener = self.open();
-            self.sequence(opener, T::RBrace, "a field", Self::field);
+            self.sequence(opener, T::RBrace, "a field or a check", Self::struct_member);
         } else {
             self.expected("`{`");
         }
@@ -157,6 +157,22 @@ impl Parser<'_> {
             }
             _ => self.expected("a type name"),
         }
+    }
+
+    fn struct_member(&mut self) {
+        if self.current() == T::Ident && self.current_text() == "check" && self.nth(1) != T::Colon {
+            self.start_node(NodeKind::StructCheck);
+            self.bump();
+            self.expr();
+            if self.eat(T::Colon) {
+                self.expr();
+            } else {
+                self.expected("`:` and a message");
+            }
+            self.finish_node();
+            return;
+        }
+        self.field();
     }
 
     fn field(&mut self) {

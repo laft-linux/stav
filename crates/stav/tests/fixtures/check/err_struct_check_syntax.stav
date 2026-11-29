@@ -1,0 +1,2 @@
+struct S { a: Int = 0, check true }
+struct Root { s: S }

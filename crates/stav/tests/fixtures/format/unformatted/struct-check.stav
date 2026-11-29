@@ -1,0 +1,15 @@
+## A service of the system.
+struct Service {kind: Kind=longrun
+  exec: Option<List<Str>>
+  x: Int = 0
+  check self.kind!=longrun||self.exec!=none:"a longrun needs `exec`"
+  check len(self.exec ?? []) < 4 : "at most three commands"
+  check len(self.exec ?? []) + 100000000000 + 200000000000 + 300000000000 == 600000000000 : "a long key"
+
+  hostname: Str = "h"
+
+  check: Int = 0
+}
+
+struct Root { services: Map<Str, Service> = {} block service }
+service web { exec = ["nginx"] }

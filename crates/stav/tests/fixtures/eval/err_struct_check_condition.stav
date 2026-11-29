@@ -1,0 +1,4 @@
+struct S { a: Int = 0, check 10 / self.a > 0 : "`a` divides ten" }
+struct Root { s: S }
+
+s = S {}

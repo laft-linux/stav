@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
-use super::merge::{NodeId, Seg, Selected, SpanTree};
+use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Val};
 use super::{Eval, R, Stop};
+use crate::check::model::Fact;
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{Number, Predicate, RefinementId, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
@@ -150,6 +151,26 @@ impl<'c> Eval<'c> {
             };
             self.refinements(ty, &value, at, depth, &mut found)?;
             self.errors.extend(found);
+            let inner = self
+                .c
+                .types
+                .unwrap_option(ty)
+                .unwrap_or_else(|| self.c.types.peel(ty));
+            if let Type::Struct(id) = self.c.types.get(inner)
+                && !matches!(value, Val::None)
+            {
+                let mut found = Vec::new();
+                self.finalizing.push(n);
+                let frames = [Frame::Node(n)];
+                let checked = self.struct_checks(*id, &frames, at, &mut found);
+                self.finalizing.pop();
+                checked?;
+                self.errors
+                    .extend(found.into_iter().map(|diagnostic| FileDiagnostic {
+                        file: Some(at.file),
+                        diagnostic,
+                    }));
+            }
             stack.extend(inside.into_iter().rev());
         }
         Ok(())
@@ -251,6 +272,51 @@ impl<'c> Eval<'c> {
             }));
         }
         Ok(None)
+    }
+
+    /// Runs the checks of the struct `id` on the value that `frames` bind
+    /// `self` to, and adds each failure to `found`. A check that reads an
+    /// opaque field is never evaluated.
+    pub(crate) fn struct_checks(
+        &mut self,
+        id: StructId,
+        frames: &[Frame],
+        at: SourceSpan,
+        found: &mut Vec<Diagnostic>,
+    ) -> R<()> {
+        let def = self.c.types.structure(id);
+        let (file, name) = (def.file, def.name.clone());
+        for check in def.checks.clone() {
+            let Some(unit) = self.file_unit(file) else {
+                return Err(self.bug(at.file, at.span, "a declaration has no unit"));
+            };
+            if matches!(self.fact(unit, check.condition), Fact::Unchecked(_)) {
+                continue;
+            }
+            let cx = Cx {
+                unit,
+                file,
+                env: Env::default(),
+                frames,
+            };
+            let e = self.expr_at(unit, check.condition)?;
+            let Val::Bool(holds) = self.expr(&cx, e)? else {
+                return Err(self.bug(file, e.syntax().span(), "a check is not a `Bool`"));
+            };
+            if holds {
+                continue;
+            }
+            let e = self.expr_at(unit, check.message)?;
+            let Val::Str(message) = self.expr(&cx, e)? else {
+                return Err(self.bug(file, e.syntax().span(), "a message is not a `Str`"));
+            };
+            let diagnostic =
+                Diagnostic::error("E0806", at.span, format!("a check of `{name}` fails"))
+                    .with_label(Some(at.file), at.span, message.to_string())
+                    .with_label(Some(file), check.span, "check declared here");
+            found.push(diagnostic);
+        }
+        Ok(())
     }
 
     /// Returns what is wrong when `value` violates `predicate`.

@@ -1,0 +1,64 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "services": {
+    "cron": {
+      "kind": "longrun",
+      "exec": []
+    },
+    "ssh": {
+      "kind": "oneshot",
+      "exec": null
+    },
+    "web": {
+      "kind": "longrun",
+      "exec": [
+        "nginx",
+        "-g",
+        "daemon off;"
+      ]
+    }
+  },
+  "jobs": [
+    {
+      "name": "dump",
+      "check": 0
+    },
+    {
+      "name": "fsck",
+      "check": 0
+    }
+  ],
+  "tools": {
+    "tar": {
+      "name": "tar",
+      "check": 0
+    }
+  }
+}
+--- TOML
+[services.cron]
+kind = "longrun"
+exec = []
+
+[services.ssh]
+kind = "oneshot"
+
+[services.web]
+kind = "longrun"
+exec = ["nginx", "-g", "daemon off;"]
+
+[[jobs]]
+name = "dump"
+check = 0
+
+[[jobs]]
+name = "fsck"
+check = 0
+
+[tools.tar]
+name = "tar"
+check = 0

@@ -29,7 +29,7 @@ system {
 }
 ```
 
-A definition reads an opaque field when it accesses it, as `self.package` or `v.package` do, when it builds a value of a struct that holds one, or when it uses a binding whose value reads one. The smallest definition around such a read is then unchecked: the right-hand side of an attribute statement, an entry of a split literal, the value of a `let`, the body of a function with its parameter defaults, a default, or the head of an `if`, `for` or `include` statement or the interpolated label of a block. The check reports nothing inside it. Everything else is checked as usual, so code outside unchecked definitions that names a declaration only the second phase has fails with E0302.
+A definition reads an opaque field when it accesses it, as `self.package` or `v.package` do, when it builds a value of a struct that holds one, or when it uses a binding whose value reads one. The smallest definition around such a read is then unchecked: the right-hand side of an attribute statement, an entry of a split literal, the value of a `let`, the body of a function with its parameter defaults, a default, a [`check` clause](/reference/types#checks) of a struct, or the head of an `if`, `for` or `include` statement or the interpolated label of a block. The check reports nothing inside it. Everything else is checked as usual, so code outside unchecked definitions that names a declaration only the second phase has fails with E0302.
 
 Building a value counts as a read because no value with an unknown field ever exists. A struct or map literal that the merge splits, such as the right-hand side `{ package = { ... }, repos = { ... } }`, builds no value, so only its entries count.
 

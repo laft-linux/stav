@@ -121,7 +121,9 @@ fn any(node: SyntaxNode<'_>) -> Doc<'_> {
             group(docs)
         }
         N::LetExpr => let_expr(node),
-        N::Attr | N::Field | N::MapEntry | N::Binding | N::MatchArm => item(node).doc(0),
+        N::Attr | N::Field | N::StructCheck | N::MapEntry | N::Binding | N::MatchArm => {
+            item(node).doc(0)
+        }
         _ => inline(node),
     }
 }
@@ -203,7 +205,8 @@ fn spaced(parent: N, previous: Part<'_>, next: Part<'_>) -> bool {
     }
     match next {
         Part::Token(token) => match token.kind() {
-            T::Comma | T::Colon | T::LParen | T::RParen | T::RBracket => return false,
+            T::Comma | T::LParen | T::RParen | T::RBracket => return false,
+            T::Colon => return parent == N::StructCheck,
             T::Dot | T::QuestionDot => return ends_in_dotted_word(previous),
             T::Gt if parent == N::TypeArgList => return false,
             T::LBracket if parent == N::IndexExpr => return false,
@@ -254,6 +257,9 @@ fn last_token(mut node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
 struct Item<'a> {
     key: Vec<Doc<'a>>,
     rest: Option<Vec<Doc<'a>>>,
+    /// Whether the key takes the width of the run of aligned items. A
+    /// check joins the run around it without a pad of its own.
+    aligns: bool,
 }
 
 impl<'a> Item<'a> {
@@ -278,11 +284,13 @@ impl<'a> Item<'a> {
 }
 
 /// Formats an element of a sequence. Attributes, map entries and bindings
-/// align on `=`, match arms on `=>`, and fields on the type after `:`.
+/// align on `=`, match arms on `=>`, fields on the type after `:`, and a
+/// check on the message after `:`.
 fn item(node: SyntaxNode<'_>) -> Item<'_> {
     let separator = match node.kind() {
         N::Attr | N::MapEntry | N::Binding => Some((T::Eq, 0)),
         N::Field => Some((T::Colon, 1)),
+        N::StructCheck => Some((T::Colon, 0)),
         N::MatchArm => Some((T::FatArrow, 0)),
         _ => None,
     };
@@ -294,11 +302,13 @@ fn item(node: SyntaxNode<'_>) -> Item<'_> {
         return Item {
             key: inline_docs(node.kind(), &parts[..split]),
             rest: Some(inline_docs(node.kind(), &parts[split..])),
+            aligns: node.kind() != N::StructCheck,
         };
     }
     Item {
         key: vec![any(node)],
         rest: None,
+        aligns: true,
     }
 }
 
@@ -382,6 +392,7 @@ fn scan<'a>(elements: impl IntoIterator<Item = SyntaxElement<'a>>, after_opener:
                 }
                 _ => EntryKind::Item {
                     item: Item {
+                        aligns: true,
                         key: vec![Doc::Text(token.text())],
                         rest: None,
                     },
@@ -409,7 +420,10 @@ fn pads(entries: &[Entry<'_>], doc_comments_join: bool) -> Vec<usize> {
         }
         match &entry.kind {
             EntryKind::Item { item, .. } => match item.key_width() {
-                Some(width) => run.push((index, width)),
+                Some(width) if item.aligns => run.push((index, width)),
+                // A width of 0 gets no pad, so a check leaves the run as it
+                // found it.
+                Some(_) => run.push((index, 0)),
                 None => close_run(&mut run, &mut pads),
             },
             EntryKind::Comment { doc: true, .. } if doc_comments_join => {}
@@ -425,7 +439,9 @@ fn close_run(run: &mut Vec<(usize, usize)>, pads: &mut [usize]) {
         && longest <= MAX_ALIGNED_KEY
     {
         for &(index, width) in run.iter() {
-            pads[index] = longest - width;
+            if width > 0 {
+                pads[index] = longest - width;
+            }
         }
     }
     run.clear();

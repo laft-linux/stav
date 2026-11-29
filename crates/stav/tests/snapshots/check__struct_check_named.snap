@@ -1,0 +1,11 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+uses Root defaults -> Tool defaults
+bodies unit 0
+unit 0 app/main.stav
+  9:1 tool.state: State (plain)

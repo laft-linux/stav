@@ -1,0 +1,4 @@
+struct S { a: Int = 0, check self.a > 0 : "`a` must be above 0" }
+struct Root { o: Option<S> = none, q: Option<S> = S {} }
+
+o = S {}

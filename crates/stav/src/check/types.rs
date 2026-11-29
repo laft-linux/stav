@@ -113,6 +113,17 @@ impl FieldDef {
     }
 }
 
+/// A `check condition : message` clause of a struct.
+#[derive(Debug, Clone)]
+pub(crate) struct CheckDef {
+    /// The node index of the condition expression in the declaring file.
+    pub(crate) condition: usize,
+    /// The node index of the message expression in the declaring file.
+    pub(crate) message: usize,
+    /// The span of the whole clause.
+    pub(crate) span: Span,
+}
+
 /// A struct declaration.
 #[derive(Debug, Clone)]
 pub(crate) struct StructDef {
@@ -120,6 +131,7 @@ pub(crate) struct StructDef {
     pub(crate) file: FileId,
     pub(crate) span: Span,
     pub(crate) fields: Vec<FieldDef>,
+    pub(crate) checks: Vec<CheckDef>,
     pub(crate) doc: Option<String>,
 }
 

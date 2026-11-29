@@ -161,6 +161,81 @@ error[E0410]: `Node` contains itself
   = help: values must be finite trees, so refer to other values by label with `Ref<T>`
 ```
 
+### Checks
+
+A struct can declare rules that relate its fields. A `check c : m` clause reads the fields through `self` as a [default](#structs) does, and `c` has type `Bool`. Every check runs on each complete value of the struct: the merged instance of a block or of a map entry, and each struct literal that an expression builds.
+
+<!-- file: checks.stav -->
+
+```stav
+struct Service {
+  kind: Str = "longrun"
+  exec: Option<List<Str>>
+  check self.kind != "longrun" || self.exec != none : "a longrun needs `exec`"
+}
+struct Root { services: Map<Str, Service> = {} block service }
+
+service web { exec = ["nginx"] }
+service ssh { kind = "oneshot" }
+```
+
+<!-- run: eval checks.stav -->
+
+```json
+{
+  "services": {
+    "ssh": {
+      "kind": "oneshot",
+      "exec": null
+    },
+    "web": {
+      "kind": "longrun",
+      "exec": [
+        "nginx"
+      ]
+    }
+  }
+}
+```
+
+A value that does not pass is [E0806](/reference/error-codes#e0806), with the message `m`:
+
+<!-- file: checks-fail.stav -->
+
+```stav
+struct Service {
+  kind: Str = "longrun"
+  exec: Option<List<Str>>
+  check self.kind != "longrun" || self.exec != none : "a longrun needs `exec`"
+}
+struct Root { services: Map<Str, Service> = {} block service }
+
+service web { exec = ["nginx"] }
+service db { }
+```
+
+<!-- run: eval checks-fail.stav -->
+
+```text
+error[E0806]: a check of `Service` fails
+  ┌─ checks-fail.stav:9:1
+  │
+4 │   check self.kind != "longrun" || self.exec != none : "a longrun needs `exec`"
+  │   ---------------------------------------------------------------------------- check declared here
+  ·
+9 │ service db { }
+  │ ^^^^^^^^^^^^^^
+  │ │
+  │ a longrun needs `exec`
+```
+
+- `m` has type `Str` and is evaluated only when `c` does not hold. It may interpolate the fields, as in `"a longrun needs `exec`, not #{self.kind}"`.
+- A check runs on every complete value of the struct: an instance of a block or of a map entry, and a value that an expression builds, such as a struct literal in a list or the result of a function.
+- A check is checked as a default is: `self.f` names a field of the same struct, and `self` never searches outward.
+- A struct with a missing required field has no value to check, so [E0801](/reference/error-codes#e0801) is reported and its checks do not run.
+- `check` is a clause only at the start of a member of a struct body. A field may still be named `check`, and a variant may be called `check`.
+- A rule that needs what the root does not hold, such as a package index, still belongs to the host.
+
 ## Sum types
 
 A sum type lists its variants. A variant is either a bare name or a name with named payload fields. Payload fields are declared like function parameters, with optional defaults and refinements.

@@ -1,0 +1,16 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0401]: expected `Bool`, found `Int`
+  --> app/main.stav:3:9
+error[E0401]: expected `Str`, found `Int`
+  --> app/main.stav:4:22
+error[E0303]: no enclosing block has a field `nope`
+  --> app/main.stav:5:14
+error[E0303]: no enclosing block has a field `nope`
+  --> app/main.stav:6:30
+error[E0303]: `self` must be followed by a field
+  --> app/main.stav:7:9
+  help: write `self.<field>`

@@ -118,6 +118,7 @@ The first digits of a code name the area it belongs to.
 | [E0803](#e0803) | a value that violates a refinement |
 | [E0804](#e0804) | a value that cannot be rendered in the requested format |
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
+| [E0806](#e0806) | a value that fails a `check` of its struct |
 | [W0101](#w0101) | a doc comment that documents nothing |
 | [W0302](#w0302) | a binding that hides a variant |
 | [W0434](#w0434) | a `match` arm that can never match |
@@ -2681,6 +2682,41 @@ error[E0805]: there is no attribute `prot`
 ```
 
 Fix the path. In a host, make the Rust type match the shape of the value.
+
+### E0806
+
+A value fails a `check` clause of its struct. A `check c : m` clause of a struct declares a rule on its fields as a whole: `c` reads them as `self` and has type `Bool`, and `m` is the message. Every `c` runs on each complete value of the struct, on the merged instance of a block as on a struct literal that an expression builds. The diagnostic points at the value and at the clause.
+
+<!-- file: e0806.stav -->
+
+```stav
+type Kind = longrun | oneshot
+struct Service {
+  kind: Kind = longrun
+  exec: Option<List<Str>>
+  check self.kind != longrun || self.exec != none : "a longrun needs `exec`"
+}
+struct Root { services: Map<Str, Service> = {} block service }
+
+service db { kind = longrun }
+```
+
+<!-- run: eval e0806.stav -->
+
+```text
+error[E0806]: a check of `Service` fails
+  ┌─ e0806.stav:9:1
+  │
+5 │   check self.kind != longrun || self.exec != none : "a longrun needs `exec`"
+  │   -------------------------------------------------------------------------- check declared here
+  ·
+9 │ service db { kind = longrun }
+  │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  │ │
+  │ a longrun needs `exec`
+```
+
+Change the value so that `c` holds, change the rule, or give the field a default that keeps it. A rule that needs what the root does not hold, such as a package index, belongs to the host.
 
 ## Warnings
 

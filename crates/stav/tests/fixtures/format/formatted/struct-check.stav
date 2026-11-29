@@ -1,0 +1,5 @@
+struct Service {
+  kind: ServiceKind = longrun
+  exec: Option<List<Str>>
+  check self.kind != longrun || self.exec != none : "a longrun needs `exec`"
+}

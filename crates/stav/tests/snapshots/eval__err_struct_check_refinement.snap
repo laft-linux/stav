@@ -1,0 +1,13 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0806]: a check of `S` fails
+  --> app/main.stav:4:7
+  label: app/main.stav:4:7: `b` must be below 2
+  label: app/main.stav:1:36: check declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:4:7
+  label: app/main.stav:4:7: 3 is not in 1..=2
+  label: app/main.stav:1:15: constraint declared here
