@@ -432,19 +432,36 @@ impl<'a> StructCheck<'a> {
 }
 
 node! {
-    /// A struct field: `name: Type = default block kind`.
+    /// A struct field: `[hidden] name: Type [as "key"] = default
+    /// block kind`.
     Field = Field
 }
 
 impl<'a> Field<'a> {
     /// Returns the name of the field.
     pub fn name(self) -> Option<SyntaxToken<'a>> {
-        binding_name(self.0)
+        tokens(self.0)
+            .take_while(|token| token.kind() != TokenKind::Colon)
+            .filter(|token| is_name(token) || token.kind() == TokenKind::SymWord)
+            .last()
+    }
+
+    /// Returns whether the field is declared `hidden`, so that it is in
+    /// no output.
+    pub fn hidden(self) -> bool {
+        self.name()
+            .zip(tokens(self.0).next())
+            .is_some_and(|(name, first)| name.span() != first.span())
     }
 
     /// Returns the type of the field.
     pub fn ty(self) -> Option<Type<'a>> {
         child(self.0)
+    }
+
+    /// Returns the key of the field, the string literal after `as`.
+    pub fn key(self) -> Option<Str<'a>> {
+        child_after(self.0, TokenKind::AsKw, &[])
     }
 
     /// Returns the default value, when the field declares one.

@@ -321,7 +321,8 @@ impl Val {
         }
     }
 
-    /// Converts the value to its public form.
+    /// Converts the value to its public form, where a struct holds each
+    /// field under its key and no hidden field.
     pub(crate) fn to_value(&self, types: &Types, roots: &[ImportRoot]) -> Value {
         let fields = |defs: Vec<&str>, values: &[Val]| -> Vec<(String, Value)> {
             defs.into_iter()
@@ -362,10 +363,14 @@ impl Val {
                 let def = types.structure(s.id);
                 Value::Struct {
                     name: def.name.clone(),
-                    fields: fields(
-                        def.fields.iter().map(|f| f.name.as_str()).collect(),
-                        &s.fields,
-                    ),
+                    fields: def
+                        .fields
+                        .iter()
+                        .zip(&s.fields)
+                        .filter_map(|(f, v)| {
+                            Some((f.output_key()?.to_owned(), v.to_value(types, roots)))
+                        })
+                        .collect(),
                 }
             }
             Val::Tag(sum, _) => {

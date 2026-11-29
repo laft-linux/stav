@@ -158,6 +158,8 @@ A `Path` renders as its path relative to its import root, such as `./files/x.con
 
 `Evaluated` can also render the value with `render(Format::Json)`, `Format::Toml` or `Format::Yaml`, give its canonical JSON with `to_canonical_json`, or hand out the `Value` tree itself with `value()`.
 
+The value is what any output shows. A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
+
 ## Diagnostics
 
 `check` and `eval` return `Diagnostics` when they fail. It holds every error found, each with its code, message, location, notes and help, together with the names and texts of the files they refer to. Its `Display` form lists them with file, line and column. With `weight = 900` in the production file, the program above prints:

@@ -57,6 +57,8 @@ The first digits of a code name the area it belongs to.
 | [E0305](#e0305) | a binding used in its own definition or before it |
 | [E0306](#e0306) | a name, field or key given more than once |
 | [E0307](#e0307) | a call of a priority marker while a binding of that name is in scope |
+| [E0308](#e0308) | two fields of a struct that are output under the same key |
+| [E0309](#e0309) | a field key that interpolates an expression |
 | [E0401](#e0401) | a type mismatch |
 | [E0410](#e0410) | a recursive type |
 | [E0411](#e0411) | a type that cannot be a map key or a set element |
@@ -1031,6 +1033,63 @@ error[E0307]: `force` here is the priority marker, but a binding `force` is in s
 ```
 
 Rename the binding. The binding itself stays usable as a value, so only the call has to change.
+
+### E0308
+
+Two fields of one struct are output under the same key. A field without `as` is output under its name, so `accept: Str` takes the key `accept` as much as `accept: Str as "accept"` does. A `hidden` field takes no key and cannot cause this.
+
+<!-- file: e0308.stav -->
+
+```stav
+struct Headers {
+  content_type: Str as "accept"
+  accept: Str
+}
+
+struct Root { headers: Headers = Headers {} }
+```
+
+<!-- run: check e0308.stav -->
+
+```text
+error[E0308]: `accept` has the key `accept`, which `content_type` has too
+  ┌─ e0308.stav:3:3
+  │
+2 │   content_type: Str as "accept"
+  │   ------------ first used here
+3 │   accept: Str
+  │   ^^^^^^
+  │
+  = help: give one of the two fields another key
+```
+
+Give one of the two fields another key with `as`, or rename it.
+
+### E0309
+
+The key of a field, the string after `as`, interpolates an expression. A key must be known without evaluating anything, since it decides where the value of the field is written in every output.
+
+<!-- file: e0309.stav -->
+
+```stav
+struct Root {
+  greeting: Str as "hello #{1 + 1}"
+}
+```
+
+<!-- run: check e0309.stav -->
+
+```text
+error[E0309]: the key of `greeting` must be a string without interpolation
+  ┌─ e0309.stav:2:20
+  │
+2 │   greeting: Str as "hello #{1 + 1}"
+  │                    ^^^^^^^^^^^^^^^^
+  │
+  = help: a key is known without evaluating anything
+```
+
+Write the key as a plain string literal.
 
 ## Types
 

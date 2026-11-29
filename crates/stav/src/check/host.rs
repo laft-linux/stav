@@ -191,7 +191,9 @@ pub struct ImplicitRefs {
     /// The name of the struct the labels are targets for, for example
     /// `Group`.
     pub target: String,
-    /// Returns the labels, given the merged value of the root.
+    /// Returns the labels, given the value of the root as every output
+    /// shows it: a field with a key is under that key, and a hidden field
+    /// is missing.
     pub labels: fn(&Value) -> Vec<String>,
 }
 

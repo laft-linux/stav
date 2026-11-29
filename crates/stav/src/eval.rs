@@ -28,6 +28,7 @@ mod val;
 pub use self::body::Prio as Priority;
 pub use self::input::HostValues;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -38,13 +39,13 @@ use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal, canonical, depth_of};
 use crate::check::model::{Fact, UnitId};
-use crate::check::types::{GlobalId, StructId, SumId};
+use crate::check::types::{GlobalId, StructId, SumId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::render::Format;
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
-use crate::value::{AttrPath, Value};
+use crate::value::{AttrPath, Key, Value};
 
 /// Limits on the work and the memory one evaluation may use.
 ///
@@ -115,6 +116,98 @@ pub struct Evaluated {
     diagnostics: Diagnostics,
     spans: SpanTree,
     symbols: Vec<finish::Symbol>,
+    keys: FieldKeys,
+}
+
+/// The fields of each struct that has a renamed or a hidden field: from
+/// the name of every field to the key it is output under, or to `None`
+/// when it is hidden. A path names a field by its name, and the public
+/// value holds keys, so the table translates one into the other. A field
+/// whose key is its name is looked up as written.
+#[derive(Debug, Clone, Default)]
+struct FieldKeys(BTreeMap<String, BTreeMap<String, Option<String>>>);
+
+/// How a path step names a field of a struct that has a renamed or a
+/// hidden field.
+#[derive(Clone, Copy)]
+enum Step<'k> {
+    /// The field is output under its name, as every field of a struct
+    /// outside the table is.
+    Written,
+    /// The field is output under another key.
+    Key(&'k str),
+    /// The field is hidden.
+    Hidden,
+    /// The struct has no field of that name.
+    NoField,
+}
+
+impl FieldKeys {
+    fn of(types: &Types) -> Self {
+        let annotated = |s: &&crate::check::types::StructDef| {
+            s.fields.iter().any(|f| f.hidden || f.key.is_some())
+        };
+        let names: BTreeSet<&str> = types
+            .structs
+            .iter()
+            .filter(annotated)
+            .map(|s| s.name.as_str())
+            .collect();
+        let mut table: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+        for s in types
+            .structs
+            .iter()
+            .filter(|s| names.contains(s.name.as_str()))
+        {
+            let fields: BTreeMap<String, Option<String>> = s
+                .fields
+                .iter()
+                .map(|f| {
+                    let key = if f.hidden {
+                        None
+                    } else {
+                        Some(f.key.clone().unwrap_or_else(|| f.name.clone()))
+                    };
+                    (f.name.clone(), key)
+                })
+                .collect();
+            match table.entry(s.name.clone()) {
+                Entry::Vacant(e) => {
+                    e.insert(fields);
+                }
+                // A second struct of the same name: nothing in the value
+                // tells the two apart, so a field that they output
+                // differently is looked up as written.
+                Entry::Occupied(mut e) => {
+                    let known = e.get_mut();
+                    let names: BTreeSet<String> =
+                        known.keys().chain(fields.keys()).cloned().collect();
+                    for name in names {
+                        if known.get(&name) != fields.get(&name) {
+                            known.insert(name.clone(), Some(name));
+                        }
+                    }
+                }
+            }
+        }
+        Self(table)
+    }
+
+    /// Returns how the field `name` of the struct value `value` is output.
+    fn step<'k>(&'k self, value: &Value, name: &str) -> Step<'k> {
+        let Value::Struct { name: struct_, .. } = value else {
+            return Step::Written;
+        };
+        let Some(fields) = self.0.get(struct_) else {
+            return Step::Written;
+        };
+        match fields.get(name) {
+            None => Step::NoField,
+            Some(None) => Step::Hidden,
+            Some(Some(key)) if key.as_str() == name => Step::Written,
+            Some(Some(key)) => Step::Key(key),
+        }
+    }
 }
 
 impl Evaluated {
@@ -125,13 +218,43 @@ impl Evaluated {
 
     /// Returns the value of the attribute at `path`.
     ///
+    /// A path names a field as it is written in the source, whatever key
+    /// the field is output under.
+    ///
     /// # Errors
     ///
-    /// Returns `E0805` when `path` names no attribute of the value.
+    /// Returns `E0805` when `path` names no attribute of the value, with a
+    /// message that says so when the path names a hidden field.
     pub fn value_at(&self, path: &AttrPath) -> Result<&Value, Diagnostics> {
+        let mut hidden = None;
+        self.lookup(path, &mut hidden).ok_or_else(|| {
+            let message = match hidden {
+                Some(_) => format!("`{path}` names a hidden field"),
+                None => format!("there is no attribute `{path}`"),
+            };
+            self.error(path, "E0805", message)
+        })
+    }
+
+    /// Returns the value at `path`, which names each field as it is
+    /// written in the source.
+    fn at(&self, path: &AttrPath) -> Option<&Value> {
+        self.lookup(path, &mut None)
+    }
+
+    /// Returns the value at `path`, and sets `hidden` to the name of the
+    /// first hidden field that the path meets.
+    fn lookup(&self, path: &AttrPath, hidden: &mut Option<String>) -> Option<&Value> {
         self.value
-            .at(path)
-            .ok_or_else(|| self.error(path, "E0805", format!("there is no attribute `{path}`")))
+            .walk(path, |value, name| match self.keys.step(value, name) {
+                Step::Written => Key::Named(name),
+                Step::Key(key) => Key::Under(key),
+                Step::Hidden => {
+                    hidden.get_or_insert_with(|| name.to_owned());
+                    Key::Hidden
+                }
+                Step::NoField => Key::Hidden,
+            })
     }
 
     /// Converts the value at `path` to `T`, as if `T` were deserialized
@@ -192,7 +315,9 @@ impl Evaluated {
     /// a payload field left to its default or a key of a `Data` map,
     /// returns the spans of the deepest attribute, element, entry or
     /// argument on the path. A path that names nothing in the value
-    /// returns no spans.
+    /// returns no spans. A path names a field as it is written in the
+    /// source, whatever key the field is output under, and a hidden
+    /// field has spans although it is in no value.
     ///
     /// # Examples
     ///
@@ -219,7 +344,7 @@ impl Evaluated {
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn spans(&self, path: &AttrPath) -> Vec<SourceSpan> {
-        self.spans.spans(path, self.value.at(path).is_some())
+        self.spans.spans(path, self.at(path).is_some())
     }
 
     /// Returns the priority that won the merge of the attribute at `path`:
@@ -253,7 +378,7 @@ impl Evaluated {
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn priority(&self, path: &AttrPath) -> Option<Priority> {
-        self.spans.priority(path, self.value.at(path).is_some())
+        self.spans.priority(path, self.at(path).is_some())
     }
 
     /// Returns every value of the symbol type named `ty` in the final
@@ -518,6 +643,7 @@ impl Checked {
         let result = eval.run(&fields);
         match result {
             Ok((value, spans, symbols)) if eval.errors.is_empty() => Ok(Evaluated {
+                keys: FieldKeys::of(&self.types),
                 value,
                 diagnostics: Diagnostics {
                     files,
@@ -566,6 +692,12 @@ impl Checked {
                     help,
                 ));
             };
+            if field.hidden {
+                return Err(opaque::no_field(
+                    format!("`{path}` names a hidden field"),
+                    Some("a hidden field is in no value".to_owned()),
+                ));
+            }
             segs.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
             if k + 1 == keys.len() {
                 break;

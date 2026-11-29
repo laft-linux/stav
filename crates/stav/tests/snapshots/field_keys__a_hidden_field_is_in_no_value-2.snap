@@ -1,0 +1,6 @@
+---
+source: crates/stav/tests/field_keys.rs
+expression: selected.to_string()
+---
+error[E0805]: `headers.base` names a hidden field
+  help: a hidden field is in no value

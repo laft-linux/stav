@@ -1,0 +1,6 @@
+---
+source: crates/stav/tests/field_keys.rs
+expression: read.to_string()
+---
+error[E0805]: `headers.base` names a hidden field
+  --> app/main.stav:2:22

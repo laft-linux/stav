@@ -41,6 +41,13 @@ pub struct SchemaField {
     pub required: bool,
     /// The block kind of a `block kind` clause.
     pub block: Option<String>,
+    /// The key the field is output under, when the field declares `as`.
+    /// A field without one is output under its name, and a hidden field
+    /// has no key.
+    pub key: Option<String>,
+    /// Whether the field is declared `hidden`, so that it is in no value
+    /// and no output.
+    pub hidden: bool,
 }
 
 /// A declared sum type.
@@ -83,6 +90,8 @@ impl Checked {
             doc: f.doc.clone(),
             required: f.is_required(&self.types),
             block: f.block.clone(),
+            key: (!f.hidden).then(|| f.key.clone()).flatten(),
+            hidden: f.hidden,
         };
         let param = |file: FileId, p: &ParamDef| SchemaField {
             name: p.name.clone(),
@@ -90,6 +99,8 @@ impl Checked {
             doc: None,
             required: p.default.is_none() && self.types.unwrap_option(p.ty).is_none(),
             block: None,
+            key: None,
+            hidden: false,
         };
         SchemaIndex {
             structs: self

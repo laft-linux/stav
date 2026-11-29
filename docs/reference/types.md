@@ -236,6 +236,43 @@ error[E0806]: a check of `Service` fails
 - `check` is a clause only at the start of a member of a struct body. A field may still be named `check`, and a variant may be called `check`.
 - A rule that needs what the root does not hold, such as a package index, still belongs to the host.
 
+### Keys and hidden fields
+
+A field is output under its name. `as` gives it another key, and `hidden` takes it out of every output.
+
+<!-- file: keys.stav -->
+
+```stav
+## Headers of a request.
+struct Headers {
+  ## Read by `url`, and shown by no output.
+  hidden base: Str = "https://example.org"
+  content_type: Str as "Content-Type" = "text/plain"
+  url: Str = "#{self.base}/index.html"
+  check self.base != "" : "a base is needed"
+}
+
+struct Root { headers: Headers = Headers {} }
+```
+
+<!-- run: eval keys.stav -->
+
+```json
+{
+  "headers": {
+    "Content-Type": "text/plain",
+    "url": "https://example.org/index.html"
+  }
+}
+```
+
+- A key is a string literal without interpolation ([E0309](/reference/error-codes#e0309)), because it must be known before anything is evaluated. It follows the type and precedes the default.
+- Two fields that are not hidden cannot have the same key ([E0308](/reference/error-codes#e0308)). A field without `as` has its name as its key, and a hidden field has no key.
+- `hidden` is a modifier only at the start of a field. A field may still be named `hidden`.
+- A hidden field is an ordinary field for everything but the output: it is merged, defaulted, refined and checked, and `self`, the checks and the other defaults read it. It is in no value, so a path that names it is [E0805](/reference/error-codes#e0805). A field that your program reads is therefore not hidden.
+- A path names a field by its name, whatever its key. `stav eval --path headers.content_type keys.stav` prints `"text/plain"`.
+- Every format writes the key where it writes a name, quoted as it quotes a map key, so TOML writes `Content-Type = "text/plain"`. A host reads the key too, so a Rust struct renames the field as it renames a map key, with `#[serde(rename = "Content-Type")]`.
+
 ## Sum types
 
 A sum type lists its variants. A variant is either a bare name or a name with named payload fields. Payload fields are declared like function parameters, with optional defaults and refinements.

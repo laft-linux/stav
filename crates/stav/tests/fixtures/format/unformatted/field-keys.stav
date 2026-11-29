@@ -1,0 +1,7 @@
+## Headers of a request.
+struct Headers {hidden base: Str="https://example.org"
+  content_type: Str as "Content-Type"= "text/plain"
+  url: Str = "#{self.base}/index.html"
+  hidden: Int = 0
+  x: Int where 1..=9 as "X" = 5
+}

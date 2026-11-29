@@ -1,0 +1,4 @@
+struct S {
+  a: Int as 5
+  b: Int as
+}

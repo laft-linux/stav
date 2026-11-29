@@ -1,0 +1,15 @@
+#! render json toml yaml
+type Choice = | pick(item: Item)
+struct Item {
+  name: Str as "Item Name" = "one"
+  hidden id: Int = 1
+}
+struct Root {
+  items: Map<Str, Item> = { one = Item {} }
+  list: List<Item> = [Item {}]
+  data: Data = { raw = Item {} }
+  choice: Choice = pick(item = Item {})
+  empty_key: Str as "" = "empty key"
+  yes: Str as "yes" = "y"
+  dot: Str as "a.b" = "dotted"
+}

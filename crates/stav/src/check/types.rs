@@ -103,6 +103,10 @@ pub(crate) struct FieldDef {
     /// Whether the root leaves the field opaque, so that its type, default
     /// and refinement are not checked.
     pub(crate) opaque: bool,
+    /// The key the field is output under, when the field declares `as`.
+    pub(crate) key: Option<String>,
+    /// Whether the field is declared `hidden`, so that it is in no output.
+    pub(crate) hidden: bool,
 }
 
 impl FieldDef {
@@ -110,6 +114,12 @@ impl FieldDef {
     /// type, so that the final value must set it.
     pub(crate) fn is_required(&self, types: &Types) -> bool {
         self.default.is_none() && !matches!(types.get(types.peel(self.ty)), Type::Option(_))
+    }
+
+    /// Returns the key the field is output under, or `None` when it is
+    /// hidden.
+    pub(crate) fn output_key(&self) -> Option<&str> {
+        (!self.hidden).then(|| self.key.as_deref().unwrap_or(&self.name))
     }
 }
 

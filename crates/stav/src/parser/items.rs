@@ -180,8 +180,21 @@ impl Parser<'_> {
             return;
         }
         self.start_node(NodeKind::Field);
+        if self.current() == T::Ident
+            && self.current_text() == "hidden"
+            && (is_name(self.nth(1)) || self.nth(1) == T::SymWord)
+        {
+            self.bump();
+        }
         self.binding_name(true);
         self.annotation(true);
+        if self.eat(T::AsKw) {
+            if is_string_start(self.current()) {
+                self.string();
+            } else {
+                self.expected("a string literal");
+            }
+        }
         if self.eat(T::Eq) {
             self.expr();
         }

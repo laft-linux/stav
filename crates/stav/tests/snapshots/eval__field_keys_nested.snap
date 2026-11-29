@@ -1,0 +1,64 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "items": {
+    "one": {
+      "Item Name": "one"
+    }
+  },
+  "list": [
+    {
+      "Item Name": "one"
+    }
+  ],
+  "data": {
+    "raw": {
+      "Item Name": "one"
+    }
+  },
+  "choice": {
+    "pick": {
+      "item": {
+        "Item Name": "one"
+      }
+    }
+  },
+  "": "empty key",
+  "yes": "y",
+  "a.b": "dotted"
+}
+--- TOML
+"" = "empty key"
+yes = "y"
+"a.b" = "dotted"
+
+[items.one]
+"Item Name" = "one"
+
+[[list]]
+"Item Name" = "one"
+
+[data.raw]
+"Item Name" = "one"
+
+[choice.pick.item]
+"Item Name" = "one"
+--- YAML
+items:
+  one:
+    Item Name: one
+list:
+  - Item Name: one
+data:
+  raw:
+    Item Name: one
+choice:
+  pick:
+    item:
+      Item Name: one
+"": empty key
+"yes": "y"
+a.b: dotted

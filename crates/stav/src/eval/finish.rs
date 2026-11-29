@@ -75,11 +75,16 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the struct value of type `s` with only the fields that lead
-    /// to the ends of the selected paths, relative to it.
+    /// to the ends of the selected paths, relative to it, each under its
+    /// key.
     fn partial(&self, s: StructId, ends: &[(&[Seg], End<'_>)]) -> Value {
         let def = self.c.types.structure(s);
         let mut fields = Vec::new();
         for (i, field) in def.fields.iter().enumerate() {
+            let Some(key) = field.output_key() else {
+                continue;
+            };
+            let key = key.to_owned();
             let seg = Seg::Field(u32::try_from(i).unwrap_or(u32::MAX));
             let here: Vec<&(&[Seg], End<'_>)> = ends
                 .iter()
@@ -92,13 +97,13 @@ impl<'c> Eval<'c> {
             };
             if let Some(End::Value(value)) = at_field(|e| matches!(e, End::Value(_))) {
                 fields.push((
-                    field.name.clone(),
+                    key.clone(),
                     value.to_value(&self.c.types, &self.c.import_roots),
                 ));
                 continue;
             }
             if at_field(|e| matches!(e, End::Absent)).is_some() {
-                fields.push((field.name.clone(), Value::None));
+                fields.push((key.clone(), Value::None));
                 continue;
             }
             let inner: Vec<(&[Seg], End<'_>)> = here
@@ -111,7 +116,7 @@ impl<'c> Eval<'c> {
                 .unwrap_option(field.ty)
                 .unwrap_or_else(|| types.peel(field.ty));
             if let (false, Some(next)) = (inner.is_empty(), types.as_struct(ty)) {
-                fields.push((field.name.clone(), self.partial(next, &inner)));
+                fields.push((key, self.partial(next, &inner)));
             }
         }
         Value::Struct {

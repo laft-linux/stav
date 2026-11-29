@@ -527,6 +527,7 @@ impl<'p> Checker<'p> {
         let owner = Some(Node::StructDefaults(sid));
         let mut fields: Vec<FieldDef> = Vec::new();
         let mut seen: BTreeMap<String, Span> = BTreeMap::new();
+        let mut keys: BTreeMap<String, (String, Span)> = BTreeMap::new();
         for field in decl.fields() {
             let Some((name, span)) = token_name(field.name()) else {
                 continue;
@@ -536,6 +537,43 @@ impl<'p> Checker<'p> {
                 continue;
             }
             seen.insert(name.clone(), span);
+            let hidden = field.hidden();
+            let mut key = None;
+            if let Some(literal) = field.key() {
+                if literal
+                    .parts()
+                    .any(|part| matches!(part, ast::StrPart::Interp(_)))
+                {
+                    self.error(
+                        file,
+                        Diagnostic::error(
+                            "E0309",
+                            literal.syntax().span(),
+                            format!("the key of `{name}` must be a string without interpolation"),
+                        )
+                        .with_help("a key is known without evaluating anything"),
+                    );
+                } else {
+                    key = literal.value();
+                }
+            }
+            if !hidden {
+                let key = key.clone().unwrap_or_else(|| name.clone());
+                if let Some(&(ref first, at)) = keys.get(&key) {
+                    let mut diagnostic = Diagnostic::error(
+                        "E0308",
+                        span,
+                        format!("`{name}` has the key `{key}`, which `{first}` has too"),
+                    );
+                    diagnostic = diagnostic.with_label(None, at, "first used here");
+                    self.error(
+                        file,
+                        diagnostic.with_help("give one of the two fields another key"),
+                    );
+                } else {
+                    keys.insert(key, (name.clone(), span));
+                }
+            }
             let opaque = self.opaque_requested(sid, &name);
             let ty = match field.ty() {
                 Some(ty) if !opaque => self.resolve_type(file, ty, owner),
@@ -551,6 +589,8 @@ impl<'p> Checker<'p> {
                 block: field.block_kind().map(|k| k.text().to_owned()),
                 doc: ast::doc_comment(field.syntax()),
                 opaque,
+                key,
+                hidden,
             });
         }
         let checks = decl

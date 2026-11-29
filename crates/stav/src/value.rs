@@ -14,7 +14,9 @@ use crate::render::{self, Format, RenderError};
 /// because the type checker keeps those out of everything a program
 /// produces. Every collection is ordered: maps and sets in their canonical
 /// order, struct fields in declaration order, so that the same program
-/// always produces the same value.
+/// always produces the same value. The value is what every output shows:
+/// a struct holds each field under its key, which is its name unless the
+/// field declares `as "Key"`, and holds no field declared `hidden`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// The absence of a value: `none`, or an `Option` that nothing set.
@@ -58,11 +60,12 @@ pub enum Value {
     /// A `Map<K, V>`, in canonical key order. A key is a string, or the
     /// name of a variant for a map keyed by a sum type.
     Map(Vec<(String, Value)>),
-    /// A value of a struct, with every field in declaration order.
+    /// A value of a struct, with every field that is not hidden, in
+    /// declaration order.
     Struct {
         /// The name of the struct.
         name: String,
-        /// The fields in declaration order.
+        /// The fields in declaration order, each under its key.
         fields: Vec<(String, Value)>,
     },
     /// A variant of a sum type.
@@ -77,9 +80,20 @@ pub enum Value {
     },
 }
 
+/// The key that a path step looks up in a struct.
+#[derive(Clone, Copy)]
+pub(crate) enum Key<'a> {
+    /// The key of the path step itself.
+    Named(&'a str),
+    /// Another key, under which the field is output.
+    Under(&'a str),
+    /// A field that is in no value.
+    Hidden,
+}
+
 impl Value {
-    /// Returns the field of a struct, the entry of a map or the payload
-    /// field of a variant with the given name.
+    /// Returns the field of a struct under the given key, the entry of a
+    /// map or the payload field of a variant with the given name.
     pub fn get(&self, key: &str) -> Option<&Value> {
         let entries = match self {
             Value::Struct { fields, .. } => fields,
@@ -95,12 +109,24 @@ impl Value {
 
     /// Returns the value at `path` inside this one.
     ///
-    /// Each key names a struct field or a map key. A key that names the
+    /// Each key names a struct field under the key it is output with, or
+    /// a map key. [`Evaluated::value_at`](crate::Evaluated::value_at)
+    /// takes the name a field is written with in the source. A key that names the
     /// variant of a value with payload steps into its payload fields, the
     /// way the variant is rendered: `build.native.features`. In a list or
     /// a set, a key is the position of an element, counted from zero and
     /// written in decimal without leading zeros: `packages.3`.
     pub fn at(&self, path: &AttrPath) -> Option<&Value> {
+        self.walk(path, |_, key| Key::Named(key))
+    }
+
+    /// Returns the value at `path`, looking a struct field up under the key
+    /// that `key_of` gives for it.
+    pub(crate) fn walk<'a, 'k>(
+        &'a self,
+        path: &'k AttrPath,
+        mut key_of: impl FnMut(&'a Value, &'k str) -> Key<'k>,
+    ) -> Option<&'a Value> {
         let mut current = self;
         let mut keys = path.keys().iter();
         while let Some(key) = keys.next() {
@@ -115,7 +141,11 @@ impl Value {
                 },
                 Value::Variant { .. } => return None,
                 Value::List(items) | Value::Set(items) => items.get(index(key)?)?,
-                _ => current.get(key)?,
+                _ => match key_of(current, key) {
+                    Key::Named(key) => current.get(key)?,
+                    Key::Under(other) => current.get(other)?,
+                    Key::Hidden => return None,
+                },
             };
         }
         Some(current)

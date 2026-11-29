@@ -258,6 +258,57 @@ fn a_check_of_a_struct_is_its_own_node() {
 }
 
 #[test]
+fn a_field_is_hidden_and_written_under_a_key() {
+    let parsed = parse(
+        "struct S { hidden a: Int = 0, b: Str as \"Content-Type\" = \"x\" block t, hidden: Int }",
+    );
+    let file = crate::ast::SourceFile::cast(parsed.tree.root()).unwrap();
+    let Some(crate::ast::Item::Struct(decl)) = file.items().next() else {
+        panic!("the file holds a struct");
+    };
+    let fields: Vec<_> = decl.fields().collect();
+    assert_eq!(
+        fields
+            .iter()
+            .map(|f| (
+                f.name().map(|n| n.text().to_owned()),
+                f.hidden(),
+                f.key().map(|k| k.syntax().text().to_owned()),
+                f.block_kind().map(|k| k.text().to_owned()),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (Some("a".to_owned()), true, None, None),
+            (
+                Some("b".to_owned()),
+                false,
+                Some("\"Content-Type\"".to_owned()),
+                Some("t".to_owned())
+            ),
+            (Some("hidden".to_owned()), false, None, None),
+        ]
+    );
+}
+
+#[test]
+fn a_key_is_a_string_literal() {
+    assert!(parse("struct S { a: Int as \"k\" }").diagnostics.is_empty());
+    assert!(!parse("struct S { a: Int as 5 }").diagnostics.is_empty());
+    assert!(!parse("struct S { a: Int as }").diagnostics.is_empty());
+    assert!(parse("struct S { hidden a: Int }").diagnostics.is_empty());
+    assert!(!parse("struct S { hidden }").diagnostics.is_empty());
+    assert!(!parse("struct S { hidden, b: Int }").diagnostics.is_empty());
+    assert_eq!(
+        parse("struct S { hidden, b: Int }")
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0210")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn a_field_may_be_named_check() {
     let parsed = parse("struct S { check: Int = 0, other: Int }");
     let file = crate::ast::SourceFile::cast(parsed.tree.root()).unwrap();

@@ -1,0 +1,20 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0308]: `b` has the key `a`, which `a` has too
+  --> app/main.stav:3:3
+  label: app/main.stav:2:3: first used here
+  help: give one of the two fields another key
+error[E0309]: the key of `d` must be a string without interpolation
+  --> app/main.stav:5:13
+  help: a key is known without evaluating anything
+error[E0308]: `f` has the key `d.x`, which `e` has too
+  --> app/main.stav:7:3
+  label: app/main.stav:6:3: first used here
+  help: give one of the two fields another key
+error[E0308]: `g` has the key `d.x`, which `e` has too
+  --> app/main.stav:8:3
+  label: app/main.stav:6:3: first used here
+  help: give one of the two fields another key

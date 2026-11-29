@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0210]: expected a string literal, found `5`
+  --> app/main.stav:2:13
+error[E0210]: expected a string literal, found `}`
+  --> app/main.stav:4:1

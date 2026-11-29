@@ -1,0 +1,36 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "headers": {
+    "Content-Type": "application/json",
+    "url": "https://example.org/index.html"
+  },
+  "more": [
+    {
+      "Content-Type": "text/plain",
+      "url": "https://example.org/index.html"
+    }
+  ],
+  "empty": {}
+}
+--- TOML
+[headers]
+Content-Type = "application/json"
+url = "https://example.org/index.html"
+
+[[more]]
+Content-Type = "text/plain"
+url = "https://example.org/index.html"
+
+[empty]
+--- YAML
+headers:
+  Content-Type: application/json
+  url: "https://example.org/index.html"
+more:
+  - Content-Type: text/plain
+    url: "https://example.org/index.html"
+empty: {}

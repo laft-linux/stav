@@ -1,0 +1,10 @@
+struct S {
+  a: Int = 0
+  b: Int as "a" = 1
+  hidden c: Int as "a" = 2
+  d: Str as "#{a}"
+  e: Int as "d.x"
+  f: Int where 1..=9 as "d.x"
+  g: Str as "d.x"
+}
+struct Root {}

@@ -25,7 +25,9 @@ use crate::value::Value;
 ///
 /// A value is given in the shape of the annotated type. A struct may leave
 /// out a field that has a default or an `Option` type, which then takes
-/// its default or `none` exactly as in a struct literal. Values for a host
+/// its default or `none` exactly as in a struct literal. A struct value
+/// names its fields as they are written in the source, also a field that
+/// declares `as "Key"` or `hidden`. Values for a host
 /// module that the program does not import are ignored, so one set of
 /// values serves every program of a host. A value for a path that is no
 /// host module, or for a name that is no annotated `let` of an imported
