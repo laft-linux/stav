@@ -1,11 +1,12 @@
 # The `stav` command
 
-The `stav` command formats, type checks and evaluates Stav programs. It is the `stav-cli` package on crates.io, and [installation](/guide/installation) shows how to install it.
+The `stav` command formats, type checks and evaluates Stav programs, and explains where the value of an attribute comes from. It is the `stav-cli` package on crates.io, and [installation](/guide/installation) shows how to install it.
 
 ```sh
 stav fmt [--check] <PATH>...
 stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
+stav why [OPTIONS] <ENTRY> <PATH>
 stav explain <CODE>
 ```
 
@@ -232,6 +233,106 @@ error[E0804]: cannot render `port` as TOML: TOML needs a table at the top
 
 `--fuel` sets the step limit. Raise it for a program that legitimately needs more work, or lower it to keep untrusted input cheap. The other limits keep their defaults. [Totality and limits](/reference/totality) describes how steps are counted.
 
+## `stav why`
+
+`stav why <ENTRY> <PATH>` type checks and evaluates the program, then explains the value of one attribute: its value, and every contribution to it with its priority, whether it takes part in the value, and the `include` statements it came through. The contributions are listed with the winning priority first, then in the order of the statements.
+
+| Option | Meaning |
+|---|---|
+| `<PATH>` | The attribute to explain, written as for [`eval --path`](#selecting-an-attribute). |
+| `--fuel <STEPS>` | Sets the number of evaluation steps after which evaluation stops. The default is 50000000. |
+
+<!-- file: why-service.stav -->
+
+```stav
+struct Root {
+  port: Int = 80
+  tags: List<Str> = []
+}
+
+include "./why-extra.stav"
+
+port = force(443)
+tags = ["core"]
+```
+
+<!-- file: why-extra.stav -->
+
+```stav
+port = default(8080)
+tags = ["edge"]
+```
+
+<!-- run: why why-service.stav port -->
+
+```text
+port = 443
+note: force, takes part in the value
+  ┌─ why-service.stav:8:14
+  │
+8 │ port = force(443)
+  │              ^^^
+
+note: default, lost
+  ┌─ why-extra.stav:1:16
+  │
+1 │ port = default(8080)
+  │                ^^^^
+  │
+  ┌─ why-service.stav:6:1
+  │
+6 │ include "./why-extra.stav"
+  │ -------------------------- included here
+
+note: declared default, lost
+  ┌─ why-service.stav:2:15
+  │
+2 │   port: Int = 80
+  │               ^^
+```
+
+The first line is the path and its value as canonical JSON. Then each contribution names its priority and whether it won or lost, above the expression that wrote it. A contribution that came through `include` statements shows each of them with the label `included here`, the innermost first.
+
+The contributions of the winning priority to a list or a set all take part, since they concatenate, and the others lose:
+
+<!-- run: why why-service.stav tags -->
+
+```text
+tags = ["edge","core"]
+note: plain, takes part in the value
+  ┌─ why-extra.stav:2:8
+  │
+2 │ tags = ["edge"]
+  │        ^^^^^^^^
+  │
+  ┌─ why-service.stav:6:1
+  │
+6 │ include "./why-extra.stav"
+  │ -------------------------- included here
+
+note: plain, takes part in the value
+  ┌─ why-service.stav:9:8
+  │
+9 │ tags = ["core"]
+  │        ^^^^^^^^
+
+note: declared default, lost
+  ┌─ why-service.stav:3:21
+  │
+3 │   tags: List<Str> = []
+  │                     ^^
+```
+
+A path inside a value, such as `tags.0`, lists the places that wrote that part among the contributions that take part, with their `include` statements.
+
+The explanation is text in every `--message-format`, and `--color auto` colors it when standard output is a terminal. A hidden field lists its contributions and prints no value. A path that names nothing is [`E0805`](/reference/error-codes#e0805), like `eval --path`:
+
+<!-- run: why why-service.stav owner -->
+
+```text
+error[E0805]: there is no attribute `owner`
+```
+
 ## `stav explain`
 
 `stav explain` prints the explanation of a diagnostic code: when it is reported, a small program that reports it with the output, and how to fix it. The text is the entry of the code in [Error codes](/reference/error-codes), in Markdown.
@@ -248,7 +349,7 @@ An unknown code is a usage error, with exit status 2.
 
 ## Selecting a program
 
-`check` and `eval` share these options.
+`check`, `eval` and `why` share these options.
 
 | Option | Meaning |
 |---|---|

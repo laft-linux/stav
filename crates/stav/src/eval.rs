@@ -108,6 +108,34 @@ impl Stop {
     }
 }
 
+/// One contribution to the value of an attribute.
+///
+/// [`Evaluated::contributions`] returns them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contribution {
+    /// The place that wrote the contribution.
+    pub at: SourceSpan,
+    /// The priority it was written with. [`Priority::Declared`] is that of
+    /// the declared default of a field.
+    pub priority: Priority,
+    /// Whether the contribution takes part in the final value. On an
+    /// attribute that merges as a whole, such as a scalar, a list or a
+    /// set, the contributions of the winning priority take part and the
+    /// others lost. On a struct, a map or an `Option`, every contribution
+    /// takes part unless a higher `exact(...)` replaced it or an `absent`
+    /// deleted the attribute, since its fields and keys merge one by one;
+    /// a declared default counts there even when every field inside it
+    /// lost. A `remove(...)` takes part when its priority is at least
+    /// that of the contributions that merged. A part inside a value, such
+    /// as an element of a list, comes from winning contributions only.
+    pub won: bool,
+    /// The `include` statements the contribution came through, from a
+    /// part file or a block, the innermost first. The chain is empty for
+    /// a contribution of the entry file, of an implicit part and of a
+    /// declared default.
+    pub through: Vec<SourceSpan>,
+}
+
 /// The result of evaluating a checked program: the merged value of the
 /// root struct, and where each of its attributes came from.
 #[derive(Debug, Clone)]
@@ -345,6 +373,44 @@ impl Evaluated {
     /// ```
     pub fn spans(&self, path: &AttrPath) -> Vec<SourceSpan> {
         self.spans.spans(path, self.at(path).is_some())
+    }
+
+    /// Returns every contribution to the attribute at `path`, the winning
+    /// priority first and then in the order of the statements. A path that
+    /// names nothing returns an empty list. Paths resolve as in
+    /// [`Evaluated::spans`]: a part inside a value, such as an element of
+    /// a list, lists the places that wrote it among the winning
+    /// contributions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, Priority, RootSpec};
+    ///
+    /// let source = "struct Root { port: Int = 80 }\nport = default(8080)\nport = 443\n";
+    /// let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    /// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    /// let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
+    /// let contributions = evaluated.contributions(&AttrPath::new(["port"]));
+    /// assert_eq!(contributions.len(), 3);
+    /// assert_eq!(contributions[0].priority, Priority::Plain);
+    /// assert!(contributions[0].won);
+    /// assert_eq!(contributions[1].priority, Priority::Default);
+    /// assert!(!contributions[1].won);
+    /// assert_eq!(contributions[2].priority, Priority::Declared);
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn contributions(&self, path: &AttrPath) -> Vec<Contribution> {
+        self.spans
+            .contributions(path, self.at(path).is_some())
+            .into_iter()
+            .map(|c| Contribution {
+                at: c.at,
+                priority: c.prio,
+                won: c.won,
+                through: c.through,
+            })
+            .collect()
     }
 
     /// Returns the priority that won the merge of the attribute at `path`:

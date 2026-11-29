@@ -30,7 +30,9 @@ use crate::span::{SourceSpan, Span};
 /// The priority of a contribution, ordered from lowest to highest.
 ///
 /// [`Evaluated::priority`](crate::Evaluated::priority) returns the
-/// priority that won the merge of an attribute.
+/// priority that won the merge of an attribute, and
+/// [`Contribution::priority`](crate::Contribution) that of one
+/// contribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Prio {
     /// The default declared with the field in its struct.
@@ -48,7 +50,9 @@ pub enum Prio {
 }
 
 impl Prio {
-    pub(crate) fn name(self) -> &'static str {
+    /// Returns the name of the priority that diagnostics use: `declared
+    /// default`, `default`, `plain`, `force` or `exact`.
+    pub fn name(self) -> &'static str {
         match self {
             Prio::Declared => "declared default",
             Prio::Default => "default",

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use stav::{
     AttrPath, Format, Host, HostModule, HostValues, ImplicitRefs, ImportRoot, Limits, MemoryLoader,
-    RootSpec, Source, Span, SymbolType, Value, check,
+    Priority, RootSpec, Source, Span, SymbolType, Value, check,
 };
 
 const ROOT_DIR: &str = "app";
@@ -570,6 +570,136 @@ fn spans_and_symbols_point_at_the_source() {
     );
     let symbols: Vec<&str> = evaluated.symbols("Pkg").map(|(text, _)| text).collect();
     assert_eq!(symbols, ["editor"]);
+}
+
+#[test]
+fn contributions_carry_their_priority_and_include_chain() {
+    let text = "#! entries a.stav b.stav\n#- file a.stav\n\
+                struct Root { port: Int = 80, host: Str = \"h\" }\n\
+                fn overlay() -> Part<Root> = part {\n  include \"./c.stav\"\n}\n\
+                include overlay()\n\
+                port = force(443)\n#- file b.stav\n\
+                port = default(8080)\n#- file c.stav\n\
+                host = \"b\"\n";
+    let evaluated = evaluate(text);
+    let diagnostics = evaluated.diagnostics([]);
+    let show = |at: &stav::SourceSpan| {
+        let name = diagnostics.file_name(at.file).unwrap_or("?");
+        let text = diagnostics
+            .source(at.file)
+            .map_or("", |s| &s[at.span.range()]);
+        format!("{name}: {text}")
+    };
+    let port: Vec<_> = evaluated
+        .contributions(&stav::AttrPath::new(["port"]))
+        .into_iter()
+        .map(|c| (show(&c.at), c.priority, c.won, c.through.len()))
+        .collect();
+    assert_eq!(
+        port,
+        [
+            ("app/a.stav: 443".to_owned(), Priority::Force, true, 0),
+            ("app/b.stav: 8080".to_owned(), Priority::Default, false, 0),
+            ("app/a.stav: 80".to_owned(), Priority::Declared, false, 0),
+        ]
+    );
+    let host: Vec<_> = evaluated
+        .contributions(&stav::AttrPath::new(["host"]))
+        .into_iter()
+        .map(|c| {
+            (
+                show(&c.at),
+                c.priority,
+                c.won,
+                c.through.iter().map(show).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        host,
+        [
+            (
+                "app/c.stav: \"b\"".to_owned(),
+                Priority::Plain,
+                true,
+                vec![
+                    "app/a.stav: include \"./c.stav\"".to_owned(),
+                    "app/a.stav: include overlay()".to_owned()
+                ]
+            ),
+            (
+                "app/a.stav: \"h\"".to_owned(),
+                Priority::Declared,
+                false,
+                vec![]
+            )
+        ]
+    );
+    assert!(
+        evaluated
+            .contributions(&stav::AttrPath::new(["nothing"]))
+            .is_empty()
+    );
+}
+
+#[test]
+fn contributions_of_structs_removals_and_parts_inside_lists() {
+    let text = "#! entries a.stav\n#- file a.stav\n\
+        struct Server { port: Int = 1 }\n\
+        struct Root {\n\
+          server: Server = Server { port = 9 }\n\
+          ports: List<Int> = [80, 443]\n\
+          others: List<Int> = [1, 2]\n\
+          tags: List<Str> = []\n\
+        }\n\
+        include \"./b.stav\"\n\
+        server { port = 2 }\n\
+        others = remove(1)\n#- file b.stav\n\
+        server { port = force(3) }\n\
+        ports = force([80])\n\
+        ports = remove(80)\n\
+        tags = [\"b\"]\n";
+    let evaluated = evaluate(text);
+    let summary = |path: &[&str]| {
+        evaluated
+            .contributions(&AttrPath::new(path.iter().copied()))
+            .into_iter()
+            .map(|c| (c.priority, c.won))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        summary(&["server"]),
+        [
+            (Priority::Plain, true),
+            (Priority::Plain, true),
+            (Priority::Declared, true)
+        ]
+    );
+    assert_eq!(
+        summary(&["server", "port"]),
+        [
+            (Priority::Force, true),
+            (Priority::Plain, false),
+            (Priority::Declared, false)
+        ]
+    );
+    assert_eq!(
+        summary(&["ports"]),
+        [
+            (Priority::Force, true),
+            (Priority::Plain, false),
+            (Priority::Declared, false)
+        ]
+    );
+    assert_eq!(
+        summary(&["others"]),
+        [(Priority::Plain, true), (Priority::Declared, true)]
+    );
+    let element = evaluated.contributions(&stav::AttrPath::new(["tags", "0"]));
+    assert_eq!(element.len(), 1);
+    assert_eq!(element[0].priority, Priority::Plain);
+    assert!(element[0].won);
+    assert_eq!(element[0].through.len(), 1);
 }
 
 /// Returns the source text of every span of the attribute at `path`.

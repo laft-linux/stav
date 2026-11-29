@@ -1,5 +1,5 @@
-//! The `check` and `eval` commands: type checking and evaluating a program
-//! read from disk.
+//! The `check`, `eval` and `why` commands: type checking and evaluating a
+//! program read from disk.
 
 use std::fs;
 use std::io::{self, Write};
@@ -107,6 +107,64 @@ pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
             Ok(Status::Failure)
         }
     }
+}
+
+/// The arguments of `why`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct WhyArgs {
+    #[command(flatten)]
+    pub(crate) root: RootArgs,
+    /// The attribute to explain, written the way `eval --path` takes it.
+    pub(crate) path: AttrPath,
+    /// The number of evaluation steps after which evaluation stops.
+    #[arg(long, value_name = "STEPS", default_value_t = Limits::default().steps)]
+    pub(crate) fuel: u64,
+}
+
+/// Type checks and evaluates the program, and explains the attribute at a
+/// path on standard output: its value, then every contribution to it with
+/// its priority, whether it takes part in the value, and the `include`
+/// statements it came through. A path that names nothing is an error.
+///
+/// # Errors
+///
+/// Returns an error when the entry file cannot be read, a diagnostic
+/// cannot be written, or standard output cannot be written.
+pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
+    let Some(checked) = checked(&args.root, emitter)? else {
+        return Ok(Status::Failure);
+    };
+    emitter.diagnostics(checked.warnings())?;
+    let limits = Limits {
+        steps: args.fuel,
+        ..Limits::default()
+    };
+    let evaluated = match checked.eval(&limits) {
+        Ok(evaluated) => evaluated,
+        Err(diagnostics) => {
+            emitter.diagnostics(&diagnostics)?;
+            return Ok(Status::Failure);
+        }
+    };
+    let contributions = evaluated.contributions(&args.path);
+    let value = evaluated.value_at(&args.path);
+    if contributions.is_empty()
+        && let Err(diagnostics) = &value
+    {
+        emitter.diagnostics(diagnostics)?;
+        return Ok(Status::Failure);
+    }
+    if let Ok(value) = &value {
+        writeln!(
+            io::stdout().lock(),
+            "{} = {}",
+            args.path,
+            value.to_canonical_json()
+        )?;
+    }
+    let diagnostics = evaluated.diagnostics([]);
+    emitter.why(&diagnostics, &contributions)?;
+    Ok(Status::Success)
 }
 
 /// Loads and type checks the program, or reports why it does not check.

@@ -2851,14 +2851,23 @@ impl<'c> Eval<'c> {
                 let c = self.merge.contrib(id);
                 (std::cmp::Reverse(c.prio), c.seq)
             });
-            let mut spans: Vec<SourceSpan> = Vec::new();
+            let removals = self.removals(n);
+            let mut placed: Vec<Placed> = Vec::new();
             for id in ids {
-                let at = self.merge.contrib(id).at();
-                if !spans.contains(&at) {
-                    spans.push(at);
+                let c = self.merge.contrib(id);
+                let won = match &c.kind {
+                    Kind::Spent => false,
+                    Kind::Absent => true,
+                    Kind::Remove(_) => removals.contains(&id),
+                    _ if node.winners.is_empty() => true,
+                    _ => node.winners.contains(&id),
+                };
+                let record = Placed::new(c.at(), c.prio, won, c.via.as_deref());
+                if !placed.contains(&record) {
+                    placed.push(record);
                 }
             }
-            tree.nodes[slot].spans = spans;
+            tree.nodes[slot].spans = placed;
             let prio = node
                 .contribs
                 .iter()
@@ -2892,17 +2901,29 @@ impl<'c> Eval<'c> {
 struct Origin<'a> {
     at: SourceSpan,
     parts: Option<&'a Parts>,
+    /// The winning contribution that wrote the part, when a literal
+    /// recorded it.
+    from: Option<&'a Contrib>,
 }
 
 impl<'a> Origin<'a> {
-    fn new(file: FileId, written: &'a Written) -> Self {
+    fn new(from: &'a Contrib, written: &'a Written) -> Self {
         Self {
             at: SourceSpan {
-                file,
+                file: from.file,
                 span: written.span,
             },
             parts: written.parts.as_deref(),
+            from: Some(from),
         }
+    }
+
+    /// Returns the record of the contribution that wrote the part.
+    fn placed(&self) -> Placed {
+        self.from.map_or_else(
+            || Placed::new(self.at, Prio::Plain, true, None),
+            |c| Placed::new(self.at, c.prio, true, c.via.as_deref()),
+        )
     }
 }
 
@@ -2941,6 +2962,7 @@ impl Eval<'_> {
                     .map(|(c, _)| Origin {
                         at: c.at(),
                         parts: c.parts.as_deref(),
+                        from: Some(c),
                     })
                     .collect();
                 return self.add_spans(tree, self.inner_origins(&value, &origins), prio);
@@ -2950,12 +2972,13 @@ impl Eval<'_> {
         for (c, v) in winners {
             match c.parts.as_deref() {
                 Some(Parts::Elements(elements)) if set || elements.len() == v.items().len() => {
-                    written.extend(elements.iter().map(|(v, w)| (v, Origin::new(c.file, w))));
+                    written.extend(elements.iter().map(|(v, w)| (v, Origin::new(c, w))));
                 }
                 _ => written.extend(v.items().iter().map(|v| {
                     let origin = Origin {
                         at: c.at(),
                         parts: None,
+                        from: Some(c),
                     };
                     (v, origin)
                 })),
@@ -2979,12 +3002,7 @@ impl Eval<'_> {
             if origins.is_empty() {
                 continue;
             }
-            let mut seen = BTreeSet::new();
-            let spans = origins
-                .iter()
-                .map(|o| o.at)
-                .filter(|&at| seen.insert(at))
-                .collect();
+            let spans = origins.iter().map(|o| o.placed()).collect();
             let index = tree.nodes.len();
             tree.nodes.push(SpanNode {
                 spans,
@@ -3014,12 +3032,12 @@ impl Eval<'_> {
                 let groups = origins
                     .iter()
                     .filter_map(|o| match o.parts {
-                        Some(Parts::Elements(elements)) => Some(
+                        Some(Parts::Elements(elements)) => o.from.map(|from| {
                             elements
                                 .iter()
-                                .map(|(v, w)| (v, Origin::new(o.at.file, w)))
-                                .collect(),
-                        ),
+                                .map(|(v, w)| (v, Origin::new(from, w)))
+                                .collect()
+                        }),
                         _ => None,
                     })
                     .collect();
@@ -3032,7 +3050,7 @@ impl Eval<'_> {
                 let calls: Vec<Origin<'a>> = origins
                     .iter()
                     .filter_map(|o| match o.parts {
-                        Some(Parts::Payload(call)) => Some(Origin::new(o.at.file, call)),
+                        Some(Parts::Payload(call)) => o.from.map(|from| Origin::new(from, call)),
                         _ => None,
                     })
                     .collect();
@@ -3063,7 +3081,7 @@ impl Eval<'_> {
                             let i = entries
                                 .binary_search_by(|(k, _)| k.as_str().cmp(&name))
                                 .ok()?;
-                            Some(Origin::new(o.at.file, &entries[i].1))
+                            o.from.map(|from| Origin::new(from, &entries[i].1))
                         }
                         _ => None,
                     })
@@ -3112,6 +3130,27 @@ fn field_seg(i: usize) -> Seg {
     Seg::Field(u32::try_from(i).unwrap_or(u32::MAX))
 }
 
+/// One contribution to an attribute, with what [`Contribution`] reports of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) at: SourceSpan,
+    pub(crate) prio: Prio,
+    pub(crate) won: bool,
+    pub(crate) through: Vec<SourceSpan>,
+}
+
+impl Placed {
+    fn new(at: SourceSpan, prio: Prio, won: bool, through: Option<&Vec<SourceSpan>>) -> Self {
+        Self {
+            at,
+            prio,
+            won,
+            through: through.map_or_else(Vec::new, |v| v.as_slice().to_vec()),
+        }
+    }
+}
+
 /// Where each attribute of an evaluated value came from.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SpanTree {
@@ -3121,7 +3160,7 @@ pub(crate) struct SpanTree {
 #[derive(Debug, Clone, Default)]
 struct SpanNode {
     children: Vec<(String, usize)>,
-    spans: Vec<SourceSpan>,
+    spans: Vec<Placed>,
     /// The highest priority of the contributions to the attribute.
     prio: Option<Prio>,
     /// A tagged sum, whose one child is named by its variant.
@@ -3161,6 +3200,19 @@ impl SpanTree {
     /// Returns the spans of the attribute at `path`, as
     /// [`Evaluated::spans`](crate::Evaluated::spans) describes.
     pub(crate) fn spans(&self, path: &AttrPath, inside: bool) -> Vec<SourceSpan> {
+        let mut places: Vec<SourceSpan> = Vec::new();
+        for placed in self.contributions(path, inside) {
+            if !places.contains(&placed.at) {
+                places.push(placed.at);
+            }
+        }
+        places
+    }
+
+    /// Returns the contributions to the attribute at `path`, as
+    /// [`Evaluated::contributions`](crate::Evaluated::contributions)
+    /// describes.
+    pub(crate) fn contributions(&self, path: &AttrPath, inside: bool) -> Vec<Placed> {
         let Some(node) = self.find(path, inside) else {
             return Vec::new();
         };
@@ -3169,9 +3221,9 @@ impl SpanTree {
             return out;
         }
         for inner in self.below(node) {
-            for span in &inner.spans {
-                if !out.contains(span) {
-                    out.push(*span);
+            for placed in &inner.spans {
+                if !out.contains(placed) {
+                    out.push(placed.clone());
                 }
             }
         }

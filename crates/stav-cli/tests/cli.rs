@@ -789,3 +789,163 @@ fn explain_refuses_an_unknown_code() {
     error: `E9999` is not a Stav diagnostic code
     ");
 }
+
+/// A program whose attributes receive contributions of several
+/// priorities, some through a part file.
+const WHY: &[(&str, &str)] = &[
+    (
+        "app.stav",
+        r#"struct Root {
+  port: Int = 80
+  tags: List<Str> = []
+  hidden token: Str = "none"
+}
+
+include "./extra.stav"
+
+port = force(443)
+tags = ["a"]
+"#,
+    ),
+    ("extra.stav", "port = default(8080)\ntags = [\"b\"]\n"),
+];
+
+#[test]
+fn why_lists_every_contribution_with_its_priority() {
+    assert_snapshot!(run(
+        "why_lists_every_contribution",
+        WHY,
+        &["why", "app.stav", "port"],
+    ), @r#"
+    status: 0
+    --- stdout
+    port = 443
+    note: force, takes part in the value
+      ┌─ app.stav:9:14
+      │
+    9 │ port = force(443)
+      │              ^^^
+
+    note: default, lost
+      ┌─ extra.stav:1:16
+      │
+    1 │ port = default(8080)
+      │                ^^^^
+      │
+      ┌─ app.stav:7:1
+      │
+    7 │ include "./extra.stav"
+      │ ---------------------- included here
+
+    note: declared default, lost
+      ┌─ app.stav:2:15
+      │
+    2 │   port: Int = 80
+      │               ^^
+
+    --- stderr
+"#);
+    assert_snapshot!(run(
+        "why_lists_every_contribution",
+        WHY,
+        &["why", "app.stav", "tags"],
+    ), @r#"
+    status: 0
+    --- stdout
+    tags = ["b","a"]
+    note: plain, takes part in the value
+      ┌─ extra.stav:2:8
+      │
+    2 │ tags = ["b"]
+      │        ^^^^^
+      │
+      ┌─ app.stav:7:1
+      │
+    7 │ include "./extra.stav"
+      │ ---------------------- included here
+
+    note: plain, takes part in the value
+       ┌─ app.stav:10:8
+       │
+    10 │ tags = ["a"]
+       │        ^^^^^
+
+    note: declared default, lost
+      ┌─ app.stav:3:21
+      │
+    3 │   tags: List<Str> = []
+      │                     ^^
+
+    --- stderr
+"#);
+}
+
+#[test]
+fn why_lists_the_includes_of_a_part_inside_a_list() {
+    assert_snapshot!(run(
+        "why_lists_a_part_inside_a_list",
+        WHY,
+        &["why", "app.stav", "tags.0"],
+    ), @r#"
+    status: 0
+    --- stdout
+    tags.0 = "b"
+    note: plain, takes part in the value
+      ┌─ extra.stav:2:9
+      │
+    2 │ tags = ["b"]
+      │         ^^^
+      │
+      ┌─ app.stav:7:1
+      │
+    7 │ include "./extra.stav"
+      │ ---------------------- included here
+
+    --- stderr
+    "#);
+}
+
+#[test]
+fn why_reports_a_path_that_names_nothing() {
+    assert_snapshot!(run(
+        "why_reports_a_path_that_names_nothing",
+        WHY,
+        &["why", "app.stav", "port.nope"],
+    ), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0805]: there is no attribute `port.nope`
+
+"#);
+}
+
+#[test]
+fn why_lists_a_hidden_field_without_its_value() {
+    assert_snapshot!(run(
+        "why_lists_a_hidden_field",
+        WHY,
+        &["why", "app.stav", "token"],
+    ), @r#"
+    status: 0
+    --- stdout
+    note: declared default, takes part in the value
+      ┌─ app.stav:4:23
+      │
+    4 │   hidden token: Str = "none"
+      │                       ^^^^^^
+
+    --- stderr
+"#);
+}
+
+#[test]
+fn why_reports_errors_and_prints_nothing() {
+    let output = run(
+        "why_reports_errors",
+        &[("app.stav", "struct Root { a: Int = 1 }\na = \"x\"\n")],
+        &["why", "app.stav", "a"],
+    );
+    assert!(output.starts_with("status: 1\n--- stdout\n"));
+    assert!(output.contains("error["));
+}

@@ -77,7 +77,7 @@ pub use check::{
 };
 pub use de::ConvertError;
 pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};
-pub use eval::{Evaluated, HostValues, Limits, Priority};
+pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;
 pub use lexer::{Lexed, lex};

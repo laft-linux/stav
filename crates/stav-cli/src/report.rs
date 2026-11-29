@@ -13,7 +13,7 @@ use codespan_reporting::files::{self, Files, SimpleFile};
 use codespan_reporting::term::termcolor::{ColorChoice, StandardStream};
 use codespan_reporting::term::{self, Config};
 use serde::Serialize;
-use stav::{Diagnostic, Diagnostics, FileId, Severity, Span};
+use stav::{Contribution, Diagnostic, Diagnostics, FileId, Severity, Span};
 
 /// The form diagnostics are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -27,7 +27,7 @@ pub(crate) enum MessageFormat {
 /// When diagnostics for people are colored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Color {
-    /// When standard error is a terminal and `NO_COLOR` is unset or empty.
+    /// When the stream is a terminal and `NO_COLOR` is unset or empty.
     Auto,
     /// Always, even when `NO_COLOR` is set.
     Always,
@@ -35,29 +35,29 @@ pub(crate) enum Color {
     Never,
 }
 
-/// Writes diagnostics to standard error in one [`MessageFormat`].
+/// Writes diagnostics to standard error in one [`MessageFormat`], and
+/// the explanation of an attribute that `why` gives to standard output.
 pub(crate) struct Emitter {
     format: MessageFormat,
     color: ColorChoice,
+    stdout_color: ColorChoice,
 }
 
 impl Emitter {
     /// Returns an emitter that writes in `format`, colored as `color` asks.
     pub(crate) fn new(format: MessageFormat, color: Color) -> Self {
-        let colored = match color {
-            Color::Always => true,
-            Color::Never => false,
-            Color::Auto => {
-                io::stderr().is_terminal()
-                    && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
-            }
+        let no_color = || std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        let choice = |terminal: bool| match color {
+            Color::Always => ColorChoice::Always,
+            Color::Never => ColorChoice::Never,
+            Color::Auto if terminal && no_color() => ColorChoice::Always,
+            Color::Auto => ColorChoice::Never,
         };
-        let color = if colored {
-            ColorChoice::Always
-        } else {
-            ColorChoice::Never
-        };
-        Self { format, color }
+        Self {
+            format,
+            color: choice(io::stderr().is_terminal()),
+            stdout_color: choice(io::stdout().is_terminal()),
+        }
     }
 
     /// Writes every diagnostic of a program, in order.
@@ -70,15 +70,63 @@ impl Emitter {
         for item in diagnostics.iter() {
             let labels = item.diagnostic.labels.iter().filter_map(|label| label.file);
             for file in item.file.into_iter().chain(labels) {
-                if let (Some(name), Some(text)) =
-                    (diagnostics.file_name(file), diagnostics.source(file))
-                {
-                    sources.0.insert(file.index(), SimpleFile::new(name, text));
-                }
+                sources.add(diagnostics, file);
             }
         }
         for item in diagnostics.iter() {
             self.emit(&sources, item.file.map(FileId::index), &item.diagnostic)?;
+        }
+        Ok(())
+    }
+
+    /// Writes each contribution to standard output: its priority and
+    /// whether it takes part in the value, above the source excerpt that
+    /// wrote it, with a label on every `include` it came through.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard output cannot be written.
+    pub(crate) fn why(
+        &self,
+        diagnostics: &Diagnostics,
+        contributions: &[Contribution],
+    ) -> io::Result<()> {
+        let mut sources = Sources::default();
+        for file in contributions
+            .iter()
+            .flat_map(|c| std::iter::once(c.at.file).chain(c.through.iter().map(|at| at.file)))
+        {
+            sources.add(diagnostics, file);
+        }
+        let stdout = StandardStream::stdout(self.stdout_color);
+        let mut out = stdout.lock();
+        for contribution in contributions {
+            let at = contribution.at.file.index();
+            let mut labels = vec![cs::Label::primary(at, contribution.at.span.range())];
+            labels.extend(
+                contribution
+                    .through
+                    .iter()
+                    .filter(|through| sources.0.contains_key(&through.file.index()))
+                    .map(|through| {
+                        cs::Label::secondary(through.file.index(), through.span.range())
+                            .with_message("included here")
+                    }),
+            );
+            let outcome = if contribution.won {
+                "takes part in the value"
+            } else {
+                "lost"
+            };
+            let note = cs::Diagnostic::new(cs::Severity::Note)
+                .with_message(format!("{}, {outcome}", contribution.priority.name()))
+                .with_labels(labels);
+            term::emit_to_write_style(&mut out, &Config::default(), &sources, &note).map_err(
+                |error| match error {
+                    files::Error::Io(error) => error,
+                    error => io::Error::other(error.to_string()),
+                },
+            )?;
         }
         Ok(())
     }
@@ -138,7 +186,17 @@ impl Emitter {
 #[derive(Default)]
 struct Sources<'a>(BTreeMap<usize, SimpleFile<&'a str, &'a str>>);
 
-impl Sources<'_> {
+impl<'a> Sources<'a> {
+    /// Adds `file` when the program holds its name and text.
+    fn add<'d>(&mut self, diagnostics: &'d Diagnostics, file: FileId)
+    where
+        'd: 'a,
+    {
+        if let (Some(name), Some(text)) = (diagnostics.file_name(file), diagnostics.source(file)) {
+            self.0.insert(file.index(), SimpleFile::new(name, text));
+        }
+    }
+
     fn get(&self, id: usize) -> Result<&SimpleFile<&str, &str>, files::Error> {
         self.0.get(&id).ok_or(files::Error::FileMissing)
     }

@@ -51,6 +51,9 @@ enum Command {
     Check(run::RootArgs),
     /// Type checks and evaluates a program, and prints its value.
     Eval(run::EvalArgs),
+    /// Explains the value of an attribute: every contribution to it, with
+    /// its priority and where it was written.
+    Why(run::WhyArgs),
     /// Prints the explanation of a diagnostic code, with an example and
     /// its fix.
     Explain {
@@ -75,6 +78,7 @@ fn main() -> ExitCode {
         Command::Fmt { check, paths } => fmt::run(paths, *check, &emitter),
         Command::Check(args) => run::check(args, &emitter),
         Command::Eval(args) => run::eval(args, &emitter),
+        Command::Why(args) => run::why(args, &emitter),
         Command::Explain { code } => return explain(code),
     };
     match result {
