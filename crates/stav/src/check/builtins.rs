@@ -196,6 +196,23 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Reports a call of the priority marker `b` outside the right side of
+    /// an attribute statement.
+    pub(super) fn marker_outside_attribute(&mut self, cx: &mut Cx, b: Builtin, span: Span) {
+        self.error(
+            cx.file,
+            Diagnostic::error(
+                "E0441",
+                span,
+                format!(
+                    "`{}` is a priority marker, valid only as the whole right side of an attribute",
+                    b.name()
+                ),
+            )
+            .with_help(format!("write `attribute = {}(...)`", b.name())),
+        );
+    }
+
     /// Types a call of the built-in `b` and returns its result type.
     pub(super) fn builtin(
         &mut self,
@@ -204,9 +221,10 @@ impl<'p> Checker<'p> {
         args: &[ast::Arg<'p>],
         expected: Option<TypeId>,
         span: Span,
+        receiver: Option<Expr<'p>>,
     ) -> TypeId {
         let name = format!("`{}`", b.name());
-        if !self.arity(cx, args, b.arity(), &name, span) {
+        if !self.arity(cx, args, b.arity(), &name, span, receiver) {
             return match b {
                 Builtin::Fail | Builtin::Default | Builtin::Force | Builtin::Exact => {
                     expected.unwrap_or(TypeId::ERROR)
@@ -214,7 +232,9 @@ impl<'p> Checker<'p> {
                 _ => TypeId::ERROR,
             };
         }
-        let values: Vec<Option<Expr<'p>>> = args.iter().map(|a| a.value()).collect();
+        let mut values: Vec<Option<Expr<'p>>> = Vec::with_capacity(args.len() + 1);
+        values.extend(receiver.map(Some));
+        values.extend(args.iter().map(|a| a.value()));
         let mut arg = |this: &mut Self, cx: &mut Cx, i: usize, ty: Option<TypeId>| match values[i] {
             Some(e) => this.expr(cx, e, ty),
             None => TypeId::ERROR,
@@ -222,15 +242,7 @@ impl<'p> Checker<'p> {
         let s = Some(TypeId::STR);
         match b {
             Builtin::Default | Builtin::Force | Builtin::Exact => {
-                self.error(
-                    cx.file,
-                    Diagnostic::error(
-                        "E0441",
-                        span,
-                        format!("{name} is a priority marker, valid only as the whole right side of an attribute"),
-                    )
-                    .with_help(format!("write `attribute = {}(...)`", b.name())),
-                );
+                self.marker_outside_attribute(cx, b, span);
                 arg(self, cx, 0, expected)
             }
             Builtin::Remove => {

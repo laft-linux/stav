@@ -1,0 +1,39 @@
+#- file main.stav
+import "./lib.stav" as net
+
+struct S { zap: Int = 1 }
+struct Root {
+  xs: List<Int> = [1]
+  s: S = S {}
+  a: Int = self.s.zap()
+  b: Int = "a".first()
+  c: Int = self.xs.nope()
+  d: Int = self.xs.first(1)
+  e: Int = self.xs.first(xs = [1])
+  f: Int = self.xs.sub(xs = [1])
+  g: Int = 5.g()
+  h: Int = self.double()
+  i: Int = self.xs.force(1)
+  j: Int = net.port(8080)
+  k: Int = net.nope(1)
+  l: Int = self.xs.len(1)
+  m: Int = self.xs.first().double(1)
+  n: Int = self.xs.first(first = [1])
+  o: Int = 3.direct()
+  p: Int = let first = 5 in self.xs.first()
+  q: Int = 7.topp()
+  x: Int = 0
+  y: Int = 0
+}
+x = self.y.double()
+y = self.x.double()
+fn double(n: Int) -> Int = n * 2
+fn first(xs: List<Int>) -> Int = xs[0]
+fn sub(n: Int, by: Int = 1) -> Int = n - by
+fn no_arg() -> Int = 7.no_arg()
+fn markers(force: Int) -> Int = 5.force(1)
+fn direct(n: Int) -> Int = n.direct()
+let g = fn(x: Int) = x
+let top = 7
+#- file lib.stav
+fn port(n: Int) -> Int = n

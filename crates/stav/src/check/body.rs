@@ -568,7 +568,7 @@ impl<'p> Checker<'p> {
                         format!("`{}` takes one positional argument", token.text()),
                     ),
                 );
-                self.synth_args(cx, &args);
+                self.synth_args(cx, &args, None);
                 None
             }
         }

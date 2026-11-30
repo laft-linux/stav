@@ -4,6 +4,8 @@ Stav has 47 built-in functions. They are in scope in every file without an impor
 
 ## Calling builtins
 
+A builtin can also be called as a method: `"ab".len()` means `len("ab")`, as [calls](/reference/expressions#calls) describes.
+
 Builtins take positional arguments only. A named argument or a wrong number of arguments is [`E0444`](/reference/error-codes#e0444).
 
 <!-- file: named.stav -->

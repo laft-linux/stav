@@ -1,0 +1,6 @@
+struct Root { xs: List<Int> = [3, 1, 2], a: Int = 0, b: Int = 0, c: Int = 0 }
+fn double(n: Int) -> Int = n * 2
+fn first(xs: List<Int>) -> Int = xs[0]
+a = first(xs)
+b = xs.first()
+c = xs[0].double()

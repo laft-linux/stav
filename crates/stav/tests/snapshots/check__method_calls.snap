@@ -1,0 +1,18 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+fn double(n: Int) -> Int in app/main.stav
+fn first(xs: List<Int>) -> Int in app/main.stav
+fn sub(n: Int, by: Int) -> Int in app/main.stav
+fn sort(xs: List<Int>) -> Int in app/main.stav
+uses Root defaults -> double
+uses Root defaults -> first
+uses Root defaults -> sub
+uses Root defaults -> sort
+bodies unit 0
+unit 0 app/main.stav
+  12:16 let first: Str

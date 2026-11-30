@@ -1,5 +1,6 @@
 //! Typing calls: of top-level functions, payload variants, built-in
-//! functions, symbol constructors and function values.
+//! functions, symbol constructors and function values, and method calls,
+//! which call the first two with their base as the first argument.
 
 use super::builtins::{self, Builtin, PRIORITY_MARKERS};
 use super::decls::{GlobalKind, ValueItem};
@@ -35,9 +36,9 @@ impl<'p> Checker<'p> {
     ) -> (TypeId, Meaning) {
         let args: Vec<ast::Arg<'p>> = call.args().map(|a| a.args().collect()).unwrap_or_default();
         let span = call.syntax().span();
-        let target = match call.callee() {
+        let (target, receiver) = match call.callee() {
             Some(callee) => self.callee(cx, callee, want),
-            None => CallTarget::Error,
+            None => (CallTarget::Error, None),
         };
         match target {
             CallTarget::Global(g) => {
@@ -46,7 +47,10 @@ impl<'p> Checker<'p> {
                 };
                 let (params, ret) = (sig.params.clone(), sig.ret);
                 let name = self.globals[g.index()].name.clone();
-                let slots = self.bind_args(cx, &params, &args, &name, span);
+                if let Some(owner) = cx.owner {
+                    self.calls.depend(owner, Node::Global(g), cx.file, span);
+                }
+                let slots = self.bind_args(cx, &params, &args, &name, span, receiver);
                 let fact = CallFact {
                     callee: Callee::Global(g),
                     args: slots,
@@ -65,7 +69,7 @@ impl<'p> Checker<'p> {
                         )
                         .with_help(format!("write `{}` without parentheses", variant.name)),
                     );
-                    self.synth_args(cx, &args);
+                    self.synth_args(cx, &args, None);
                     return (self.types.intern(Type::Sum(s)), Meaning::Plain);
                 };
                 if let Some(field) = fields.iter().find_map(|f| self.held(f.ty)) {
@@ -77,7 +81,7 @@ impl<'p> Checker<'p> {
                     self.calls
                         .depend(owner, Node::SumDefaults(s), cx.file, span);
                 }
-                let slots = self.bind_args(cx, &fields, &args, &variant.name, span);
+                let slots = self.bind_args(cx, &fields, &args, &variant.name, span, None);
                 let fact = CallFact {
                     callee: Callee::Variant {
                         sum: s,
@@ -88,23 +92,23 @@ impl<'p> Checker<'p> {
                 (self.types.intern(Type::Sum(s)), Meaning::Call(fact))
             }
             CallTarget::Builtin(b) => {
-                let ty = self.builtin(cx, b, &args, expected, span);
+                let ty = self.builtin(cx, b, &args, expected, span, receiver);
                 let fact = CallFact {
                     callee: Callee::Builtin(b),
-                    args: positional(&args),
+                    args: positional(&args, receiver),
                 };
                 (ty, Meaning::Call(fact))
             }
             CallTarget::Constructor(s) => {
                 let name = self.types.symbols[s.index()].constructor.clone();
-                if self.arity(cx, &args, 1, &name, span)
+                if self.arity(cx, &args, 1, &name, span, None)
                     && let Some(v) = args[0].value()
                 {
                     self.expr(cx, v, Some(TypeId::STR));
                 }
                 let fact = CallFact {
                     callee: Callee::Constructor(s),
-                    args: positional(&args),
+                    args: positional(&args, None),
                 };
                 (self.types.intern(Type::Symbol(s)), Meaning::Call(fact))
             }
@@ -112,7 +116,7 @@ impl<'p> Checker<'p> {
                 let (params, ret) = match self.types.get(self.types.peel(ty)).clone() {
                     Type::Fn(params, ret) => (params, ret),
                     Type::Error => {
-                        self.synth_args(cx, &args);
+                        self.synth_args(cx, &args, None);
                         return (TypeId::ERROR, Meaning::Plain);
                     }
                     _ => {
@@ -125,11 +129,11 @@ impl<'p> Checker<'p> {
                                 format!("a value of type `{rendered}` cannot be called"),
                             ),
                         );
-                        self.synth_args(cx, &args);
+                        self.synth_args(cx, &args, None);
                         return (TypeId::ERROR, Meaning::Plain);
                     }
                 };
-                if self.arity(cx, &args, params.len(), "the function value", span) {
+                if self.arity(cx, &args, params.len(), "the function value", span, None) {
                     for (arg, param) in args.iter().zip(&params) {
                         if let Some(v) = arg.value() {
                             self.expr(cx, v, Some(*param));
@@ -138,19 +142,20 @@ impl<'p> Checker<'p> {
                 }
                 let fact = CallFact {
                     callee: Callee::Value,
-                    args: positional(&args),
+                    args: positional(&args, None),
                 };
                 (ret, Meaning::Call(fact))
             }
             CallTarget::Error => {
-                self.synth_args(cx, &args);
+                self.synth_args(cx, &args, None);
                 (expected.unwrap_or(TypeId::ERROR), Meaning::Plain)
             }
         }
     }
 
-    /// Checks that `args` are `count` positional arguments, and checks the
-    /// arguments without expected types otherwise.
+    /// Checks that `args` and the base of a method call are `count`
+    /// positional arguments, and checks them without expected types
+    /// otherwise.
     pub(super) fn arity(
         &mut self,
         cx: &mut Cx,
@@ -158,6 +163,7 @@ impl<'p> Checker<'p> {
         count: usize,
         what: &str,
         span: Span,
+        receiver: Option<Expr<'p>>,
     ) -> bool {
         if let Some(named) = args.iter().find(|a| a.name().is_some()) {
             self.error(
@@ -168,29 +174,35 @@ impl<'p> Checker<'p> {
                     format!("{what} takes positional arguments only"),
                 ),
             );
-            self.synth_args(cx, args);
+            self.synth_args(cx, args, receiver);
             return false;
         }
-        if args.len() != count {
+        let found = args.len() + usize::from(receiver.is_some());
+        if found != count {
             let plural = if count == 1 { "" } else { "s" };
             self.error(
                 cx.file,
                 Diagnostic::error(
                     "E0444",
                     span,
-                    format!(
-                        "{what} takes {count} argument{plural}, found {}",
-                        args.len()
-                    ),
+                    format!("{what} takes {count} argument{plural}, found {found}"),
                 ),
             );
-            self.synth_args(cx, args);
+            self.synth_args(cx, args, receiver);
             return false;
         }
         true
     }
 
-    pub(super) fn synth_args(&mut self, cx: &mut Cx, args: &[ast::Arg<'p>]) {
+    pub(super) fn synth_args(
+        &mut self,
+        cx: &mut Cx,
+        args: &[ast::Arg<'p>],
+        receiver: Option<Expr<'p>>,
+    ) {
+        if let Some(base) = receiver {
+            self.expr(cx, base, Some(TypeId::ERROR));
+        }
         for arg in args {
             if let Some(v) = arg.value() {
                 self.expr(cx, v, Some(TypeId::ERROR));
@@ -228,19 +240,25 @@ impl<'p> Checker<'p> {
         shadowed
     }
 
-    /// Resolves what a call calls.
-    fn callee(&mut self, cx: &mut Cx, callee: Expr<'p>, want: Option<TypeId>) -> CallTarget {
+    /// Resolves what a call calls, and returns the base of a method call,
+    /// which is its first argument.
+    fn callee(
+        &mut self,
+        cx: &mut Cx,
+        callee: Expr<'p>,
+        want: Option<TypeId>,
+    ) -> (CallTarget, Option<Expr<'p>>) {
         let span = callee.syntax().span();
         let start = cx.reads.len();
         let item = match callee {
             Expr::Name(name) => {
                 let Some(token) = name.token() else {
-                    return CallTarget::Error;
+                    return (CallTarget::Error, None);
                 };
                 let text = token.text();
                 let marker = PRIORITY_MARKERS.contains(&text);
                 if marker && self.marker_shadowed(cx, token) {
-                    return CallTarget::Error;
+                    return (CallTarget::Error, None);
                 }
                 if !marker
                     && (cx.lookup(text).is_some() || self.lookup_value(cx.file, text).is_some())
@@ -260,16 +278,16 @@ impl<'p> Checker<'p> {
                         callee.syntax(),
                         Fact::Expr(ExprFact { ty, meaning, reads }),
                     );
-                    return target;
+                    return (target, None);
                 }
                 if !marker
                     && let Some(s) = want.and_then(|w| self.types.as_sum(w))
                     && let Some((index, _)) = self.types.sum(s).variant(text)
                 {
-                    return CallTarget::Variant(s, index);
+                    return (CallTarget::Variant(s, index), None);
                 }
                 if let Some(b) = builtins::lookup(text) {
-                    return CallTarget::Builtin(b);
+                    return (CallTarget::Builtin(b), None);
                 }
                 if !marker
                     && let Some(i) = self
@@ -278,7 +296,7 @@ impl<'p> Checker<'p> {
                         .iter()
                         .position(|s| s.constructor == text)
                 {
-                    return CallTarget::Constructor(SymbolId::new(i));
+                    return (CallTarget::Constructor(SymbolId::new(i)), None);
                 }
                 if self.lookup_type(cx.file, text).is_some() {
                     self.error(
@@ -290,10 +308,10 @@ impl<'p> Checker<'p> {
                         )
                         .with_help(format!("write `{text} {{ ... }}` for a struct value")),
                     );
-                    return CallTarget::Error;
+                    return (CallTarget::Error, None);
                 }
                 if self.used_too_early(cx, text, span) {
-                    return CallTarget::Error;
+                    return (CallTarget::Error, None);
                 }
                 let mut candidates: Vec<String> = cx.scope.names().map(str::to_owned).collect();
                 candidates.extend(self.value_names(cx.file));
@@ -312,12 +330,17 @@ impl<'p> Checker<'p> {
                     Diagnostic::error("E0302", span, format!("unknown function `{text}`"))
                         .with_optional_help(help),
                 );
-                return CallTarget::Error;
+                return (CallTarget::Error, None);
             }
-            Expr::Field(_) => self.static_path(cx, callee),
+            Expr::Field(field) => {
+                let Some(item) = self.static_path(cx, callee) else {
+                    return self.method(cx, field);
+                };
+                Some(item)
+            }
             _ => None,
         };
-        match item {
+        let target = match item {
             Some(PathItem::Value(g)) => {
                 let (ty, meaning) = self.global_value(cx, g, span);
                 let reads = cx.reads[start..].to_vec();
@@ -341,7 +364,101 @@ impl<'p> Checker<'p> {
                 CallTarget::Error
             }
             None => CallTarget::Value(self.expr(cx, callee, None)),
+        };
+        (target, None)
+    }
+
+    /// Resolves the method call `base.name(...)`, which calls the function
+    /// or the built-in `name` with `base` as its first argument. A callee
+    /// that is no method call, or a name that is no function, returns no
+    /// base: the call is typed as the field read followed by a call, or it
+    /// failed.
+    fn method(&mut self, cx: &mut Cx, field: ast::FieldExpr<'p>) -> (CallTarget, Option<Expr<'p>>) {
+        let (Some(base), Some(member)) = (field.base(), field.field()) else {
+            return (CallTarget::Error, None);
+        };
+        let callee = Expr::Field(field);
+        if field.is_optional() || matches!(base, Expr::SelfExpr(_)) {
+            return (CallTarget::Value(self.expr(cx, callee, None)), None);
         }
+        let text = member.text();
+        let span = member.span();
+        let marker = PRIORITY_MARKERS.contains(&text);
+        if marker {
+            if !self.marker_shadowed(cx, member)
+                && let Some(b) = builtins::lookup(text)
+            {
+                self.marker_outside_attribute(cx, b, callee.syntax().span());
+            }
+            self.expr(cx, base, Some(TypeId::ERROR));
+            return (CallTarget::Error, None);
+        }
+        let found = self.lookup_value(cx.file, text);
+        let function = match found {
+            Some(ValueItem::Global(g))
+                if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)) =>
+            {
+                Some(CallTarget::Global(g))
+            }
+            _ => builtins::lookup(text).map(CallTarget::Builtin),
+        };
+        let Some(target) = function else {
+            self.unknown_method(cx, base, text, span, found);
+            return (CallTarget::Error, None);
+        };
+        (target, Some(base))
+    }
+
+    /// Reports a method call whose name is no top-level function and no
+    /// built-in, and checks its base.
+    fn unknown_method(
+        &mut self,
+        cx: &mut Cx,
+        base: Expr<'p>,
+        text: &str,
+        span: Span,
+        found: Option<ValueItem>,
+    ) {
+        let names_a_fn = |name: &str| {
+            matches!(
+                self.lookup_value(cx.file, name),
+                Some(ValueItem::Global(g))
+                    if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_))
+            )
+        };
+        let help = if matches!(found, Some(ValueItem::Module(_))) {
+            Some(format!(
+                "`{text}` is an import, and a method call names a top-level `fn` or a built-in"
+            ))
+        } else if found.is_some() || cx.lookup(text).is_some() {
+            Some(format!(
+                "`{text}` is a binding in scope, and a method call names a top-level `fn` or a built-in"
+            ))
+        } else {
+            let mut candidates: Vec<String> = self
+                .value_names(cx.file)
+                .into_iter()
+                .filter(|n| names_a_fn(n))
+                .collect();
+            candidates.extend(builtins::names().map(str::to_owned));
+            did_you_mean(text, candidates.iter().map(String::as_str))
+        };
+        let ty = self.expr(cx, base, None);
+        let mut diagnostic = Diagnostic::error("E0302", span, format!("unknown function `{text}`"))
+            .with_optional_help(help);
+        if self.types.as_struct(ty).is_some_and(|s| {
+            self.types
+                .structure(s)
+                .fields
+                .iter()
+                .any(|f| f.name == text)
+        }) {
+            diagnostic = diagnostic.with_note(format!(
+                "`{}` has a field `{text}`, which is not a function",
+                base.syntax().text()
+            ));
+        }
+        self.error(cx.file, diagnostic);
     }
 
     fn expr_kind_name_callee(
@@ -369,9 +486,9 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// Matches the arguments of a call to the parameters, checks each
-    /// argument against its parameter, and returns the argument of every
-    /// parameter.
+    /// Matches the arguments of a call to the parameters, with the base
+    /// of a method call as the first, checks each against its parameter,
+    /// and returns the argument of every parameter.
     fn bind_args(
         &mut self,
         cx: &mut Cx,
@@ -379,14 +496,36 @@ impl<'p> Checker<'p> {
         args: &[ast::Arg<'p>],
         what: &str,
         span: Span,
+        receiver: Option<Expr<'p>>,
     ) -> Vec<Option<usize>> {
         let mut slots: Vec<Option<usize>> = vec![None; params.len()];
         let mut filled = vec![false; params.len()];
+        let offset = usize::from(receiver.is_some());
+        if let Some(base) = receiver {
+            match params.first() {
+                Some(param) => {
+                    slots[0] = Some(base.syntax().index());
+                    filled[0] = true;
+                    self.expr(cx, base, Some(param.ty));
+                }
+                None => {
+                    self.expr(cx, base, Some(TypeId::ERROR));
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0444",
+                            base.syntax().span(),
+                            format!("`{what}` takes no arguments, found 1"),
+                        ),
+                    );
+                }
+            }
+        }
         for (i, arg) in args.iter().enumerate() {
             let value = arg.value();
             let index = match arg.name() {
-                None if i < params.len() => Some(i),
-                None if i > params.len() => None,
+                None if i + offset < params.len() => Some(i + offset),
+                None if i + offset > params.len() => None,
                 None => {
                     let plural = if params.len() == 1 { "" } else { "s" };
                     self.error(
@@ -397,7 +536,7 @@ impl<'p> Checker<'p> {
                             format!(
                                 "`{what}` takes {} argument{plural}, found {}",
                                 params.len(),
-                                args.len()
+                                args.len() + offset
                             ),
                         ),
                     );
@@ -474,9 +613,12 @@ impl<'p> Checker<'p> {
     }
 }
 
-/// Returns the node index of every positional argument.
-fn positional(args: &[ast::Arg<'_>]) -> Vec<Option<usize>> {
-    args.iter()
-        .map(|a| a.value().map(|v| v.syntax().index()))
+/// Returns the node index of every positional argument, with the base of
+/// a method call first.
+fn positional(args: &[ast::Arg<'_>], receiver: Option<Expr<'_>>) -> Vec<Option<usize>> {
+    receiver
+        .iter()
+        .map(|base| Some(base.syntax().index()))
+        .chain(args.iter().map(|a| a.value().map(|v| v.syntax().index())))
         .collect()
 }

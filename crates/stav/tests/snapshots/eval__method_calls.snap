@@ -1,0 +1,22 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "port": 80,
+  "a": 1,
+  "b": 2,
+  "c": 10,
+  "d": 5,
+  "e": 4,
+  "f": 5,
+  "g": 6,
+  "h": "y",
+  "i": [
+    2,
+    4
+  ],
+  "j": 2,
+  "k": 3
+}

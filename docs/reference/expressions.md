@@ -138,6 +138,55 @@ let b = local(port = 9000)
 let c = Ready.check(["probe"], timeout = 5)
 ```
 
+`x.f(args)` with `x` a value calls the function `f` with `x` as its first argument, so it means `f(x, args)`. `f` is a top-level `fn` in scope or a builtin, in that order, and nothing else: never a local binding, a top-level `let`, a member of an imported module (`net.port(8080)` still calls the module member), a variant or a symbol constructor. The named arguments and the defaults of the parameters work as in any call, and the formatter keeps the form you wrote.
+
+<!-- file: method.stav -->
+
+```stav
+struct Root {
+  xs: List<Int> = [3, 1, 2]
+  port: Int = 80
+  a: Int = self.xs.len().double()
+  b: Int = 8.sub(by = 3)
+}
+
+fn double(n: Int) -> Int = n * 2
+fn sub(n: Int, by: Int = 1) -> Int = n - by
+```
+
+<!-- run: eval -o toml method.stav -->
+
+```toml
+xs = [3, 1, 2]
+port = 80
+a = 6
+b = 5
+```
+
+A name that is no such function is [`E0302`](/reference/error-codes#e0302), also when `x` has a field of that name, since a field is never a function. The diagnostic then says so:
+
+<!-- file: field.stav -->
+
+```stav
+struct Server { port: Int = 80 }
+struct Root { server: Server = Server {}, a: Int = self.server.port() }
+```
+
+<!-- run: check field.stav -->
+
+```text
+error[E0302]: unknown function `port`
+  ┌─ field.stav:2:64
+  │
+2 │ struct Root { server: Server = Server {}, a: Int = self.server.port() }
+  │                                                                ^^^^
+  │
+  = note: `self.server` has a field `port`, which is not a function
+  = help: did you mean `sort`?
+```
+
+`self.port()` is not a method call, because `self` on its own is not a value. It is the field read followed by a call, which is an error as before.
+
 A variant constructor call eagerly builds a complete plain value. Its omitted payload defaults are evaluated like function parameter defaults, even if the caller ignores the value or higher merge contributions replace its payload fields. Only a struct or map literal written as a default is split into field or key contributions. See [declared defaults](/reference/merging#declared-defaults) for the distinction.
 
 Functions cannot call themselves, directly or through other functions. The [totality](/reference/totality) page explains why and what to write instead.

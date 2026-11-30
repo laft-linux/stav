@@ -1,0 +1,60 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0302]: unknown function `zap`
+  --> app/main.stav:7:19
+  note: `self.s` has a field `zap`, which is not a function
+  help: did you mean `map`?
+error[E0401]: expected `List<Int>`, found `Str`
+  --> app/main.stav:8:12
+error[E0302]: unknown function `nope`
+  --> app/main.stav:9:20
+error[E0444]: `first` takes 1 argument, found 2
+  --> app/main.stav:10:26
+error[E0204]: argument `xs` is given more than once
+  --> app/main.stav:11:26
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:12:12
+error[E0302]: `sub` has no parameter `xs`
+  --> app/main.stav:12:24
+error[E0302]: unknown function `g`
+  --> app/main.stav:13:14
+  help: `g` is a binding in scope, and a method call names a top-level `fn` or a built-in
+error[E0303]: no enclosing block has a field `double`
+  --> app/main.stav:14:17
+error[E0441]: `force` is a priority marker, valid only as the whole right side of an attribute
+  --> app/main.stav:15:12
+  help: write `attribute = force(...)`
+error[E0302]: module `net` has no declaration `nope`
+  --> app/main.stav:17:16
+error[E0444]: `len` takes 1 argument, found 2
+  --> app/main.stav:18:12
+error[E0444]: `double` takes 1 argument, found 2
+  --> app/main.stav:19:35
+error[E0302]: `first` has no parameter `first`
+  --> app/main.stav:20:26
+error[E0302]: unknown function `topp`
+  --> app/main.stav:23:14
+warning[W0607]: `self` dependencies form a cycle unless something overrides them
+  --> app/main.stav:27:5
+  label: app/main.stav:27:5: `Root.x` reads `Root.y`
+  label: app/main.stav:28:5: `Root.y` reads `Root.x`
+  note: cycle: Root.x -> Root.y -> Root.x
+  help: set one of the attributes without `self` at a higher priority
+error[E0444]: `no_arg` takes no arguments, found 1
+  --> app/main.stav:32:22
+error[E0610]: `no_arg` calls itself
+  --> app/main.stav:32:22
+  note: cycle: `no_arg` -> `no_arg`
+  note: evaluation must terminate, so functions cannot recurse
+  help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
+error[E0307]: `force` here is the priority marker, but a binding `force` is in scope
+  --> app/main.stav:33:35
+  help: rename the binding
+error[E0610]: `direct` calls itself
+  --> app/main.stav:34:28
+  note: cycle: `direct` -> `direct`
+  note: evaluation must terminate, so functions cannot recurse
+  help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
