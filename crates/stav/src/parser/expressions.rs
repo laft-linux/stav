@@ -471,7 +471,7 @@ impl Parser<'_> {
     fn lambda(&mut self, no_struct: bool) {
         self.start_node(NodeKind::Lambda);
         self.bump();
-        self.param_list();
+        self.param_list(false);
         if self.eat(T::Arrow) {
             self.type_();
         }

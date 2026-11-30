@@ -1320,7 +1320,7 @@ Turn the value into a string first, for example `join(map(ports, fn(p: Int) = to
 
 ### E0430
 
-The type of an expression cannot be inferred, because nothing gives it one. This happens for an empty list `[]`, an empty map `{}`, `none` and `fail(...)` when no type is expected.
+The type of an expression cannot be inferred, because nothing gives it one. This happens for an empty list `[]`, an empty map `{}`, `none` and `fail(...)` when no type is expected, and for a parameter of a lambda that has no type where no function type is expected, as in `let f = fn(x) = x`.
 
 <!-- file: e0430.stav -->
 

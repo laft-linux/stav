@@ -651,7 +651,7 @@ impl<'p> Checker<'p> {
                 );
             }
             let fields = variant.params().map(|params| {
-                let params = self.resolve_params(file, params, owner);
+                let params = self.resolve_params(file, params, owner, None);
                 for (param, node) in params.iter().zip(
                     variant
                         .params()
@@ -679,10 +679,11 @@ impl<'p> Checker<'p> {
         file: FileId,
         params: ast::ParamList<'p>,
         owner: Option<Node>,
+        inferred: Option<&[TypeId]>,
     ) -> Vec<ParamDef> {
         let mut out: Vec<ParamDef> = Vec::new();
         let mut seen: BTreeMap<String, Span> = BTreeMap::new();
-        for param in params.params() {
+        for (index, param) in params.params().enumerate() {
             let Some((name, span)) = token_name(param.name()) else {
                 continue;
             };
@@ -694,16 +695,25 @@ impl<'p> Checker<'p> {
             let ty = match param.ty() {
                 Some(ty) => self.resolve_type(file, ty, owner),
                 None => {
-                    self.error(
-                        file,
-                        Diagnostic::error(
-                            "E0430",
-                            span,
-                            format!("parameter `{name}` needs a type annotation"),
-                        )
-                        .with_help(format!("write `{name}: Type`")),
-                    );
-                    TypeId::ERROR
+                    let expected = inferred.and_then(|ps| ps.get(index)).copied();
+                    match expected {
+                        Some(ty) if !self.types.has_error(ty) => ty,
+                        // The call reports a lambda with more parameters than
+                        // the function type it is checked against.
+                        _ if inferred.is_some_and(|ps| index >= ps.len()) => TypeId::ERROR,
+                        _ => {
+                            self.error(
+                                file,
+                                Diagnostic::error(
+                                    "E0430",
+                                    span,
+                                    format!("parameter `{name}` needs a type annotation"),
+                                )
+                                .with_help(format!("write `{name}: Type`")),
+                            );
+                            TypeId::ERROR
+                        }
+                    }
                 }
             };
             out.push(ParamDef {
@@ -721,7 +731,7 @@ impl<'p> Checker<'p> {
         let owner = Some(Node::Global(g));
         let params = decl
             .params()
-            .map(|p| self.resolve_params(file, p, owner))
+            .map(|p| self.resolve_params(file, p, owner, None))
             .unwrap_or_default();
         let ret = match decl.return_type() {
             Some(ty) => self.resolve_type(file, ty, owner),

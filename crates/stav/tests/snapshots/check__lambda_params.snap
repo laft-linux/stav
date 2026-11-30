@@ -1,0 +1,16 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+fn add(f: Fn(Int) -> Int, n: Int) -> Int in app/main.stav
+fn nest(f: Fn(Int) -> List<Int>) -> List<Int> in app/main.stav
+uses Root defaults -> add
+uses Root defaults -> nest
+uses Root defaults -> S defaults
+bodies unit 0
+unit 0 app/main.stav
+  9:16 let inc: Fn(Int) -> Int
+  10:16 let fs: List<Fn(Int) -> Int>

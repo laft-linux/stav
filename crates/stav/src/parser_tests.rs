@@ -1729,6 +1729,17 @@ fn empty_source_is_an_empty_file() {
 }
 
 #[test]
+fn declared_parameters_still_need_a_type() {
+    assert_snapshot!(
+        errors("fn f(x) -> Int = x\ntype T = | v(x) | w(x: Int)\n"),
+        @"
+    error[E0210] 6..7: expected `:`, found `)`
+    error[E0210] 33..34: expected `:`, found `)`
+    "
+    );
+}
+
+#[test]
 fn independent_errors_are_all_reported() {
     assert_snapshot!(
         errors("a = [1 2]\nb = f(x = 1, 2)\nc = 3 4\nd = )\nstruct e {}\nf = 1 +\n"),

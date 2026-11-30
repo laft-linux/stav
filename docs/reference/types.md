@@ -445,7 +445,7 @@ In TOML output an attribute that is `none` is left out, because TOML has no null
 
 Type checking is bidirectional. Where a position requires a type, that expected type is pushed into the expression: the right side of an attribute, function arguments, struct fields, map values, list elements and function results. Where nothing is expected, the type is inferred from the expression itself, as for a `let` without an annotation, the operands of operators and the value a `match` inspects.
 
-- The parameters and the result of a `fn` declaration must be annotated. The parameters of a lambda must be annotated, and its result type may be left out.
+- The parameters and the result of a `fn` declaration must be annotated. The result type of a lambda may be left out. The parameters of a lambda may be left without a type where a function type is expected, as an argument of a call, the value of an annotated `let` or an element of a list whose element type is a function type; each then takes the type at its position, with its refinement. Elsewhere they must be annotated.
 - A `let` binding takes the type of its value unless it is annotated.
 - A list literal has the type of its first element, and every other element is checked against it.
 - `[]`, `{}` and `none` have no type of their own and need an expected type ([E0430](/reference/error-codes#e0430)). The expected type must be one the literal can be: `[]` a list, a set or `Data`, and `{}` a map, a struct or `Data`, or an `Option` of one of these. Anything else is [E0401](/reference/error-codes#e0401), as for `level: Level = {}`.

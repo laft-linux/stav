@@ -281,6 +281,7 @@ fn compound_expressions_expose_their_parts() {
         "(let (a 1) (b a) (+ a b))"
     );
     assert_eq!(expr("fn(x: Int, y: Int) = x * y"), "(fn (x y) (* x y))");
+    assert_eq!(expr("fn(x, y: Int) = x + y"), "(fn (x y) (+ x y))");
     assert_eq!(expr("part { a = 1\nb = 2 }"), "(part 2)");
     assert_eq!(
         expr("[for x in xs if x > 0 -> x * 2]"),

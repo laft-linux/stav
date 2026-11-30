@@ -268,7 +268,7 @@ impl Parser<'_> {
         self.start_node(NodeKind::Variant);
         self.bump();
         if self.at(T::LParen) {
-            self.param_list();
+            self.param_list(true);
         }
         self.finish_node();
     }
@@ -277,7 +277,7 @@ impl Parser<'_> {
         self.start_node(NodeKind::FnDecl);
         self.bump();
         self.name("a function name");
-        self.param_list();
+        self.param_list(true);
         if self.eat(T::Arrow) {
             self.type_();
         } else {
@@ -291,24 +291,24 @@ impl Parser<'_> {
         self.finish_node();
     }
 
-    pub(super) fn param_list(&mut self) {
+    pub(super) fn param_list(&mut self, typed: bool) {
         if !self.at(T::LParen) {
             self.expected("`(`");
             return;
         }
         self.start_node(NodeKind::ParamList);
         let opener = self.open();
-        self.comma_list(opener, T::RParen, "a parameter", Self::param);
+        self.comma_list(opener, T::RParen, "a parameter", |p| p.param(typed));
         self.finish_node();
     }
 
-    fn param(&mut self) {
+    fn param(&mut self, typed: bool) {
         if !self.at_binding_name("a parameter name") {
             return;
         }
         self.start_node(NodeKind::Param);
         self.binding_name(true);
-        self.annotation(true);
+        self.annotation(typed);
         if self.eat(T::Eq) {
             self.expr();
         }

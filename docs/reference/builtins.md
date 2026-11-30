@@ -277,7 +277,7 @@ upper = "MIXED"
 | `toList<A>(s: Set<A>) -> List<A>` | The elements of the set in canonical order. |
 | `toSet<A>(xs: List<A>) -> Set<A>` | The elements as a set, without duplicates. |
 
-The higher order builtins `map`, `filter`, `fold`, `any` and `all` take lists. Turn a set into a list with `toList` first. The function argument is usually a lambda, whose parameters must be annotated: `fn(x: Int) = x * 2`.
+The higher order builtins `map`, `filter`, `fold`, `any` and `all` take lists, and `filterMap` and `mapValues` take maps. Turn a set into a list with `toList` first. The function argument is usually a lambda, whose parameters take their types from the builtin and need no annotation: `fn(x) = x * 2`.
 
 `sort` needs elements that can be ordered: `Int`, `Float`, `Str` (compared byte by byte) or a sum type without payloads (in declaration order). `unique` and `toSet` need a key type: `Bool`, `Int`, `Str`, `Path`, a sum type without payloads, a symbol type or `Ref<T>`. Anything else is [`E0401`](/reference/error-codes#e0401).
 

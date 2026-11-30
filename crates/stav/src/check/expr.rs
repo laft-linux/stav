@@ -1963,8 +1963,22 @@ impl<'p> Checker<'p> {
         lambda: ast::Lambda<'p>,
         want: Option<TypeId>,
     ) -> (TypeId, Meaning) {
+        let unknown = want == Some(TypeId::ERROR);
+        let expected = if unknown {
+            Some((Vec::new(), TypeId::ERROR))
+        } else {
+            want.and_then(|w| match self.types.get(w) {
+                Type::Fn(params, ret) => Some((params.clone(), *ret)),
+                _ => None,
+            })
+        };
         let params = match lambda.params() {
-            Some(list) => self.resolve_params(cx.file, list, cx.owner),
+            Some(list) => self.resolve_params(
+                cx.file,
+                list,
+                cx.owner,
+                expected.as_ref().map(|(p, _)| p.as_slice()),
+            ),
             None => Vec::new(),
         };
         self.local_types_resolved();
@@ -2010,6 +2024,37 @@ impl<'p> Checker<'p> {
         let ty = self
             .types
             .intern(Type::Fn(params.iter().map(|p| p.ty).collect(), ret));
+        if let Some((want_params, want_ret)) = expected.as_ref()
+            && !unknown
+            && params.len() > want_params.len()
+        {
+            let names: Vec<String> = want_params
+                .iter()
+                .map(|p| self.types.render_plain(*p))
+                .collect();
+            let ret = if self.types.has_error(*want_ret) {
+                "...".to_owned()
+            } else {
+                self.types.render_plain(*want_ret)
+            };
+            let plural = |n: usize| if n == 1 { "" } else { "s" };
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0401",
+                    lambda.syntax().span(),
+                    format!(
+                        "expected a function `Fn({}) -> {ret}` with {} parameter{}, found a lambda with {} parameter{}",
+                        names.join(", "),
+                        want_params.len(),
+                        plural(want_params.len()),
+                        params.len(),
+                        plural(params.len())
+                    ),
+                ),
+            );
+            return (TypeId::ERROR, Meaning::Binds(binds));
+        }
         (ty, Meaning::Binds(binds))
     }
 

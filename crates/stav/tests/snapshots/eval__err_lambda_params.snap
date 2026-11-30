@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0803]: value violates a refinement
+  --> app/main.stav:1:56
+  label: app/main.stav:1:56: 0 is not in 1..
+  label: app/main.stav:1:16: constraint declared here

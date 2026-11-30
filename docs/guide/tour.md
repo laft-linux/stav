@@ -355,13 +355,13 @@ urls = [url("example.org"), local]
 }
 ```
 
-A function cannot call itself, directly or through another function. Stav is total, so repetition is written with loops over finite collections instead. A lambda is written `fn(x: Int) = x * 2` and can be passed to builtins such as `map`, `filter` and `fold`.
+A function cannot call itself, directly or through another function. Stav is total, so repetition is written with loops over finite collections instead. A lambda is written `fn(x) = x * 2` when it is passed to a function, such as the builtins `map`, `filter` and `fold`, whose parameter types it takes over. Where nothing gives the types, as in `let f = fn(x) = x * 2`, its parameters need them; `let f: Fn(Int) -> Int = fn(x) = x * 2` is typed by its annotation.
 
 <!-- file: lambdas.stav -->
 
 ```stav
 fn factorial(n: Int where 0..=20) -> Int =
-  fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)
+  fold(range(1, n + 1), 1, fn(acc, i) = acc * i)
 
 struct Root {
   doubled:   List<Int> = []
@@ -371,8 +371,8 @@ struct Root {
 
 let numbers = [1, 2, 3, 4, 5, 6]
 
-doubled   = map(numbers, fn(x: Int) = x * 2)
-evens     = filter(numbers, fn(x: Int) = x % 2 == 0)
+doubled   = map(numbers, fn(x) = x * 2)
+evens     = filter(numbers, fn(x) = x % 2 == 0)
 factorial = factorial(10)
 ```
 

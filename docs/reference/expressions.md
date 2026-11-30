@@ -352,7 +352,7 @@ url = url("example.org", true)
 
 ## Lambdas
 
-`fn(parameters) -> Type = expression` is an anonymous function. Its parameters need types, and its result type may be left out, in which case it is inferred from the body. A lambda captures the bindings around it. Lambda parameters cannot have defaults ([E0444](/reference/error-codes#e0444)).
+`fn(parameters) -> Type = expression` is an anonymous function. Its result type may be left out, in which case it is inferred from the body. Its parameters need types too, except where the lambda is checked against a function type: an argument of a call, the value of an annotated `let` or an element of a list whose element type is a function type. There a parameter without a type takes the type at its position, so `filter(xs, fn(x) = x > 0)` gives `x` the element type of `xs`. Elsewhere the type is required ([E0430](/reference/error-codes#e0430)). A lambda captures the bindings around it. Lambda parameters cannot have defaults ([E0444](/reference/error-codes#e0444)).
 
 <!-- file: lambdas.stav -->
 
@@ -373,6 +373,27 @@ scaled = map([1, 2, 3], scale)
     10,
     20,
     30
+  ]
+}
+```
+
+Passed to a function, the same lambda needs no parameter types:
+
+<!-- file: evens.stav -->
+
+```stav
+struct Root { evens: List<Int> = [] }
+
+evens = filter([1, 2, 3, 4], fn(x) = x % 2 == 0)
+```
+
+<!-- run: eval evens.stav -->
+
+```json
+{
+  "evens": [
+    2,
+    4
   ]
 }
 ```

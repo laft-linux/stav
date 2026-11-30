@@ -1,0 +1,7 @@
+---
+source: crates/stav/tests/format.rs
+expression: formatted
+---
+struct Root { xs: List<Int> = [1, 2] }
+a = filter(xs, fn(x, y) = x > y)
+b = fold(xs, 0, fn(acc, x) = acc + x)

@@ -1,0 +1,14 @@
+struct Root {
+  xs: List<Int> = [1]
+  a: Int = let f = fn(x) = x + 1 in f(1)
+  b: Int = (fn(x) = x + 1)(4)
+  c: List<Int> = filter(self.xs, fn(x, y) = x > 1)
+  d: Int = fold(self.xs, 0, fn(acc) = acc + 1)
+  e: List<Str> = map(self.xs, fn(x: Str) = x)
+  f: Int = add(fn(x) = x.len(), 3)
+  g: List<Int> = [fn(x) = x + 1]
+  h: Int = add(fn(x, y) = x, 3)
+  i: Int = let f: Fn(Int) -> Int = fn(x, y) = x in f(1)
+  j: Int = add(fn(x) = x, 3, 4)
+}
+fn add(f: Fn(Int) -> Int, n: Int) -> Int = f(n)

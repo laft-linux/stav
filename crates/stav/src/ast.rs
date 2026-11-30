@@ -558,7 +558,8 @@ impl<'a> ParamList<'a> {
 }
 
 node! {
-    /// A parameter: `name: Type = default`.
+    /// A parameter: `name: Type = default`. A lambda parameter may have
+    /// no type.
     Param = Param
 }
 
@@ -568,7 +569,7 @@ impl<'a> Param<'a> {
         binding_name(self.0)
     }
 
-    /// Returns the type of the parameter.
+    /// Returns the type of the parameter, when it has one.
     pub fn ty(self) -> Option<Type<'a>> {
         child(self.0)
     }
