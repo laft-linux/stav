@@ -503,7 +503,7 @@ impl<'c> Eval<'c> {
                 };
                 let source = self.expr(&body.cx(), collection)?;
                 let env = body.env.clone();
-                for (key, value) in elements(&source) {
+                for (key, value) in elements(&source, fact.binds.len() == 2) {
                     body.env = env.clone();
                     let mut binds = fact.binds.iter();
                     if let (Some(&id), Some(value)) = (binds.next(), key) {
@@ -1370,15 +1370,25 @@ impl<'c> Eval<'c> {
 }
 
 /// Returns the elements of a collection: the values of a list or set, or
-/// the keys and values of a map. The elements are shared with the
+/// the keys and values of a map. With `indexed`, the elements of a list or
+/// set come with their position, from 0. The elements are shared with the
 /// collection, not copied.
-pub(crate) fn elements(source: &Val) -> impl Iterator<Item = (Option<Val>, Option<Val>)> + '_ {
+pub(crate) fn elements(
+    source: &Val,
+    indexed: bool,
+) -> impl Iterator<Item = (Option<Val>, Option<Val>)> + '_ {
     let (items, entries): (&[Val], &[(Val, Val)]) = match source {
         Val::List(s) | Val::Set(s) => (&s.items, &[]),
         Val::Map(m) => (&[], &m.entries),
         _ => (&[], &[]),
     };
-    let items = items.iter().map(|v| (Some(v.clone()), None));
+    let items = items.iter().enumerate().map(move |(i, v)| {
+        let position = i64::try_from(i).unwrap_or(i64::MAX);
+        match indexed {
+            true => (Some(Val::Int(position)), Some(v.clone())),
+            false => (Some(v.clone()), None),
+        }
+    });
     let entries = entries
         .iter()
         .map(|(k, v)| (Some(k.clone()), Some(v.clone())));

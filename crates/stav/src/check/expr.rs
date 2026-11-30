@@ -842,7 +842,8 @@ impl<'p> Checker<'p> {
     }
 
     /// Binds the loop names of a `for` statement or a comprehension to the
-    /// elements of a collection of type `source`.
+    /// elements of a collection of type `source`. Two names over a list or
+    /// a set bind the position, from 0, and the element.
     pub(super) fn iterate(
         &mut self,
         cx: &mut Cx,
@@ -851,6 +852,7 @@ impl<'p> Checker<'p> {
         span: Span,
     ) -> Vec<LocalId> {
         let (map, types) = match self.types.get(self.types.peel(source)).clone() {
+            Type::List(t) | Type::Set(t) if names.len() == 2 => (false, vec![TypeId::INT, t]),
             Type::List(t) | Type::Set(t) => (false, vec![t]),
             Type::Map(k, v) => (true, vec![k, v]),
             Type::Error => (false, vec![TypeId::ERROR; names.len()]),
@@ -868,12 +870,12 @@ impl<'p> Checker<'p> {
             let message = if map {
                 "iterating over a map binds a key and a value"
             } else {
-                "iterating over a list or a set binds one value"
+                "iterating over a list or a set binds one value, or the position and the value"
             };
             let help = if map {
                 "write `for key, value in ...`"
             } else {
-                "write `for x in ...`"
+                "write `for x in ...` or `for i, x in ...`"
             };
             self.error(
                 cx.file,
@@ -1675,6 +1677,9 @@ impl<'p> Checker<'p> {
             Some(b) => self.expr(cx, b, None),
             None => TypeId::ERROR,
         };
+        if let Some((start, end)) = index.slice() {
+            return self.slice(cx, index.syntax().span(), base, [start, end]);
+        }
         let (key, value) = match self.types.get(self.types.peel(base)).clone() {
             Type::List(t) => (TypeId::INT, t),
             Type::Map(k, v) => (k, v),
@@ -1696,6 +1701,37 @@ impl<'p> Checker<'p> {
             self.expr(cx, i, Some(key));
         }
         (value, Meaning::Plain)
+    }
+
+    /// Types a slice, `base[start..end]`, which has the type of a list or
+    /// a string base.
+    fn slice(
+        &mut self,
+        cx: &mut Cx,
+        span: Span,
+        base: TypeId,
+        bounds: [Option<Expr<'p>>; 2],
+    ) -> (TypeId, Meaning) {
+        let ty = match self.types.get(self.types.peel(base)).clone() {
+            Type::List(_) | Type::Str => self.types.peel(base),
+            Type::Error => TypeId::ERROR,
+            _ => {
+                let ty = self.types.render_plain(base);
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0401",
+                        span,
+                        format!("cannot slice a value of type `{ty}`"),
+                    ),
+                );
+                TypeId::ERROR
+            }
+        };
+        for bound in bounds.into_iter().flatten() {
+            self.expr(cx, bound, Some(TypeId::INT));
+        }
+        (ty, Meaning::Plain)
     }
 
     fn binary(

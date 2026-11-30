@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0604]: the slice 0..9223372036854775807 is out of range for 3 elements
+  --> app/main.stav:2:5
+  help: the bounds must satisfy 0 <= start <= end <= 3

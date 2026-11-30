@@ -126,7 +126,12 @@ impl Parser<'_> {
                 }
                 NodeKind::IndexExpr => {
                     let opener = self.open();
-                    self.expr();
+                    if !self.at(T::DotDot) {
+                        self.expr();
+                    }
+                    if self.eat(T::DotDot) && !self.at(T::RBracket) {
+                        self.expr();
+                    }
                     self.skip_newlines_before(&[T::RBracket]);
                     self.close(opener, T::RBracket);
                 }

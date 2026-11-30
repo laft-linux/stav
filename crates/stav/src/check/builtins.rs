@@ -62,6 +62,7 @@ pub(crate) enum Builtin {
     EndsWith,
     Contains,
     Matches,
+    Captures,
     Remove,
     Lines,
     Indent,
@@ -70,6 +71,7 @@ pub(crate) enum Builtin {
     Fold,
     Flatten,
     Sort,
+    SortBy,
     Unique,
     Reverse,
     Range,
@@ -91,7 +93,7 @@ pub(crate) enum Builtin {
     Abs,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 47] = [
+const BUILTINS: [(&str, Builtin, usize); 49] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
     ("exact", Builtin::Exact, 1),
@@ -112,6 +114,7 @@ const BUILTINS: [(&str, Builtin, usize); 47] = [
     ("endsWith", Builtin::EndsWith, 2),
     ("contains", Builtin::Contains, 2),
     ("matches", Builtin::Matches, 2),
+    ("captures", Builtin::Captures, 2),
     ("remove", Builtin::Remove, 1),
     ("lines", Builtin::Lines, 1),
     ("indent", Builtin::Indent, 2),
@@ -120,6 +123,7 @@ const BUILTINS: [(&str, Builtin, usize); 47] = [
     ("fold", Builtin::Fold, 3),
     ("flatten", Builtin::Flatten, 1),
     ("sort", Builtin::Sort, 1),
+    ("sortBy", Builtin::SortBy, 2),
     ("unique", Builtin::Unique, 1),
     ("reverse", Builtin::Reverse, 1),
     ("range", Builtin::Range, 2),
@@ -357,6 +361,17 @@ impl<'p> Checker<'p> {
                 }
                 TypeId::BOOL
             }
+            Builtin::Captures => {
+                arg(self, cx, 0, s);
+                arg(self, cx, 1, s);
+                if let Some(Expr::Str(pattern)) = values[1]
+                    && let Some(text) = pattern.value()
+                {
+                    self.check_regex(cx.file, &text, pattern.syntax().span());
+                }
+                let groups = self.types.list(TypeId::STR);
+                self.types.option(groups)
+            }
             Builtin::Lines => {
                 arg(self, cx, 0, s);
                 self.types.list(TypeId::STR)
@@ -409,6 +424,27 @@ impl<'p> Checker<'p> {
                         TypeId::ERROR
                     }
                 }
+            }
+            Builtin::SortBy => {
+                let t = arg(self, cx, 0, None);
+                let Some(elem) = self.list_elem(cx, span, &name, t) else {
+                    arg(self, cx, 1, Some(TypeId::ERROR));
+                    return TypeId::ERROR;
+                };
+                let f = self.fn_arg(cx, &mut arg, 1, &[elem]);
+                let key = self.fn_ret(cx, values[1], f, &[elem]);
+                if !self.types.is_ordered(key) {
+                    let ty = self.types.render_plain(key);
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0401",
+                            span,
+                            format!("{name} needs keys that are ordered, found `{ty}`"),
+                        ),
+                    );
+                }
+                self.types.list(elem)
             }
             Builtin::Sort | Builtin::Unique | Builtin::Reverse | Builtin::ToSet => {
                 let t = arg(self, cx, 0, None);

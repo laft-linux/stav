@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/format.rs
+expression: formatted
+---
+struct Root { xs: List<Int> = [1, 2] }
+a = xs[..]
+b = xs[1..]
+c = xs[..len(xs)]
+d = xs[1]
+e = xs[1..2][0]

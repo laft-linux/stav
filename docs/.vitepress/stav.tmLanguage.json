@@ -279,7 +279,7 @@
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|lower|upper|startsWith|endsWith|contains|matches|lines|indent|map|filter|fold|flatten|sort|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",

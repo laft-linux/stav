@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+fn labels(xs: List<S>) -> List<Str> in app/main.stav
+fn positions(xs: List<Int>) -> List<Int> in app/main.stav
+bodies unit 0

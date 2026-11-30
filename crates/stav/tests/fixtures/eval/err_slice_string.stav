@@ -1,0 +1,2 @@
+struct Root { s: Str = "" }
+s = "héllo"[..6]

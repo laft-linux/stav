@@ -15,7 +15,7 @@ Binary operators, from the loosest to the tightest binding:
 | 5 | `+` `-` `++` | left |
 | 6 | `*` `/` `%` | left |
 
-The prefix operators `!` and `-` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]` and calls bind tightest of all.
+The prefix operators `!` and `-` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]`, `[start..end]` and calls bind tightest of all.
 
 | Operator | Operands | Result |
 |---|---|---|
@@ -31,6 +31,29 @@ The prefix operators `!` and `-` bind tighter than every binary operator, and th
 | `a?.f` | an `Option` of a struct | the field wrapped in an `Option`, or `none` when `a` is `none` |
 | `a ?? b` | `Option<T>` and `T` | the value inside `a`, or `b` when `a` is `none` |
 | `a[i]` | `List<T>` and `Int`, or `Map<K, V>` and `K` | the element. An index out of range or a missing key is [E0604](/reference/error-codes#e0604). Use [`get`](/reference/builtins) for an `Option` instead. |
+| `xs[i..j]` | a `List<T>` or a `Str`, with two `Int` bounds | the slice from `i` up to `j`, without `j`. Either bound may be left out, and `xs[..]` is a copy of `xs`. Bounds outside `0 <= i <= j <= len(xs)` are [E0604](/reference/error-codes#e0604). |
+
+The bounds of a slice count elements for a list and Unicode scalar values for a string, as `len` does. The end is exclusive, as in `range`:
+
+<!-- file: slices.stav -->
+
+```stav
+struct Root { head: List<Int> = [], tail: List<Int> = [], first: Str = "" }
+
+let xs = [3, 1, 4, 1, 5]
+
+head  = xs[..2]
+tail  = xs[2..]
+first = "héllo"[..1]
+```
+
+<!-- run: eval -o toml slices.stav -->
+
+```toml
+head = [3, 1]
+tail = [4, 1, 5]
+first = "h"
+```
 
 Mixing `Int` and `Float` in arithmetic is [E0431](/reference/error-codes#e0431). Convert with `toFloat` or `toInt` first. Comparisons cannot be chained: `a < b < c` is [E0207](/reference/error-codes#e0207), and `a < b && b < c` says what it means.
 
@@ -405,10 +428,11 @@ A list comprehension builds a list from a collection, and a map comprehension bu
 ```stav
 let doubled = [for x in xs if x > 0 -> x * 2]
 let pairs = [for k, v in m -> "#{k}=#{v}"]
+let numbered = [for i, x in xs -> "#{i}: #{x}"]
 let homes = {for u in users -> "#{u.name}" = u.home}
 ```
 
-- The source must be a `List`, a `Set` or a `Map`. A set is visited in its canonical order. A map binds a key and a value and is visited in key order.
+- The source must be a `List`, a `Set` or a `Map`. A set is visited in its canonical order. Over a list or a set, one name binds the element, and two names bind the position, counting from 0, and the element. The position counts every element, also the ones an `if` drops. A map binds a key and a value with two names, and is visited in key order.
 - The key of a map comprehension is a string or a variant without payload. Producing one key twice is [E0605](/reference/error-codes#e0605).
 
 <!-- file: comprehensions.stav -->
@@ -471,7 +495,7 @@ A body is a sequence of statements checked against a struct. The top level of an
 | `let x = e` | binds `x` for the rest of the body and every body inside it |
 | `include e` | contributes the statements of a part here, unless the same part is already included into the same block |
 | `if c { ... } else { ... }` | contributes the statements of the branch that `c` selects |
-| `for x in e { ... }` | contributes its statements once for every element of `e` |
+| `for x in e { ... }` | contributes its statements once for every element of `e`. Over a list or a set, `for i, x in e` also binds the position, counting from 0 |
 
 Statements run eagerly and in order. They do not assign: every statement adds contributions, and the contributions to one attribute are combined afterwards by the [merging rules](/reference/merging). The priority markers `default(...)` and `force(...)` are only valid as the whole right side of an attribute statement ([E0441](/reference/error-codes#e0441)).
 

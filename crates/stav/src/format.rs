@@ -209,7 +209,7 @@ fn spaced(parent: N, previous: Part<'_>, next: Part<'_>) -> bool {
             T::Colon => return parent == N::StructCheck,
             T::Dot | T::QuestionDot => return ends_in_dotted_word(previous),
             T::Gt if parent == N::TypeArgList => return false,
-            T::LBracket if parent == N::IndexExpr => return false,
+            T::LBracket | T::DotDot if parent == N::IndexExpr => return false,
             T::RBrace if parent == N::MapComp => return false,
             _ => {}
         },
@@ -223,6 +223,7 @@ fn spaced(parent: N, previous: Part<'_>, next: Part<'_>) -> bool {
     match previous {
         Part::Token(token) => match token.kind() {
             T::LParen | T::LBracket | T::Dot | T::QuestionDot => false,
+            T::DotDot => parent != N::IndexExpr,
             T::Lt => parent != N::TypeArgList,
             T::LBrace => parent != N::MapComp,
             _ => true,

@@ -5,6 +5,7 @@ use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 use super::body::{Parts, Written, elements};
+use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
@@ -260,7 +261,7 @@ impl<'c> Eval<'c> {
         };
         let source = self.expr(cx, source)?;
         let mut items = Vec::new();
-        for element in elements(&source) {
+        for element in elements(&source, binds.len() == 2) {
             let inner = cx.with_env(bind_element(&cx.env, binds, element));
             if let Some(guard) = comp.guard()
                 && !self.truth(&inner, guard)?
@@ -514,10 +515,24 @@ impl<'c> Eval<'c> {
     }
 
     fn index(&mut self, cx: &Cx<'_>, index: ast::IndexExpr<'c>, at: SourceSpan) -> R<Val> {
-        let (Some(base), Some(key)) = (index.base(), index.index()) else {
+        let Some(base) = index.base() else {
             return Err(self.bug(cx.file, at.span, "an index is incomplete"));
         };
         let base = self.expr(cx, base)?;
+        if let Some((start, end)) = index.slice() {
+            let start = match start {
+                Some(e) => Some(self.expr(cx, e)?),
+                None => None,
+            };
+            let end = match end {
+                Some(e) => Some(self.expr(cx, e)?),
+                None => None,
+            };
+            return self.sliced(cx, base, [start, end], at);
+        }
+        let Some(key) = index.index() else {
+            return Err(self.bug(cx.file, at.span, "an index is incomplete"));
+        };
         let key = self.expr(cx, key)?;
         match (&base, &key) {
             (Val::List(list), Val::Int(i)) => usize::try_from(*i)
@@ -543,6 +558,53 @@ impl<'c> Eval<'c> {
                 .with_help("use `get(map, key)` for an `Option`")
             }),
             _ => Err(self.bug(cx.file, at.span, "an index has the wrong types")),
+        }
+    }
+
+    /// Evaluates a slice of a list or a string. A bound left out is the
+    /// start or the end of the collection.
+    fn sliced(
+        &mut self,
+        cx: &Cx<'_>,
+        base: Val,
+        bounds: [Option<Val>; 2],
+        at: SourceSpan,
+    ) -> R<Val> {
+        let is_str = matches!(base, Val::Str(_));
+        let len = length(&base);
+        let [start, end] = bounds;
+        let start = start.unwrap_or(Val::Int(0));
+        let end = end.unwrap_or(Val::Int(len));
+        let (Val::Int(start), Val::Int(end)) = (&start, &end) else {
+            return Err(self.bug(cx.file, at.span, "a slice has the wrong bounds"));
+        };
+        let out_of_range = || {
+            let what = if is_str { "characters" } else { "elements" };
+            self.stop(
+                at,
+                Diagnostic::error(
+                    "E0604",
+                    at.span,
+                    format!("the slice {start}..{end} is out of range for {len} {what}"),
+                )
+                .with_help(format!(
+                    "the bounds must satisfy 0 <= start <= end <= {len}"
+                )),
+            )
+        };
+        let (Ok(start), Ok(end)) = (usize::try_from(*start), usize::try_from(*end)) else {
+            return Err(out_of_range());
+        };
+        if start > end || end > usize::try_from(len).unwrap_or(usize::MAX) {
+            return Err(out_of_range());
+        }
+        match &base {
+            Val::List(list) => self.new_list(list.items[start..end].to_vec(), at),
+            Val::Str(s) => {
+                let text: String = s.chars().skip(start).take(end - start).collect();
+                self.new_str(text, at)
+            }
+            _ => Err(self.bug(cx.file, at.span, "a slice has the wrong base")),
         }
     }
 
@@ -637,7 +699,7 @@ impl<'c> Eval<'c> {
         };
         let source = self.expr(cx, source)?;
         let mut entries: BTreeMap<MapKey, Val> = BTreeMap::new();
-        for element in elements(&source) {
+        for element in elements(&source, binds.len() == 2) {
             let inner = cx.with_env(bind_element(&cx.env, binds, element));
             if let Some(guard) = comp.guard()
                 && !self.truth(&inner, guard)?

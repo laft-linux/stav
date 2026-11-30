@@ -159,6 +159,7 @@ results:
 | `endsWith(s: Str, suffix: Str) -> Bool` | Whether `s` ends with `suffix`. |
 | `contains(s: Str, needle: Str) -> Bool` | Whether `needle` occurs in `s`. Also tests membership in a list or a set. |
 | `matches(s: Str, pattern: Str) -> Bool` | Whether the regular expression `pattern` matches the whole of `s`. |
+| `captures(s: Str, pattern: Str) -> Option<List<Str>>` | The capture groups of a whole-string match of `pattern` in `s`, or `none` when there is no match. |
 | `lines(s: Str) -> List<Str>` | The lines of `s`, split at each LF. A final empty line is dropped. |
 | `indent(s: Str, n: Int where 0..=64) -> Str` | `s` with `n` spaces before every line that is not empty. |
 
@@ -188,7 +189,7 @@ error[E0803]: value violates a refinement
   = help: the argument `sep` of `split` must not be empty
 ```
 
-`matches` tests the whole string, as if the pattern were anchored at both ends, so `matches("abc", r"b")` is `false`. Write `r".*b.*"` to search anywhere. Patterns use a syntax with linear time matching: no backreferences and no lookaround. The compiled form of a pattern may take at most 1 MiB. A pattern written as a literal is checked before evaluation and an invalid one is [`E0415`](/reference/error-codes#e0415). A pattern computed during evaluation is checked when it is used, and an invalid one is [`E0609`](/reference/error-codes#e0609):
+`matches` tests the whole string, as if the pattern were anchored at both ends, so `matches("abc", r"b")` is `false`. Write `r".*b.*"` to search anywhere. Patterns use a syntax with linear time matching: no backreferences and no lookaround. The compiled form of a pattern may take at most 1 MiB. A pattern written as a literal is checked before evaluation and an invalid one is [`E0415`](/reference/error-codes#e0415). A pattern computed during evaluation is checked when it is used, and an invalid one is [`E0609`](/reference/error-codes#e0609). The same rules hold for the pattern of `captures`:
 
 <!-- file: regex.stav -->
 
@@ -211,6 +212,26 @@ error[E0609]: `[a-z` is not a valid regular expression
 ```
 
 `nonEmpty` and `matches` also work as refinement predicates in a type, as in `Str where nonEmpty` and `Str where matches(r"[a-z]+")`. See [types](/reference/types).
+
+`captures` matches the whole string too, and returns the groups of the match, without the group of the whole pattern. A group that took no part in the match is `""`. A pattern without groups that matches gives `[]`, and a pattern that does not match gives `none`:
+
+<!-- file: captures.stav -->
+
+```stav
+struct Root { date: List<Str> = [], rest: List<Str> = [] }
+
+let version = "1.24"
+
+date = captures("2026-11-30", r"(\d+)-(\d+)-(\d+)") ?? []
+rest = captures(version, r"\d+\.(\d+)\.?(\d+)?") ?? []
+```
+
+<!-- run: eval -o toml captures.stav -->
+
+```toml
+date = ["2026", "11", "30"]
+rest = ["24", ""]
+```
 
 <!-- file: strings.stav -->
 
@@ -264,6 +285,7 @@ upper = "MIXED"
 | `fold<A, B>(xs: List<A>, init: B, f: Fn(B, A) -> B) -> B` | A left fold: `f` is called once per element, with the result so far and the element. |
 | `flatten<A>(xss: List<List<A>>) -> List<A>` | The inner lists concatenated. |
 | `sort<A>(xs: List<A>) -> List<A>` | The elements in ascending order. The sort is stable. |
+| `sortBy<A, K>(xs: List<A>, key: Fn(A) -> K) -> List<A>` | The elements in ascending order of `key`, which is called once per element. The sort is stable. |
 | `unique<A>(xs: List<A>) -> List<A>` | The first occurrence of every element, in order. |
 | `reverse<A>(xs: List<A>) -> List<A>` | The elements in reverse order. |
 | `range(start: Int, end: Int) -> List<Int>` | The integers from `start` up to `end`, without `end`. Empty when `end <= start`. |
@@ -277,9 +299,30 @@ upper = "MIXED"
 | `toList<A>(s: Set<A>) -> List<A>` | The elements of the set in canonical order. |
 | `toSet<A>(xs: List<A>) -> Set<A>` | The elements as a set, without duplicates. |
 
-The higher order builtins `map`, `filter`, `fold`, `any` and `all` take lists, and `filterMap` and `mapValues` take maps. Turn a set into a list with `toList` first. The function argument is usually a lambda, whose parameters take their types from the builtin and need no annotation: `fn(x) = x * 2`.
+The higher order builtins `map`, `filter`, `fold`, `any`, `all` and `sortBy` take lists, and `filterMap` and `mapValues` take maps. Turn a set into a list with `toList` first. The function argument is usually a lambda, whose parameters take their types from the builtin and need no annotation: `fn(x) = x * 2`.
 
-`sort` needs elements that can be ordered: `Int`, `Float`, `Str` (compared byte by byte) or a sum type without payloads (in declaration order). `unique` and `toSet` need a key type: `Bool`, `Int`, `Str`, `Path`, a sum type without payloads, a symbol type or `Ref<T>`. Anything else is [`E0401`](/reference/error-codes#e0401).
+`sort` needs elements that can be ordered: `Int`, `Float`, `Str` (compared byte by byte) or a sum type without payloads (in declaration order). `sortBy` needs the same of the keys its function returns, so it sorts a list of structs by one of their fields, or by anything else derived from an element:
+
+<!-- file: sortby.stav -->
+
+```stav
+struct Item { name: Str, price: Int }
+struct Root { cheap: List<Str> = [], steepest: Int = 0 }
+
+let items = [Item { name = "pen", price = 3 }, Item { name = "ink", price = 8 }, Item { name = "pad", price = 3 }]
+
+cheap    = sortBy(items, fn(x) = x.price).map(fn(x) = x.name)
+steepest = items.sortBy(fn(x) = 0 - x.price)[0].price
+```
+
+<!-- run: eval -o toml sortby.stav -->
+
+```toml
+cheap = ["pen", "pad", "ink"]
+steepest = 8
+```
+
+Elements with equal keys keep their order, as `pen` and `pad` do. `unique` and `toSet` need a key type: `Bool`, `Int`, `Str`, `Path`, a sum type without payloads, a symbol type or `Ref<T>`. Anything else is [`E0401`](/reference/error-codes#e0401).
 
 The first argument of a builtin has no expected type, so a list of variants needs a qualified first element, as in `sort([Level.warn, debug])`.
 

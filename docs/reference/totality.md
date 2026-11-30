@@ -126,7 +126,7 @@ error[E0410]: `Node` contains itself
 
 ### Finite iteration
 
-`for` statements, comprehensions and the builtins `map`, `filter`, `fold`, `any`, `all`, `mapValues` and `filterMap` all iterate over a collection that has already been computed. `range(start, end)` builds a finite list from two integers. There is no loop whose end depends on a condition, so every iteration has a known number of steps before it starts.
+`for` statements, comprehensions and the builtins `map`, `filter`, `fold`, `sortBy`, `any`, `all`, `mapValues` and `filterMap` all iterate over a collection that has already been computed. `range(start, end)` builds a finite list from two integers. There is no loop whose end depends on a condition, so every iteration has a known number of steps before it starts.
 
 ### Acyclic files
 

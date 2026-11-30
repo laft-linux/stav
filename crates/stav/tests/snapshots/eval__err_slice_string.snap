@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0604]: the slice 0..6 is out of range for 5 characters
+  --> app/main.stav:2:5
+  help: the bounds must satisfy 0 <= start <= end <= 5

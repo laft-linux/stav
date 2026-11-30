@@ -1,0 +1,2 @@
+struct Root { n: Int = 0, xs: List<Int> = [1, 2, 3] }
+n = self.xs[2..1].len()

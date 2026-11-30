@@ -1246,7 +1246,7 @@ Declare one field such as `units: Map<Str, Unit> = {} block unit`.
 
 ### E0415
 
-A regular expression literal is invalid, either in a `matches(...)` refinement or as the pattern of the `matches` builtin. Literal patterns are checked before evaluation. Patterns that compile to more than 1 MiB are rejected too.
+A regular expression literal is invalid, either in a `matches(...)` refinement or as the pattern of the `matches` or `captures` builtin. Literal patterns are checked before evaluation. Patterns that compile to more than 1 MiB are rejected too.
 
 <!-- file: e0415.stav -->
 
@@ -2139,7 +2139,7 @@ Check the divisor before dividing, for example with `if workers == 0 { 0 } else 
 
 ### E0604
 
-An index is out of range for a list, a map has no entry for a key, or a computed map key names no variant of the map's sum key type.
+An index is out of range for a list, a map has no entry for a key, the bounds of a slice are outside `0 <= start <= end <= len`, or a computed map key names no variant of the map's sum key type.
 
 <!-- file: e0604.stav -->
 
@@ -2161,7 +2161,7 @@ error[E0604]: index 2 is out of range for a list of 2 elements
   │         ^^^^^^^^
 ```
 
-Use `get(ports, 2)`, which returns an `Option`, and give a fallback with `??`.
+Use `get(ports, 2)`, which returns an `Option`, and give a fallback with `??`. A slice reports the same code for bounds that do not satisfy `0 <= start <= end <= len`.
 
 ### E0605
 

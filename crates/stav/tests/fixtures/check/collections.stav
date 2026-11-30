@@ -1,0 +1,22 @@
+struct Root {
+  xs: List<Int> = [3, 1, 2]
+  m: Map<Str, Int> = { a = 1, b = 2 }
+  a: List<Int> = self.xs[0..2]
+  b: List<Int> = self.xs[1..]
+  c: List<Int> = self.xs[..1]
+  d: List<Int> = self.xs[..]
+  e: Str = "héllo"[1..3]
+  f: Str = "héllo"[2..]
+  g: List<Int> = sortBy(self.xs, fn(x) = x)
+  h: List<Int> = self.xs.sortBy(fn(x) = 0 - x)
+  i: List<Int> = self.xs.sortBy(fn(x: Int) -> Int = 0)
+  j: Option<List<Str>> = captures("2026-11-30", r"(\d+)-(\d+)-(\d+)")
+  k: List<Str> = captures("ab", r"a(b)?") ?? []
+  l: List<Str> = [for i, x in self.xs -> "#{i}:#{x}"]
+  n: Map<Str, Int> = { for i, x in self.xs -> "#{i}" = x }
+  o: List<Str> = [for k, v in self.m -> "#{k}=#{v}"]
+  p: List<Str> = [for i, x in toSet(self.xs) -> "#{i}:#{x}"]
+}
+struct S { n: Int, s: Str }
+fn labels(xs: List<S>) -> List<Str> = sortBy(xs, fn(x) = x.n).map(fn(x) = x.s)
+fn positions(xs: List<Int>) -> List<Int> = [for i, x in xs if x > 0 -> i]

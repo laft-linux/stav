@@ -37,7 +37,8 @@ impl<'c> Eval<'c> {
             | Builtin::All
             | Builtin::Fold
             | Builtin::MapValues
-            | Builtin::FilterMap => self.higher_order(b, values, at),
+            | Builtin::FilterMap
+            | Builtin::SortBy => self.higher_order(b, values, at),
             _ => self.first_order(b, values, &spans, at),
         }
     }
@@ -77,6 +78,18 @@ impl<'c> Eval<'c> {
                     }
                 }
                 self.new_map(entries, at)
+            }
+            Builtin::SortBy => {
+                let (Val::List(list), Val::Fn(f)) = (&a, &b0) else {
+                    return Err(self.wrong(at));
+                };
+                let mut keyed = Vec::with_capacity(list.items.len());
+                for item in &list.items {
+                    let key = self.apply(f, vec![item.clone()], at)?;
+                    keyed.push((key, item.clone()));
+                }
+                keyed.sort_by(|(a, _), (b, _)| a.order(b));
+                self.new_list(keyed.into_iter().map(|(_, item)| item).collect(), at)
             }
             _ => {
                 let (Val::List(list), Val::Fn(f)) = (&a, &b0) else {
@@ -228,6 +241,28 @@ impl<'c> Eval<'c> {
                 self.charge(u64::try_from(s.len() / 64).unwrap_or(u64::MAX), at)?;
                 Ok(Val::Bool(regex.is_match(s)))
             }
+            Builtin::Captures => {
+                let (Val::Str(s), Val::Str(pattern)) = (&a, &b0) else {
+                    return Err(self.wrong(at));
+                };
+                let Some(regex) = self.regex(pattern, span(1))? else {
+                    return Err(self.fail(
+                        span(1),
+                        "E0609",
+                        format!("`{pattern}` is not a valid regular expression"),
+                    ));
+                };
+                self.charge(u64::try_from(s.len() / 64).unwrap_or(u64::MAX), at)?;
+                let Some(found) = regex.captures(s) else {
+                    return Ok(Val::None);
+                };
+                let mut groups = Vec::with_capacity(found.len().saturating_sub(1));
+                for group in found.iter().skip(1) {
+                    let text = group.map_or("", |m| m.as_str()).to_owned();
+                    groups.push(self.new_str(text, at)?);
+                }
+                self.new_list(groups, at)
+            }
             Builtin::Lines => {
                 let Val::Str(s) = &a else {
                     return Err(self.wrong(at));
@@ -368,7 +403,8 @@ impl<'c> Eval<'c> {
             | Builtin::All
             | Builtin::Fold
             | Builtin::MapValues
-            | Builtin::FilterMap => Err(self.wrong(at)),
+            | Builtin::FilterMap
+            | Builtin::SortBy => Err(self.wrong(at)),
             Builtin::Union => {
                 let (Val::Map(left), Val::Map(right)) = (&a, &b0) else {
                     return Err(self.wrong(at));

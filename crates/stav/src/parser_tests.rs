@@ -999,6 +999,110 @@ h = [
 }
 
 #[test]
+fn slices_and_indexed_loops() {
+    assert_snapshot!(
+        render(r##"a = xs[..]
+b = xs[1..]
+c = xs[..n - 1]
+d = xs[i .. j]
+for i, x in xs {
+  y = [for i, x in xs -> x]
+}
+"##),
+        @r##"
+File@0..101
+  Attr@0..10
+    AttrPath@0..1
+      Ident "a"
+    Eq "="
+    IndexExpr@4..10
+      Name@4..6
+        Ident "xs"
+      LBracket "["
+      DotDot ".."
+      RBracket "]"
+  Newline "\n"
+  Attr@11..22
+    AttrPath@11..12
+      Ident "b"
+    Eq "="
+    IndexExpr@15..22
+      Name@15..17
+        Ident "xs"
+      LBracket "["
+      Literal@18..19
+        Int "1"
+      DotDot ".."
+      RBracket "]"
+  Newline "\n"
+  Attr@23..38
+    AttrPath@23..24
+      Ident "c"
+    Eq "="
+    IndexExpr@27..38
+      Name@27..29
+        Ident "xs"
+      LBracket "["
+      DotDot ".."
+      BinaryExpr@32..37
+        Name@32..33
+          Ident "n"
+        Minus "-"
+        Literal@36..37
+          Int "1"
+      RBracket "]"
+  Newline "\n"
+  Attr@39..53
+    AttrPath@39..40
+      Ident "d"
+    Eq "="
+    IndexExpr@43..53
+      Name@43..45
+        Ident "xs"
+      LBracket "["
+      Name@46..47
+        Ident "i"
+      DotDot ".."
+      Name@51..52
+        Ident "j"
+      RBracket "]"
+  Newline "\n"
+  ForStmt@54..100
+    ForKw "for"
+    Ident "i"
+    Comma ","
+    Ident "x"
+    InKw "in"
+    Name@66..68
+      Ident "xs"
+    Body@69..100
+      LBrace "{"
+      Newline "\n"
+      Attr@73..98
+        AttrPath@73..74
+          Ident "y"
+        Eq "="
+        ListComp@77..98
+          LBracket "["
+          ForKw "for"
+          Ident "i"
+          Comma ","
+          Ident "x"
+          InKw "in"
+          Name@90..92
+            Ident "xs"
+          Arrow "->"
+          Name@96..97
+            Ident "x"
+          RBracket "]"
+      Newline "\n"
+      RBrace "}"
+  Newline "\n"
+"##
+    );
+}
+
+#[test]
 fn calls_field_access_and_indexing() {
     assert_snapshot!(
         render("a = f(1, x = 2)(3).b?.c[0] ?? force(d)\nb = default(\"x\")\n"),

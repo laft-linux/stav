@@ -761,7 +761,8 @@ choice! {
 }
 
 node! {
-    /// `for name in collection { body }` or `for key, value in map { body }`.
+    /// `for name in collection { body }`, `for key, value in map { body }` or
+    /// `for index, value in list { body }`.
     ForStmt = ForStmt
 }
 
@@ -1264,7 +1265,8 @@ impl<'a> FieldExpr<'a> {
 }
 
 node! {
-    /// `base[index]`.
+    /// `base[index]`, or a slice `base[start..end]` where either bound
+    /// may be left out.
     IndexExpr = IndexExpr
 }
 
@@ -1274,9 +1276,16 @@ impl<'a> IndexExpr<'a> {
         child(self.0)
     }
 
-    /// Returns the index.
+    /// Returns the index, or the start bound when the expression is a slice.
     pub fn index(self) -> Option<Expr<'a>> {
-        child_after(self.0, TokenKind::LBracket, &[])
+        child_after(self.0, TokenKind::LBracket, &[TokenKind::DotDot])
+    }
+
+    /// Returns the start and the end of a slice, each left out as `None`,
+    /// when the index is a slice.
+    pub fn slice(self) -> Option<(Option<Expr<'a>>, Option<Expr<'a>>)> {
+        token(self.0, TokenKind::DotDot)?;
+        Some((self.index(), child_after(self.0, TokenKind::DotDot, &[])))
     }
 }
 

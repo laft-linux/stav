@@ -88,7 +88,12 @@ fn sexp(expr: Option<Expr<'_>>) -> String {
             sexp(f.base()),
             text(f.field())
         ),
-        Expr::Index(i) => format!("([] {} {})", sexp(i.base()), sexp(i.index())),
+        Expr::Index(i) => match i.slice() {
+            Some((start, end)) => {
+                format!("([..] {} {} {})", sexp(i.base()), sexp(start), sexp(end))
+            }
+            None => format!("([] {} {})", sexp(i.base()), sexp(i.index())),
+        },
         Expr::Binary(b) => format!(
             "({} {} {})",
             text(b.op_token()),
@@ -268,6 +273,9 @@ fn unary_binds_between_binary_and_postfix() {
     assert_eq!(expr("!f(x) && y"), "(&& (! (call f x)) y)");
     assert_eq!(expr("- -1 * 2"), "(* (- (- 1)) 2)");
     assert_eq!(expr("a?.b[0](c = 1)"), "(call ([] (?. a b) 0) c=1)");
+    assert_eq!(expr("a[1..n]"), "([..] a 1 n)");
+    assert_eq!(expr("a[..]"), "([..] a ? ?)");
+    assert_eq!(expr("a[..n]"), "([..] a ? n)");
 }
 
 #[test]

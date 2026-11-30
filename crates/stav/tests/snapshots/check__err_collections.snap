@@ -1,0 +1,53 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:5:5
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:5:11
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:6:5
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:6:8
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:7:5
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:8:5
+error[E0401]: expected `Map<Str, Int>`, found `List<Int>`
+  --> app/main.stav:9:5
+error[E0401]: cannot slice a value of type `Map<Str, Int>`
+  --> app/main.stav:10:5
+error[E0401]: cannot slice a value of type `Set<Int>`
+  --> app/main.stav:11:5
+error[E0401]: `sortBy` needs keys that are ordered, found `List<Int>`
+  --> app/main.stav:12:5
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:12:5
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:13:5
+error[E0401]: expected a function `Fn(Int) -> ...`, found `Fn(Str) -> Str`
+  --> app/main.stav:13:16
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:14:5
+error[E0401]: expected a function `Fn(Int) -> ...` with 1 parameter, found a lambda with 2 parameters
+  --> app/main.stav:14:16
+error[E0401]: expected `Int`, found `List<Int>`
+  --> app/main.stav:15:5
+error[E0401]: expected a function `Fn(Int) -> ...`, found `Str`
+  --> app/main.stav:15:16
+error[E0401]: `sortBy` needs a list, found `Map<Str, Int>`
+  --> app/main.stav:16:5
+error[E0401]: expected `Int`, found `Option<List<Str>>`
+  --> app/main.stav:17:5
+error[E0415]: invalid regular expression: unclosed group
+  --> app/main.stav:17:19
+error[E0401]: expected `Int`, found `Option<List<Str>>`
+  --> app/main.stav:18:5
+error[E0401]: expected `Int`, found `Option<List<Str>>`
+  --> app/main.stav:19:5
+error[E0415]: invalid regular expression: unclosed group
+  --> app/main.stav:19:18
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+  --> app/main.stav:20:25

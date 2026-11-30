@@ -1,0 +1,20 @@
+struct Root { a: Int = 0, b: Str = "", c: List<Int> = [], d: Map<Str, Int> = {} }
+let xs = [1, 2]
+let m = { a = 1 }
+let s = toSet([1, 2])
+a = xs[0.."1"]
+a = xs["a"..]
+a = xs[..]
+a = xs[..2]
+d = xs[..]
+b = m[..]
+b = s[..]
+a = sortBy(xs, fn(x) = [x])
+a = sortBy(xs, fn(x: Str) = x)
+a = sortBy(xs, fn(x, y) = x)
+a = sortBy(xs, "a")
+a = sortBy(m, fn(x) = x)
+a = captures("a", "(")
+a = captures("a", r"(a)")
+a = "a".captures(r"(")
+a = [for i, x in m -> x + i]
