@@ -1,0 +1,13 @@
+struct Root { a: Path = ./x, c: List<Path> = [] }
+let name = "./a.patch"
+a = path(name)
+a = path("/etc/passwd")
+a = path("")
+a = path("./a\u{0}b")
+a = path("./a\tb")
+a = path("./a#{1}")
+a = path("""
+  a
+  """)
+c = [path("./a", "./b"), path(s = "./a"), path(("./a")), path(nope)]
+a = path

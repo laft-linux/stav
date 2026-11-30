@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/format.rs
+expression: formatted
+---
+struct Root { pattern: Str = "", script: Str = "" }
+pattern = r#"^"[^"]*"$"#
+script  = r#"""
+  printf '%s\n' """quoted"""
+  """#

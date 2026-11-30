@@ -275,11 +275,11 @@
       "patterns": [
         {
           "name": "keyword.other.priority.stav",
-          "match": "\\b(default|force|exact)\\b(?=\\()"
+          "match": "\\b(default|force|exact|path)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",
@@ -367,6 +367,36 @@
     },
     "strings": {
       "patterns": [
+        {
+          "name": "string.quoted.triple.raw.hashed.stav",
+          "begin": "r(#{1,})\"\"\"",
+          "end": "\"\"\"\\1",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.stav"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.stav"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.double.raw.hashed.stav",
+          "begin": "r(#{1,})\"",
+          "end": "\"\\1",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.stav"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.stav"
+            }
+          }
+        },
         {
           "name": "string.quoted.triple.raw.stav",
           "begin": "r\"\"\"",

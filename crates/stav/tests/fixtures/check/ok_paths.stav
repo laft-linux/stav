@@ -1,3 +1,7 @@
 struct Root { a: Path, b: Path = ./files/b.conf, c: List<Path> = [] }
 a = ./x.conf
 c = [./ok.patch, ./sub/../ok.patch]
+let path = "not a path"
+a = path("./My Files/a b.txt")
+c = [path(r"./raw.patch"), path("plain.conf"), path("./a\u{20}b.patch")]
+fn make(path: Str) -> Path = path("./made.patch")

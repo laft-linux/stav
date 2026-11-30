@@ -2,7 +2,7 @@
 //! functions, symbol constructors and function values, and method calls,
 //! which call the first two with their base as the first argument.
 
-use super::builtins::{self, Builtin, PRIORITY_MARKERS};
+use super::builtins::{self, Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::decls::{GlobalKind, ValueItem};
 use super::expr::PathItem;
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
@@ -22,6 +22,8 @@ enum CallTarget {
     Variant(SumId, usize),
     Builtin(Builtin),
     Constructor(SymbolId),
+    /// The `path(...)` constructor.
+    Path,
     Value(TypeId),
     Error,
 }
@@ -112,6 +114,7 @@ impl<'p> Checker<'p> {
                 };
                 (self.types.intern(Type::Symbol(s)), Meaning::Call(fact))
             }
+            CallTarget::Path => (TypeId::PATH, self.path_constructor(cx, &args, span)),
             CallTarget::Value(ty) => {
                 let (params, ret) = match self.types.get(self.types.peel(ty)).clone() {
                     Type::Fn(params, ret) => (params, ret),
@@ -256,6 +259,9 @@ impl<'p> Checker<'p> {
                     return (CallTarget::Error, None);
                 };
                 let text = token.text();
+                if text == PATH_CONSTRUCTOR {
+                    return (CallTarget::Path, None);
+                }
                 let marker = PRIORITY_MARKERS.contains(&text);
                 if marker && self.marker_shadowed(cx, token) {
                     return (CallTarget::Error, None);
@@ -316,6 +322,7 @@ impl<'p> Checker<'p> {
                 let mut candidates: Vec<String> = cx.scope.names().map(str::to_owned).collect();
                 candidates.extend(self.value_names(cx.file));
                 candidates.extend(builtins::names().map(str::to_owned));
+                candidates.push(PATH_CONSTRUCTOR.to_owned());
                 candidates.extend(self.types.symbols.iter().map(|s| s.constructor.clone()));
                 if let Some(s) = want.and_then(|w| self.types.as_sum(w)) {
                     candidates.extend(self.types.sum(s).variants.iter().map(|v| v.name.clone()));

@@ -1,0 +1,11 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "pattern": "^\"[^\"]*\"$",
+  "script": "printf '%s\\n' \"\"\"quoted\"\"\"\n",
+  "text": "a \"# b",
+  "ends": "  a"
+}

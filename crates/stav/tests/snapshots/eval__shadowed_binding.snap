@@ -1,0 +1,12 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "log_level": "warn",
+  "packages": [
+    "ripgrep",
+    "0ad"
+  ]
+}

@@ -16,7 +16,9 @@
 //!
 //! The start is one of [`TokenKind::StrStart`], [`TokenKind::MStrStart`],
 //! [`TokenKind::RawStrStart`] and [`TokenKind::RawMStrStart`], and the end is
-//! [`TokenKind::StrEnd`] or [`TokenKind::MStrEnd`]. The tokens of an
+//! [`TokenKind::StrEnd`] or [`TokenKind::MStrEnd`]. The delimiters of a raw
+//! string include its hashes, when it has any, so `r#"` is one start token
+//! and `"#` one end token. The tokens of an
 //! interpolation are ordinary tokens and may contain further strings. The
 //! end tokens are missing only when the string is unterminated, which is
 //! always reported.
@@ -134,6 +136,19 @@ enum StrForm {
     RawMulti,
 }
 
+impl StrFrame {
+    /// Returns the length of the opening delimiter, hashes included.
+    fn opener_len(&self) -> usize {
+        self.form.opener_len() + self.hashes
+    }
+
+    /// Returns the closing delimiter, hashes included.
+    fn closer(&self) -> String {
+        let quotes = if self.form.is_multi() { "\"\"\"" } else { "\"" };
+        format!("{quotes}{}", "#".repeat(self.hashes))
+    }
+}
+
 impl StrForm {
     fn opener_len(self) -> usize {
         match self {
@@ -155,6 +170,8 @@ impl StrForm {
 
 struct StrFrame {
     form: StrForm,
+    /// The number of `#` between the `r` and the quotes of a raw string.
+    hashes: usize,
     start: usize,
     /// The lines of a multi-line string that started inside its literal
     /// text, in order.
@@ -199,10 +216,13 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             match self.modes.last() {
-                Some(Mode::Str(frame)) => match frame.form {
-                    StrForm::Plain | StrForm::Raw => self.lex_single_line(frame.form),
-                    StrForm::Multi | StrForm::RawMulti => self.lex_multi_line(frame.form),
-                },
+                Some(Mode::Str(frame)) => {
+                    let (form, hashes) = (frame.form, frame.hashes);
+                    match form {
+                        StrForm::Plain | StrForm::Raw => self.lex_single_line(form, hashes),
+                        StrForm::Multi | StrForm::RawMulti => self.lex_multi_line(form, hashes),
+                    }
+                }
                 _ => self.lex_code(),
             }
         }
@@ -232,10 +252,14 @@ impl<'a> Lexer<'a> {
             }
             '\n' => (T::Newline, 1),
             '#' => return self.lex_comment(),
-            '"' if self.at("\"\"\"") => return self.open_string(StrForm::Multi),
-            '"' => return self.open_string(StrForm::Plain),
-            'r' if self.at("r\"\"\"") => return self.open_string(StrForm::RawMulti),
-            'r' if next == Some(b'"') => return self.open_string(StrForm::Raw),
+            '"' if self.at("\"\"\"") => return self.open_string(StrForm::Multi, 0),
+            '"' => return self.open_string(StrForm::Plain, 0),
+            'r' => {
+                if let Some((form, hashes)) = self.raw_string() {
+                    return self.open_string(form, hashes);
+                }
+                return self.lex_word();
+            }
             '0'..='9' => return self.lex_number(),
             c if is_ident_start(c) => return self.lex_word(),
             '.' if self.at("./") || self.at("../") => return self.lex_path(),
@@ -611,21 +635,55 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn open_string(&mut self, form: StrForm) {
+    /// Returns the raw string that starts at `pos`, which is an `r`, with
+    /// the number of its hashes. The hashes come directly after the `r` and
+    /// before the quotes, and any `r` followed by another `#` or by no quote
+    /// is an identifier.
+    fn raw_string(&self) -> Option<(StrForm, usize)> {
+        let mut hashes = 0;
+        while self.peek(1 + hashes) == Some(b'#') {
+            hashes += 1;
+        }
+        let after = 1 + hashes;
+        match self.peek(after) {
+            Some(b'"')
+                if self.peek(after + 1) == Some(b'"') && self.peek(after + 2) == Some(b'"') =>
+            {
+                Some((StrForm::RawMulti, hashes))
+            }
+            Some(b'"') => Some((StrForm::Raw, hashes)),
+            _ => None,
+        }
+    }
+
+    /// Returns whether the closing delimiter of the raw string `form` with
+    /// `hashes` hashes starts at `pos`.
+    fn at_closer(&self, form: StrForm, hashes: usize) -> bool {
+        let quotes = if form.is_multi() { "\"\"\"" } else { "\"" };
+        self.at(quotes)
+            && self
+                .bytes
+                .get(self.pos + quotes.len()..self.pos + quotes.len() + hashes)
+                .is_some_and(|rest| rest.iter().all(|&b| b == b'#'))
+    }
+
+    fn open_string(&mut self, form: StrForm, hashes: usize) {
         let start = self.pos;
-        self.pos += form.opener_len();
+        let frame = StrFrame {
+            form,
+            hashes,
+            start,
+            lines: Vec::new(),
+            bad_opener: false,
+        };
+        self.pos += frame.opener_len();
         let kind = match form {
             StrForm::Plain => TokenKind::StrStart,
             StrForm::Multi => TokenKind::MStrStart,
             StrForm::Raw => TokenKind::RawStrStart,
             StrForm::RawMulti => TokenKind::RawMStrStart,
         };
-        let mut frame = StrFrame {
-            form,
-            start,
-            lines: Vec::new(),
-            bad_opener: false,
-        };
+        let mut frame = frame;
         self.push(kind, start);
         // Inside a single-line string, the line feed after the opener ends
         // the enclosing string instead of starting the content, so a
@@ -649,7 +707,7 @@ impl<'a> Lexer<'a> {
             if self.peek(0) != Some(b'\n') {
                 frame.bad_opener = true;
                 let rest = self.pos;
-                while self.peek(0).is_some_and(|b| b != b'\n') && !self.at("\"\"\"") {
+                while self.peek(0).is_some_and(|b| b != b'\n') && !self.at_closer(form, hashes) {
                     self.bump_char();
                 }
                 if self.pos > rest {
@@ -684,14 +742,15 @@ impl<'a> Lexer<'a> {
         self.push_mode(Mode::Interp { open_braces: 0 });
     }
 
-    fn lex_single_line(&mut self, form: StrForm) {
+    fn lex_single_line(&mut self, form: StrForm, hashes: usize) {
         let start = self.pos;
         let plain = form == StrForm::Plain;
         let interp_follows = |lexer: &Self| lexer.at("#{");
+        let closer_follows = |lexer: &Self| lexer.at_closer(form, hashes);
         match self.peek(0) {
             None => {}
-            Some(b'"') => {
-                self.pos += 1;
+            Some(b'"') if closer_follows(self) => {
+                self.pos += 1 + hashes;
                 self.push(TokenKind::StrEnd, start);
                 self.pop_mode();
             }
@@ -700,7 +759,7 @@ impl<'a> Lexer<'a> {
             Some(_) => {
                 while let Some(b) = self.peek(0) {
                     let special = b == b'\\' || interp_follows(self);
-                    if b == b'"' || b == b'\n' || (plain && special) {
+                    if b == b'\n' || closer_follows(self) || (plain && special) {
                         break;
                     }
                     self.bump_char();
@@ -762,11 +821,11 @@ impl<'a> Lexer<'a> {
                 .is_some()
     }
 
-    fn lex_multi_line(&mut self, form: StrForm) {
+    fn lex_multi_line(&mut self, form: StrForm, hashes: usize) {
         let start = self.pos;
         let raw = form.is_raw();
-        if self.at("\"\"\"") {
-            return self.close_multi_line();
+        if self.at_closer(form, hashes) {
+            return self.close_multi_line(hashes);
         }
         if !raw && self.at("#{") {
             return self.open_interp();
@@ -787,7 +846,7 @@ impl<'a> Lexer<'a> {
                 line_ended = true;
                 break;
             }
-            if self.at("\"\"\"") || (!raw && (self.at("#{") || self.at("\\#{"))) {
+            if self.at_closer(form, hashes) || (!raw && (self.at("#{") || self.at("\\#{"))) {
                 break;
             }
             self.bump_char();
@@ -815,9 +874,9 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn close_multi_line(&mut self) {
+    fn close_multi_line(&mut self, hashes: usize) {
         let start = self.pos;
-        self.pos += 3;
+        self.pos += 3 + hashes;
         self.push(TokenKind::MStrEnd, start);
         let Some(Mode::Str(mut frame)) = self.pop_mode() else {
             return;
@@ -828,13 +887,16 @@ impl<'a> Lexer<'a> {
                 self.strip_indentation(&frame, closing);
             }
             _ if frame.bad_opener => {}
-            _ => self.error(
-                "E0111",
-                start,
-                self.pos,
-                "the closing `\"\"\"` must be the first text on its line".to_owned(),
-                Some("move the closing `\"\"\"` to a line of its own".to_owned()),
-            ),
+            _ => {
+                let closer = frame.closer();
+                self.error(
+                    "E0111",
+                    start,
+                    self.pos,
+                    format!("the closing `{closer}` must be the first text on its line"),
+                    Some(format!("move the closing `{closer}` to a line of its own")),
+                );
+            }
         }
     }
 
@@ -909,20 +971,26 @@ impl<'a> Lexer<'a> {
 
     /// Reports `frame` as unterminated. `at_line_feed` tells whether the
     /// line feed that ends a single-line string ended it, in which case the
-    /// fix is to close that single-line string, whatever the form of
-    /// `frame`.
+    /// fix is to close the single-line string that was open. That is
+    /// `frame` itself, unless a multi-line string was opened inside it.
     fn unterminated(&mut self, frame: &StrFrame, at_line_feed: bool) {
-        let help = if frame.form.is_multi() && !at_line_feed {
-            "close the string with `\"\"\"` on a line of its own"
+        let enclosed = at_line_feed && frame.form.is_multi();
+        let closer = if enclosed {
+            "\"".to_owned()
         } else {
-            "close the string with `\"` before the end of the line"
+            frame.closer()
+        };
+        let help = if at_line_feed || !frame.form.is_multi() {
+            format!("close the string with `{closer}` before the end of the line")
+        } else {
+            format!("close the string with `{closer}` on a line of its own")
         };
         self.error(
             "E0108",
             frame.start,
-            frame.start + frame.form.opener_len(),
+            frame.start + frame.opener_len(),
             "unterminated string".to_owned(),
-            Some(help.to_owned()),
+            Some(help),
         );
     }
 

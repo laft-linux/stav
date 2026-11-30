@@ -8,5 +8,6 @@ expression: output
   "files": [
     "./conf/x.conf",
     "./conf/y.conf"
-  ]
+  ],
+  "config": "./conf/My Files/site.conf"
 }

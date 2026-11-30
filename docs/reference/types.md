@@ -532,13 +532,13 @@ error[E0431]: cannot mix `Int` and `Float` in arithmetic
 
 A bare identifier in an expression is resolved before the program runs, in this order:
 
-1. A lexical binding: a `let`, a parameter, a `for` or comprehension variable, a pattern binding, a top-level `let` or `fn` of the file, an import alias or a declaration of the host's prelude. When the expected type is a symbol type or `Ref<T>`, a binding whose type cannot be accepted there is skipped, as described below.
+1. A lexical binding: a `let`, a parameter, a `for` or comprehension variable, a pattern binding, a top-level `let` or `fn` of the file, an import alias or a declaration of the host's prelude. When the expected type is a sum type, a symbol type or `Ref<T>`, a binding whose type cannot be accepted there is skipped, as described below.
 2. A variant, when the expected type is a sum type that has a variant of that name. In call position, `name(...)` is the variant with payload of that name.
 3. A symbol, when the expected type is a symbol type.
 4. A reference, when the expected type is `Ref<T>`.
 5. Otherwise the name is unknown ([E0302](/reference/error-codes#e0302)), and the diagnostic suggests the closest names in scope and the variants of the expected type.
 
-Where a symbol type or `Ref<T>` is expected, the type of the binding decides. If the binding's type can be accepted there, the binding wins: a `let` of type `Ref<Unit>` passed where a `Ref<Unit>` is expected is that `let`. If it cannot, the binding could not have been meant, so the identifier is a symbol or a reference of the expected type. A function, a part, a module alias or a value of another type therefore does not hide a symbol or a reference of the same name. A top-level `let` used before its declaration is never skipped, whatever its type, so the use is [E0305](/reference/error-codes#e0305). No warning is reported, because a name that is no real symbol or label is still caught: by the host's validation of symbols, or by [E0802](/reference/error-codes#e0802) for references.
+Where a symbol type or `Ref<T>` is expected, the type of the binding decides. If the binding's type can be accepted there, the binding wins and nothing is reported: a `let` of type `Ref<Unit>` passed where a `Ref<Unit>` is expected is that `let`. If it cannot, the binding could not have been meant, so the identifier is a symbol or a reference of the expected type, and the checker reports [W0302](/reference/error-codes#w0302). A function, a part, a module alias or a value of another type therefore does not hide a symbol or a reference of the same name. A top-level `let` used before its declaration is never skipped, whatever its type, so the use is [E0305](/reference/error-codes#e0305). A name that is no real symbol or label is still caught: by the host's validation of symbols, or by [E0802](/reference/error-codes#e0802) for references.
 
 <!-- file: past.stav -->
 
@@ -547,13 +547,13 @@ struct Unit { after: List<Ref<Unit>> = [] }
 
 struct Root { units: Map<Str, Unit> = {} block unit }
 
-fn db() -> Part<Root> = part {
+fn database() -> Part<Root> = part {
   unit db {}
 }
 
 let primary: Ref<Unit> = "cache"
 
-include db()
+include database()
 
 unit cache {}
 
@@ -575,9 +575,9 @@ after = []
 after = []
 ```
 
-`db` is a function, which cannot be a `Ref<Unit>`, so it is the reference to the block `db`. `primary` has the type `Ref<Unit>`, so it is the binding, and its value is the label `cache`.
+`db` is the reference to the block `db`. `primary` has the type `Ref<Unit>`, so it is the binding, and its value is the label `cache`.
 
-Variants follow a different rule: a lexical binding always wins over a variant of the same name, whatever its type. Because shadowing a variant is almost always a mistake, the checker warns about it with [W0302](/reference/error-codes#w0302):
+Variants follow the same rule, and so does a function, a part or a module alias that has the name of a symbol or a reference, with the same warning. A binding of a type that fits wins, and because shadowing a variant is almost always a mistake, the checker warns about it with [W0302](/reference/error-codes#w0302):
 
 <!-- file: shadow.stav -->
 
@@ -586,7 +586,7 @@ type Level = debug | info | warn
 
 struct Root { level: Level = info }
 
-let warn = 1
+let warn: Level = Level.info
 
 level = warn
 ```
@@ -601,12 +601,32 @@ warning[W0302]: `warn` refers to a binding, not to the variant of `Level`
   │         ^^^^
   │
   = help: rename the binding, or write `Level.warn` for the variant
+```
 
-error[E0401]: expected `Level`, found `Int`
-  ┌─ shadow.stav:7:9
+A binding whose type does not fit gives way, so the name is the variant and the value is `warn`. The warning then says so:
+
+<!-- file: shadowed.stav -->
+
+```stav
+type Level = debug | info | warn
+
+struct Root { level: Level = info }
+
+let warn = 1
+
+level = warn
+```
+
+<!-- run: check shadowed.stav -->
+
+```text
+warning[W0302]: `warn` is the variant of `Level`, not the binding of type `Int`
+  ┌─ shadowed.stav:7:9
   │
 7 │ level = warn
   │         ^^^^
+  │
+  = help: rename the binding, or give it a type that fits
 ```
 
 ## References

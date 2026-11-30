@@ -1,4 +1,5 @@
 #- file conf/main.stav
-struct Root { patch: Path = ./default.patch, files: List<Path> = [] }
+struct Root { patch: Path = ./default.patch, files: List<Path> = [], config: Path = ./none }
 patch = ./fixes/one.patch
 files = [../conf/./x.conf, ./sub/../y.conf]
+config = path("./My Files/site.conf")

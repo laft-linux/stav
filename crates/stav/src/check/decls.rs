@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::builtins::PRIORITY_MARKERS;
+use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::load::{FileId, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::suggest::did_you_mean;
@@ -301,6 +301,15 @@ impl<'p> Checker<'p> {
                         continue;
                     };
                     self.check_marker_name(id, &name, span);
+                    if name == PATH_CONSTRUCTOR {
+                        self.error(
+                            id,
+                            Diagnostic::error("E0709", span, "`path` is the path constructor")
+                                .with_help(
+                                    "choose another name, because a call of `path(...)` always builds a path",
+                                ),
+                        );
+                    }
                     if let Some(&first) = spans.get(&name) {
                         self.duplicate(id, &name, span, first);
                         continue;

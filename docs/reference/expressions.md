@@ -143,7 +143,7 @@ picked = [maybe?.x ?? 7, origin.y, [10, 20, 30][1], { "a" = 4 }["a"]]
 | integer | `42`, `0x1f` | `Int` |
 | float | `0.5`, `1e-3` | `Float` |
 | string | `"text #{x}"`, `"""..."""`, `r"\d+"` | `Str` |
-| path | `./fix.patch` | `Path` |
+| path | `./fix.patch`, or `path("./a b.txt")` for a path with other characters | `Path` |
 | absence | `none` | an `Option` that the context decides |
 | list | `[1, 2, 3]` | `List<T>`, or `Set<T>` where a set is expected |
 | map | `{ a = 1, "b c" = 2 }` | `Map<K, V>` |

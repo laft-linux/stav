@@ -51,10 +51,13 @@ The signatures below use type parameters such as `A` and `K` to show how the typ
 | `exact<T>(x: T) -> T` | Gives an attribute statement the `exact` priority, which replaces the value as a whole. |
 | `remove<A>(x: A) -> List<A>` | Removes the elements equal to `x` from a list or a set. |
 | `fail<T>(message: Str) -> T` | Stops evaluation with [`E0608`](/reference/error-codes#e0608) and the message. |
+| `path(s: Str) -> Path` | Builds a [`Path`](/reference/lexical-structure#path-literals) from a plain string literal. |
 
 `default`, `force` and `exact` are valid only as the whole right side of an attribute statement, as in `port = default(8080)`. Anywhere else they are [`E0441`](/reference/error-codes#e0441). A call of a bare marker name is always the marker, even where a binding of that name is in scope, which is [`E0307`](/reference/error-codes#e0307). [Merging rules](/reference/merging) explains what the priorities do.
 
 `remove` is valid only as the whole right side of an attribute of type `List<A>` or `Set<A>`. Anywhere else it is [`E0449`](/reference/error-codes#e0449). Unlike the markers, it is an ordinary builtin, so a binding or a top-level function named `remove` shadows it.
+
+`path(...)` is reserved like the markers, not like `remove`. A call of the bare name `path` always builds a path from one plain string literal, even where a `let` or a parameter is called `path`, and a top-level function cannot have that name. [Path literals](/reference/lexical-structure#path-literals) describe it.
 
 `fail` has the type its position expects, so it fits in any branch of an `if` or a `match`. Where nothing is expected, its type cannot be inferred ([`E0430`](/reference/error-codes#e0430)). Evaluation stops at the first `fail` it reaches, and the diagnostic shows the calls that led there.
 
@@ -153,6 +156,7 @@ results:
 | `split(s: Str, sep: Str where nonEmpty) -> List<Str>` | The pieces of `s` between occurrences of `sep`, empty pieces included. |
 | `replace(s: Str, from: Str where nonEmpty, to: Str) -> Str` | `s` with every occurrence of `from` replaced by `to`. |
 | `trim(s: Str) -> Str` | `s` without ASCII whitespace at either end. |
+| `trimEnd(s: Str) -> Str` | `s` without ASCII whitespace at the end only. |
 | `lower(s: Str) -> Str` | `s` with ASCII letters in lowercase. Other characters are kept. |
 | `upper(s: Str) -> Str` | `s` with ASCII letters in uppercase. Other characters are kept. |
 | `startsWith(s: Str, prefix: Str) -> Bool` | Whether `s` starts with `prefix`. |
@@ -244,6 +248,7 @@ results {
   split      = split("a,b,,c", ",")
   replace    = replace("a.b.c", ".", "::")
   trim       = trim("  padded\t")
+  trimEnd    = trimEnd("  a \n")
   lower      = lower("MiXed")
   upper      = upper("MiXed")
   startsWith = startsWith("prefix", "pre")
@@ -273,6 +278,7 @@ replace = "a::b::c"
 split = ["a", "b", "", "c"]
 startsWith = true
 trim = "padded"
+trimEnd = "  a"
 upper = "MIXED"
 ```
 

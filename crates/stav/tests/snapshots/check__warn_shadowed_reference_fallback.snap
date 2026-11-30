@@ -1,0 +1,20 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+fn db() -> Part<Root> in app/main.stav
+bodies unit 0
+ref Job -> jobs
+unit 0 app/main.stav
+  3:32 block job "db" (clause jobs) -> Job
+  4:1 include value
+  5:1 block job "db" (clause jobs) -> Job
+  6:1 block job "api" (clause jobs) -> Job
+  6:11   after: List<Ref<Job>> (plain)
+--- warnings
+warning[W0302]: `db` is a reference, not the function of type `Fn() -> Part<Root>`
+  --> app/main.stav:6:20
+  help: rename the binding, or give it a type that fits

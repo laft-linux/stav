@@ -7,3 +7,5 @@ error[E0702]: the path `../outside.conf` leaves its import root
   --> app/main.stav:2:5
 error[E0702]: the path `./sub/../../../escape.patch` leaves its import root
   --> app/main.stav:3:37
+error[E0702]: the path `../../x.patch` leaves its import root
+  --> app/main.stav:4:10

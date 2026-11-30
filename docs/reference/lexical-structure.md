@@ -348,6 +348,8 @@ text = """
 
 `r"..."` is a raw single-line string, and `r"""..."""` is a raw multi-line string with the same layout rules as other multi-line strings. Raw strings have no escapes and no interpolation, which makes them the natural form for regular expressions. A raw single-line string cannot contain `"`.
 
+A raw string can put one or more `#` between the `r` and its opening quotes. It then ends at the first closing quotes followed by at least that number of `#`, so it can contain quotes. Whatever follows is read as usual, so `r#"a"# rest` is the string `a` and a comment. `r#"a "b" c"#` is `a "b" c`, `r##"x"#y"##` is `x"#y`, and `r#"""..."""#` is a raw multi-line string that can contain `"""`. The `#` must come directly before the quotes: any other `r#` is the identifier `r` followed by a comment. Stav 0.2.0 reads `r#"x"` that way, as `r` and a comment, so a program that used it as such writes a space after the `r` or renames it. A hashed raw string that is not closed is [`E0108`](/reference/error-codes#e0108).
+
 The three forms side by side:
 
 <!-- file: strings.stav -->
@@ -383,6 +385,28 @@ raw    = r"""
   "script": "printf '%s\\n' \"${HOME}\"\necho \"deploy\"\necho #{literal}\n",
   "re": "\\d+\\.\\d+ #{kept}",
   "raw": "raw #{kept}\n  \\n stays\n"
+}
+```
+
+With hashes, a pattern can quote and a script can hold `"""`:
+
+<!-- file: raw-hashes.stav -->
+
+```stav
+struct Root { pattern: Str = "", script: Str = "" }
+
+pattern = r#"^"[^"]*"$"#
+script  = r#"""
+  printf '%s\n' """quoted"""
+  """#
+```
+
+<!-- run: eval raw-hashes.stav -->
+
+```json
+{
+  "pattern": "^\"[^\"]*\"$",
+  "script": "printf '%s\\n' \"\"\"quoted\"\"\"\n"
 }
 ```
 
@@ -475,9 +499,11 @@ The `stav` command uses the directory of the entry file as the import root, so t
 struct Root {
   patch: Path = ./default.patch
   files: List<Path> = []
+  config: Path = ./none
 }
 
 files = [./fixes/one.patch, ./conf/../extra/./two.conf]
+config = path("./My Files/site.conf")
 ```
 
 <!-- run: eval paths.stav -->
@@ -488,9 +514,12 @@ files = [./fixes/one.patch, ./conf/../extra/./two.conf]
   "files": [
     "./fixes/one.patch",
     "./extra/two.conf"
-  ]
+  ],
+  "config": "./My Files/site.conf"
 }
 ```
+
+- A path with a character that `pathchar` cannot spell, such as a space or a non-ASCII letter, is written `path("...")` with the path as a string. The call takes exactly one single-line string literal without interpolation. Its text need not start with `./` or `../`, so `path("a.txt")` is the path `./a.txt`. An empty text, one that starts with `/` and one with a control character are [E0709](/reference/error-codes#e0709), and one that leaves the import root is [E0702](/reference/error-codes#e0702). A call of the bare name `path` always builds a path, whatever `let` or parameter of that name is in scope, and a top-level function cannot be called `path`.
 
 ## Punctuation and operators
 

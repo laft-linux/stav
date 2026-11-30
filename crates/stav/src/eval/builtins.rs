@@ -209,6 +209,10 @@ impl<'c> Eval<'c> {
             Builtin::Trim => self.text_fn(&a, at, |s| {
                 s.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned()
             }),
+            Builtin::TrimEnd => self.text_fn(&a, at, |s| {
+                s.trim_end_matches(|c: char| c.is_ascii_whitespace())
+                    .to_owned()
+            }),
             Builtin::Lower => self.text_fn(&a, at, str::to_ascii_lowercase),
             Builtin::Upper => self.text_fn(&a, at, str::to_ascii_uppercase),
             Builtin::StartsWith | Builtin::EndsWith => {

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0709]: `path` is the path constructor
+  --> app/main.stav:2:4
+  help: choose another name, because a call of `path(...)` always builds a path

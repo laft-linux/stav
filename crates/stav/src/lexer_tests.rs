@@ -1265,6 +1265,111 @@ fn raw_strings_have_no_escapes_or_interpolation() {
 }
 
 #[test]
+fn hashed_raw_strings_end_at_the_closing_quotes_and_hashes() {
+    let source = "r#\"a \"b\" c\"# r##\"x\"#y\"## r#\"it ends here\"#";
+    assert_lossless(source);
+    assert_eq!(
+        string_values(source),
+        ["a \"b\" c", "x\"#y", "it ends here"]
+    );
+    assert_snapshot!(render(source), @r###"
+0..3     "r#\"" RawStrStart
+3..10    "a \"b\" c" StrText
+10..12   "\"#" StrEnd
+12..13   " " Whitespace
+13..17   "r##\"" RawStrStart
+17..21   "x\"#y" StrText
+21..24   "\"##" StrEnd
+24..25   " " Whitespace
+25..28   "r#\"" RawStrStart
+28..40   "it ends here" StrText
+40..42   "\"#" StrEnd
+42..42   "" Eof
+"###);
+}
+
+#[test]
+fn hashed_raw_multi_line_strings_strip_indentation() {
+    let source = "r#\"\"\"\n  printf '%s\\n' \"\"\"quoted\"\"\"\n  \"\"\"#\n";
+    assert_lossless(source);
+    assert_eq!(string_value(source), "printf '%s\\n' \"\"\"quoted\"\"\"\n");
+    assert_snapshot!(render(source), @r###"
+0..5     "r#\"\"\"" RawMStrStart
+5..6     "\n" StrLayout
+6..8     "  " StrLayout
+8..35    "printf '%s\\n' \"\"\"quoted\"\"\"\n" StrText
+35..37   "  " StrLayout
+37..41   "\"\"\"#" MStrEnd
+41..42   "\n" Newline
+42..42   "" Eof
+"###);
+}
+
+#[test]
+fn an_unterminated_hashed_raw_string_names_its_closing_delimiter() {
+    assert_snapshot!(render("r#\"open\nr##\"\"\"\n  x\n"), @r###"
+0..3     "r#\"" RawStrStart
+3..7     "open" StrText
+7..8     "\n" Newline
+8..14    "r##\"\"\"" RawMStrStart
+14..15   "\n" StrLayout
+15..17   "  " StrLayout
+17..19   "x\n" StrText
+19..19   "" Eof
+error[E0108] 0..3: unterminated string
+  help: close the string with `"#` before the end of the line
+error[E0108] 8..14: unterminated string
+  help: close the string with `"""##` on a line of its own
+"###);
+}
+
+#[test]
+fn hashed_raw_strings_nest_inside_interpolations() {
+    let source = "\"a#{ r##\"\\\"#y\"## }\" \"#{r#\"{\"#}\"";
+    assert_lossless(source);
+    assert!(codes(source).is_empty());
+    assert_eq!(string_values(source), ["a{}", "\\\"#y", "{}", "{"]);
+}
+
+#[test]
+fn a_hashed_raw_string_closes_at_the_first_text_of_its_line() {
+    assert_eq!(codes("r#\"\"\"\n  x \"\"\"#\n"), ["E0111"]);
+    assert_snapshot!(render("r#\"\"\"\n  x \"\"\"#\n"), @r###"
+0..5     "r#\"\"\"" RawMStrStart
+5..6     "\n" StrLayout
+6..8     "  " StrLayout
+8..10    "x " StrText
+10..14   "\"\"\"#" MStrEnd
+14..15   "\n" Newline
+15..15   "" Eof
+error[E0111] 10..14: the closing `"""#` must be the first text on its line
+  help: move the closing `"""#` to a line of its own
+"###);
+}
+
+#[test]
+fn an_r_before_any_other_hash_is_an_identifier() {
+    assert_snapshot!(render("r# \"x\"\nr#a\nxr#\"y\"\nr#\nr #\"z\""), @r###"
+0..1     "r" Ident
+1..6     "# \"x\"" Comment
+6..7     "\n" Newline
+7..8     "r" Ident
+8..10    "#a" Comment
+10..11   "\n" Newline
+11..13   "xr" Ident
+13..17   "#\"y\"" Comment
+17..18   "\n" Newline
+18..19   "r" Ident
+19..20   "#" Comment
+20..21   "\n" Newline
+21..22   "r" Ident
+22..23   " " Whitespace
+23..27   "#\"z\"" Comment
+27..27   "" Eof
+"###);
+}
+
+#[test]
 fn raw_multi_line_strings_strip_indentation() {
     let source = "r\"\"\"\n  \\d #{x}\n    y\n  \"\"\"";
     assert_eq!(string_value(source), "\\d #{x}\n  y\n");

@@ -114,6 +114,7 @@ The first digits of a code name the area it belongs to.
 | [E0706](#e0706) | a source file larger than 4 MiB |
 | [E0707](#e0707) | an import in a prelude file |
 | [E0708](#e0708) | an entry file listed twice |
+| [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
 | [E0710](#e0710) | no root struct |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
@@ -122,7 +123,7 @@ The first digits of a code name the area it belongs to.
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
 | [E0806](#e0806) | a value that fails a `check` of its struct |
 | [W0101](#w0101) | a doc comment that documents nothing |
-| [W0302](#w0302) | a binding that hides a variant |
+| [W0302](#w0302) | a binding named like a variant of the expected type |
 | [W0434](#w0434) | a `match` arm that can never match |
 | [W0607](#w0607) | a provisional cycle of `self` dependencies inside one body |
 | [W0703](#w0703) | a part file included twice into one body |
@@ -2470,7 +2471,7 @@ Fix the path, or create the file. The `stav` command serves `std/` modules only 
 
 ### E0702
 
-A path leaves its import root. Imports, part files and path literals are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too.
+A path leaves its import root. Imports, part files, path literals and the text of `path(...)` are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too.
 
 <!-- file: e0702.stav -->
 
@@ -2579,6 +2580,36 @@ Declare what the prelude needs in the prelude itself.
 A host lists the same entry file more than once, possibly through two different paths to the same file.
 
 List every entry file once.
+
+### E0709
+
+`path(...)` does not name a path, or a function is called `path`. The constructor takes one plain string literal: a single-line string without interpolation, so that the path is fixed when the file is checked. The text must not be empty, start with `/` or contain a control character. A call of the bare name `path` always builds a path, so a top-level function cannot have that name.
+
+`e0709.stav`:
+
+<!-- file: e0709.stav -->
+
+```stav
+struct Root { patch: Path = ./none }
+
+let name = "./a.patch"
+
+patch = path(name)
+```
+
+<!-- run: check e0709.stav -->
+
+```text
+error[E0709]: `path(...)` takes one plain string literal, found an expression
+  ┌─ e0709.stav:5:14
+  │
+5 │ patch = path(name)
+  │              ^^^^
+  │
+  = help: write the path as written, as in `path("./src/a.txt")`
+```
+
+Write the path as a literal. A path that a program computes is a `Str`, not a `Path`, because Stav never reads a path whose text it has not seen when the file is checked.
 
 ### E0710
 
@@ -2811,7 +2842,7 @@ Remove the blank line or the comment between the block and its item, or write th
 
 ### W0302
 
-A `let` binding or parameter has the name of a variant of the expected sum type. The binding wins, which is rarely what was meant.
+A `let` binding or parameter has the name of a variant of the expected sum type, of a symbol or of a block label, and is used where that variant, symbol or reference is expected. When the binding has a type that fits, the binding wins, which is rarely what was meant. When its type does not fit, the name is the variant, the symbol or the reference instead, and the value is that.
 
 <!-- file: w0302.stav -->
 
@@ -2838,6 +2869,8 @@ warning[W0302]: `warn` refers to a binding, not to the variant of `Level`
 ```
 
 Rename the binding, or write the variant qualified, as in `Level.warn`.
+
+A binding whose type does not fit gives way, so that `let warn = 1` with `level = warn` evaluates to the variant `warn`. The warning is the same, and its message says that the binding has a type that does not fit.
 
 ### W0434
 

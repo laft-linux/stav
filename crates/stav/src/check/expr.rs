@@ -15,7 +15,7 @@ use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{GlobalId, StructId, SumId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
-use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
+use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
@@ -277,6 +277,115 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Checks the call `path(...)`, whose one argument is a plain string
+    /// literal, and returns the meaning of the call.
+    pub(super) fn path_constructor(
+        &mut self,
+        cx: &mut Cx,
+        args: &[ast::Arg<'p>],
+        span: Span,
+    ) -> Meaning {
+        let file = cx.file;
+        let invalid = |this: &mut Self, span: Span, message: String, help: &str| {
+            this.error(
+                file,
+                Diagnostic::error("E0709", span, message).with_help(help),
+            );
+        };
+        let literal = "`path(...)` takes one plain string literal";
+        let help = "write the path as written, as in `path(\"./src/a.txt\")`";
+        if let Some(named) = args.iter().find(|arg| arg.name().is_some()) {
+            invalid(
+                self,
+                named.syntax().span(),
+                format!("{literal}, found a named argument"),
+                help,
+            );
+            self.synth_args(cx, args, None);
+            return Meaning::Plain;
+        }
+        if args.len() != 1 {
+            invalid(
+                self,
+                span,
+                format!("{literal}, found {} arguments", args.len()),
+                help,
+            );
+            self.synth_args(cx, args, None);
+            return Meaning::Plain;
+        }
+        let arg = &args[0];
+        let Some(value) = arg.value() else {
+            invalid(self, arg.syntax().span(), literal.to_owned(), help);
+            return Meaning::Plain;
+        };
+        let Expr::Str(string) = value else {
+            self.synth_args(cx, std::slice::from_ref(arg), None);
+            invalid(
+                self,
+                value.syntax().span(),
+                format!("{literal}, found an expression"),
+                help,
+            );
+            return Meaning::Plain;
+        };
+        let at = string.syntax().span();
+        let Some(text) = self.plain_path_text(string) else {
+            let what = match string.kind() {
+                Some(StrKind::Multi | StrKind::RawMulti) => "a multi-line string",
+                Some(StrKind::Plain | StrKind::Raw) => "a string that interpolates",
+                None => "a string",
+            };
+            invalid(self, at, format!("{literal}, found {what}"), help);
+            return Meaning::Plain;
+        };
+        let Some(text) = text else {
+            // An invalid escape is already reported by the lexer.
+            return Meaning::Plain;
+        };
+        if text.is_empty() {
+            invalid(
+                self,
+                at,
+                "the path of `path(...)` is empty".to_owned(),
+                help,
+            );
+        } else if text.starts_with('/') {
+            invalid(
+                self,
+                at,
+                format!("the path `{text}` of `path(...)` is absolute"),
+                help,
+            );
+        } else if text.chars().any(|c| c.is_control()) {
+            invalid(
+                self,
+                at,
+                "the path of `path(...)` contains a control character".to_owned(),
+                help,
+            );
+        } else {
+            return self.path_literal(cx, &text, at);
+        }
+        Meaning::Plain
+    }
+
+    /// Returns the text of a string that is a plain single-line string, and
+    /// `None` for any other string. The text is `None` when an escape is
+    /// invalid.
+    fn plain_path_text(&self, string: ast::Str<'p>) -> Option<Option<String>> {
+        if !matches!(string.kind(), Some(StrKind::Plain | StrKind::Raw)) {
+            return None;
+        }
+        if string
+            .parts()
+            .any(|part| matches!(part, StrPart::Interp(_)))
+        {
+            return None;
+        }
+        Some(string.value())
+    }
+
     /// Checks the interpolations of a string.
     pub(super) fn interpolations(&mut self, cx: &mut Cx, string: ast::Str<'p>) {
         for part in string.parts() {
@@ -392,7 +501,7 @@ impl<'p> Checker<'p> {
     ) -> (TypeId, Meaning) {
         let name = token.text();
         let span = token.span();
-        if let Some(found) = self.symbol_past_binding(cx, name, expected, want) {
+        if let Some(found) = self.literal_past_binding(cx, name, span, expected, want) {
             return found;
         }
         if let Some(found) = self.lexical(cx, name, span) {
@@ -442,27 +551,63 @@ impl<'p> Checker<'p> {
         (TypeId::ERROR, Meaning::Plain)
     }
 
-    /// Resolves a name to a symbol or reference of the type `want` when a
-    /// lexical binding has the name but its type cannot be accepted where
-    /// `expected` is, so that the binding could not have been meant.
-    fn symbol_past_binding(
+    /// Resolves a name to the literal it spells when a lexical binding
+    /// has the name but its type fits neither `want` nor `expected`, so
+    /// that the binding could not have been meant: a nullary variant of the
+    /// expected sum type, a symbol or a reference. Reports `W0302`.
+    fn literal_past_binding(
         &mut self,
         cx: &Cx,
         name: &str,
+        span: Span,
         expected: Option<TypeId>,
         want: Option<TypeId>,
     ) -> Option<(TypeId, Meaning)> {
         let want = want?;
-        let meaning = match self.types.get(want) {
-            Type::Symbol(s) => Meaning::Symbol(*s),
-            Type::Ref(target) => Meaning::RefLabel(*target),
+        let literal = match self.types.get(want) {
+            Type::Sum(s) => {
+                let s = *s;
+                let (index, variant) = self.types.sum(s).variant(name)?;
+                if variant.fields.is_some() {
+                    return None;
+                }
+                let what = format!("the variant of `{}`", self.types.sum(s).name);
+                (
+                    what,
+                    Meaning::Variant {
+                        sum: s,
+                        variant: index,
+                    },
+                )
+            }
+            Type::Symbol(s) => {
+                let what = format!("a `{}`", self.types.symbols[s.index()].name);
+                (what, Meaning::Symbol(*s))
+            }
+            Type::Ref(target) => ("a reference".to_owned(), Meaning::RefLabel(*target)),
             _ => return None,
         };
         let binding = self.binding_type(cx, name)?;
         let accepted = binding.is_some_and(|ty| {
             self.types.fits(ty, want) || expected.is_some_and(|e| self.types.fits(ty, e))
         });
-        (!accepted).then_some((want, meaning))
+        if accepted {
+            return None;
+        }
+        let (what, meaning) = literal;
+        let binding = match binding {
+            Some(ty) if matches!(self.types.get(ty), Type::Fn(..)) => {
+                format!("the function of type `{}`", self.types.render_plain(ty))
+            }
+            Some(ty) => format!("the binding of type `{}`", self.types.render_plain(ty)),
+            None => "the module".to_owned(),
+        };
+        self.report(
+            Some(cx.file),
+            Diagnostic::warning("W0302", span, format!("`{name}` is {what}, not {binding}"))
+                .with_help("rename the binding, or give it a type that fits"),
+        );
+        Some((want, meaning))
     }
 
     /// Returns the type of the lexical binding of `name` without using it:

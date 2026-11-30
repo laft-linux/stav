@@ -56,6 +56,7 @@ pub(crate) enum Builtin {
     Split,
     Replace,
     Trim,
+    TrimEnd,
     Lower,
     Upper,
     StartsWith,
@@ -93,7 +94,7 @@ pub(crate) enum Builtin {
     Abs,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 49] = [
+const BUILTINS: [(&str, Builtin, usize); 50] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
     ("exact", Builtin::Exact, 1),
@@ -108,6 +109,7 @@ const BUILTINS: [(&str, Builtin, usize); 49] = [
     ("split", Builtin::Split, 2),
     ("replace", Builtin::Replace, 3),
     ("trim", Builtin::Trim, 1),
+    ("trimEnd", Builtin::TrimEnd, 1),
     ("lower", Builtin::Lower, 1),
     ("upper", Builtin::Upper, 1),
     ("startsWith", Builtin::StartsWith, 2),
@@ -155,6 +157,10 @@ pub(crate) fn lookup(name: &str) -> Option<Builtin> {
 
 /// The names whose bare calls are always priority markers.
 pub(crate) const PRIORITY_MARKERS: [&str; 3] = ["default", "force", "exact"];
+
+/// The name of the path constructor, which no binding can shadow in call
+/// position.
+pub(crate) const PATH_CONSTRUCTOR: &str = "path";
 
 /// Returns the names of every built-in function.
 pub(crate) fn names() -> impl Iterator<Item = &'static str> {
@@ -328,7 +334,7 @@ impl<'p> Checker<'p> {
                 }
                 TypeId::STR
             }
-            Builtin::Trim | Builtin::Lower | Builtin::Upper => {
+            Builtin::Trim | Builtin::TrimEnd | Builtin::Lower | Builtin::Upper => {
                 arg(self, cx, 0, s);
                 TypeId::STR
             }

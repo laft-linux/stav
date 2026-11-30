@@ -93,6 +93,7 @@ impl<'c> Eval<'c> {
             },
             Expr::Call(call) => match meaning {
                 Meaning::Call(fact) => self.call(cx, call, fact, at, None),
+                Meaning::Path { .. } => self.path_value(meaning, at),
                 _ => Err(self.bug(cx.file, at.span, "a call has no callee")),
             },
             Expr::Field(field) => self.field(cx, field, meaning, at),
@@ -360,15 +361,24 @@ impl<'c> Eval<'c> {
                 return Err(self.bug(cx.file, at.span, "`absent` is evaluated as a value"));
             }
             LiteralKind::Path => match meaning {
-                Meaning::Path { root, rel } => Val::Path(Rc::new(PathVal {
-                    root: *root,
-                    rel: rel
-                        .as_ref()
-                        .map_or_else(String::new, |r| r.as_str().to_owned()),
-                })),
+                Meaning::Path { .. } => self.path_value(meaning, at)?,
                 _ => return Err(bug()),
             },
         })
+    }
+
+    /// Returns the path value of a path literal or of a call of the path
+    /// constructor.
+    fn path_value(&self, meaning: &Meaning, at: SourceSpan) -> R<Val> {
+        match meaning {
+            Meaning::Path { root, rel } => Ok(Val::Path(Rc::new(PathVal {
+                root: *root,
+                rel: rel
+                    .as_ref()
+                    .map_or_else(String::new, |r| r.as_str().to_owned()),
+            }))),
+            _ => Err(self.bug(at.file, at.span, "a path has no meaning")),
+        }
     }
 
     /// Returns the value of a string, with its escapes decoded and its

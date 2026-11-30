@@ -5,7 +5,13 @@ expression: output
 file 0 app/main.stav (entry)
 entries 0
 root Root
+let path: Str in app/main.stav
+fn make(path: Str) -> Path in app/main.stav
+let order path
 bodies unit 0
 unit 0 app/main.stav
   2:1 a: Path (plain)
   3:1 c: List<Path> (plain)
+  4:1 let path (top level)
+  5:1 a: Path (plain)
+  6:1 c: List<Path> (plain)

@@ -1,0 +1,40 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0709]: `path(...)` takes one plain string literal, found an expression
+  --> app/main.stav:3:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: the path `/etc/passwd` of `path(...)` is absolute
+  --> app/main.stav:4:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: the path of `path(...)` is empty
+  --> app/main.stav:5:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: the path of `path(...)` contains a control character
+  --> app/main.stav:6:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: the path of `path(...)` contains a control character
+  --> app/main.stav:7:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found a string that interpolates
+  --> app/main.stav:8:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found a multi-line string
+  --> app/main.stav:9:10
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found 2 arguments
+  --> app/main.stav:12:6
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found a named argument
+  --> app/main.stav:12:31
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found an expression
+  --> app/main.stav:12:48
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0709]: `path(...)` takes one plain string literal, found an expression
+  --> app/main.stav:12:63
+  help: write the path as written, as in `path("./src/a.txt")`
+error[E0302]: unknown name `path`
+  --> app/main.stav:13:5
