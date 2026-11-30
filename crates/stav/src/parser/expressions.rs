@@ -155,7 +155,7 @@ impl Parser<'_> {
             T::LBracket if self.nth(1) == T::ForKw => self.list_comp(),
             T::LBracket => self.list(),
             T::LBrace if self.nth(1) == T::ForKw => self.map_comp(),
-            T::LBrace => self.map(),
+            T::LBrace => self.map(false),
             T::LParen => {
                 self.start_node(NodeKind::Paren);
                 let opener = self.open();
@@ -210,7 +210,7 @@ impl Parser<'_> {
         }
         self.bump();
         self.finish_node();
-        self.map();
+        self.map(true);
         self.finish_node();
     }
 
@@ -277,17 +277,21 @@ impl Parser<'_> {
         self.finish_node();
     }
 
-    fn map(&mut self) {
+    /// Parses the braces of a map literal or of a struct literal. In a
+    /// struct literal, a bare name is an entry that sets the field of that
+    /// name to the value of the name.
+    fn map(&mut self, fields: bool) {
         self.start_node(NodeKind::Map);
         let opener = self.open();
-        self.sequence(opener, T::RBrace, "a map entry", Self::entry);
+        let context = if fields { Keyed::Field } else { Keyed::Entry };
+        self.sequence(opener, T::RBrace, "a map entry", |p| p.entry(context));
         self.finish_node();
     }
 
-    fn entry(&mut self) {
+    fn entry(&mut self, context: Keyed) {
         let kind = self.current();
         if is_name(kind) || is_string_start(kind) {
-            self.keyed(Keyed::Entry);
+            self.keyed(context);
         } else {
             self.expected("a map entry");
         }

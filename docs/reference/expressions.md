@@ -149,6 +149,8 @@ picked = [maybe?.x ?? 7, origin.y, [10, 20, 30][1], { "a" = 4 }["a"]]
 | map | `{ a = 1, "b c" = 2 }` | `Map<K, V>` |
 | struct | `Point { x = 1 }`, or `{ x = 1 }` where a `Point` is expected | the struct |
 
+In a struct literal that names its struct, a bare name sets the field of that name to the value of the name, so `Point { x, y = 1 }` means `Point { x = x, y = 1 }`. The name must be bound, and the struct must have the field. A bare name in a map literal or in a brace literal without the type name is a syntax error ([E0210](/reference/error-codes#e0210)).
+
 The lexical forms of each literal are on the [lexical structure](/reference/lexical-structure) page. Entries of lists, maps and struct literals are separated by commas or line breaks. Giving the same map key or struct field twice in one literal is [E0306](/reference/error-codes#e0306).
 
 ## Calls

@@ -10,8 +10,11 @@ use crate::token::TokenKind as T;
 pub(super) enum Keyed {
     /// A statement in a body: an attribute or a block.
     Statement,
-    /// An entry of a map or struct literal.
+    /// An entry of a map literal.
     Entry,
+    /// An entry of a struct literal with a type name, where a bare name
+    /// stands for `name = name`.
+    Field,
 }
 
 impl Parser<'_> {
@@ -485,12 +488,18 @@ impl Parser<'_> {
                 self.expr();
                 self.finish_node();
             }
+            T::Comma | T::RBrace | T::Newline | T::Eof if named && context == Keyed::Field => {
+                self.start_node_at(checkpoint, NodeKind::MapEntry);
+                self.start_node_at(checkpoint, NodeKind::Name);
+                self.finish_node();
+                self.finish_node();
+            }
             kind if named
                 && (kind == T::LBrace
                     || ((is_name(kind) || is_string_start(kind))
                         && (context == Keyed::Statement || self.brace_after_label()))) =>
             {
-                if context == Keyed::Entry {
+                if context != Keyed::Statement {
                     self.soft_error(
                         "E0202",
                         self.tokens[first].span,
@@ -520,7 +529,7 @@ impl Parser<'_> {
                 self.finish_node();
             }
             _ => {
-                if context == Keyed::Entry {
+                if context != Keyed::Statement {
                     self.expected("`=`");
                 } else if named {
                     let name = self.text(first);

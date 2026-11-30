@@ -1,0 +1,14 @@
+struct Heading { level: Int, title: Str }
+struct Root { h: Heading = Heading { level = 0, title = "" } }
+let level=1
+let title = "t"
+h = Heading { level,title }
+h = Heading {
+  level = 1,
+  title,
+  tag = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+}
+h = Heading {
+  level,
+  title,
+}

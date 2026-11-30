@@ -259,13 +259,17 @@ struct Item<'a> {
     key: Vec<Doc<'a>>,
     rest: Option<Vec<Doc<'a>>>,
     /// Whether the key takes the width of the run of aligned items. A
-    /// check joins the run around it without a pad of its own.
+    /// check or a bare map entry joins the run around it without a pad of
+    /// its own.
     aligns: bool,
 }
 
 impl<'a> Item<'a> {
     /// Returns the width of the key when the item can be aligned.
     fn key_width(&self) -> Option<usize> {
+        if !self.aligns && self.rest.is_none() {
+            return Some(0);
+        }
         self.rest.as_ref().and_then(|_| flat_width(&self.key))
     }
 
@@ -306,10 +310,14 @@ fn item(node: SyntaxNode<'_>) -> Item<'_> {
             aligns: node.kind() != N::StructCheck,
         };
     }
+    let (key, aligns) = match node.kind() {
+        N::MapEntry => (inline_docs(node.kind(), &parts), false),
+        _ => (vec![any(node)], true),
+    };
     Item {
-        key: vec![any(node)],
+        key,
         rest: None,
-        aligns: true,
+        aligns,
     }
 }
 

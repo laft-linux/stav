@@ -1,0 +1,16 @@
+struct Heading { level: Int, title: Str }
+struct Opt { tag: Str = "" }
+struct Root {
+  a: Int = 0
+  h: Heading = Heading { level = 0, title = "" }
+  o: Opt = Opt { tag = "" }
+}
+let level = 1
+let title = 2
+h = Heading { level, missing }
+h = Heading { level, title }
+h = Heading { level }
+h = Heading { level, level }
+a = Heading { level, title = "t" }
+o = Opt { tag }
+h = { level, title = "t" }

@@ -80,7 +80,8 @@ pub enum NodeKind {
     /// `{ key = value }`, a map literal or a struct literal without a type
     /// name.
     Map,
-    /// `key = value` inside a map or struct literal.
+    /// `key = value` inside a map or struct literal, or a bare `name` in a
+    /// struct literal.
     MapEntry,
     /// `{for x in xs if guard -> key = value}`.
     MapComp,

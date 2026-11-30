@@ -675,7 +675,11 @@ impl<'a> Key<'a> {
     fn from_element(element: SyntaxElement<'a>) -> Option<Self> {
         match element {
             SyntaxElement::Token(token) if is_name(&token) => Some(Self::Name(token)),
-            SyntaxElement::Node(node) => Str::cast(node).map(Self::Str),
+            SyntaxElement::Node(node) => match node.kind() {
+                NodeKind::Str => Str::cast(node).map(Self::Str),
+                NodeKind::Name => first_token(node).map(Self::Name),
+                _ => None,
+            },
             SyntaxElement::Token(_) => None,
         }
     }
@@ -1106,7 +1110,8 @@ impl<'a> Map<'a> {
 }
 
 node! {
-    /// `key = value` inside a map or struct literal.
+    /// `key = value` inside a map or struct literal, or a bare `name` in a
+    /// struct literal, which sets the field `name` to the value of `name`.
     MapEntry = MapEntry
 }
 
@@ -1116,9 +1121,9 @@ impl<'a> MapEntry<'a> {
         first_key(self.0.children_with_tokens())
     }
 
-    /// Returns the value.
+    /// Returns the value, which for a bare `name` is the name itself.
     pub fn value(self) -> Option<Expr<'a>> {
-        child_after(self.0, TokenKind::Eq, &[])
+        child_after(self.0, TokenKind::Eq, &[]).or_else(|| child(self.0))
     }
 }
 

@@ -1,0 +1,25 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+file 0 app/main.stav (entry)
+entries 0
+root Root
+let level: Int in app/main.stav
+let title: Str in app/main.stav
+let n: Int in app/main.stav
+fn make(level: Int) -> Heading in app/main.stav
+uses make -> Heading defaults
+uses Root defaults -> level
+uses Root defaults -> title
+uses Root defaults -> n
+uses Root defaults -> make
+uses Root defaults -> Heading defaults
+uses Root defaults -> R defaults
+let order level, title, n
+bodies unit 0
+unit 0 app/main.stav
+  9:1 let level (top level)
+  10:1 let title (top level)
+  11:1 let n (top level)
+  12:38 let title: Str

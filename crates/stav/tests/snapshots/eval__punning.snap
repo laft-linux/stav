@@ -1,0 +1,54 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "a": {
+    "level": 1,
+    "title": "t",
+    "tag": "none"
+  },
+  "b": [
+    {
+      "level": 2,
+      "title": "t",
+      "tag": "none"
+    },
+    {
+      "level": 1,
+      "title": "t",
+      "tag": "none"
+    }
+  ],
+  "c": {
+    "level": 3,
+    "title": "made",
+    "tag": "none"
+  },
+  "d": {
+    "level": 4,
+    "title": "d",
+    "tag": "none"
+  },
+  "e": {
+    "level": 1,
+    "title": "t",
+    "tag": "e"
+  },
+  "f": [
+    {
+      "level": 5,
+      "title": "t",
+      "tag": "none"
+    }
+  ],
+  "g": {
+    "level": 1,
+    "title": "t",
+    "tag": "none"
+  },
+  "r": {
+    "n": 2
+  }
+}

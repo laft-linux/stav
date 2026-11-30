@@ -999,6 +999,184 @@ h = [
 }
 
 #[test]
+fn a_bare_name_in_a_struct_literal_is_a_punned_field() {
+    assert_snapshot!(
+        render(r##"h = Heading { level, title }
+h = Heading {
+  level,
+  title,
+}
+m = { level, title = 1 }
+"##),
+        @r##"
+File@0..88
+  Attr@0..28
+    AttrPath@0..1
+      Ident "h"
+    Eq "="
+    StructLit@4..28
+      TypePath@4..11
+        TypeIdent "Heading"
+      Map@12..28
+        LBrace "{"
+        MapEntry@14..19
+          Name@14..19
+            Ident "level"
+        Comma ","
+        MapEntry@21..26
+          Name@21..26
+            Ident "title"
+        RBrace "}"
+  Newline "\n"
+  Attr@29..62
+    AttrPath@29..30
+      Ident "h"
+    Eq "="
+    StructLit@33..62
+      TypePath@33..40
+        TypeIdent "Heading"
+      Map@41..62
+        LBrace "{"
+        Newline "\n"
+        MapEntry@45..50
+          Name@45..50
+            Ident "level"
+        Comma ","
+        Newline "\n"
+        MapEntry@54..59
+          Name@54..59
+            Ident "title"
+        Comma ","
+        Newline "\n"
+        RBrace "}"
+  Newline "\n"
+  Attr@63..87
+    AttrPath@63..64
+      Ident "m"
+    Eq "="
+    Map@67..87
+      LBrace "{"
+      Error@69..74
+        Ident "level"
+      Comma ","
+      MapEntry@76..85
+        Ident "title"
+        Eq "="
+        Literal@84..85
+          Int "1"
+      RBrace "}"
+  Newline "\n"
+error[E0210] 74..75: expected `=`, found `,`
+"##
+    );
+}
+
+#[test]
+fn malformed_entries_of_a_struct_literal() {
+    assert_snapshot!(
+        render(r##"h = Heading { level + 1 }
+h = Heading { "a", }
+s = Server { port { exec = [] } }
+h = Heading { level # note
+}
+h = Heading { level"##),
+        @r##"
+        File@0..129
+          Attr@0..25
+            AttrPath@0..1
+              Ident "h"
+            Eq "="
+            StructLit@4..25
+              TypePath@4..11
+                TypeIdent "Heading"
+              Map@12..25
+                LBrace "{"
+                Error@14..19
+                  Ident "level"
+                Error@20..23
+                  Plus "+"
+                  Int "1"
+                RBrace "}"
+          Newline "\n"
+          Attr@26..46
+            AttrPath@26..27
+              Ident "h"
+            Eq "="
+            StructLit@30..46
+              TypePath@30..37
+                TypeIdent "Heading"
+              Map@38..46
+                LBrace "{"
+                Error@40..43
+                  Str@40..43
+                    StrStart "\""
+                    StrText "a"
+                    StrEnd "\""
+                Comma ","
+                RBrace "}"
+          Newline "\n"
+          Attr@47..80
+            AttrPath@47..48
+              Ident "s"
+            Eq "="
+            StructLit@51..80
+              TypePath@51..57
+                TypeIdent "Server"
+              Map@58..80
+                LBrace "{"
+                Block@60..78
+                  Ident "port"
+                  Body@65..78
+                    LBrace "{"
+                    Attr@67..76
+                      AttrPath@67..71
+                        Ident "exec"
+                      Eq "="
+                      List@74..76
+                        LBracket "["
+                        RBracket "]"
+                    RBrace "}"
+                RBrace "}"
+          Newline "\n"
+          Attr@81..109
+            AttrPath@81..82
+              Ident "h"
+            Eq "="
+            StructLit@85..109
+              TypePath@85..92
+                TypeIdent "Heading"
+              Map@93..109
+                LBrace "{"
+                MapEntry@95..100
+                  Name@95..100
+                    Ident "level"
+                Comment "# note"
+                Newline "\n"
+                RBrace "}"
+          Newline "\n"
+          Attr@110..129
+            AttrPath@110..111
+              Ident "h"
+            Eq "="
+            StructLit@114..129
+              TypePath@114..121
+                TypeIdent "Heading"
+              Map@122..129
+                LBrace "{"
+                MapEntry@124..129
+                  Name@124..129
+                    Ident "level"
+        error[E0210] 20..21: expected `=`, found `+`
+        error[E0210] 43..44: expected `=`, found `,`
+        error[E0202] 60..64: a block cannot appear inside a literal
+          help: write `key = { ... }` to set a nested value
+        error[E0210] 122..123: unclosed `{`
+          help: add `}` to close it
+    "##
+    );
+}
+
+#[test]
 fn slices_and_indexed_loops() {
     assert_snapshot!(
         render(r##"a = xs[..]
