@@ -750,6 +750,62 @@ fn spans_point_at_list_elements_and_literal_entries() {
 }
 
 #[test]
+fn contributions_at_a_deleted_entry_and_at_a_removal_that_removed_nothing() {
+    let text = "struct Root { env: Map<Str, Str> = {}, ports: List<Int> = [22] }\n\
+                env = { LANG = \"C\", TZ = \"UTC\", K = \"old\" }\nenv.TZ = absent\n\
+                env.K = force(\"x\")\nenv.K = absent\n\
+                ports = [80]\nports = remove(443)\nports = remove(80)\n";
+    let evaluated = evaluate(text);
+    let summary = |path: &str| {
+        evaluated
+            .contributions(&path.parse().expect("the path parses"))
+            .into_iter()
+            .map(|c| (c.priority, c.won))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(span_texts(&evaluated, "env.TZ"), ["TZ = \"UTC\"", "absent"]);
+    assert_eq!(
+        summary("env.TZ"),
+        [(Priority::Plain, false), (Priority::Plain, true)]
+    );
+    let tz: AttrPath = "env.TZ".parse().unwrap();
+    assert_eq!(evaluated.priority(&tz), Some(Priority::Plain));
+    assert!(evaluated.value_at(&tz).is_err());
+    assert_eq!(
+        summary("env.K"),
+        [
+            (Priority::Force, true),
+            (Priority::Plain, false),
+            (Priority::Plain, false)
+        ]
+    );
+    assert_eq!(
+        span_texts(&evaluated, "env"),
+        ["{ LANG = \"C\", TZ = \"UTC\", K = \"old\" }", "{}"]
+    );
+    assert_eq!(
+        span_texts(&evaluated, "ports"),
+        ["[80]", "443", "80", "[22]"]
+    );
+    assert_eq!(
+        summary("ports"),
+        [
+            (Priority::Plain, true),
+            (Priority::Plain, true),
+            (Priority::Plain, true),
+            (Priority::Declared, false)
+        ]
+    );
+    assert_eq!(
+        evaluated
+            .value_at(&"ports".parse().unwrap())
+            .unwrap()
+            .to_canonical_json(),
+        "[]"
+    );
+}
+
+#[test]
 fn priorities_report_how_attributes_were_set() {
     use stav::Priority::{Declared, Default, Exact, Force, Plain};
     let text = "struct Server { host: Str = \"localhost\", port: Int = 80 }\n\

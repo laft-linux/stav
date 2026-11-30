@@ -1,0 +1,8 @@
+#! render json
+struct X { v: Int = 0 }
+struct B { x: X = { v = 1 } }
+struct Root { m: Map<Str, B> = {} }
+
+m     = {for k in ["a"] -> "#{k}" = B {}}
+m.a.x = { v = 3 }
+m.a.x = exact({ v = 2 })

@@ -325,7 +325,70 @@ note: declared default, lost
 
 A path inside a value, such as `tags.0`, lists the places that wrote that part among the contributions that take part, with their `include` statements.
 
-The explanation is text in every `--message-format`, and `--color auto` colors it when standard output is a terminal. A hidden field lists its contributions and prints no value. A path that names nothing is [`E0805`](/reference/error-codes#e0805), like `eval --path`:
+A `remove(...)` takes part when its priority is at least that of the contributions to the list, whether or not it removed an element. An `absent` takes part when it deleted its entry, and the path of that entry lists what wrote it and the `absent`, without a value:
+
+<!-- file: why-removed.stav -->
+
+```stav
+struct Root {
+  ports: List<Int> = []
+  env:   Map<Str, Str> = {}
+}
+
+ports = [22, 80]
+ports = remove(443)
+ports = remove(22)
+
+env    = { LANG = "C", TZ = "UTC" }
+env.TZ = absent
+```
+
+<!-- run: why why-removed.stav ports -->
+
+```text
+ports = [80]
+note: plain, takes part in the value
+  ┌─ why-removed.stav:6:9
+  │
+6 │ ports = [22, 80]
+  │         ^^^^^^^^
+
+note: plain, takes part in the value
+  ┌─ why-removed.stav:7:16
+  │
+7 │ ports = remove(443)
+  │                ^^^
+
+note: plain, takes part in the value
+  ┌─ why-removed.stav:8:16
+  │
+8 │ ports = remove(22)
+  │                ^^
+
+note: declared default, lost
+  ┌─ why-removed.stav:2:22
+  │
+2 │   ports: List<Int> = []
+  │                      ^^
+```
+
+<!-- run: why why-removed.stav env.TZ -->
+
+```text
+note: plain, lost
+   ┌─ why-removed.stav:10:24
+   │
+10 │ env    = { LANG = "C", TZ = "UTC" }
+   │                        ^^^^^^^^^^
+
+note: plain, takes part in the value
+   ┌─ why-removed.stav:11:10
+   │
+11 │ env.TZ = absent
+   │          ^^^^^^
+```
+
+The explanation is text in every `--message-format`, and `--color auto` colors it when standard output is a terminal. A hidden field or a deleted entry lists its contributions and prints no value. A path that names nothing is [`E0805`](/reference/error-codes#e0805), like `eval --path`:
 
 <!-- run: why why-service.stav owner -->
 

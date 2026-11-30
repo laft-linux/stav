@@ -126,8 +126,12 @@ pub struct Contribution {
     /// deleted the attribute, since its fields and keys merge one by one;
     /// a declared default counts there even when every field inside it
     /// lost. A `remove(...)` takes part when its priority is at least
-    /// that of the contributions that merged. A part inside a value, such
-    /// as an element of a list, comes from winning contributions only.
+    /// that of the contributions that merged, whether or not it removed an
+    /// element, and an `absent` takes part when it deleted its entry. An
+    /// `absent` that a higher contribution outranks lost, and what it
+    /// deleted stays deleted. A
+    /// part inside a value, such as an element of a list, comes from winning
+    /// contributions only.
     pub won: bool,
     /// The `include` statements the contribution came through, from a
     /// part file or a block, the innermost first. The chain is empty for
@@ -343,7 +347,9 @@ impl Evaluated {
     /// a payload field left to its default or a key of a `Data` map,
     /// returns the spans of the deepest attribute, element, entry or
     /// argument on the path. A path that names nothing in the value
-    /// returns no spans. A path names a field as it is written in the
+    /// returns no spans, except the path of an entry that `absent`
+    /// deleted, which returns what wrote the entry and the `absent`. A
+    /// path names a field as it is written in the
     /// source, whatever key the field is output under, and a hidden
     /// field has spans although it is in no value.
     ///
@@ -377,7 +383,9 @@ impl Evaluated {
 
     /// Returns every contribution to the attribute at `path`, the winning
     /// priority first and then in the order of the statements. A path that
-    /// names nothing returns an empty list. Paths resolve as in
+    /// names nothing returns an empty list, except the path of an entry
+    /// that `absent` deleted, which returns what wrote the entry and the
+    /// `absent`. Paths resolve as in
     /// [`Evaluated::spans`]: a part inside a value, such as an element of
     /// a list, lists the places that wrote it among the winning
     /// contributions.
@@ -422,7 +430,9 @@ impl Evaluated {
     /// one by one, returns the highest priority of the attributes inside
     /// it. Paths
     /// resolve as in [`Evaluated::spans`], so an element of a list has
-    /// the priority of the list. A path that names nothing returns `None`.
+    /// the priority of the list. A path that names nothing returns `None`,
+    /// except the path of an entry that `absent` deleted, which returns
+    /// the priority of the `absent`.
     ///
     /// # Examples
     ///

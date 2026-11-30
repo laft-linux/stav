@@ -1,0 +1,16 @@
+#! render json
+type Mode = dev | prod
+struct Job { exec: Str = "run", args: List<Str> = ["a"] }
+struct Root { modes: Map<Mode, Job> = {} block mode }
+
+mode dev { exec = force("bash") }
+modes.dev = absent
+
+modes.prod = absent
+mode prod { exec = "sh" }
+
+# The plain absent lost to force, but what it deleted stays deleted,
+# so args is the declared default.
+mode dev { args = ["x"] }
+modes.dev = default(absent)
+mode dev { args = ["y"] }

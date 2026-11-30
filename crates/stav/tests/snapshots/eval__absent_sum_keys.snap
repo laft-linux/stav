@@ -1,0 +1,15 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "modes": {
+    "dev": {
+      "exec": "bash",
+      "args": [
+        "a"
+      ]
+    }
+  }
+}
