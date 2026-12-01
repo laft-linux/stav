@@ -435,7 +435,7 @@ for arch in ["x86_64", "aarch64"] {
 - **Two phases.** A host that must evaluate part of a root before it can type the rest marks fields opaque and evaluates selected attributes, as [Two-phase hosts](./two-phase-hosts) describes.
 - **Caching.** `Checked::inputs` lists every input the program was read from. For a host module it gives more than the source: the module's version, the signatures of the functions the host registered for it and the source, because a host can change either of the first two without touching the source. A host can key a cache of evaluations by hashing the inputs together with the host values it passes. When `Checked::may_be_nondeterministic` is true, the inputs are no key on their own, because the evaluation also depends on something outside them.
 - **Limits.** `Limits::default()` allows 50 000 000 evaluation steps, 512 MiB of values and a depth of 1000. A host can raise or lower them for each evaluation. [Totality and limits](../reference/totality) explains how they are counted.
-- **Profiles.** `RootSpec::profile` chooses `Profile::Config`, which is total by construction, or `Profile::Script`, which allows recursion between named functions and relies on the step and depth limits. `Checked::profile()` reports the profile of a checked root.
+- **Profiles.** `RootSpec::profile` chooses `Profile::Config`, which is total by construction, or `Profile::Script`, which allows recursion between named functions and recursive types that stop at an empty value, and relies on the step and depth limits. `Checked::profile()` reports the profile of a checked root.
 
 ## The API documentation
 

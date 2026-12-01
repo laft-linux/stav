@@ -1125,7 +1125,7 @@ Give a value of the expected type. Stav never converts implicitly between `Int` 
 
 ### E0410
 
-A type contains itself, directly or through lists, sets, maps, options or variant payloads. Every value is a finite tree, so types cannot be recursive. The same code covers a type alias that refers to itself, directly or through other aliases, as in `type A = List<A>`.
+A type contains itself, directly or through lists, sets, maps, options or variant payloads, and has no value that stops the recursion. Under the `config` profile every recursive type is refused, because every value must be a finite tree. Under `script`, a struct or sum type may contain itself through `Option`, `List`, `Set`, `Map` or a variant payload when it has a value that holds no value of itself, such as `none`, `[]`, `{}` or a variant that does not lead back into the cycle. A field or payload field of a recursive type may default only to `none`, `[]` or `{}`, because another default would build a value of the recursive type. A type alias cannot refer to itself under either profile, because an alias is expanded where it is used, as in `type A = List<A>`.
 
 <!-- file: e0410.stav -->
 
@@ -1145,6 +1145,7 @@ error[E0410]: `Node` contains itself
   │               ^^^^^^^^
   │
   = note: cycle: Node -> Node
+  = note: the `script` profile allows a recursive type that stops at a value
   = help: values must be finite trees, so refer to other values by label with `Ref<T>`
 ```
 

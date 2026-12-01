@@ -500,7 +500,7 @@ An unknown code is a usage error, with exit status 2.
 | `--root <STRUCT>` | The root struct, declared in the entry file. The default is `Root`. |
 | `--root-dir <DIR>` | The directory that imports, part files and path literals cannot leave. The default is the directory of the entry file. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
-| `--profile <NAME>` | The profile the root is checked under. `config`, the default, refuses recursion; `script` allows recursion between named functions. |
+| `--profile <NAME>` | The profile the root is checked under. `config`, the default, refuses recursion; `script` allows recursion between named functions and recursive types that stop at a value. |
 
 The `stav` command takes one entry file. A program that embeds Stav can evaluate several entry files as one program, which [embedding in Rust](/guide/embedding) shows.
 
@@ -521,7 +521,7 @@ fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
 ```text
 ```
 
-Without `--profile script` the same file fails with [`E0610`](/reference/error-codes#e0610), whose note names the profile. Under `script` the call API evaluates the recursion, and [`E0617`](/reference/error-codes#e0617) or [`E0611`](/reference/error-codes#e0611) stops a recursion that does not terminate.
+Without `--profile script` the same file fails with [`E0610`](/reference/error-codes#e0610), whose note names the profile. Under `script` the call API evaluates the recursion, and [`E0617`](/reference/error-codes#e0617) or [`E0611`](/reference/error-codes#e0611) stops a recursion that does not terminate. `script` also allows a recursive struct or sum type that has a value holding no value of itself, as [types](/reference/types) describes; `config` refuses every recursive type.
 
 ### The root struct
 

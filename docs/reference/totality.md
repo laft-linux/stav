@@ -100,7 +100,7 @@ error[E0305]: `b` is used in its own definition or before it
 
 ### No recursive types
 
-A struct or sum type cannot contain itself, directly or through `List`, `Set`, `Map`, `Option` or the payload of a variant. Every value is therefore a finite tree whose depth the types bound. A configuration that needs a graph refers to other values by label with `Ref<T>`, which [types](/reference/types) describes.
+Under `config`, a struct or sum type cannot contain itself, directly or through `List`, `Set`, `Map`, `Option` or the payload of a variant. Every value is therefore a finite tree whose depth the types bound. Under `script`, a recursive type is allowed when it has a value that holds no value of itself: `none` for an `Option`, an empty collection, `{}` for a struct whose fields all stop, or a variant that does not lead back into the cycle. A field of a recursive type may default only to `none`, `[]` or `{}`, because any other default would build another value of the type. A configuration that needs a graph refers to other values by label with `Ref<T>`, which [types](/reference/types) describes.
 
 <!-- file: rectype.stav -->
 
@@ -123,6 +123,7 @@ error[E0410]: `Node` contains itself
   │   ^^^^^^^^
   │
   = note: cycle: Node -> Node
+  = note: the `script` profile allows a recursive type that stops at a value
   = help: values must be finite trees, so refer to other values by label with `Ref<T>`
 ```
 

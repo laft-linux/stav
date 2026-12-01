@@ -1,6 +1,9 @@
 //! The profile a root is checked under.
 
-use stav::{CallOptions, Host, ImportRoot, Limits, MemoryLoader, Profile, RootSpec, check};
+use stav::{
+    Arg, CallOptions, Host, ImportRoot, Limits, MemoryLoader, Param, Profile, RootSpec, Signature,
+    Value, check,
+};
 
 const MAIN: &str = "import \"./rules.stav\" as rules\n\nfn twice(n: Int) -> Int = n * 2\n";
 
@@ -98,4 +101,146 @@ fn a_script_root_refuses_a_cycle_that_holds_a_binding_or_a_default() {
         let code = errors.iter().next().unwrap().diagnostic.code;
         assert!(matches!(code, "E0305" | "E0610"), "{name}: {errors}");
     }
+}
+
+#[test]
+fn a_script_root_allows_a_guarded_recursive_type() {
+    let source = "struct Node { kids: List<Node> = [] }\n\nstruct Root { tree: Node = {} }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let mut root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    root.profile = Profile::Script;
+    let checked = check(&host, &root).expect("a recursive type with an empty value checks");
+    let evaluated = checked
+        .eval(&Limits::default())
+        .expect("the defaults stop at `[]`");
+    assert_eq!(evaluated.to_canonical_json(), r#"{"tree":{"kids":[]}}"#);
+}
+
+#[test]
+fn a_config_root_refuses_a_guarded_recursive_type() {
+    let source = "struct Node { kids: List<Node> = [] }\n\nstruct Root { tree: Node = {} }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let errors = check(&host, &root).expect_err("`config` refuses every recursive type");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0410",
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_script_root_refuses_a_field_cycle_and_a_building_default() {
+    let cases = [
+        "struct N { child: N }\n",
+        "struct Node { kids: List<Node> = [Node {}] }\n",
+    ];
+    for source in cases {
+        let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
+        let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+        root.profile = Profile::Script;
+        let errors = check(&host, &root).expect_err("the recursion has no empty value");
+        assert_eq!(
+            errors.iter().next().unwrap().diagnostic.code,
+            "E0410",
+            "{source}: {errors}"
+        );
+    }
+}
+
+const SUM_WITH_BASE: &str = "type T = | a(s: S) | b\n\nstruct S { t: T }\n\n\
+                             struct Root { s: S }\n\ns.t = b\n";
+
+#[test]
+fn a_script_root_allows_a_sum_with_a_base_variant() {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", SUM_WITH_BASE));
+    let mut root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    root.profile = Profile::Script;
+    let checked = check(&host, &root).expect("`b` holds no value of `S`");
+    let evaluated = checked
+        .eval(&Limits::default())
+        .expect("the value is finite");
+    assert_eq!(evaluated.to_canonical_json(), r#"{"s":{"t":"b"}}"#);
+}
+
+#[test]
+fn a_script_root_refuses_a_sum_without_a_base_variant() {
+    let source = "type T = | a(s: S)\n\nstruct S { t: T }\n\nstruct Root { s: S }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let mut root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    root.profile = Profile::Script;
+    let errors = check(&host, &root).expect_err("no variant of `T` stops the recursion");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0410",
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_recursive_value_deeper_than_the_depth_limit_is_e0617() {
+    let source = "struct Node { kids: List<Node> = [] }\n\n\
+                  fn wrap(n: Int) -> Node = fold(range(0, n), Node {}, fn(acc: Node, i: Int) = Node { kids = [acc] })\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
+    let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    root.profile = Profile::Script;
+    let program = check(&host, &root)
+        .expect("the recursion has an empty value")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let wrap = program
+        .function_dyn(
+            "wrap",
+            &Signature::new()
+                .param(Param::of::<i64>())
+                .returns(Param::Dynamic),
+        )
+        .expect("`wrap` takes an `Int`");
+    let mut limits = Limits::default();
+    limits.depth = 10;
+    let mut opts = CallOptions::default();
+    opts.limits = limits;
+    let errors = wrap
+        .call(&opts, vec![Arg::Value(Value::Int(50))])
+        .expect_err("the value nests deeper than the limit");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0617",
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_recursive_payload_default_must_be_trivial() {
+    let source = "type T = | a(s: List<S> = [S {}]) | b\n\nstruct S { t: T }\n\n\
+                  struct Root { s: S }\n\ns.t = b\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let mut root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    root.profile = Profile::Script;
+    let errors = check(&host, &root).expect_err("the payload default builds an `S`");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0410",
+        "{errors}"
+    );
 }

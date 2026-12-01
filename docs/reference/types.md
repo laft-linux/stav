@@ -138,7 +138,7 @@ upstream backup {
 - A field of type `Option<T>` without a default defaults to `none`.
 - A default is an expression evaluated in the scope of the file that declares the struct. It may read other fields through [`self`](/guide/self). A default has the lowest [priority](/reference/merging). It is evaluated only when it may fill a field, decided statically from contributions before any deferred value runs, and at most once per field it fills. A default that loses at its own path never runs, even without `self`. Whole defaults of structs, sums with payload variants, options, maps and `Data` run unless higher contributions cover their paths. A higher tagged-block selection does not cover a payload sum, so even a default that constructs another variant may run and fail. [Declared defaults](/reference/merging#declared-defaults) describes coverage and shows both matching and discarded variants.
 - A field cannot hold a function or a part, at any depth ([E0412](/reference/error-codes#e0412)). Functions and parts are not data.
-- A type cannot contain itself, directly or through `List`, `Set`, `Map`, `Option` or a variant payload ([E0410](/reference/error-codes#e0410)). Every value is therefore a finite tree. To point at another value, use a [reference](#references).
+- Under the `config` profile a type cannot contain itself, directly or through `List`, `Set`, `Map`, `Option` or a variant payload ([E0410](/reference/error-codes#e0410)), so every value is a finite tree. Under `script` a recursive struct or sum type is allowed when it has a value that holds no value of itself, and a field of a recursive type may default only to `none`, `[]` or `{}`. To point at another value, use a [reference](#references).
 
 <!-- file: recursive.stav -->
 
@@ -158,6 +158,7 @@ error[E0410]: `Node` contains itself
   │               ^^^^^^^^
   │
   = note: cycle: Node -> Node
+  = note: the `script` profile allows a recursive type that stops at a value
   = help: values must be finite trees, so refer to other values by label with `Ref<T>`
 ```
 

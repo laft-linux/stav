@@ -47,7 +47,8 @@ pub(crate) struct SourceArgs {
     #[arg(long, value_name = "DIR")]
     pub(crate) std: Option<PathBuf>,
     /// The profile the root is checked under. `config` refuses recursion and
-    /// `script` allows recursion between named functions.
+    /// `script` allows recursion between named functions and recursive types
+    /// that stop at a value.
     #[arg(long, value_enum, default_value_t = ProfileArg::Config)]
     pub(crate) profile: ProfileArg,
 }

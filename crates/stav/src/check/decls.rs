@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
+use super::host::Profile;
 use super::load::{FileId, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::suggest::did_you_mean;
@@ -1513,7 +1514,8 @@ impl<'p> Checker<'p> {
         self.root = found;
     }
 
-    /// Checks the shape of the declared types: no recursive types, valid
+    /// Checks the shape of the declared types: no recursive type without a
+    /// value (and none at all under `config`), valid
     /// `block` clauses, and a unique target map for every `Ref<T>`.
     pub(super) fn check_structure(&mut self) {
         self.check_recursion();
@@ -1536,6 +1538,80 @@ impl<'p> Checker<'p> {
                 self.contained(*v, out);
             }
             _ => {}
+        }
+    }
+
+    /// Returns whether a type has a finite value, given the declarations
+    /// that have one so far: a collection, an option and a map have the
+    /// empty value, and every other type has one when its declaration does.
+    fn has_value(&self, ty: TypeId, has: &[bool]) -> bool {
+        let structs = self.types.structs.len();
+        match self.types.get(self.types.peel(ty)) {
+            Type::Option(_) | Type::List(_) | Type::Set(_) | Type::Map(_, _) => true,
+            Type::Struct(s) => has[s.index()],
+            Type::Sum(s) => has[structs + s.index()],
+            Type::Fn(..) | Type::Part(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Returns, for every struct and sum, whether it has a finite value: a
+    /// struct when every field has one, and a sum when one variant's payload
+    /// has one. A type that never enters the set has no value that stops the
+    /// recursion.
+    fn valued(&self) -> Vec<bool> {
+        let structs = self.types.structs.len();
+        let mut has = vec![false; structs + self.types.sums.len()];
+        loop {
+            let mut changed = false;
+            for (i, s) in self.types.structs.iter().enumerate() {
+                if !has[i] && s.fields.iter().all(|f| self.has_value(f.ty, &has)) {
+                    has[i] = true;
+                    changed = true;
+                }
+            }
+            for (i, s) in self.types.sums.iter().enumerate() {
+                let valued = s.variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .flatten()
+                        .all(|field| self.has_value(field.ty, &has))
+                });
+                if !has[structs + i] && valued {
+                    has[structs + i] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return has;
+            }
+        }
+    }
+
+    /// Returns whether a default expression is `none`, `[]` or `{}`, the only
+    /// defaults that a field of a recursive type may have.
+    fn trivial_default(&self, file: FileId, node: usize) -> bool {
+        let Some(mut e) = self
+            .program
+            .file(file)
+            .parsed
+            .tree
+            .node(node)
+            .and_then(Expr::cast)
+        else {
+            return false;
+        };
+        while let Expr::Paren(paren) = e {
+            let Some(inner) = paren.expr() else {
+                return false;
+            };
+            e = inner;
+        }
+        match e {
+            Expr::Literal(literal) => literal.kind() == Some(LiteralKind::None),
+            Expr::List(list) => list.items().next().is_none(),
+            Expr::Map(map) => map.entries().next().is_none(),
+            _ => false,
         }
     }
 
@@ -1572,6 +1648,19 @@ impl<'p> Checker<'p> {
             list.sort_unstable();
             list.dedup();
         }
+        let components = graph::components(&adj);
+        let mut component_of = vec![0usize; total];
+        for (id, component) in components.iter().enumerate() {
+            for &node in component {
+                component_of[node] = id;
+            }
+        }
+        let cyclic = |node: usize| {
+            let component = &components[component_of[node]];
+            component.len() > 1 || adj[node].contains(&node)
+        };
+        let has_value = self.valued();
+        let script = self.profile == Profile::Script;
         let name = |i: usize| {
             if i < structs {
                 self.types.structs[i].name.clone()
@@ -1580,24 +1669,114 @@ impl<'p> Checker<'p> {
             }
         };
         let mut errors = Vec::new();
-        for cycle in graph::cycles(&adj) {
+        for cycle in graph::cycles_of(&adj, &components) {
             let first = cycle[0];
+            // Under `script`, a cycle is allowed when every type in it has a
+            // value that holds no value of the cycle.
+            if script
+                && components[component_of[first]]
+                    .iter()
+                    .all(|&node| has_value[node])
+            {
+                continue;
+            }
             let next = cycle.get(1).copied().unwrap_or(first);
             let Some(&(file, span)) = spans.get(&(first, next)) else {
                 continue;
             };
             let mut chain: Vec<String> = cycle.iter().map(|&i| name(i)).collect();
             chain.push(name(first));
-            errors.push((
-                file,
-                Diagnostic::error("E0410", span, format!("`{}` contains itself", name(first)))
-                    .with_note(format!("cycle: {}", chain.join(" -> ")))
-                    .with_help("values must be finite trees, so refer to other values by label with `Ref<T>`"),
-            ));
+            let mut diagnostic = Diagnostic::error(
+                "E0410",
+                span,
+                format!("`{}` contains itself", name(first)),
+            )
+            .with_note(format!("cycle: {}", chain.join(" -> ")))
+            .with_help(
+                "values must be finite trees, so refer to other values by label with `Ref<T>`",
+            );
+            if script {
+                diagnostic = diagnostic.with_note(
+                    "a recursive type needs a value that holds no value of the type, such as `none`, `[]` or a sum of another variant",
+                );
+            } else {
+                diagnostic = diagnostic.with_note(
+                    "the `script` profile allows a recursive type that stops at a value",
+                );
+            }
+            for (hop, hop_span) in self.import_chain(file) {
+                diagnostic = diagnostic.with_label(Some(hop), hop_span, "imported here");
+            }
+            errors.push((file, diagnostic));
+        }
+        if script {
+            for s in &self.types.structs {
+                for field in &s.fields {
+                    self.recursive_default(
+                        s.file,
+                        field.ty,
+                        field.default,
+                        field.span,
+                        &cyclic,
+                        &mut errors,
+                    );
+                }
+            }
+            for s in &self.types.sums {
+                for field in s.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                    self.recursive_default(
+                        s.file,
+                        field.ty,
+                        field.default,
+                        field.span,
+                        &cyclic,
+                        &mut errors,
+                    );
+                }
+            }
         }
         for (file, diagnostic) in errors {
             self.error(file, diagnostic);
         }
+    }
+
+    /// Reports `E0410` when a field whose type takes part in a cycle has a
+    /// default other than `none`, `[]` or `{}`, because that default would
+    /// build another value of the recursive type.
+    fn recursive_default(
+        &self,
+        file: FileId,
+        ty: TypeId,
+        default: Option<usize>,
+        span: Span,
+        cyclic: &impl Fn(usize) -> bool,
+        errors: &mut Vec<(FileId, Diagnostic)>,
+    ) {
+        let Some(node) = default else {
+            return;
+        };
+        let mut contained = Vec::new();
+        self.contained(ty, &mut contained);
+        if !contained.iter().any(|&node| cyclic(node)) || self.trivial_default(file, node) {
+            return;
+        }
+        let span = self
+            .program
+            .file(file)
+            .parsed
+            .tree
+            .node(node)
+            .map_or(span, |node| node.span());
+        errors.push((
+            file,
+            Diagnostic::error(
+                "E0410",
+                span,
+                "a recursive type has a default that builds another value",
+            )
+            .with_note("a field of a recursive type may default only to `none`, `[]` or `{}`")
+            .with_help("remove the default, or let the type stop at an empty value"),
+        ));
     }
 
     fn check_block_clauses(&mut self) {
