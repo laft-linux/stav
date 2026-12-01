@@ -19,6 +19,7 @@ mod call;
 mod env;
 mod expr;
 mod finish;
+pub(crate) mod frozen;
 pub(crate) mod input;
 mod merge;
 mod opaque;
@@ -35,6 +36,7 @@ use std::rc::Rc;
 use serde::de::DeserializeOwned;
 
 use self::env::Env;
+use self::frozen::Frozen;
 use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
@@ -905,6 +907,9 @@ pub(crate) struct Eval<'c> {
     pub(crate) caches: merge::Caches,
     pub(crate) regexes: BTreeMap<String, Option<Rc<regex::Regex>>>,
     pub(crate) merge: merge::Merge,
+    /// The values the prepared program froze, for a call to copy when it
+    /// reads one.
+    pub(crate) frozen: Option<&'c BTreeMap<GlobalId, Frozen>>,
     /// The values the host supplied for top-level `let` declarations of
     /// host modules.
     pub(crate) inputs: BTreeMap<GlobalId, std::sync::Arc<Value>>,
@@ -973,6 +978,7 @@ impl<'c> Eval<'c> {
             caches: merge::Caches::default(),
             regexes: BTreeMap::new(),
             merge: merge::Merge::default(),
+            frozen: None,
             inputs: BTreeMap::new(),
             parts: Vec::new(),
             included: BTreeSet::new(),
@@ -1215,7 +1221,9 @@ impl<'c> Eval<'c> {
         self.charge(bytes / 64, at)
     }
 
-    fn collection(&mut self, len: usize, depth: u32, at: SourceSpan) -> R<()> {
+    /// Checks a collection's length and depth against the limits, without
+    /// charging them.
+    pub(crate) fn check_collection(&self, len: usize, depth: u32, at: SourceSpan) -> R<()> {
         let len = u64::try_from(len).unwrap_or(u64::MAX);
         if len > self.limits.collection_len {
             return Err(self.too_large(
@@ -1237,6 +1245,49 @@ impl<'c> Eval<'c> {
                 .with_help("make the value shallower, or raise the depth limit"),
             ));
         }
+        Ok(())
+    }
+
+    /// Checks a string's length against the limit, without charging it.
+    pub(crate) fn check_string(&self, len: usize, at: SourceSpan) -> R<()> {
+        if u64::try_from(len).unwrap_or(u64::MAX) > self.limits.string_bytes {
+            return Err(self.too_large(
+                at,
+                format!("a string is longer than {} bytes", self.limits.string_bytes),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks a total step and byte cost against the remaining limits,
+    /// without charging it.
+    pub(crate) fn check_budget(&self, steps: u64, bytes: u64, at: SourceSpan) -> R<()> {
+        if self.steps.saturating_add(steps) > self.limits.steps {
+            return Err(self.stop(
+                at,
+                Diagnostic::error(
+                    "E0611",
+                    at.span,
+                    format!("evaluation needs more than {} steps", self.limits.steps),
+                )
+                .with_help("make the computation smaller, or raise the step limit"),
+            ));
+        }
+        if self.bytes.saturating_add(bytes) > self.limits.value_bytes {
+            return Err(self.too_large(
+                at,
+                format!(
+                    "evaluation builds more than {} bytes of values",
+                    self.limits.value_bytes
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn collection(&mut self, len: usize, depth: u32, at: SourceSpan) -> R<()> {
+        self.check_collection(len, depth, at)?;
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
         self.charge(len, at)?;
         self.allocate(len.saturating_mul(16), at)
     }
@@ -1257,13 +1308,8 @@ impl<'c> Eval<'c> {
     }
 
     pub(crate) fn new_str(&mut self, text: String, at: SourceSpan) -> R<Val> {
+        self.check_string(text.len(), at)?;
         let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        if len > self.limits.string_bytes {
-            return Err(self.too_large(
-                at,
-                format!("a string is longer than {} bytes", self.limits.string_bytes),
-            ));
-        }
         self.allocate(len, at)?;
         Ok(Val::Str(text.into()))
     }
@@ -1271,13 +1317,7 @@ impl<'c> Eval<'c> {
     /// Checks that a string of `len` bytes may be built, before building
     /// it.
     pub(crate) fn reserve_str(&mut self, len: usize, at: SourceSpan) -> R<()> {
-        if u64::try_from(len).unwrap_or(u64::MAX) > self.limits.string_bytes {
-            return Err(self.too_large(
-                at,
-                format!("a string is longer than {} bytes", self.limits.string_bytes),
-            ));
-        }
-        Ok(())
+        self.check_string(len, at)
     }
 
     /// Returns how deeply a collection holding `items` nests, checking the
@@ -1400,6 +1440,9 @@ impl<'c> Eval<'c> {
             if self.c.let_unchecked(g) {
                 continue;
             }
+            if self.frozen.is_some_and(|values| values.contains_key(&g)) {
+                continue;
+            }
             if self.c.let_reads(g) {
                 self.globals[g.index()] = GlobalSlot::Late;
                 continue;
@@ -1411,16 +1454,6 @@ impl<'c> Eval<'c> {
             self.globals[g.index()] = GlobalSlot::Ready(value);
         }
         Ok(())
-    }
-
-    /// Evaluates the value of a top-level `let`, checking it against its
-    /// annotation.
-    /// Puts a value a prepared program froze into the slot of its `let`, so
-    /// that a call does not evaluate it again.
-    pub(crate) fn seed(&mut self, global: GlobalId, value: Val) {
-        if let Some(slot) = self.globals.get_mut(global.index()) {
-            *slot = GlobalSlot::Ready(value);
-        }
     }
 
     /// Returns the value of every top-level `let` that was evaluated, for a
@@ -1436,6 +1469,8 @@ impl<'c> Eval<'c> {
             .collect()
     }
 
+    /// Evaluates the value of a top-level `let`, checking it against its
+    /// annotation.
     pub(crate) fn global_let(&mut self, g: GlobalId, frames: &[merge::Frame]) -> R<Val> {
         let global = &self.c.globals[g.index()];
         let file = global.file;
@@ -1469,6 +1504,19 @@ impl<'c> Eval<'c> {
         Ok(val)
     }
 
+    /// Copies a frozen value into this evaluation the first time a call
+    /// reads it, once per call and under the call's limits.
+    fn thaw(&mut self, g: GlobalId, at: SourceSpan) -> R<Val> {
+        let values: Option<&'c BTreeMap<GlobalId, Frozen>> = self.frozen;
+        let Some(frozen) = values.and_then(|values| values.get(&g)) else {
+            return Err(self.bug(at.file, at.span, "a frozen binding is missing"));
+        };
+        frozen.check(self, at)?;
+        let value = frozen.to_val(self, at)?;
+        self.globals[g.index()] = GlobalSlot::Ready(value.clone());
+        Ok(value)
+    }
+
     /// Returns the value of a top-level `let` or function.
     pub(crate) fn global(
         &mut self,
@@ -1485,12 +1533,14 @@ impl<'c> Eval<'c> {
                 self.globals[g.index()] = GlobalSlot::Ready(value.clone());
                 Ok(value)
             }
+            None => Err(self.bug(at.file, at.span, "a `let` is missing")),
+            _ if self.frozen.is_some_and(|values| values.contains_key(&g)) => self.thaw(g, at),
             _ if self.c.is_fn(g) => Ok(Val::Fn(Rc::new(FnVal::Global(g)))),
-            _ => Err(self.bug(
-                at.file,
-                at.span,
-                "a `let` is used before its value is known",
-            )),
+            _ => {
+                let value = self.global_let(g, frames)?;
+                self.globals[g.index()] = GlobalSlot::Ready(value.clone());
+                Ok(value)
+            }
         }
     }
 }

@@ -12,7 +12,7 @@
 //! only the first read, which the evaluator reports if it ever reaches it.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::host::FieldName;
 use super::model::{Priority, Read, ReadKind};
@@ -35,7 +35,7 @@ pub(super) struct Mark {
     predicates: usize,
     predicate_args: usize,
     /// The read of the enclosing definition, restored when this one ends.
-    outer: Option<Rc<Read>>,
+    outer: Option<Arc<Read>>,
     /// Whether the program named a non-deterministic host function, restored
     /// when this definition turns out to be unchecked and so never runs.
     nondeterministic: bool,
@@ -205,7 +205,7 @@ impl Checker<'_> {
         kind: ReadKind,
     ) {
         if cx.unchecked.is_none() {
-            cx.unchecked = Some(Rc::new(Read {
+            cx.unchecked = Some(Arc::new(Read {
                 file: cx.file,
                 span,
                 field,
@@ -236,7 +236,7 @@ impl Checker<'_> {
 
     /// Ends checking a definition, and returns its first read when it read
     /// an opaque field, after taking back what it added since `mark`.
-    pub(super) fn end_definition(&mut self, cx: &mut Cx, mark: Mark) -> Option<Rc<Read>> {
+    pub(super) fn end_definition(&mut self, cx: &mut Cx, mark: Mark) -> Option<Arc<Read>> {
         let read = std::mem::replace(&mut cx.unchecked, mark.outer);
         read.as_ref()?;
         cx.reads.truncate(mark.reads);
@@ -264,7 +264,7 @@ impl Checker<'_> {
 
     /// Records the use of the binding `name` at `span`, whose value reads
     /// an opaque field as `inner` says, as a read.
-    pub(super) fn binding_read(&mut self, cx: &mut Cx, name: &str, span: Span, inner: Rc<Read>) {
+    pub(super) fn binding_read(&mut self, cx: &mut Cx, name: &str, span: Span, inner: Arc<Read>) {
         let field = inner.field;
         self.read(cx, span, field, ReadKind::Binding(name.to_owned(), inner));
     }

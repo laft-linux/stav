@@ -2,7 +2,7 @@
 //! priority markers, and the `self` dependencies of each body.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::decls::{GlobalKind, ValueItem};
 use super::graph;
@@ -339,7 +339,7 @@ impl<'p> Checker<'p> {
                         let fact = OpaqueFact {
                             steps,
                             priority: attr.value().map_or(Priority::Plain, written_priority),
-                            read: Rc::new(read),
+                            read: Arc::new(read),
                         };
                         self.fact(cx, attr.syntax(), Fact::Opaque(fact));
                         return;
@@ -685,7 +685,7 @@ impl<'p> Checker<'p> {
             let fact = OpaqueFact {
                 steps: vec![Step::Field(field.index)],
                 priority: Priority::Plain,
-                read: Rc::new(read),
+                read: Arc::new(read),
             };
             self.fact(cx, block.syntax(), Fact::Opaque(fact));
             return;
@@ -1182,7 +1182,7 @@ impl<'p> Checker<'p> {
                         field: (sid, i),
                         kind: ReadKind::Contribution,
                     };
-                    self.fact(&cx, e.syntax(), Fact::Unchecked(Rc::new(read)));
+                    self.fact(&cx, e.syntax(), Fact::Unchecked(Arc::new(read)));
                     continue;
                 }
                 let definition = self.begin_definition(&mut cx);

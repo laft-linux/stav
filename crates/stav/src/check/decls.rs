@@ -2,7 +2,7 @@
 //! fields, variants and signatures, and the checks on the shape of types.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::load::{FileId, Role};
@@ -129,7 +129,7 @@ pub(crate) struct FnSig {
     pub(crate) binds: Vec<LocalId>,
     /// The read of an opaque field that leaves the body and the parameter
     /// defaults unchecked.
-    pub(crate) unchecked: Option<Rc<Read>>,
+    pub(crate) unchecked: Option<Arc<Read>>,
 }
 
 /// A top-level `let`.
@@ -142,7 +142,7 @@ pub(crate) struct LetGlobal {
     /// The start of the declaration, for finding forward references.
     pub(crate) start: usize,
     /// The read of an opaque field that leaves the value unchecked.
-    pub(crate) unchecked: Option<Rc<Read>>,
+    pub(crate) unchecked: Option<Arc<Read>>,
 }
 
 /// How far the type of a top-level `let` is known.

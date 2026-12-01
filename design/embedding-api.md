@@ -474,9 +474,11 @@ pub struct Program {/* private, owned, Send + Sync */}
 impl Checked {
     /// Evaluates every top-level `let` of every module, once and under
     /// `limits`, and returns the program with those values frozen. A binding
-    /// of a function or part type has no frozen value: each call that reads it
-    /// evaluates it under the call's own limits. An error in any top-level
-    /// binding is reported here, never in a later call.
+    /// whose value holds a function or a part has no frozen value: each call
+    /// that reads it evaluates it under the call's own limits. An error in a
+    /// top-level binding that `prepare` evaluates is reported here, never in a
+    /// later call; a binding that reads the root's `self` is left to a
+    /// selected evaluation of the root.
     pub fn prepare(self, limits: &Limits) -> Result<Program, Diagnostics>;
 }
 

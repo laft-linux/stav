@@ -11,6 +11,7 @@ use crate::check::load::Origin;
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
+use crate::eval::frozen::Frozen;
 use crate::eval::input::Failure;
 use crate::eval::{Eval, Limits, Stop};
 use crate::host_fn::{HostValue, StavTy, StavType};
@@ -25,8 +26,9 @@ use crate::span::SourceSpan;
 #[derive(Debug)]
 pub struct Program {
     pub(crate) checked: Checked,
-    /// The value of every top-level `let` that has one, evaluated once.
-    pub(crate) frozen: BTreeMap<GlobalId, crate::eval::val::Val>,
+    /// The value of every top-level `let` that has a value form, evaluated
+    /// once, in an owned form a call copies when it reads it.
+    pub(crate) frozen: BTreeMap<GlobalId, Frozen>,
 }
 
 /// The options of one call: the limits, which are deterministic, and a
@@ -217,15 +219,17 @@ pub struct Function<'p, A, R> {
 
 impl Checked {
     /// Evaluates every top-level `let` of every module, once and under
-    /// `limits`, and returns the program ready to be called. A later call
-    /// reads the frozen values, so it is charged for none of them.
+    /// `limits`, and returns the program ready to be called. A call copies a
+    /// value into its own evaluation the first time it reads it, and is
+    /// charged for the copy under its own limits.
     ///
-    /// A top-level binding that reads the root's `self` can only be
-    /// evaluated with the merged root, so a call that reads it evaluates it
-    /// under the call's own limits.
+    /// A top-level binding that reads the root's `self` is not evaluated
+    /// here: only a selected evaluation of the root can need it. A binding
+    /// whose value holds a function or a part is not frozen either, so each
+    /// call that reads it evaluates it under the call's own limits.
     ///
-    /// An error in a top-level binding is reported here, and never by a
-    /// later call.
+    /// An error in a top-level binding that this evaluates is reported here,
+    /// and never by a later call.
     ///
     /// # Errors
     ///
@@ -237,6 +241,9 @@ impl Checked {
             let result = eval.globals_in_order();
             let frozen = if result.is_ok() {
                 eval.freeze()
+                    .into_iter()
+                    .filter_map(|(g, value)| Some((g, Frozen::of(&value)?)))
+                    .collect()
             } else {
                 BTreeMap::new()
             };
@@ -375,6 +382,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             opts.deadline,
             opts.cancel.map(CancelToken::flag),
         );
+        eval.frozen = Some(&self.program.frozen);
         let mut values = Vec::with_capacity(self.params.len());
         for (index, (ty, value)) in self.params.iter().zip(wanted).enumerate() {
             let HostValue::Data(value) = value else {
@@ -410,9 +418,6 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
             values.push(value);
-        }
-        for (global, value) in &self.program.frozen {
-            eval.seed(*global, value.clone());
         }
         if let Err(Stop(stop)) = eval.globals_in_order() {
             let mut items = eval.errors;

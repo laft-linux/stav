@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::env::{Env, LateLet, Slot, bind, identity};
 use super::expr::Cx;
@@ -131,7 +132,7 @@ pub(crate) enum Removal {
 pub(crate) struct Unchecked {
     /// The first read of an unchecked right-hand side or default, or the
     /// place that writes an opaque field.
-    pub(crate) read: Rc<Read>,
+    pub(crate) read: Arc<Read>,
     /// Whether it is a whole value at its path, which may be `none` and
     /// may be late. A contribution to an opaque field is not.
     pub(crate) whole: bool,
@@ -140,7 +141,7 @@ pub(crate) struct Unchecked {
 impl Unchecked {
     /// Returns the contribution of an unchecked definition, or of the entry
     /// of a split literal that writes an opaque field, whose read is `read`.
-    pub(crate) fn new(read: &Rc<Read>) -> Self {
+    pub(crate) fn new(read: &Arc<Read>) -> Self {
         Self {
             read: read.clone(),
             whole: read.kind != ReadKind::Contribution,

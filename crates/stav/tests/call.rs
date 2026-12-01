@@ -414,3 +414,177 @@ fn a_call_cancelled_while_it_computes_stops_within_ten_milliseconds() {
         "the call took {elapsed:?} after the token was tripped"
     );
 }
+
+#[test]
+fn a_program_and_its_handles_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<stav::Program>();
+    assert_send_sync::<stav::Function<'static, (Event,), i64>>();
+}
+
+#[test]
+fn a_frozen_binding_keeps_a_hidden_field() {
+    let loader = MemoryLoader::new().with_file(
+        "app/items.stav",
+        "struct Item { value: Int = 1, hidden secret: Int = 7 }\n\
+         let item = Item { value = 2 }\n\
+         fn secret() -> Int = item.secret\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/items.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let secret = program
+        .function::<(), i64>("secret")
+        .expect("`secret` takes nothing");
+    let value = secret
+        .call(&CallOptions::default(), ())
+        .expect("the hidden field survives the freeze");
+    assert_eq!(value, 7);
+}
+
+#[test]
+fn a_call_copies_a_frozen_binding_only_when_it_reads_it() {
+    let loader = MemoryLoader::new().with_file(
+        "app/big.stav",
+        "let big = range(0, 1000)\nfn one() -> Int = 1\nfn size() -> Int = len(big)\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/big.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let mut opts = CallOptions::default();
+    opts.limits.steps = 5;
+    program
+        .function::<(), i64>("one")
+        .expect("`one` takes nothing")
+        .call(&opts, ())
+        .expect("a call that does not read the frozen binding pays nothing for it");
+    let diagnostics = program
+        .function::<(), i64>("size")
+        .expect("`size` takes nothing")
+        .call(&opts, ())
+        .expect_err("copying the frozen binding costs steps");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0611",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_program_with_a_deep_frozen_value_drops_on_a_small_stack() {
+    let loader = MemoryLoader::new().with_file(
+        "app/deep.stav",
+        "let deep: Data = fold(range(0, 900), [], fn(acc: Data, i: Int) -> Data = [acc])\n\
+         fn one() -> Int = 1\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/deep.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || drop(program))
+        .expect("the thread starts")
+        .join()
+        .expect("dropping does not overflow the stack");
+}
+
+#[test]
+fn a_parameter_refinement_reads_a_top_level_let() {
+    let loader = MemoryLoader::new().with_file(
+        "app/refined.stav",
+        "let limit = 10\n\
+         fn under(n: Int) -> Bool = n < limit\n\
+         fn small(n: Int where under) -> Int = n\n\
+         let bump = fn(n: Int) -> Int = n + 1\n\
+         fn above(n: Int) -> Bool = n > bump(0)\n\
+         fn big(n: Int where above) -> Int = n\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(
+        vec!["app/refined.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let small = program
+        .function::<(i64,), i64>("small")
+        .expect("`small` takes an `Int`");
+    assert_eq!(
+        small
+            .call(&CallOptions::default(), (5,))
+            .expect("the refinement reads a frozen let"),
+        5
+    );
+    let big = program
+        .function::<(i64,), i64>("big")
+        .expect("`big` takes an `Int`");
+    assert_eq!(
+        big.call(&CallOptions::default(), (3,))
+            .expect("the refinement reads a function-typed let"),
+        3
+    );
+}
+
+#[test]
+fn a_frozen_value_deeper_than_the_call_depth_is_e0617() {
+    let loader = MemoryLoader::new().with_file(
+        "app/deep.stav",
+        "let deep: Data = fold(range(0, 6), [], fn(acc: Data, i: Int) -> Data = [acc])\n\
+         fn width(d: Data) -> Int = 1\n\
+         fn probe() -> Int = width(deep)\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/deep.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let probe = program
+        .function::<(), i64>("probe")
+        .expect("`probe` takes nothing");
+    let mut opts = CallOptions::default();
+    opts.limits.depth = 3;
+    let diagnostics = probe
+        .call(&opts, ())
+        .expect_err("the frozen value is deeper than the call allows");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0617",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_program_serves_calls_from_several_threads() {
+    let (host, root) = library();
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let weigh = program
+                    .function::<(Event,), i64>("weigh")
+                    .expect("`weigh` takes an `Event`");
+                for _ in 0..10 {
+                    let value = weigh
+                        .call(&CallOptions::default(), (Event { weight: 3 },))
+                        .expect("the call succeeds");
+                    assert_eq!(value, 3);
+                }
+            });
+        }
+    });
+}

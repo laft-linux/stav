@@ -6,7 +6,7 @@
 //! synthesizes its own type, which is then coerced to the expected one.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
 use super::load::{Origin, join_relative};
@@ -1362,7 +1362,7 @@ impl<'p> Checker<'p> {
                     field: (s, index),
                     kind: ReadKind::Contribution,
                 };
-                self.fact(cx, v.syntax(), Fact::Unchecked(Rc::new(read)));
+                self.fact(cx, v.syntax(), Fact::Unchecked(Arc::new(read)));
                 continue;
             }
             let field_ty = match def.field(&name) {

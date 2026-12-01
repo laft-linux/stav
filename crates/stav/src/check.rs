@@ -572,7 +572,7 @@ struct Cx {
     /// so that it may leave required fields out.
     partial: bool,
     /// The first read of an opaque field in the definition being checked.
-    unchecked: Option<std::rc::Rc<model::Read>>,
+    unchecked: Option<std::sync::Arc<model::Read>>,
 }
 
 impl Cx {

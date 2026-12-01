@@ -22,7 +22,7 @@
 //! A parameter or payload field without default whose type is an `Option`
 //! may be left out of a call, and is then `none`.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::host::RelPath;
 use super::load::FileId;
@@ -86,7 +86,7 @@ pub(crate) struct LocalDef {
     pub(crate) top: Option<u32>,
     /// The read of an opaque field that leaves the value of the binding
     /// unchecked.
-    pub(crate) unchecked: Option<Rc<Read>>,
+    pub(crate) unchecked: Option<Arc<Read>>,
 }
 
 /// What the checker learned about one node.
@@ -105,7 +105,7 @@ pub(crate) enum Fact {
     /// The expression or statement is an unchecked definition, or an
     /// unchecked entry of a split literal. Its other nodes have no facts
     /// the evaluator may use.
-    Unchecked(Rc<Read>),
+    Unchecked(Arc<Read>),
     /// An attribute or block statement that contributes to an opaque
     /// field.
     Opaque(OpaqueFact),
@@ -131,7 +131,7 @@ pub(crate) enum ReadKind {
     Construction(String),
     /// A use of the named binding, whose value reads the field as the read
     /// says.
-    Binding(String, Rc<Read>),
+    Binding(String, Arc<Read>),
     /// A top-level `let` of a host module whose type, named here, holds the
     /// field.
     HostType(String),
@@ -147,7 +147,7 @@ pub(crate) struct OpaqueFact {
     /// The priority of the marker of an attribute statement, read from the
     /// syntax, or plain for a block, whose statements may carry any marker.
     pub(crate) priority: Priority,
-    pub(crate) read: Rc<Read>,
+    pub(crate) read: Arc<Read>,
 }
 
 /// The type, meaning and `self` reads of an expression.
