@@ -171,7 +171,13 @@ pub struct SymbolType {
 ///
 /// Its top-level `let` declarations with a type annotation are inputs:
 /// [`Checked::eval_with`](crate::Checked::eval_with) can give them other
-/// values in every evaluation without checking the program again.
+/// values in every evaluation without checking the program again. Its entry
+/// in [`Checked::inputs`](crate::Checked::inputs) is composed of the module's
+/// version, the signatures of the functions a [`HostBuilder`] registered for
+/// it and its source; a plain `HostModule` as built here has no version and
+/// no functions.
+///
+/// [`HostBuilder`]: crate::HostBuilder
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostModule {
     /// The import path, a namespace and a module name such as `ns/target`.

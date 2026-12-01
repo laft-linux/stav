@@ -68,7 +68,7 @@ pub struct Checked {
     alias_names: Vec<String>,
     pub(crate) ref_targets: BTreeMap<StructId, Vec<model::Step>>,
     warnings: Diagnostics,
-    inputs: BTreeMap<PathBuf, FileId>,
+    inputs: BTreeMap<PathBuf, InputText>,
     pub(crate) symbols: Vec<SymbolType>,
     /// The implicit references of the host, each with the structs its
     /// target names.
@@ -148,22 +148,38 @@ impl Checked {
             .map(|f| f.parsed.tree.root().text())
     }
 
-    /// Returns every source file the program was read from, with its exact
-    /// source text, once each and ordered by path.
+    /// Returns every input the program was read from, once each and ordered
+    /// by path.
     ///
     /// A file inside an import root is named by the import root joined with
     /// its relative path, a standard module by `std/<name>`, a host module
     /// by its import path such as `ns/target`, and a prelude file or
-    /// implicit part by the name the host gave it. The program depends only
-    /// on these texts and on the configuration of the host, so a host can
-    /// key a cache of evaluations by hashing both with a hash function of
-    /// its choice. When [`Checked::may_be_nondeterministic`] is true, these
-    /// texts alone are no such key: the evaluation depends on something else
-    /// too, and only the record of the evaluation says what.
+    /// implicit part by the name the host gave it.
+    ///
+    /// A host module stands for more than its source: the host may change
+    /// the version or the signature of a function without touching the
+    /// source, and a program that calls it then means something else. Its
+    /// text is therefore composed: a line `version <length>`, the version's
+    /// own bytes on the line after it when the host gave one, or a line
+    /// `version 0` when it gave none; a line `signatures <count>`; one line
+    /// for each function or method the host registered for the module, in
+    /// the order it registered them, as `function <name>(<types>) -> <type>`
+    /// or `method <name>(<types>) -> <type>`, where the types name the
+    /// module that declares each nominal or opaque type, as `ns/rules.Event`,
+    /// and a method lists its receiver as its first type; and then the
+    /// source exactly.
+    ///
+    /// The program depends only on these texts and on the configuration of
+    /// the host, so a host can key a cache of evaluations by hashing both
+    /// with a hash function of its choice. When
+    /// [`Checked::may_be_nondeterministic`] is true, these texts alone are
+    /// no such key: the evaluation depends on something else too, and only
+    /// the record of the evaluation says what.
     pub fn inputs(&self) -> impl Iterator<Item = (&Path, &str)> {
-        self.inputs
-            .iter()
-            .filter_map(|(path, &file)| self.source(file).map(|text| (path.as_path(), text)))
+        self.inputs.iter().filter_map(|(path, input)| match input {
+            InputText::File(file) => self.source(*file).map(|text| (path.as_path(), text)),
+            InputText::Host(text) => Some((path.as_path(), text.as_str())),
+        })
     }
 
     /// Returns the names and texts of the files, for diagnostics.
@@ -217,9 +233,17 @@ impl Checked {
     }
 }
 
-/// Returns the path of every distinct source file of the program. The
-/// first file loaded from a path stands for it.
-fn inputs(program: &Program, spec: &RootSpec) -> BTreeMap<PathBuf, FileId> {
+/// The text an input of the program has: a loaded file, or a host module
+/// whose signature the host may change without touching its source.
+#[derive(Debug)]
+enum InputText {
+    File(FileId),
+    Host(String),
+}
+
+/// Returns the path of every distinct input of the program. The first file
+/// loaded from a path stands for it.
+fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> BTreeMap<PathBuf, InputText> {
     let mut out = BTreeMap::new();
     for (i, file) in program.files.iter().enumerate() {
         let path = match &file.origin {
@@ -229,9 +253,86 @@ fn inputs(program: &Program, spec: &RootSpec) -> BTreeMap<PathBuf, FileId> {
                 .map_or_else(|| rel.to_path(), |r| r.path().join(rel.to_path())),
             _ => PathBuf::from(&file.name),
         };
-        out.entry(path).or_insert(FileId::new(i));
+        let input = match &file.origin {
+            Origin::HostModule(module) => {
+                InputText::Host(host_input(host, module, file.parsed.tree.root().text()))
+            }
+            _ => InputText::File(FileId::new(i)),
+        };
+        out.entry(path).or_insert(input);
     }
     out
+}
+
+/// Returns the text a type of a signature has in the inputs of a program: a
+/// nominal or opaque type under the module that declares it, with the name
+/// the host gave it, and a collection of those.
+fn host_type_name(
+    types: &[crate::host_builder::RegisteredType],
+    ty: &crate::host_fn::StavTy,
+) -> String {
+    let declared = |id: &std::any::TypeId| {
+        types
+            .iter()
+            .find(|decl| decl.id == *id)
+            .map(|decl| format!("{}.{}", decl.module, decl.name))
+    };
+    match ty {
+        crate::host_fn::StavTy::List(item) => {
+            format!("List<{}>", host_type_name(types, item))
+        }
+        crate::host_fn::StavTy::Set(item) => {
+            format!("Set<{}>", host_type_name(types, item))
+        }
+        crate::host_fn::StavTy::Map(value) => {
+            format!("Map<Str, {}>", host_type_name(types, value))
+        }
+        crate::host_fn::StavTy::Option(item) => {
+            format!("Option<{}>", host_type_name(types, item))
+        }
+        crate::host_fn::StavTy::Nominal { id, .. } | crate::host_fn::StavTy::Opaque { id, .. } => {
+            declared(id).unwrap_or_else(|| ty.to_string())
+        }
+        _ => ty.to_string(),
+    }
+}
+
+/// Returns the text of a host module: its version, the signatures of the
+/// functions the host registered for it, and its source.
+fn host_input(host: &Host, module: &str, source: &str) -> String {
+    let version = host
+        .registry
+        .versions
+        .get(module)
+        .map_or("", String::as_str);
+    let functions: Vec<&crate::host_builder::RegisteredFunction> = host
+        .registry
+        .functions
+        .iter()
+        .filter(|function| function.module == module)
+        .collect();
+    let mut text = format!("version {}\n", version.len());
+    if !version.is_empty() {
+        text.push_str(version);
+        text.push('\n');
+    }
+    text.push_str(&format!("signatures {}\n", functions.len()));
+    for function in functions {
+        let kind = match function.receiver {
+            Some(_) => "method",
+            None => "function",
+        };
+        let params = function
+            .params
+            .iter()
+            .map(|ty| host_type_name(&host.registry.types, ty))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let result = host_type_name(&host.registry.types, &function.result);
+        text.push_str(&format!("{kind} {}({params}) -> {result}\n", function.name));
+    }
+    text.push_str(source);
+    text
 }
 
 /// Loads and type checks the root `root` of `host`.
@@ -291,7 +392,7 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
     match parts {
         Some(parts) => {
             let warnings = diagnostics(&program, found);
-            let inputs = inputs(&program, root);
+            let inputs = inputs(&program, root, host);
             let mut types = parts.types;
             let root_ty = types.intern(types::Type::Struct(parts.root));
             Ok(Checked {

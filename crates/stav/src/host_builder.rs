@@ -131,7 +131,17 @@ impl HostBuilder {
                 })
                 .collect::<Vec<_>>(),
         );
-        let registry = validate(modules)?;
+        let versions = modules
+            .iter()
+            .filter_map(|module| {
+                module
+                    .version
+                    .clone()
+                    .map(|version| (module.path.clone(), version))
+            })
+            .collect();
+        let mut registry = validate(modules)?;
+        registry.versions = versions;
         Ok(Host {
             prelude,
             implicit_parts,
@@ -380,6 +390,8 @@ pub(crate) struct Registry {
     pub functions: Vec<RegisteredFunction>,
     /// The types, in the order the host declared them.
     pub types: Vec<RegisteredType>,
+    /// The version of each module that has one, by import path.
+    pub versions: BTreeMap<String, String>,
 }
 
 /// A function of a built host.
