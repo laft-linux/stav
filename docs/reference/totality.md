@@ -1,6 +1,6 @@
 # Totality and limits
 
-Evaluation of a Stav program that type checks always terminates. No program can loop forever, recurse without end or wait on anything outside itself. This page lists the rules that make this true, explains why they are enough, and describes the limits that stop programs which would terminate, but only after doing far too much work.
+Evaluation of a Stav program that type checks always terminates under the `config` profile, the default. No program can loop forever, recurse without end or wait on anything outside itself. The `script` profile allows recursion between named functions, and there the step and depth limits are the only bound on how long an evaluation runs. This page lists the rules that make `config` total, and describes the limits that stop programs which would terminate, but only after doing far too much work, under either profile.
 
 ## The rules
 
@@ -8,7 +8,7 @@ The checker enforces each of these rules before anything is evaluated, except th
 
 | Rule | Violation |
 |---|---|
-| Functions cannot call themselves, directly or through other functions. | [`E0610`](/reference/error-codes#e0610) |
+| Under `config`, functions cannot call themselves, directly or through other functions. | [`E0610`](/reference/error-codes#e0610) |
 | A `let` cannot use itself or a binding that comes after it. | [`E0305`](/reference/error-codes#e0305) |
 | Types cannot contain themselves. | [`E0410`](/reference/error-codes#e0410) |
 | Loops and comprehensions run only over collections that already exist. | not expressible |
@@ -17,7 +17,7 @@ The checker enforces each of these rules before anything is evaluated, except th
 
 ### No recursion
 
-The call graph has an edge from a function to every named function whose name appears in its body, whether it is called there or passed on as a value. The graph must be acyclic, across modules too.
+The call graph has an edge from a function to every named function whose name appears in its body, whether it is called there or passed on as a value. Under `config` the graph must be acyclic, across modules too. Under `script` a cycle of named functions is allowed, and the checker refuses only a cycle that holds a `let`, a field default or a type alias.
 
 <!-- file: recursion.stav -->
 
@@ -38,6 +38,7 @@ error[E0610]: `fact` calls itself
   │
   = note: cycle: `fact` -> `fact`
   = note: evaluation must terminate, so functions cannot recurse
+  = note: the `script` profile allows recursion between functions
   = help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
 ```
 
@@ -64,6 +65,7 @@ error[E0610]: functions may not call each other in a cycle
   │
   = note: cycle: `is_even` -> `is_odd` -> `is_even`
   = note: evaluation must terminate, so functions cannot recurse
+  = note: the `script` profile allows recursion between functions
   = help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
 ```
 
@@ -238,11 +240,13 @@ error[E0607]: `self` dependencies form a cycle
 
 ## Why evaluation terminates
 
-Take any program that passes these checks. Because the call graph is acyclic, every call to a named function can be replaced by the body of that function, and the replacing stops after finitely many steps. What remains is one large expression built from values, operators, lambdas, conditionals and iteration over finite collections.
+Take any `config` program that passes these checks. Because the call graph is acyclic, every call to a named function can be replaced by the body of that function, and the replacing stops after finitely many steps. What remains is one large expression built from values, operators, lambdas, conditionals and iteration over finite collections.
 
 A lambda could only call itself if it received itself as an argument, and the type of such a parameter would have to contain itself. Types cannot, so no lambda can reach itself. The only repetition left is iteration, which runs a fixed number of times over collections that already exist. Each expression thus reaches a value in a finite number of steps.
 
 Statements add a finite amount of work each. A `for` runs once per element. Imports and includes unfold finitely, because their graphs are acyclic. Merging processes finitely many contributions. Before resolving late values, merging checks the dependencies of every contribution it may evaluate and rejects any cycle, including cycles in placeholder instances created by computed-key entries of participating default literals. Each participating deferred `self` value then runs at most once in that acyclic dependency order. Defaults of expression-built structs also terminate: each omitted field is computed at most once, and a read of a default that is still running stops with E0607. The whole evaluation therefore ends.
+
+Under `script` the first step does not apply, because a named function may call itself. There the argument stops at the limits: a recursion that does not terminate reaches the step or depth limit, and the evaluation ends with `E0611` or `E0617` rather than running forever.
 
 ## Bounded iteration
 

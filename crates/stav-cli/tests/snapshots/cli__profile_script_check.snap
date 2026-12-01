@@ -1,0 +1,7 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: checked
+---
+status: 0
+--- stdout
+--- stderr

@@ -1,0 +1,10 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: evaluated
+---
+status: 0
+--- stdout
+{
+  "n": 24
+}
+--- stderr

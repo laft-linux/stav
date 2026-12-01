@@ -254,6 +254,21 @@ impl fmt::Debug for Host {
     }
 }
 
+/// The profile a root is checked under.
+///
+/// A `config` root is total by construction: the checker refuses recursion,
+/// so evaluation always terminates within the limits. A `script` root allows
+/// recursion between named functions, and its termination relies on the step
+/// and depth limits alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Profile {
+    /// The default: recursion between functions is refused.
+    #[default]
+    Config,
+    /// Recursion between named functions is allowed.
+    Script,
+}
+
 /// What to check: the root struct, the entry files, the import roots and
 /// the opaque fields.
 ///
@@ -296,6 +311,9 @@ pub struct RootSpec {
     /// for attributes that do not depend on the opaque fields. A field that
     /// does not exist fails the check with `E0302`.
     pub opaque: Vec<FieldName>,
+    /// The profile the root is checked under, [`Profile::Config`] by
+    /// default.
+    pub profile: Profile,
 }
 
 impl RootSpec {
@@ -329,6 +347,7 @@ impl RootSpec {
             entries,
             import_roots,
             opaque: Vec::new(),
+            profile: Profile::Config,
         }
     }
 
@@ -357,6 +376,7 @@ impl RootSpec {
             entries,
             import_roots,
             opaque: Vec::new(),
+            profile: Profile::Config,
         }
     }
 }

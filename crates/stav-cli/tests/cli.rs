@@ -1137,3 +1137,53 @@ fn call_reports_a_result_that_toml_cannot_express() {
     );
     assert_snapshot!("call_reports_a_result_that_toml_cannot_express", output);
 }
+
+const RECURSIVE: &str = "fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }\n";
+
+#[test]
+fn profile_script_allows_recursion() {
+    let files = [("rules.stav", RECURSIVE), ("args.json", "[5]")];
+    let output = run(
+        "profile_script_allows_recursion",
+        &files,
+        &[
+            "call",
+            "--profile",
+            "script",
+            "rules.stav",
+            "fact",
+            "--args",
+            "args.json",
+        ],
+    );
+    assert_snapshot!("profile_script_allows_recursion", output);
+    let files = [("rules.stav", RECURSIVE), ("args.json", "[5]")];
+    let output = run(
+        "profile_config_refuses_recursion",
+        &files,
+        &["call", "rules.stav", "fact", "--args", "args.json"],
+    );
+    assert_snapshot!("profile_config_refuses_recursion", output);
+}
+
+const RECURSIVE_ROOT: &str = "struct Root { n: Int = fact(4) }
+
+fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+";
+
+#[test]
+fn profile_script_applies_to_check_and_eval() {
+    let files = [("app.stav", RECURSIVE_ROOT)];
+    let checked = run(
+        "profile_script_check",
+        &files,
+        &["check", "--profile", "script", "app.stav"],
+    );
+    assert_snapshot!("profile_script_check", checked);
+    let evaluated = run(
+        "profile_script_eval",
+        &files,
+        &["eval", "--profile", "script", "app.stav"],
+    );
+    assert_snapshot!("profile_script_eval", evaluated);
+}

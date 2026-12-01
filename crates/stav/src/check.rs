@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 pub use decls::is_builtin_type_name;
 pub use host::{
     FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MemoryLoader,
-    RelPath, RootSpec, Source, SymbolType,
+    Profile, RelPath, RootSpec, Source, SymbolType,
 };
 pub use load::{FileId, MAX_SOURCE_LEN};
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};
@@ -58,6 +58,8 @@ pub struct Checked {
     pub(crate) types: Types,
     pub(crate) globals: Vec<Global>,
     pub(crate) units: Vec<Unit>,
+    /// The profile this root was checked under.
+    pub(crate) profile: crate::check::host::Profile,
     /// The root struct, or `None` for a library root, which has no value.
     pub(crate) root: Option<StructId>,
     pub(crate) root_ty: Option<types::TypeId>,
@@ -84,6 +86,11 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Returns the profile this root was checked under.
+    pub fn profile(&self) -> crate::check::host::Profile {
+        self.profile
+    }
+
     /// Returns whether some file of the program names a host function that
     /// is marked as non-deterministic. When this is `false`, the evaluation
     /// of the whole root depends on nothing outside [`Checked::inputs`].
@@ -385,7 +392,7 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
         return Err(diagnostics(&program, found));
     }
     let (checked, parts) = {
-        let mut checker = Checker::new(&program, host);
+        let mut checker = Checker::new(&program, host, root.profile);
         checker.run(root);
         checker.finish()
     };
@@ -401,6 +408,7 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
             Ok(Checked {
                 program,
                 types,
+                profile: root.profile,
                 root_ty,
                 globals: parts.globals,
                 units: parts.units,
@@ -599,6 +607,8 @@ impl Cx {
 struct Checker<'p> {
     program: &'p Program,
     host: &'p Host,
+    /// The profile the root is checked under.
+    profile: crate::check::host::Profile,
     diagnostics: Vec<FileDiagnostic>,
     seen: BTreeSet<(Option<FileId>, &'static str, Span, String)>,
     types: Types,
@@ -640,10 +650,11 @@ struct Checker<'p> {
 }
 
 impl<'p> Checker<'p> {
-    fn new(program: &'p Program, host: &'p Host) -> Self {
+    fn new(program: &'p Program, host: &'p Host, profile: crate::check::host::Profile) -> Self {
         Self {
             program,
             host,
+            profile,
             diagnostics: Vec::new(),
             seen: BTreeSet::new(),
             types: Types::new(),
@@ -776,6 +787,35 @@ impl<'p> Checker<'p> {
 
     fn error(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.report(Some(file), diagnostic);
+    }
+
+    /// Returns the imports that lead from an entry file to `file`, outermost
+    /// first: the file that imports the next one and the span of its import.
+    /// A file that no entry reaches has no chain.
+    pub(super) fn import_chain(&self, file: FileId) -> Vec<(FileId, Span)> {
+        let mut parents: BTreeMap<FileId, (FileId, Span)> = BTreeMap::new();
+        let mut seen: BTreeSet<FileId> = self.program.entries.iter().copied().collect();
+        let mut queue: std::collections::VecDeque<FileId> =
+            self.program.entries.iter().copied().collect();
+        while let Some(current) = queue.pop_front() {
+            for link in &self.program.file(current).imports {
+                let Some(target) = link.target else {
+                    continue;
+                };
+                if seen.insert(target) {
+                    parents.insert(target, (current, link.alias_span));
+                    queue.push_back(target);
+                }
+            }
+        }
+        let mut chain = Vec::new();
+        let mut current = file;
+        while let Some(&(parent, span)) = parents.get(&current) {
+            chain.push((parent, span));
+            current = parent;
+        }
+        chain.reverse();
+        chain
     }
 
     fn fact(&mut self, cx: &Cx, node: SyntaxNode<'_>, fact: Fact) {

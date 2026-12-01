@@ -2352,7 +2352,7 @@ Fix the pattern.
 
 ### E0610
 
-A function calls itself, directly or through other functions. Passing a function to itself as a value counts as a call. Evaluation must terminate, so functions cannot recurse.
+A function calls itself, directly or through other functions. Passing a function to itself as a value counts as a call. Under the `config` profile evaluation must terminate, so functions cannot recurse. The `script` profile allows recursion between named functions, and its termination relies on the step and depth limits instead. A cycle that holds a top-level `let`, a struct field default, a sum payload default or a type alias is refused under either profile, and the diagnostic carries the imports that reached the function.
 
 <!-- file: e0610.stav -->
 
@@ -2373,6 +2373,7 @@ error[E0610]: `fact` calls itself
   │
   = note: cycle: `fact` -> `fact`
   = note: evaluation must terminate, so functions cannot recurse
+  = note: the `script` profile allows recursion between functions
   = help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
 ```
 

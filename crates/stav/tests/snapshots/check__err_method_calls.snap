@@ -49,6 +49,7 @@ error[E0610]: `no_arg` calls itself
   --> app/main.stav:32:22
   note: cycle: `no_arg` -> `no_arg`
   note: evaluation must terminate, so functions cannot recurse
+  note: the `script` profile allows recursion between functions
   help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
 error[E0307]: `force` here is the priority marker, but a binding `force` is in scope
   --> app/main.stav:33:35
@@ -57,4 +58,5 @@ error[E0610]: `direct` calls itself
   --> app/main.stav:34:28
   note: cycle: `direct` -> `direct`
   note: evaluation must terminate, so functions cannot recurse
+  note: the `script` profile allows recursion between functions
   help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`

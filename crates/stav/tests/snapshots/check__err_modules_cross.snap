@@ -5,6 +5,8 @@ expression: output
 --- errors
 error[E0610]: functions may not call each other in a cycle
   --> app/lib.stav:1:23
+  label: app/main.stav:1:24: imported here
   note: cycle: `f` -> `g` -> `f`
   note: evaluation must terminate, so functions cannot recurse
+  note: the `script` profile allows recursion between functions
   help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`

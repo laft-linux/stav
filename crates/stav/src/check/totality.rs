@@ -1,11 +1,12 @@
-//! The call graph: no function may call itself, directly or through other
-//! functions, top-level `let` values or the defaults of types.
+//! The call graph: under `config`, no function may call itself, directly or
+//! through other functions, top-level `let` values or the defaults of types.
 
 use std::collections::BTreeMap;
 
 use super::Checker;
 use super::decls::GlobalKind;
 use super::graph;
+use super::host::Profile;
 use super::load::FileId;
 use super::types::{AliasId, GlobalId, StructId, SumId};
 use crate::diagnostic::Diagnostic;
@@ -105,7 +106,14 @@ impl Checker<'_> {
             list.sort_unstable();
             list.dedup();
         }
-        for cycle in graph::cycles(&adj) {
+        let components = graph::components(&adj);
+        let mut component_of = vec![0usize; total];
+        for (id, component) in components.iter().enumerate() {
+            for &node in component {
+                component_of[node] = id;
+            }
+        }
+        for cycle in graph::cycles_of(&adj, &components) {
             let nodes: Vec<Node> = cycle.iter().map(|&i| self.index_node(i)).collect();
             let is_let = |n: &Node| match n {
                 Node::Global(g) => matches!(self.globals[g.index()].kind, GlobalKind::Let(_)),
@@ -117,6 +125,17 @@ impl Checker<'_> {
             let Some(&(file, span)) = self.calls.edges.get(&(from, to)) else {
                 continue;
             };
+            // A cycle is a whole strongly connected component, which can be
+            // larger than the short cycle the note lists.
+            let all_functions = components[component_of[cycle[0]]].iter().all(|&node| {
+                match self.index_node(node) {
+                    Node::Global(g) => matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)),
+                    _ => false,
+                }
+            });
+            if self.profile == Profile::Script && all_functions {
+                continue;
+            }
             let mut chain: Vec<String> = nodes.iter().map(|n| self.node_name(*n)).collect();
             chain.push(self.node_name(nodes[0]));
             let note = format!("cycle: {}", chain.join(" -> "));
@@ -133,14 +152,22 @@ impl Checker<'_> {
                 } else {
                     "functions may not call each other in a cycle".to_owned()
                 };
-                Diagnostic::error("E0610", span, message)
+                let mut diagnostic = Diagnostic::error("E0610", span, message)
                     .with_note(note)
                     .with_note("evaluation must terminate, so functions cannot recurse")
-                    .with_help("iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`")
+                    .with_help("iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`");
+                if all_functions {
+                    diagnostic = diagnostic
+                        .with_note("the `script` profile allows recursion between functions");
+                }
+                for (hop, hop_span) in self.import_chain(file) {
+                    diagnostic = diagnostic.with_label(Some(hop), hop_span, "imported here");
+                }
+                diagnostic
             };
             self.error(file, diagnostic);
         }
-        self.let_order = graph::components(&adj)
+        self.let_order = components
             .into_iter()
             .flatten()
             .filter(|&i| i < self.globals.len())

@@ -13,4 +13,5 @@ error[E0610]: `fact` calls itself
   │
   = note: cycle: `fact` -> `fact`
   = note: evaluation must terminate, so functions cannot recurse
+  = note: the `script` profile allows recursion between functions
   = help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`

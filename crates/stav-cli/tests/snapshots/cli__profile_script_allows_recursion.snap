@@ -1,0 +1,8 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 0
+--- stdout
+120
+--- stderr

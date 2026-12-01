@@ -80,8 +80,8 @@ pub use call::{
 };
 pub use check::{
     Checked, FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
-    MAX_SOURCE_LEN, MemoryLoader, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct,
-    SchemaSum, SchemaVariant, Source, SymbolType, check, is_builtin_type_name,
+    MAX_SOURCE_LEN, MemoryLoader, Profile, RelPath, RootSpec, SchemaField, SchemaIndex,
+    SchemaStruct, SchemaSum, SchemaVariant, Source, SymbolType, check, is_builtin_type_name,
 };
 pub use de::ConvertError;
 pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};

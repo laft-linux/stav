@@ -247,6 +247,7 @@ error[E0804]: cannot render `port` as TOML: TOML needs a table at the top
 | `--fuel <STEPS>` | Sets the number of evaluation steps after which the call stops. The default is 10000000. |
 | `--memory <BYTES>` | Sets the total size in bytes of the values the call builds. The default is 536870912. |
 | `--wall-time <MILLIS>` | Stops the call after this many milliseconds. Without it the call has no deadline. |
+| `--profile <NAME>` | As for `check`: the profile the root is checked under. |
 
 <!-- file: call.stav -->
 
@@ -492,15 +493,35 @@ An unknown code is a usage error, with exit status 2.
 
 ## Selecting a program
 
-`check`, `eval` and `why` share these options, and `call` shares `--root-dir` and `--std`.
+`check`, `eval` and `why` share these options, and `call` shares `--root-dir`, `--std` and `--profile`.
 
 | Option | Meaning |
 |---|---|
 | `--root <STRUCT>` | The root struct, declared in the entry file. The default is `Root`. |
 | `--root-dir <DIR>` | The directory that imports, part files and path literals cannot leave. The default is the directory of the entry file. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
+| `--profile <NAME>` | The profile the root is checked under. `config`, the default, refuses recursion; `script` allows recursion between named functions. |
 
 The `stav` command takes one entry file. A program that embeds Stav can evaluate several entry files as one program, which [embedding in Rust](/guide/embedding) shows.
+
+### Profiles
+
+The `config` profile is total by construction: the checker refuses recursion, so evaluation always terminates within the limits. The `script` profile allows recursion between named functions, which makes the step and depth limits the only bound on how long a call runs. The same program checks under `script`:
+
+<!-- file: recursive.stav -->
+
+```stav
+struct Root { n: Int = fact(4) }
+
+fn fact(n: Int) -> Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+```
+
+<!-- run: check --profile script recursive.stav -->
+
+```text
+```
+
+Without `--profile script` the same file fails with [`E0610`](/reference/error-codes#e0610), whose note names the profile. Under `script` the call API evaluates the recursion, and [`E0617`](/reference/error-codes#e0617) or [`E0611`](/reference/error-codes#e0611) stops a recursion that does not terminate.
 
 ### The root struct
 

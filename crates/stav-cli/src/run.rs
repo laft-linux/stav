@@ -15,8 +15,26 @@ use crate::loader::DiskLoader;
 use crate::report::Emitter;
 use crate::{Status, read_error};
 
+/// The profile a root is checked under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ProfileArg {
+    /// Refuses recursion, so every program is total.
+    Config,
+    /// Allows recursion between named functions.
+    Script,
+}
+
+impl From<ProfileArg> for stav::Profile {
+    fn from(arg: ProfileArg) -> Self {
+        match arg {
+            ProfileArg::Config => Self::Config,
+            ProfileArg::Script => Self::Script,
+        }
+    }
+}
+
 /// The arguments that select a program's files: its entry file, import
-/// root and standard modules.
+/// root, standard modules and profile.
 #[derive(Debug, clap::Args)]
 pub(crate) struct SourceArgs {
     /// The entry file.
@@ -28,6 +46,10 @@ pub(crate) struct SourceArgs {
     /// Serves the module `std/<name>` from the file `<DIR>/<name>.stav`.
     #[arg(long, value_name = "DIR")]
     pub(crate) std: Option<PathBuf>,
+    /// The profile the root is checked under. `config` refuses recursion and
+    /// `script` allows recursion between named functions.
+    #[arg(long, value_enum, default_value_t = ProfileArg::Config)]
+    pub(crate) profile: ProfileArg,
 }
 
 /// The arguments that select a configuration root: a program's files and
@@ -321,18 +343,20 @@ pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
 /// check.
 fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     let (entry, import_root) = source_of(&args.source)?;
-    let root = RootSpec::new(
+    let mut root = RootSpec::new(
         args.root.clone(),
         vec![entry],
         vec![ImportRoot::new(import_root)],
     );
+    root.profile = args.source.profile.into();
     check_root(&host_of(&args.source), root, emitter)
 }
 
 /// Loads and type checks a library root, or reports why it does not check.
 fn checked_library(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     let (entry, import_root) = source_of(args)?;
-    let root = RootSpec::library(vec![entry], vec![ImportRoot::new(import_root)]);
+    let mut root = RootSpec::library(vec![entry], vec![ImportRoot::new(import_root)]);
+    root.profile = args.profile.into();
     check_root(&host_of(args), root, emitter)
 }
 

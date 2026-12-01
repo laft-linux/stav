@@ -18,7 +18,7 @@ Typing is local and predictable. The type that a position expects flows into the
 
 ### Totality
 
-Evaluation of a well-typed Stav program always terminates. The language is designed so that it cannot loop forever:
+Under the default `config` profile, evaluation of a well-typed Stav program always terminates. The language is designed so that it cannot loop forever:
 
 - A function cannot call itself, directly or through other functions.
 - A type cannot contain itself, so every value is a finite tree.

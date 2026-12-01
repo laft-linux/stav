@@ -15,6 +15,7 @@ error[E0610]: `loops` calls itself
   --> app/main.stav:6:46
   note: cycle: `loops` -> `loops`
   note: evaluation must terminate, so functions cannot recurse
+  note: the `script` profile allows recursion between functions
   help: iterate with `fold` over `range(...)`, for example `fold(range(1, n + 1), 1, fn(acc: Int, i: Int) = acc * i)`
 error[E0302]: unknown predicate `positve`
   --> app/main.stav:8:18
