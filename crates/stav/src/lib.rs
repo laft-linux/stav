@@ -62,6 +62,8 @@ mod diagnostic;
 mod eval;
 mod explain;
 mod format;
+mod host_builder;
+mod host_fn;
 mod lexer;
 mod parser;
 mod render;
@@ -80,6 +82,10 @@ pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};
 pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;
+pub use host_builder::HostBuilder;
+pub use host_fn::{
+    CallCx, Capability, HostError, HostFn, HostFunction, HostValue, StavTy, StavType,
+};
 pub use lexer::{Lexed, lex};
 pub use parser::{MAX_DEPTH, Parsed, parse};
 pub use render::{Format, RenderError};

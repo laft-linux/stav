@@ -37,7 +37,7 @@ use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 
-const MAX_IDENT_LEN: usize = 255;
+pub(crate) const MAX_IDENT_LEN: usize = 255;
 
 /// The tokens and lexical errors of one source text.
 #[derive(Debug, Clone, PartialEq, Eq)]

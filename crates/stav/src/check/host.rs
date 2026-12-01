@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::host_builder::Registry;
 use crate::value::Value;
 
 /// Reads source files for the checker.
@@ -212,6 +213,8 @@ pub struct Host {
     pub implicit_refs: Vec<ImplicitRefs>,
     /// Reads every other source file.
     pub loader: Box<dyn Loader>,
+    /// The functions and types the host registered through a builder.
+    pub(crate) registry: Registry,
 }
 
 impl Host {
@@ -226,6 +229,7 @@ impl Host {
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
             loader: Box::new(loader),
+            registry: Registry::default(),
         }
     }
 }
@@ -238,6 +242,8 @@ impl fmt::Debug for Host {
             .field("symbols", &self.symbols)
             .field("host_modules", &self.host_modules)
             .field("implicit_refs", &self.implicit_refs)
+            .field("functions", &self.registry.functions.len())
+            .field("types", &self.registry.types.len())
             .finish_non_exhaustive()
     }
 }

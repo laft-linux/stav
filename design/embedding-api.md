@@ -1,6 +1,7 @@
 # Embedding API sketch
 
-Status: approved on 2026-12-01. Nothing here is implemented.
+Status: approved on 2026-12-01. The host builder and the registry of host
+functions are implemented; nothing else here is.
 
 This note is the public API by which a Rust program gives Stav host functions,
 calls the functions of a checked program many times, and hands the program
@@ -41,7 +42,7 @@ builder.module("app/text")
     .version("1.3.0")
     .function(
         "slugify",
-        HostFn::new(|cx: &CallCx, s: String| Ok(slugify(&s)))
+        HostFn::new(|s: String| Ok(slugify(&s)))
             .cost(|args: &(String,)| args.0.len() as u64),
     );
 
@@ -50,7 +51,7 @@ builder.module("app/fs")
     .opaque::<Dir>("Dir")
     .method(
         "read",
-        HostFn::new(|cx: &CallCx, dir: &Dir, name: String| dir.read_text(cx, &name))
+        HostFn::new(|cx: &CallCx, dir: Capability<Dir>, name: String| dir.read_text(cx, &name))
             .deterministic(false),
     );
 let host = builder.build()?;   // validates the host once
@@ -127,8 +128,9 @@ functions too, and a host may want to call them.
 /// is `Float`, `bool` is `Bool`, `Vec<T>` is `List<T>`, `BTreeSet<T>` is
 /// `Set<T>`, `BTreeMap<String, T>` is `Map<Str, T>`, `Option<T>` is
 /// `Option<T>`, and [`Value`] is `Data`, for a type the program declares
-/// itself. The other integer and float types are `Int` and `Float` too, and a
-/// value that does not fit them is `E0618`.
+/// itself. [`Capability<T>`] implements it for an opaque type `T`. The other
+/// integer and float types are `Int` and `Float` too, and a value that does
+/// not fit them is `E0618`.
 ///
 /// A struct or enum of the host implements it with `#[derive(StavType)]`, a
 /// macro of the `stav-derive` crate that `stav` re-exports under its `derive`
@@ -144,9 +146,8 @@ functions too, and a host may want to call them.
 /// Rust type stands for a Stav type, and a host function's signature is
 /// correct by construction.
 pub trait StavType: Sized + Send + Sync + 'static {
-    /// The type as it is written in a Stav signature inside its own module,
-    /// such as `Event` or `List<Str>`.
-    fn stav_name() -> String;
+    /// The Stav type, as a structure the checker reads.
+    fn ty() -> StavTy;
 
     /// The declaration the type adds to its module, or `None` for a built-in
     /// type.
@@ -156,12 +157,38 @@ pub trait StavType: Sized + Send + Sync + 'static {
     /// value has that type, so this fails only where the Stav type is wider
     /// than the Rust one, as `Int` is wider than `u8`. The message is
     /// reported with `E0618`.
-    fn from_stav(value: Value) -> Result<Self, String>;
+    fn from_stav(value: HostValue) -> Result<Self, String>;
 
-    /// Writes a value of the Rust type as a value of the Stav type. The
-    /// evaluator checks the result against the declared type, so a function
-    /// that returns a wrong value is `E0618` too.
-    fn to_stav(self) -> Value;
+    /// Writes a value of the Rust type as a value of the Stav type. This
+    /// fails where the value has no Stav form, as a `u64` beyond `Int` and an
+    /// infinite float have none. The evaluator checks the result against the
+    /// declared type, so a function that returns a wrong value is `E0618`
+    /// too.
+    fn to_stav(self) -> Result<HostValue, String>;
+}
+
+/// A value that crosses the boundary between Stav and the host: data, or a
+/// capability.
+#[non_exhaustive]
+pub enum HostValue {
+    Data(Value),
+    Capability(Capability<dyn Any + Send + Sync>),
+}
+
+/// The Stav type of a Rust type, as a structure.
+#[non_exhaustive]
+pub enum StavTy {
+    Str,
+    Int,
+    Float,
+    Bool,
+    Data,
+    List(Box<StavTy>),
+    Set(Box<StavTy>),
+    Map(Box<StavTy>),
+    Option(Box<StavTy>),
+    Nominal { id: TypeId, name: String, rust_type: String },
+    Opaque { id: TypeId, name: String, rust_type: String },
 }
 
 /// A failure of the host: one that [`HostBuilder::build`] finds in what was
@@ -182,8 +209,20 @@ pub enum HostError {
     /// a character other than an ASCII graphic one.
     InvalidVersion { module: String, version: String },
     /// The method is registered where no opaque type of its module receives
-    /// it.
+    /// it: no opaque type was declared before it, or its first parameter is
+    /// not a capability of that type.
     NoReceiver { module: String, method: String },
+    /// A function, a method or a type is registered under a name that a Stav
+    /// program cannot write: not an identifier of the case of its kind, a
+    /// reserved word, or the name of a built-in type.
+    InvalidName { module: String, name: String },
+    /// The module declares a Rust type that is already declared, in this
+    /// module or in another. A Rust type stands for one Stav type.
+    DuplicateRustType { module: String, rust_type: String },
+    /// A module is both a plain entry of `HostBuilder::host_modules` and
+    /// built with `HostBuilder::module`, and a program would read the plain
+    /// one.
+    ModuleTwice { path: String },
 }
 
 impl From<&str> for HostError;
@@ -245,15 +284,31 @@ impl Digest {
 
 /// A typed Rust function that Stav code calls.
 ///
-/// `HostFn::new` takes a closure `Fn(&CallCx, A1, ..., An) -> Result<R, HostError>`
-/// of up to twelve parameters. Each `Ai` is a type that implements
-/// [`StavType`], received by value, or `&T` for an opaque type `T` the module
-/// declares with [`ModuleBuilder::opaque`]. `R` implements [`StavType`] or is
-/// `Capability<T>` for such a `T`. A panic inside the function is caught and
-/// reported as `E0615`.
-pub struct HostFn<F> {/* private */}
+/// `HostFn::new` takes a closure `Fn(A1, ..., An) -> Result<R, HostError>`
+/// of up to twelve parameters, or one that takes a [`CallCx`] first:
+/// `Fn(&CallCx, A1, ..., An) -> Result<R, HostError>`. Each `Ai` is a type
+/// that implements [`StavType`] and is received by value. A capability is
+/// received as [`Capability<T>`], which implements [`StavType`] for an opaque
+/// type `T` the host declares with [`ModuleBuilder::opaque`], and which
+/// dereferences to `&T`. `R` implements [`StavType`]. An argument that does
+/// not fit its Rust type is `E0618`. A panic inside the function is caught
+/// and reported as `E0615`.
+///
+/// `M` is the signature of the closure, as a `fn` pointer type, which
+/// [`HostFn::new`] infers. A host that names a `HostFn` in a type writes it
+/// as `HostFn<F, fn(String) -> Result<i64, HostError>>`. A closure whose
+/// body returns only an error names its `Ok` and `Err` types, as
+/// `Err::<i64, HostError>(..)`.
+pub struct HostFn<F, M: 'static> {/* private */}
 
-impl<F> HostFn<F> {
+/// A closure that [`HostFn::new`] takes. It cannot be implemented for
+/// anything else.
+pub trait HostFunction<M> {}
+
+impl<F, M> HostFn<F, M>
+where
+    F: HostFunction<M>,
+{
     pub fn new(function: F) -> Self;
 
     /// Marks whether the result depends on nothing but the arguments. The
@@ -263,9 +318,10 @@ impl<F> HostFn<F> {
     pub fn deterministic(self, yes: bool) -> Self;
 
     /// Sets the fuel one call charges, computed from the arguments as a tuple
-    /// `A`. The default is 1 plus the size of the arguments. The size of every
-    /// value a function returns is charged to the memory limit on top.
-    pub fn cost<A>(self, cost: impl Fn(&A) -> u64 + Send + Sync + 'static) -> Self;
+    /// of references `A`. The default is 1 plus the size of the arguments.
+    /// The size of every value a function returns is charged to the memory
+    /// limit on top.
+    pub fn cost(self, cost: impl Fn(&A) -> u64 + Send + Sync + 'static) -> Self;
 }
 
 /// Builds a host: the loader, the prelude, the symbol types and the host
@@ -289,8 +345,9 @@ impl HostBuilder {
 
     /// Validates the registered host and returns it. The validation finds a
     /// duplicate name in a module, a function whose Rust type no host module
-    /// declares, an invalid version, and a method that no opaque type of its
-    /// module receives. A host that registers nothing always builds.
+    /// declares, a Rust type that two modules declare, an invalid version, a
+    /// name a Stav program cannot write, and a method that no opaque type of
+    /// its module receives. A host that registers nothing always builds.
     pub fn build(self) -> Result<Host, HostError>;
 }
 
@@ -326,31 +383,52 @@ impl ModuleBuilder<'_> {
     pub fn opaque<T: Send + Sync + 'static>(self, name: impl Into<String>) -> Self;
 
     /// Registers `function` under `name`.
-    pub fn function<F>(self, name: impl Into<String>, function: HostFn<F>) -> Self;
+    pub fn function<F, M>(self, name: impl Into<String>, function: HostFn<F, M>) -> Self
+    where
+        F: HostFunction<M>;
 
     /// Registers `function` as the method `name` of the last opaque type
     /// declared with [`ModuleBuilder::opaque`]. Its first parameter is the
-    /// receiver, `&T`. A method that follows no opaque type is refused by
-    /// [`HostBuilder::build`].
-    pub fn method<F>(self, name: impl Into<String>, function: HostFn<F>) -> Self;
+    /// receiver, a [`Capability<T>`] of that type. A method that follows no
+    /// opaque type, or whose first parameter is of another type, is refused
+    /// by [`HostBuilder::build`].
+    pub fn method<F, M>(self, name: impl Into<String>, function: HostFn<F, M>) -> Self
+    where
+        F: HostFunction<M>;
 }
 ```
 
 The closure of a host function is `Fn + Send + Sync + 'static`, and every
 registered value is owned, so a checked program can be shared between threads.
 
+A closure takes `CallCx` as its first parameter only when it polls it (§5),
+and omits it otherwise, so that a function which needs no call context has no
+unused parameter. The two forms are one trait, `HostFunction<M>`, whose `M` is
+the signature of the closure as a `fn` pointer type. Rust needs that marker:
+without it, the implementations for a closure of one parameter that takes a
+`CallCx` and for a closure of one Stav parameter would overlap in its eyes, and
+it rejects them as conflicting. `HostFn::new` infers `M`, and only a host that
+names a `HostFn` in a type writes it.
+
 Registration never fails and never panics. A mistake in a host is a duplicate
 function or type name in a module, a function whose Rust type no host module
-declares, an invalid version, or a method with no opaque type before it.
+declares, a Rust type that is declared twice, an invalid version, a name a
+Stav program cannot write, a method with no opaque type before it, or a module
+that is both a plain entry of `host_modules` and built with `module`. A name
+that cannot be written is one the lexer does not read as a single identifier
+of the case of its kind, lowercase for a function or a method and uppercase
+for a type, or that is a reserved word or, for a type, the name of a built-in
+type.
 `HostBuilder::build` finds each of them once, before any check, and returns it
 as a [`HostError`] variant that names the module and the Rust type. A host
 mistake has no error code: [`check`] sees only a built host.
 
 `Host` keeps its public fields and `Host::new`, so a host that registers no
-function sees no change, and `host_modules` keeps holding the plain source of
-a module. A module built with `module(...)` becomes one entry of
-`host_modules` of the built host, whose source is what `source`, `ty` and
-`function` gave it, in that order.
+function sees no change except that `Host` has a private field and can no
+longer be built with a struct literal, and `host_modules` keeps holding the
+plain source of a module. A module built with `module(...)` becomes one entry of
+`host_modules` of the built host, whose source is what `source` and `ty` gave
+it, in the order they were given, with a blank line between the pieces.
 
 ## 3. Calls
 
@@ -579,7 +657,8 @@ impl<T: Send + Sync + 'static> Capability<T> {
 
 For a value `a` of an opaque type that module `M` declares, `a.m(args)` calls
 the method `m` that `M` registers for it, with `a` as the first argument,
-which the Rust closure receives as `&T`. A method that `M` does not register
+which the Rust closure receives as `Capability<T>`, dereferencing to `&T`.
+A method that `M` does not register
 is `E0302`, with suggestions from the type's methods. A method is a host
 function in every other respect.
 
@@ -587,8 +666,12 @@ A host narrows a capability on its own side: a `Dir` limited to one
 subdirectory or to reading is another `Dir` value the host constructs, and
 Stav sees one type either way.
 
-The closure receives `&T`, never `&mut T`. A host function only reads, and a
-type that needs interior state uses a lock or an atomic inside `T`.
+The closure receives a `Capability<T>` by value, which dereferences to `&T`
+and never to `&mut T`. A host function only reads, and a type that needs
+interior state uses a lock or an atomic inside `T`. The closure cannot take
+`&T` itself: Rust infers the parameter types of a closure from one
+implementation per arity only when every parameter is a type of its own, and
+`&T` is a type constructor over a lifetime.
 
 ## 6. Records and cache keys
 
@@ -679,10 +762,12 @@ stav call lib/levels.stav describe --args args.json -o toml
 
 ## 9. Compatibility
 
-One released API changes in a way that breaks code: `Limits` becomes
-`#[non_exhaustive]` and gains `depth`. A host that builds a `Limits` with a
+Two released APIs change in a way that breaks code. `Limits` becomes
+`#[non_exhaustive]` and gains `depth`: a host that builds a `Limits` with a
 struct literal and no `..` adds `..Limits::default()` or sets `limits.depth`.
-The commit carries `BREAKING CHANGE:`.
+`Host` gains a private field, so it can no longer be built with a struct
+literal: a host builds it with `Host::new` and assigns its public fields.
+Both commits carry `BREAKING CHANGE:`.
 
 Everything else is additive:
 
@@ -722,8 +807,12 @@ Approved on 2026-12-01. The sketch is built on them.
    what SHA-256 gives. A record is compared and hashed, and a host with
    another algorithm pads or truncates.
 
-5. **A host function receives a capability as `&T`**, never `&mut T`. A host
-   function only reads, and a type that needs interior state holds a lock.
+5. **A host function receives a capability as `Capability<T>`**, which
+   dereferences to `&T` and never to `&mut T`. A host function only reads,
+   and a type that needs interior state holds a lock. The first form of this
+   decision said `&T`. It changed when the registry was built, since Rust
+   cannot infer a mix of borrowed and owned parameters from one family of
+   implementations.
 
 6. **`Arg` carries an untyped capability.** `Arg::Capability` holds a
    `Capability<dyn Any + Send + Sync>`, and `Capability<T>` converts into it.
