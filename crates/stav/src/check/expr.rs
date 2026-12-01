@@ -65,7 +65,22 @@ impl<'p> Checker<'p> {
                     || inner.is_some_and(|inner| self.types.fits(ty, inner))
                     || (data_target == TypeId::DATA && !self.types.has_code(ty));
                 if !fits {
-                    self.mismatch(cx.file, e.syntax().span(), exp, ty);
+                    if data_target == TypeId::DATA && self.types.has_code(ty) {
+                        self.error(
+                            cx.file,
+                            Diagnostic::error(
+                                "E0412",
+                                e.syntax().span(),
+                                format!(
+                                    "a `Data` value cannot hold `{}`",
+                                    self.types.render_plain(ty)
+                                ),
+                            )
+                            .with_help("functions, parts and capabilities are not data"),
+                        );
+                    } else {
+                        self.mismatch(cx.file, e.syntax().span(), exp, ty);
+                    }
                 }
                 exp
             }
@@ -1932,7 +1947,11 @@ impl<'p> Checker<'p> {
                 if self.types.has_code(l) {
                     self.error(
                         cx.file,
-                        Diagnostic::error("E0401", span, "functions and parts cannot be compared"),
+                        Diagnostic::error(
+                            "E0401",
+                            span,
+                            "functions, parts and capabilities cannot be compared",
+                        ),
                     );
                     self.expr(cx, rhs, None);
                 } else {

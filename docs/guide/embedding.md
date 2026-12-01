@@ -192,6 +192,38 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 
 `CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made, the reads its host functions reported, and the records of the frozen values it read. An empty record means that the result can be cached under the inputs and the arguments.
 
+## Capabilities
+
+Some parameters have no data form, such as the directory a plugin may read. The host declares an **opaque type** for the authority and registers its methods. A closure receives the capability as `Capability<T>`, which reads through `&T` and never `&mut T`:
+
+```rust
+use stav::{Capability, HostBuilder, HostFn};
+
+let mut builder = HostBuilder::new(loader);
+builder.module("app/fs").opaque::<Dir>("Dir").method(
+    "read",
+    HostFn::new(|dir: Capability<Dir>, name: String| read_text(&dir, &name)),
+);
+let host = builder.build()?;
+```
+
+The Stav side takes the opaque type as a parameter and calls its methods:
+
+```stav
+import "app/fs" as fs
+
+fn load(dir: fs.Dir, name: Str) -> Str = dir.read(name)
+```
+
+A typed handle takes `Capability<Dir>` in its tuple, and the host decides the reach when it builds the capability. Attenuation is a narrower capability returned by a method. A dynamic handle uses `Param::capability::<Dir>()` and passes `Arg::Capability`.
+
+```rust
+let load = program.function::<(Capability<Dir>, String), String>("load")?;
+let text = load.call(&CallOptions::default(), (Capability::new(dir), "index.md".to_string()))?;
+```
+
+A capability is not data. It cannot be a struct field, a sum payload, a `Data` value or a comparison, and it never reaches a rendered value. It can be a parameter, a result, a `let` binding, a list element and a lambda capture, so it never outlives the call that received it. A host function may return one, and a binding that holds one is evaluated per call rather than frozen.
+
 ## Diagnostics
 
 `check` and `eval` return `Diagnostics` when they fail. It holds every error found, each with its code, message, location, notes and help, together with the names and texts of the files they refer to. Its `Display` form lists them with file, line and column. With `weight = 900` in the production file, the program above prints:

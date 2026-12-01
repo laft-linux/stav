@@ -481,6 +481,14 @@ impl Eval<'_> {
         value: &Val,
         at: SourceSpan,
     ) -> Result<HostValue, Failure> {
+        if matches!(self.c.types.get(self.c.types.peel(ty)), Type::Opaque(_)) {
+            return match value {
+                Val::Capability(capability) => Ok(HostValue::Capability(capability.clone())),
+                _ => Err(Failure::Mismatch(
+                    "the value is not a capability".to_owned(),
+                )),
+            };
+        }
         self.host_view(ty, value, at, 0).map(HostValue::Data)
     }
 

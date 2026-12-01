@@ -8,7 +8,7 @@ use std::fmt;
 use super::Checker;
 use super::decls::TypeItem;
 use super::load::{FileId, Origin};
-use super::types::{HostId, Type, TypeId};
+use super::types::{HostId, OpaqueId, Type, TypeId};
 use crate::host_fn::{ErasedFn, StavTy};
 
 /// A host function that a Stav program may call.
@@ -33,6 +33,8 @@ pub(crate) struct HostFn {
 pub(crate) struct HostFns {
     functions: Vec<HostFn>,
     by_module: BTreeMap<String, BTreeMap<String, HostId>>,
+    /// The methods of each opaque type, by name.
+    methods: BTreeMap<(OpaqueId, String), HostId>,
     /// The types the host declared, with the module that declares each, for
     /// matching a signature against the Rust types of a handle.
     declared: Vec<crate::host_builder::RegisteredType>,
@@ -62,6 +64,20 @@ impl HostFns {
     pub(crate) fn declared(&self) -> &[crate::host_builder::RegisteredType] {
         &self.declared
     }
+
+    /// Returns the method `name` of the opaque type `opaque`, if the host
+    /// registered one.
+    pub(crate) fn method(&self, opaque: OpaqueId, name: &str) -> Option<HostId> {
+        self.methods.get(&(opaque, name.to_owned())).copied()
+    }
+
+    /// Returns the names of the methods of the opaque type `opaque`.
+    pub(crate) fn method_names(&self, opaque: OpaqueId) -> impl Iterator<Item = &str> {
+        self.methods
+            .keys()
+            .filter(move |(owner, _)| *owner == opaque)
+            .map(|(_, name)| name.as_str())
+    }
 }
 
 impl fmt::Debug for HostFns {
@@ -77,12 +93,12 @@ impl fmt::Debug for HostFns {
 }
 
 impl Checker<'_> {
-    /// Resolves the signature of every host function of every host module
-    /// the program imports. A function whose signature no Stav program can
-    /// write is left out: one that names an opaque type, which no program can
-    /// hold yet, one that names a type of a module the program does not
-    /// import, and one that nests options or takes a set of values that are
-    /// no keys.
+    /// Resolves the signature of every host function and method of every
+    /// host module the program imports. A function whose signature the
+    /// checker cannot express is left out: one that names a type of a module
+    /// the program does not import, one that nests options or takes a set of
+    /// values that are no keys, and one that holds a capability inside
+    /// another type, which `HostBuilder::build` refuses already.
     pub(super) fn declare_host_functions(&mut self) {
         let files: BTreeMap<&str, FileId> = self
             .program
@@ -110,7 +126,6 @@ impl Checker<'_> {
             .registry
             .functions
             .iter()
-            .filter(|function| function.receiver.is_none())
             .filter_map(|function| {
                 files.get(function.module.as_str())?;
                 Some((
@@ -120,13 +135,15 @@ impl Checker<'_> {
                     function.result.clone(),
                     function.callable.clone(),
                     function.deterministic,
+                    function.receiver,
                 ))
             })
             .collect();
 
         let mut functions: Vec<HostFn> = Vec::with_capacity(registered.len());
         let mut by_module: BTreeMap<String, BTreeMap<String, HostId>> = BTreeMap::new();
-        for (module, name, params, result, callable, deterministic) in registered {
+        let mut methods: BTreeMap<(OpaqueId, String), HostId> = BTreeMap::new();
+        for (module, name, params, result, callable, deterministic, receiver) in registered {
             let params: Option<Vec<TypeId>> = params
                 .iter()
                 .map(|ty| self.host_type(ty, &files, &declared))
@@ -134,6 +151,13 @@ impl Checker<'_> {
             let (Some(params), Some(result)) = (params, self.host_type(&result, &files, &declared))
             else {
                 continue;
+            };
+            let receiver = match receiver {
+                Some(rust) => match self.types.opaque_by_rust(rust) {
+                    Some(opaque) => Some(opaque),
+                    None => continue,
+                },
+                None => None,
             };
             let id = HostId::new(functions.len());
             functions.push(HostFn {
@@ -144,11 +168,19 @@ impl Checker<'_> {
                 deterministic,
                 callable,
             });
-            by_module.entry(module).or_default().insert(name, id);
+            match receiver {
+                Some(opaque) => {
+                    methods.insert((opaque, name), id);
+                }
+                None => {
+                    by_module.entry(module).or_default().insert(name, id);
+                }
+            }
         }
         self.host_fns = HostFns {
             functions,
             by_module,
+            methods,
             declared: self.host.registry.types.clone(),
         };
     }
@@ -159,8 +191,6 @@ impl Checker<'_> {
         self.host_fns.find(self.host_module(file)?, name)
     }
 
-    /// Returns the import path of the host module in `file`, if the file is
-    /// one.
     pub(super) fn host_module(&self, file: FileId) -> Option<&str> {
         match &self.program.file(file).origin {
             Origin::HostModule(path) => Some(path),
@@ -176,6 +206,9 @@ impl Checker<'_> {
         files: &BTreeMap<&str, FileId>,
         declared: &BTreeMap<RustTypeId, (&str, &str)>,
     ) -> Option<TypeId> {
+        if ty.nested_opaque().is_some() {
+            return None;
+        }
         Some(match ty {
             StavTy::Str => TypeId::STR,
             StavTy::Int => TypeId::INT,
@@ -213,7 +246,10 @@ impl Checker<'_> {
                     _ => return None,
                 }
             }
-            _ => return None,
+            StavTy::Opaque { id, .. } => {
+                let opaque = self.types.opaque_by_rust(*id)?;
+                self.types.intern(Type::Opaque(opaque))
+            }
         })
     }
 }

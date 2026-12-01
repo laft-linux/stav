@@ -231,7 +231,7 @@ impl<'p> Checker<'p> {
         args: &[ast::Arg<'p>],
         expected: Option<TypeId>,
         span: Span,
-        receiver: Option<Expr<'p>>,
+        receiver: Option<super::call::Receiver<'p>>,
     ) -> TypeId {
         let name = format!("`{}`", b.name());
         if !self.arity(cx, args, b.arity(), &name, span, receiver) {
@@ -243,7 +243,7 @@ impl<'p> Checker<'p> {
             };
         }
         let mut values: Vec<Option<Expr<'p>>> = Vec::with_capacity(args.len() + 1);
-        values.extend(receiver.map(Some));
+        values.extend(receiver.map(|(base, _)| Some(base)));
         values.extend(args.iter().map(|a| a.value()));
         let mut arg = |this: &mut Self, cx: &mut Cx, i: usize, ty: Option<TypeId>| match values[i] {
             Some(e) => this.expr(cx, e, ty),

@@ -15,6 +15,11 @@ use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
 
+/// The base of a method call, with its type when the caller checked it
+/// already: a receiver found by resolving an opaque method carries it so
+/// that the argument binding does not check the base twice.
+pub(super) type Receiver<'p> = (Expr<'p>, Option<TypeId>);
+
 /// What a call calls.
 #[derive(Debug, Clone, Copy)]
 enum CallTarget {
@@ -109,9 +114,28 @@ impl<'p> Checker<'p> {
                 let note = format!("`{spelling}` has the signature `{signature}`");
                 let what = format!("`{spelling}`");
                 let saved = self.signature_note.replace((span, note.clone()));
-                let bound = self.arity(cx, &args, params.len(), &what, span, None);
+                let bound = self.arity(cx, &args, params.len(), &what, span, receiver);
                 if bound {
-                    for (arg, param) in args.iter().zip(&params) {
+                    let mut first = 0;
+                    if let Some((base, checked)) = receiver {
+                        first = 1;
+                        match params.first() {
+                            Some(param) => match checked {
+                                Some(ty) => {
+                                    if !self.types.fits(ty, *param) {
+                                        self.mismatch(cx.file, base.syntax().span(), *param, ty);
+                                    }
+                                }
+                                None => {
+                                    self.expr(cx, base, Some(*param));
+                                }
+                            },
+                            None => {
+                                self.expr(cx, base, Some(TypeId::ERROR));
+                            }
+                        }
+                    }
+                    for (arg, param) in args.iter().zip(&params[first..]) {
                         let Some(value) = arg.value() else { continue };
                         let at = value.syntax().span();
                         let saved = self.signature_note.replace((at, note.clone()));
@@ -120,10 +144,7 @@ impl<'p> Checker<'p> {
                     }
                 }
                 self.signature_note = saved;
-                let slots = args
-                    .iter()
-                    .map(|arg| arg.value().map(|value| value.syntax().index()))
-                    .collect();
+                let slots = positional(&args, receiver);
                 let fact = CallFact {
                     callee: Callee::Host(h),
                     args: slots,
@@ -203,7 +224,7 @@ impl<'p> Checker<'p> {
         count: usize,
         what: &str,
         span: Span,
-        receiver: Option<Expr<'p>>,
+        receiver: Option<Receiver<'p>>,
     ) -> bool {
         if let Some(named) = args.iter().find(|a| a.name().is_some()) {
             let mut diagnostic = Diagnostic::error(
@@ -244,9 +265,9 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         args: &[ast::Arg<'p>],
-        receiver: Option<Expr<'p>>,
+        receiver: Option<Receiver<'p>>,
     ) {
-        if let Some(base) = receiver {
+        if let Some((base, _)) = receiver {
             self.expr(cx, base, Some(TypeId::ERROR));
         }
         for arg in args {
@@ -293,7 +314,7 @@ impl<'p> Checker<'p> {
         cx: &mut Cx,
         callee: Expr<'p>,
         want: Option<TypeId>,
-    ) -> (CallTarget, Option<Expr<'p>>) {
+    ) -> (CallTarget, Option<Receiver<'p>>) {
         let span = callee.syntax().span();
         let start = cx.reads.len();
         let item = match callee {
@@ -433,7 +454,11 @@ impl<'p> Checker<'p> {
     /// that is no method call, or a name that is no function, returns no
     /// base: the call is typed as the field read followed by a call, or it
     /// failed.
-    fn method(&mut self, cx: &mut Cx, field: ast::FieldExpr<'p>) -> (CallTarget, Option<Expr<'p>>) {
+    fn method(
+        &mut self,
+        cx: &mut Cx,
+        field: ast::FieldExpr<'p>,
+    ) -> (CallTarget, Option<Receiver<'p>>) {
         let (Some(base), Some(member)) = (field.base(), field.field()) else {
             return (CallTarget::Error, None);
         };
@@ -462,11 +487,22 @@ impl<'p> Checker<'p> {
             }
             _ => builtins::lookup(text).map(CallTarget::Builtin),
         };
-        let Some(target) = function else {
-            self.unknown_method(cx, base, text, span, found);
-            return (CallTarget::Error, None);
-        };
-        (target, Some(base))
+        if let Some(target) = function {
+            return (target, Some((base, None)));
+        }
+        // No top-level function or builtin has the name: the base may be a
+        // capability whose opaque type registers a method.
+        let ty = self.expr(cx, base, None);
+        if let Type::Opaque(opaque) = self.types.get(self.types.peel(ty)).clone()
+            && let Some(h) = self.host_fns.method(opaque, text)
+        {
+            if !self.host_fns.function(h).deterministic {
+                self.nondeterministic = true;
+            }
+            return (CallTarget::Host(h), Some((base, Some(ty))));
+        }
+        self.unknown_method(cx, base, text, span, found, ty);
+        (CallTarget::Error, None)
     }
 
     /// Reports a method call whose name is no top-level function and no
@@ -478,7 +514,12 @@ impl<'p> Checker<'p> {
         text: &str,
         span: Span,
         found: Option<ValueItem>,
+        ty: TypeId,
     ) {
+        let opaque = match self.types.get(self.types.peel(ty)) {
+            Type::Opaque(opaque) => Some(*opaque),
+            _ => None,
+        };
         let names_a_fn = |name: &str| {
             matches!(
                 self.lookup_value(cx.file, name),
@@ -501,10 +542,17 @@ impl<'p> Checker<'p> {
                 .filter(|n| names_a_fn(n))
                 .collect();
             candidates.extend(builtins::names().map(str::to_owned));
+            if let Some(opaque) = opaque {
+                candidates.extend(self.host_fns.method_names(opaque).map(str::to_owned));
+            }
             did_you_mean(text, candidates.iter().map(String::as_str))
         };
-        let ty = self.expr(cx, base, None);
-        let mut diagnostic = Diagnostic::error("E0302", span, format!("unknown function `{text}`"))
+        let noun = if opaque.is_some() {
+            "method"
+        } else {
+            "function"
+        };
+        let mut diagnostic = Diagnostic::error("E0302", span, format!("unknown {noun} `{text}`"))
             .with_optional_help(help);
         if self.types.as_struct(ty).is_some_and(|s| {
             self.types
@@ -556,17 +604,26 @@ impl<'p> Checker<'p> {
         args: &[ast::Arg<'p>],
         what: &str,
         span: Span,
-        receiver: Option<Expr<'p>>,
+        receiver: Option<Receiver<'p>>,
     ) -> Vec<Option<usize>> {
         let mut slots: Vec<Option<usize>> = vec![None; params.len()];
         let mut filled = vec![false; params.len()];
         let offset = usize::from(receiver.is_some());
-        if let Some(base) = receiver {
+        if let Some((base, checked)) = receiver {
             match params.first() {
                 Some(param) => {
                     slots[0] = Some(base.syntax().index());
                     filled[0] = true;
-                    self.expr(cx, base, Some(param.ty));
+                    match checked {
+                        Some(ty) => {
+                            if !self.types.fits(ty, param.ty) {
+                                self.mismatch(cx.file, base.syntax().span(), param.ty, ty);
+                            }
+                        }
+                        None => {
+                            self.expr(cx, base, Some(param.ty));
+                        }
+                    }
                 }
                 None => {
                     self.expr(cx, base, Some(TypeId::ERROR));
@@ -675,10 +732,10 @@ impl<'p> Checker<'p> {
 
 /// Returns the node index of every positional argument, with the base of
 /// a method call first.
-fn positional(args: &[ast::Arg<'_>], receiver: Option<Expr<'_>>) -> Vec<Option<usize>> {
+fn positional(args: &[ast::Arg<'_>], receiver: Option<Receiver<'_>>) -> Vec<Option<usize>> {
     receiver
         .iter()
-        .map(|base| Some(base.syntax().index()))
+        .map(|(base, _)| Some(base.syntax().index()))
         .chain(args.iter().map(|a| a.value().map(|v| v.syntax().index())))
         .collect()
 }

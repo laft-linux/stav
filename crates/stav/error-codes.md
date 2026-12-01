@@ -62,7 +62,7 @@ The first digits of a code name the area it belongs to.
 | [E0401](#e0401) | a type mismatch |
 | [E0410](#e0410) | a recursive type |
 | [E0411](#e0411) | a type that cannot be a map key or a set element |
-| [E0412](#e0412) | a function or a part in a field |
+| [E0412](#e0412) | a function, a part or a capability in a field |
 | [E0413](#e0413) | a nested `Option` |
 | [E0414](#e0414) | `Ref<T>` without exactly one target map |
 | [E0415](#e0415) | an invalid regular expression literal |
@@ -870,7 +870,7 @@ Choose another name.
 
 ### E0302
 
-A name does not resolve. It is neither a binding in scope, nor a declaration, nor a variant of the expected sum type. The same code covers a missing field of a struct, a missing variant of a sum type, a missing parameter in a named argument, an unknown import alias and a missing member of an imported library. When a close name exists, the help suggests it.
+A name does not resolve. It is neither a binding in scope, nor a declaration, nor a variant of the expected sum type. The same code covers a missing field of a struct, a missing variant of a sum type, a missing parameter in a named argument, an unknown import alias, a missing member of an imported library and a method that a capability's opaque type does not register. When a close name exists, the help suggests it.
 
 <!-- file: e0302.stav -->
 
@@ -1101,7 +1101,7 @@ Write the key as a plain string literal.
 
 ### E0401
 
-A value does not have the type its position requires. The message names the expected and the found type, or says which operation does not apply. It covers mismatched assignments and arguments, branches of different types, operators applied to the wrong operands, calls of something that is not a function, field access on a value without fields and builtins given the wrong kind of collection.
+A value does not have the type its position requires. The message names the expected and the found type, or says which operation does not apply. It covers mismatched assignments and arguments, branches of different types, operators applied to the wrong operands, calls of something that is not a function, field access on a value without fields, builtins given the wrong kind of collection, and a comparison of two capabilities with `==` or `!=`.
 
 <!-- file: e0401.stav -->
 
@@ -1177,7 +1177,7 @@ Use a key type, for example the text of the number as a `Str`.
 
 ### E0412
 
-A struct field or a variant payload has a function type or a `Part` type, at any depth. Functions and parts are not data and cannot be rendered.
+A struct field or a variant payload has a function type, a `Part` type or an opaque type, at any depth, or a `Data` value would hold one. Functions, parts and capabilities are not data and cannot be rendered. An opaque type is the type of a capability a host declares, which a program can only receive, never create.
 
 <!-- file: e0412.stav -->
 
@@ -1194,7 +1194,7 @@ error[E0412]: a field cannot hold `Fn(Int) -> Int`
 1 │ struct Root { handler: Fn(Int) -> Int }
   │                        ^^^^^^^^^^^^^^
   │
-  = help: functions and parts are not data, so pass them as parameters instead
+  = help: functions, parts and capabilities are not data, so pass them as parameters instead
 ```
 
 Keep functions and parts in `let` bindings, and pass them to functions as parameters.

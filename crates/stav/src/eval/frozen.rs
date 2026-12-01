@@ -119,7 +119,7 @@ fn queue(value: Frozen, work: &mut Vec<Frozen>) {
 
 impl Frozen {
     /// Returns the frozen form of `value`, or `None` when its value holds a
-    /// function or a part.
+    /// function, a part or a capability.
     pub(crate) fn of(value: &Val) -> Option<Frozen> {
         grow(|| {
             Some(match value {
@@ -164,7 +164,7 @@ impl Frozen {
                     fields: values(&v.fields)?,
                     set: v.set.clone(),
                 },
-                Val::Fn(_) | Val::Part(_) => return None,
+                Val::Fn(_) | Val::Part(_) | Val::Capability(_) => return None,
             })
         })
     }

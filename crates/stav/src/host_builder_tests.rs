@@ -159,3 +159,22 @@ fn a_rust_name_drops_every_path() {
     assert_eq!(rust_name::<String>(), "String");
     assert_eq!(rust_name::<Pair>(), "BTreeMap<String, Vec<Option<String>>>");
 }
+
+#[test]
+fn a_capability_inside_another_type_is_refused() {
+    let mut builder = HostBuilder::new(MemoryLoader::new());
+    builder
+        .module("ns/fs")
+        .opaque::<Dir>("Dir")
+        .function("count", HostFn::new(|_dirs: Vec<Capability<Dir>>| Ok(0i64)));
+    assert_eq!(
+        builder
+            .build()
+            .expect_err("a capability crosses as a whole argument or result"),
+        HostError::NestedCapability {
+            module: "ns/fs".to_owned(),
+            function: "count".to_owned(),
+            rust_type: "Dir".to_owned()
+        }
+    );
+}

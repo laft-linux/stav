@@ -5,6 +5,7 @@
 //! their identifiers, and can hold functions and parts. The final value is
 //! converted to the public [`Value`] once merging is done.
 
+use std::any::Any;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
@@ -16,6 +17,7 @@ use super::merge::Seg;
 use crate::check::model::UnitId;
 use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, Types};
 use crate::check::{FileId, ImportRoot};
+use crate::host_fn::Capability;
 use crate::span::Span;
 use crate::value::Value;
 
@@ -43,6 +45,8 @@ pub(crate) enum Val {
     Variant(Rc<VariantVal>),
     Fn(Rc<FnVal>),
     Part(Rc<PartVal>),
+    /// A capability of an opaque type.
+    Capability(Capability<dyn Any + Send + Sync>),
 }
 
 /// A path literal resolved inside its import root.
@@ -378,6 +382,7 @@ impl Val {
             Val::Struct(_) => 13,
             Val::Fn(_) => 14,
             Val::Part(_) => 15,
+            Val::Capability(_) => 16,
         }
     }
 
@@ -457,7 +462,7 @@ impl Val {
                     .collect()
             };
             match self {
-                Val::None | Val::Fn(_) | Val::Part(_) => Value::None,
+                Val::None | Val::Fn(_) | Val::Part(_) | Val::Capability(_) => Value::None,
                 Val::Bool(b) => Value::Bool(*b),
                 Val::Int(i) => Value::Int(*i),
                 Val::Float(f) => Value::Float(*f),

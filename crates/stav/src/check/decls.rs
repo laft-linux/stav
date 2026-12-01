@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::host::Profile;
-use super::load::{FileId, Role};
+use super::load::{FileId, Origin, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{
-    AliasId, CheckDef, FieldDef, GlobalId, Number, ParamDef, Predicate, Refinement, RefinementId,
-    StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId, Type, TypeId, VariantDef,
+    AliasId, CheckDef, FieldDef, GlobalId, Number, OpaqueDef, OpaqueId, ParamDef, Predicate,
+    Refinement, RefinementId, StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId, Type,
+    TypeId, VariantDef,
 };
 use super::{Checker, Cx, SelfMode, graph};
 use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
@@ -56,6 +57,8 @@ pub(crate) enum TypeItem {
     Sum(SumId),
     /// A symbol type of the host.
     Symbol(SymbolId),
+    /// An opaque type of the host.
+    Opaque(OpaqueId),
     /// A type alias.
     Alias(AliasId),
 }
@@ -190,6 +193,37 @@ fn token_name(token: Option<SyntaxToken<'_>>) -> Option<(String, Span)> {
 }
 
 impl<'p> Checker<'p> {
+    /// Declares the opaque types of every host module the program imports
+    /// in that module's file scope, so that a program can name them.
+    pub(super) fn declare_opaque_types(&mut self) {
+        let files: BTreeMap<&str, FileId> = self
+            .program
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(index, file)| match &file.origin {
+                Origin::HostModule(path) => Some((path.as_str(), FileId::new(index))),
+                _ => None,
+            })
+            .collect();
+        for decl in self.host.registry.types.clone() {
+            if !decl.opaque {
+                continue;
+            }
+            let Some(&file) = files.get(decl.module.as_str()) else {
+                continue;
+            };
+            let id = OpaqueId::new(self.types.opaques.len());
+            self.types.opaques.push(OpaqueDef {
+                name: decl.name.clone(),
+                rust: decl.id,
+            });
+            self.scopes[file.index()]
+                .types
+                .insert(decl.name, TypeItem::Opaque(id));
+        }
+    }
+
     /// Collects the names every file declares and imports, and builds the
     /// prelude scope.
     pub(super) fn declare(&mut self) {
@@ -429,7 +463,7 @@ impl<'p> Checker<'p> {
                 TypeItem::Struct(s) => self.types.structure(*s).span,
                 TypeItem::Sum(s) => self.types.sum(*s).span,
                 TypeItem::Alias(a) => self.aliases[a.index()].span,
-                TypeItem::Symbol(_) => continue,
+                TypeItem::Symbol(_) | TypeItem::Opaque(_) => continue,
             };
             self.shadows_prelude(file, name, span);
         }
@@ -628,7 +662,9 @@ impl<'p> Checker<'p> {
                     span,
                     format!("a field cannot hold `{}`", self.types.render(ty)),
                 )
-                .with_help("functions and parts are not data, so pass them as parameters instead"),
+                .with_help(
+                    "functions, parts and capabilities are not data, so pass them as parameters instead",
+                ),
             );
         }
     }
@@ -862,6 +898,7 @@ impl<'p> Checker<'p> {
             TypeItem::Struct(s) => Type::Struct(s),
             TypeItem::Sum(s) => Type::Sum(s),
             TypeItem::Symbol(s) => Type::Symbol(s),
+            TypeItem::Opaque(o) => Type::Opaque(o),
             TypeItem::Alias(alias) => {
                 return match self.resolve_alias(alias) {
                     Some(ty) => {
@@ -953,6 +990,7 @@ impl<'p> Checker<'p> {
             Type::Struct(s) => TypeItem::Struct(*s),
             Type::Sum(s) => TypeItem::Sum(*s),
             Type::Symbol(s) => TypeItem::Symbol(*s),
+            Type::Opaque(o) => TypeItem::Opaque(*o),
             _ => item,
         }
     }

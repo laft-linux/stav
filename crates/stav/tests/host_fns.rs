@@ -803,18 +803,17 @@ fn a_host_function_is_a_value_of_its_signature() {
 }
 
 #[test]
-fn a_host_function_that_needs_a_capability_is_not_visible() {
+fn a_host_function_that_needs_a_capability_is_visible() {
     let diagnostics =
         check_program("import \"ns/fs\" as fs\n\nstruct Root {\n  size: Int = fs.open()\n}\n")
             .unwrap_err();
     let errors: Vec<_> = diagnostics.iter().collect();
     assert_eq!(errors.len(), 1, "{diagnostics}");
-    assert_eq!(errors[0].diagnostic.code, "E0302");
+    assert_eq!(errors[0].diagnostic.code, "E0444", "{diagnostics}");
     assert!(
-        errors[0]
-            .diagnostic
-            .message
-            .contains("no declaration `open`")
+        errors[0].diagnostic.message.contains("`fs.open` takes 1"),
+        "{}",
+        errors[0].diagnostic.message
     );
 }
 

@@ -689,6 +689,7 @@ impl<'p> Checker<'p> {
 
     fn run(&mut self, spec: &RootSpec) {
         self.declare();
+        self.declare_opaque_types();
         self.find_opaque_structs(&spec.opaque);
         self.resolve_declarations();
         self.declare_host_functions();

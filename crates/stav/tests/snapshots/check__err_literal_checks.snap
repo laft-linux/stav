@@ -6,5 +6,5 @@ expression: output
 error[E0306]: the key `b` is given more than once
   --> app/main.stav:3:21
   label: app/main.stav:3:14: first given here
-error[E0401]: functions and parts cannot be compared
+error[E0401]: functions, parts and capabilities cannot be compared
   --> app/main.stav:4:23

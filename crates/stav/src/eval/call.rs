@@ -150,6 +150,16 @@ impl<'c> Eval<'c> {
     /// Converts the value of one argument of a host function to the form the
     /// closure receives.
     fn host_value(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<HostValue> {
+        if matches!(self.c.types.get(self.c.types.peel(ty)), Type::Opaque(_)) {
+            let Val::Capability(capability) = value else {
+                return Err(self.bug(
+                    at.file,
+                    at.span,
+                    "an opaque parameter received a value that is no capability",
+                ));
+            };
+            return Ok(HostValue::Capability(capability.clone()));
+        }
         match self.host_view(ty, value, at, 0) {
             Ok(value) => Ok(HostValue::Data(value)),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),
@@ -211,14 +221,17 @@ impl<'c> Eval<'c> {
         self.check_cancelled(at)?;
         let value = match called {
             Ok(Ok(HostValue::Data(value))) => value,
-            Ok(Ok(HostValue::Capability(_))) => {
+            Ok(Ok(HostValue::Capability(capability))) => {
+                if matches!(self.c.types.get(self.c.types.peel(result)), Type::Opaque(_)) {
+                    return Ok(Val::Capability(capability));
+                }
                 return Err(self.stop(
                     at,
                     Diagnostic::error(
                         "E0618",
                         at.span,
                         format!(
-                            "the host function `{module}::{name}` returned a capability, which a program cannot hold"
+                            "the host function `{module}::{name}` returned a capability where its result is no opaque type"
                         ),
                     ),
                 ));

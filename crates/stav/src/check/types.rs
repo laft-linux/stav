@@ -1,5 +1,6 @@
 //! Types, declarations of structs and sum types, and refinements.
 
+use std::any::TypeId as RustTypeId;
 use std::collections::HashMap;
 
 use super::load::FileId;
@@ -45,6 +46,10 @@ id!(
     SymbolId
 );
 id!(
+    /// An opaque type the host declares.
+    OpaqueId
+);
+id!(
     /// A refinement: the predicates of one `where` clause.
     RefinementId
 );
@@ -84,6 +89,8 @@ pub(crate) enum Type {
     Struct(StructId),
     Sum(SumId),
     Symbol(SymbolId),
+    /// A host's opaque type: the type of a capability.
+    Opaque(OpaqueId),
     /// A type restricted by the predicates of a refinement. Refinements are
     /// checked when the program is evaluated, so they play no part in type
     /// compatibility.
@@ -257,7 +264,17 @@ pub(crate) struct Types {
     pub(crate) structs: Vec<StructDef>,
     pub(crate) sums: Vec<SumDef>,
     pub(crate) symbols: Vec<SymbolDef>,
+    pub(crate) opaques: Vec<OpaqueDef>,
     pub(crate) refinements: Vec<Refinement>,
+}
+
+/// An opaque type a host module declares.
+#[derive(Debug, Clone)]
+pub(crate) struct OpaqueDef {
+    /// The name of the type, such as `Dir`.
+    pub(crate) name: String,
+    /// The Rust type that stands for it.
+    pub(crate) rust: RustTypeId,
 }
 
 impl TypeId {
@@ -278,6 +295,7 @@ impl Types {
             structs: Vec::new(),
             sums: Vec::new(),
             symbols: Vec::new(),
+            opaques: Vec::new(),
             refinements: Vec::new(),
         };
         for ty in [
@@ -306,6 +324,20 @@ impl Types {
 
     pub(crate) fn get(&self, id: TypeId) -> &Type {
         self.list.get(id.index()).unwrap_or(&Type::Error)
+    }
+
+    /// Returns the opaque type the Rust type `rust` stands for, if the host
+    /// declared one.
+    pub(crate) fn opaque_by_rust(&self, rust: RustTypeId) -> Option<OpaqueId> {
+        self.opaques
+            .iter()
+            .position(|opaque| opaque.rust == rust)
+            .map(OpaqueId::new)
+    }
+
+    /// Returns the declaration of the opaque type `id`.
+    pub(crate) fn opaque(&self, id: OpaqueId) -> &OpaqueDef {
+        &self.opaques[id.index()]
     }
 
     pub(crate) fn list(&mut self, elem: TypeId) -> TypeId {
@@ -414,7 +446,7 @@ impl Types {
     /// makes its values impossible to render.
     pub(crate) fn has_code(&self, id: TypeId) -> bool {
         match self.get(id) {
-            Type::Fn(..) | Type::Part(_) => true,
+            Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => true,
             Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
                 self.has_code(*t)
             }
@@ -491,6 +523,10 @@ impl Types {
             Type::Struct(s) => self.structure(*s).name.clone(),
             Type::Sum(s) => self.sum(*s).name.clone(),
             Type::Symbol(s) => self.symbols[s.index()].name.clone(),
+            Type::Opaque(o) => self
+                .opaques
+                .get(o.index())
+                .map_or_else(|| "{unknown}".to_owned(), |def| def.name.clone()),
             Type::Refined(base, _) => format!("{} where ...", self.render(*base)),
         }
     }

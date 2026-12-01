@@ -575,6 +575,18 @@ fn validate(modules: Vec<Module>) -> Result<Registry, HostError> {
                     None
                 }
             };
+            for ty in params.iter().chain(std::iter::once(&result)) {
+                if let Some(nested) = ty.nested_opaque() {
+                    let StavTy::Opaque { rust_type, .. } = nested else {
+                        continue;
+                    };
+                    return Err(HostError::NestedCapability {
+                        module: path.clone(),
+                        function: name.clone(),
+                        rust_type: rust_type.clone(),
+                    });
+                }
+            }
             for leaf in params
                 .iter()
                 .chain(std::iter::once(&result))

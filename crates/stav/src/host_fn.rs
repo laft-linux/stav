@@ -152,6 +152,17 @@ impl StavTy {
         }
     }
 
+    /// Returns the first opaque type below this one, or `None` when this
+    /// type holds none at depth. An opaque type at the top is not nested.
+    pub(crate) fn nested_opaque(&self) -> Option<&StavTy> {
+        match self {
+            Self::List(item) | Self::Set(item) | Self::Map(item) | Self::Option(item) => item
+                .nested_opaque()
+                .or_else(|| matches!(**item, Self::Opaque { .. }).then_some(item)),
+            _ => None,
+        }
+    }
+
     /// Returns every nominal and opaque type inside this one.
     pub(crate) fn leaves(&self) -> Vec<&StavTy> {
         match self {
@@ -637,6 +648,16 @@ pub enum HostError {
         /// The name registered twice.
         name: String,
     },
+    /// A function of the module takes or returns a capability inside
+    /// another type.
+    NestedCapability {
+        /// The import path of the module.
+        module: String,
+        /// The name of the function.
+        function: String,
+        /// The name of the Rust type.
+        rust_type: String,
+    },
     /// A function of the module takes or returns a Rust type that no host
     /// module declares.
     UndeclaredType {
@@ -717,6 +738,14 @@ impl fmt::Display for HostError {
                     "module `{module}` registers two functions or types named `{name}`"
                 )
             }
+            Self::NestedCapability {
+                module,
+                function,
+                rust_type,
+            } => write!(
+                f,
+                "function `{module}::{function}` takes or returns `{rust_type}` inside another type; a capability crosses as a whole argument or result"
+            ),
             Self::UndeclaredType {
                 module,
                 function,

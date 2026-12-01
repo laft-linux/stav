@@ -18,10 +18,10 @@ error[E0413]: options cannot be nested
   help: use a single `Option`
 error[E0412]: a field cannot hold `Fn(Int) -> Int`
   --> app/main.stav:7:6
-  help: functions and parts are not data, so pass them as parameters instead
+  help: functions, parts and capabilities are not data, so pass them as parameters instead
 error[E0412]: a field cannot hold `List<Part<Root>>`
   --> app/main.stav:8:6
-  help: functions and parts are not data, so pass them as parameters instead
+  help: functions, parts and capabilities are not data, so pass them as parameters instead
 error[E0444]: `Int` takes no type arguments
   --> app/main.stav:9:6
 error[E0401]: `Ref` needs a struct type, found `Int`
