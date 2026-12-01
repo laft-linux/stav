@@ -29,13 +29,51 @@ pub struct Program {
     pub(crate) frozen: BTreeMap<GlobalId, crate::eval::val::Val>,
 }
 
-/// The options of one call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The options of one call: the limits, which are deterministic, and a
+/// deadline and a cancellation token, which are not.
+#[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
-pub struct CallOptions {
+pub struct CallOptions<'a> {
     /// The limits of the call, and of the evaluation of every top-level
     /// binding it reads.
     pub limits: Limits,
+    /// The moment after which the call stops with `E0616`.
+    pub deadline: Option<std::time::Instant>,
+    /// A token that the host trips from another thread to stop the call with
+    /// `E0616`. A host function that blocks polls it through
+    /// [`CallCx`](crate::CallCx).
+    pub cancel: Option<&'a CancelToken>,
+}
+
+/// Stops a call from another thread.
+///
+/// A call checks the token between evaluation steps, and again when a host
+/// function returns, so a token tripped while no host function runs stops
+/// the call within a step. A host function that blocks polls
+/// [`CallCx::cancelled`](crate::CallCx::cancelled) itself.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl CancelToken {
+    /// Returns a token that no call has been stopped by yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stops every call that holds this token.
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Returns whether the token was tripped.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Returns the flag a call checks.
+    fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.0.clone()
+    }
 }
 
 /// Why a lookup found no usable function.
@@ -195,7 +233,7 @@ impl Checked {
     pub fn prepare(self, limits: &Limits) -> Result<Program, Diagnostics> {
         let rooted = self.root.zip(self.root_ty);
         let (result, errors, frozen) = {
-            let mut eval = Eval::new(&self, *limits, rooted);
+            let mut eval = Eval::new(&self, *limits, rooted, None, None);
             let result = eval.globals_in_order();
             let frozen = if result.is_ok() {
                 eval.freeze()
@@ -316,7 +354,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
     /// Returns `E0824` when an argument does not fit its parameter's type,
     /// the errors of the evaluation, and `E0618` when the result does not fit
     /// the Rust type of the handle.
-    pub fn call(&self, opts: &CallOptions, args: A) -> Result<R, Diagnostics> {
+    pub fn call(&self, opts: &CallOptions<'_>, args: A) -> Result<R, Diagnostics> {
         let checked = &self.program.checked;
         let global = &checked.globals[self.global.index()];
         let at = SourceSpan {
@@ -330,7 +368,13 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 return Err(self.argument_error(&files(), &reason, at));
             }
         };
-        let mut eval = Eval::new(checked, opts.limits, checked.root.zip(checked.root_ty));
+        let mut eval = Eval::new(
+            checked,
+            opts.limits,
+            checked.root.zip(checked.root_ty),
+            opts.deadline,
+            opts.cancel.map(CancelToken::flag),
+        );
         let mut values = Vec::with_capacity(self.params.len());
         for (index, (ty, value)) in self.params.iter().zip(wanted).enumerate() {
             let HostValue::Data(value) = value else {

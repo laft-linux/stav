@@ -725,7 +725,7 @@ impl Checked {
         chosen.sort_by_key(|(path, _)| path.keys().len());
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
-        let mut eval = Eval::new(self, *limits, Some((root, root_ty)));
+        let mut eval = Eval::new(self, *limits, Some((root, root_ty)), None, None);
         eval.selection.paths = paths;
         eval.selection.listed = listed;
         let inputs = eval.host_inputs(values);
@@ -836,6 +836,10 @@ pub(crate) struct Eval<'c> {
     steps: u64,
     bytes: u64,
     pub(crate) nesting: u32,
+    /// The deadline of the call, when the host gave one.
+    pub(crate) deadline: Option<std::time::Instant>,
+    /// The cancellation flag of the call, when the host gave a token.
+    pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The calls being evaluated, innermost last, with the name of the
     /// function and the place of the call.
     pub(crate) calls: Vec<(String, SourceSpan)>,
@@ -877,7 +881,13 @@ pub(crate) enum GlobalSlot {
 }
 
 impl<'c> Eval<'c> {
-    pub(crate) fn new(c: &'c Checked, limits: Limits, rooted: Option<(StructId, TypeId)>) -> Self {
+    pub(crate) fn new(
+        c: &'c Checked,
+        limits: Limits,
+        rooted: Option<(StructId, TypeId)>,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Self {
         let (root, root_ty) = match rooted {
             Some((root, root_ty)) => (Some(root), Some(root_ty)),
             None => (None, None),
@@ -893,6 +903,8 @@ impl<'c> Eval<'c> {
             root,
             root_ty,
             limits,
+            deadline,
+            cancel,
             steps: 0,
             bytes: 0,
             nesting: 0,
@@ -998,7 +1010,29 @@ impl<'c> Eval<'c> {
 
     /// Counts one evaluation step.
     pub(crate) fn step(&mut self, at: SourceSpan) -> R<()> {
+        self.check_cancelled(at)?;
         self.charge(1, at)
+    }
+
+    /// Stops the evaluation with `E0616` when the host cancelled the call or
+    /// its deadline passed.
+    pub(crate) fn check_cancelled(&self, at: SourceSpan) -> R<()> {
+        let cancelled = self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        let expired = self
+            .deadline
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+        if cancelled || expired {
+            let what = if cancelled {
+                "the host cancelled the call"
+            } else {
+                "the call passed its deadline"
+            };
+            return Err(self.stop(at, Diagnostic::error("E0616", at.span, what)));
+        }
+        Ok(())
     }
 
     /// Counts `n` evaluation steps.

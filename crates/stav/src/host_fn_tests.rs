@@ -18,7 +18,7 @@ fn int(i: i64) -> HostValue {
 }
 
 fn cx() -> CallCx<'static> {
-    CallCx { _call: PhantomData }
+    CallCx::new(None, None)
 }
 
 fn call<F: HostFunction<M>, M>(

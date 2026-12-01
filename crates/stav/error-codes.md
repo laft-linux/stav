@@ -105,6 +105,7 @@ The first digits of a code name the area it belongs to.
 | [E0612](#e0612) | a size limit was exceeded |
 | [E0613](#e0613) | a symbol whose text the host rejects |
 | [E0614](#e0614) | a host value that names no input or does not fit its type |
+| [E0616](#e0616) | the call was cancelled or its deadline passed |
 | [E0615](#e0615) | a host function panicked |
 | [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
@@ -2438,6 +2439,12 @@ Write the symbol in a form the host accepts.
 A host evaluated the program with a value for a host module declaration, and the value cannot be used. Either it names a module that the host does not provide, or a name that is no top-level `let` with a type annotation in a host module the program imports, or it does not fit the annotated type. A value does not fit when it is a string where an `Int` is declared, a variant name the sum type does not have, or a struct that leaves out a required field. A struct may leave out a field with a default or an `Option` type, as a struct literal may. Values for a host module that the program does not import are ignored. The `stav` command supplies no host values, so only programs that a host evaluates can report this.
 
 The host gives values only for annotated declarations, in the shape of their types.
+
+### E0616
+
+The host cancelled the call, or the deadline it gave has passed. A call checks the token and the deadline between evaluation steps, and again when a host function returns, so a token tripped while no host function runs stops the call within a step. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
+
+Cancel the call again with a smaller workload, or raise the deadline.
 
 ### E0615
 

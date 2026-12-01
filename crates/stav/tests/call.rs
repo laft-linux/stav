@@ -279,3 +279,72 @@ fn a_program_type_of_the_same_name_never_matches_a_host_type() {
     let error = program.function::<(Event,), i64>("weigh").unwrap_err();
     assert!(matches!(error, LookupError::Mismatch { .. }), "{error}");
 }
+
+#[test]
+fn a_cancelled_token_stops_the_call_with_e0616() {
+    let (host, root) = library();
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let weigh = program
+        .function::<(Event,), i64>("weigh")
+        .expect("`weigh` takes an `Event`");
+    let token = stav::CancelToken::new();
+    token.cancel();
+    let mut opts = CallOptions::default();
+    opts.cancel = Some(&token);
+    let diagnostics = weigh
+        .call(&opts, (Event { weight: 3 },))
+        .expect_err("the call is cancelled");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0616",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_deadline_in_the_past_stops_the_call_with_e0616() {
+    let (host, root) = library();
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let weigh = program
+        .function::<(Event,), i64>("weigh")
+        .expect("`weigh` takes an `Event`");
+    let mut opts = CallOptions::default();
+    opts.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let diagnostics = weigh
+        .call(&opts, (Event { weight: 3 },))
+        .expect_err("the deadline has passed");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0616",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_host_call_checks_the_token_again_after_the_host_returns() {
+    let loader = MemoryLoader::new().with_file("app/rules.stav", "fn probe() -> Int = 1\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
+    let checked = check(&host, &root).expect("the program checks");
+    let program = checked.prepare(&Limits::default()).expect("it prepares");
+    let probe = program
+        .function::<(), i64>("probe")
+        .expect("`probe` takes nothing");
+    let token = stav::CancelToken::new();
+    token.cancel();
+    let mut opts = CallOptions::default();
+    opts.cancel = Some(&token);
+    let diagnostics = probe.call(&opts, ()).expect_err("the token stops the call");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0616",
+        "{diagnostics}"
+    );
+    assert!(token.is_cancelled());
+}

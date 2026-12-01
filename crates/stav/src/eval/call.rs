@@ -194,7 +194,7 @@ impl<'c> Eval<'c> {
         });
         self.charge(cost, at)?;
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            callable.call(&CallCx::new(), args)
+            callable.call(&CallCx::new(self.deadline, self.cancel.clone()), args)
         }));
         let value = match called {
             Ok(Ok(HostValue::Data(value))) => value,
@@ -222,6 +222,7 @@ impl<'c> Eval<'c> {
             }
             Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
         };
+        self.check_cancelled(at)?;
         match self.convert(result, &value, at, 0) {
             Ok(value) => Ok(value),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),

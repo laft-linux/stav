@@ -753,13 +753,38 @@ impl std::error::Error for HostError {}
 /// example a list of edits, and the host applies it after the call returns.
 /// Logging and metrics are allowed, because nothing depends on them.
 pub struct CallCx<'a> {
+    deadline: Option<std::time::Instant>,
+    cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     _call: PhantomData<&'a ()>,
 }
 
 impl CallCx<'_> {
     /// Returns the context of a call the evaluator makes.
-    pub(crate) fn new() -> Self {
-        Self { _call: PhantomData }
+    pub(crate) fn new(
+        deadline: Option<std::time::Instant>,
+        cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Self {
+        Self {
+            deadline,
+            cancelled,
+            _call: PhantomData,
+        }
+    }
+
+    /// Returns whether the host cancelled the call. A host function that
+    /// blocks should poll this, and return an error of its own when it is
+    /// set, rather than finish work whose result nothing will use.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Returns the deadline of the call, when the host gave one. A host
+    /// function that blocks should poll it for the same reason as
+    /// [`CallCx::cancelled`].
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
     }
 }
 

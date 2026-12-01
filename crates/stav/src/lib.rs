@@ -73,7 +73,7 @@ mod syntax;
 mod token;
 mod value;
 
-pub use call::{Arguments, CallOptions, Function, LookupError, Program, Signature};
+pub use call::{Arguments, CallOptions, CancelToken, Function, LookupError, Program, Signature};
 pub use check::{
     Checked, FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
     MAX_SOURCE_LEN, MemoryLoader, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct,
