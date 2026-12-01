@@ -51,6 +51,8 @@ enum Command {
     Check(run::RootArgs),
     /// Type checks and evaluates a program, and prints its value.
     Eval(run::EvalArgs),
+    /// Calls a function of a library root and prints its result.
+    Call(run::CallArgs),
     /// Explains the value of an attribute: every contribution to it, with
     /// its priority and where it was written.
     Why(run::WhyArgs),
@@ -78,6 +80,7 @@ fn main() -> ExitCode {
         Command::Fmt { check, paths } => fmt::run(paths, *check, &emitter),
         Command::Check(args) => run::check(args, &emitter),
         Command::Eval(args) => run::eval(args, &emitter),
+        Command::Call(args) => run::call(args, &emitter),
         Command::Why(args) => run::why(args, &emitter),
         Command::Explain { code } => return explain(code),
     };

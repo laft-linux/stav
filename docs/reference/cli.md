@@ -6,6 +6,7 @@ The `stav` command formats, type checks and evaluates Stav programs, and explain
 stav fmt [--check] <PATH>...
 stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
+stav call [OPTIONS] <ENTRY> <FUNCTION>
 stav why [OPTIONS] <ENTRY> <PATH>
 stav explain <CODE>
 ```
@@ -233,6 +234,83 @@ error[E0804]: cannot render `port` as TOML: TOML needs a table at the top
 
 `--fuel` sets the step limit. Raise it for a program that legitimately needs more work, or lower it to keep untrusted input cheap. The other limits keep their defaults. [Totality and limits](/reference/totality) describes how steps are counted.
 
+## `stav call`
+
+`stav call <ENTRY> <FUNCTION>` type checks the entry file as a library root, calls one function and prints its result with the formats `stav eval` uses. A library root has no root struct: the entry file is a module with declarations, top-level `let` bindings and imports. The function is named by its address, `describe` for a top-level function of the entry file, or `rules.describe` for a function of a module reached through an import alias.
+
+| Option | Meaning |
+|---|---|
+| `--args <FILE>` | A JSON file holding an array with one element per parameter, or `-` for standard input. Without it the function takes no parameter. |
+| `-o json`, `--output json` | Prints pretty JSON. This is the default. |
+| `-o toml` | Prints TOML. The result must be a struct or a map. |
+| `-o yaml` | Prints YAML in block style. |
+| `--fuel <STEPS>` | Sets the number of evaluation steps after which the call stops. The default is 10000000. |
+| `--memory <BYTES>` | Sets the total size in bytes of the values the call builds. The default is 536870912. |
+| `--wall-time <MILLIS>` | Stops the call after this many milliseconds. Without it the call has no deadline. |
+
+<!-- file: call.stav -->
+
+```stav
+struct Event {
+  name:   Str
+  weight: Int
+}
+
+fn describe(event: Event, suffix: Str) -> Str = "#{event.name}#{suffix}"
+fn greeting() -> Str = "hi"
+fn labels() -> Map<Str, Str> = { team = "core" }
+```
+
+<!-- file: args.json -->
+
+```json
+[{ "name": "toc", "weight": 3 }, "!"]
+```
+
+<!-- run: call call.stav describe --args args.json -->
+
+```json
+"toc!"
+```
+
+Each element of the array is converted to the type of its parameter. A value that does not fit is [`E0824`](/reference/error-codes#e0824), naming the parameter and the first path where the value differs, and the command exits with status 1:
+
+<!-- file: bad.json -->
+
+```json
+[{ "name": "toc", "weight": "x" }, "!"]
+```
+
+<!-- run: call call.stav describe --args bad.json -->
+
+```text
+error[E0824]: the value for the parameter `event` of `describe` does not fit `Event`: at `weight`, expected `Int`, found a `Str`
+  ┌─ call.stav:6:4
+  │
+6 │ fn describe(event: Event, suffix: Str) -> Str = "#{event.name}#{suffix}"
+  │    ^^^^^^^^
+```
+
+A function with no parameters needs no `--args`:
+
+<!-- run: call call.stav greeting -->
+
+```json
+"hi"
+```
+
+The result is printed with the same formats as `stav eval`, so `-o toml` and `-o yaml` work the same way:
+
+<!-- run: call -o toml call.stav labels -->
+
+```toml
+team = "core"
+```
+
+A value for a sum type is its JSON form: a string for a variant without payload. A variant with payload has no form here yet and fails with [`E0824`](/reference/error-codes#e0824).
+
+`stav call` has no host, so it registers no host function and no capability. A program that imports a host module fails the check at that import, as it does under `stav eval`.
+
 ## `stav why`
 
 `stav why <ENTRY> <PATH>` type checks and evaluates the program, then explains the value of one attribute: its value, and every contribution to it with its priority, whether it takes part in the value, and the `include` statements it came through. The contributions are listed with the winning priority first, then in the order of the statements.
@@ -412,7 +490,7 @@ An unknown code is a usage error, with exit status 2.
 
 ## Selecting a program
 
-`check`, `eval` and `why` share these options.
+`check`, `eval` and `why` share these options, and `call` shares `--root-dir` and `--std`.
 
 | Option | Meaning |
 |---|---|

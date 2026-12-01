@@ -1,0 +1,12 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error[E0824]: the value for the parameter `event` of `weigh` does not fit `Event`: at `weight`, expected `Int`, found a `Str`
+   ┌─ lib.stav:10:4
+   │
+10 │ fn weigh(event: Event) -> Int = event.weight
+   │    ^^^^^

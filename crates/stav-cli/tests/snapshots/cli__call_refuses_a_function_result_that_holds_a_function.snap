@@ -1,0 +1,8 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error: `handlers` returns a function or a part, which no value holds

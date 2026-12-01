@@ -1,0 +1,8 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 3
+--- stdout
+--- stderr
+error: cannot read arguments from `args.json`: it is not a JSON array

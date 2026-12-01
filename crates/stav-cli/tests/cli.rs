@@ -949,3 +949,147 @@ fn why_reports_errors_and_prints_nothing() {
     assert!(output.starts_with("status: 1\n--- stdout\n"));
     assert!(output.contains("error["));
 }
+
+/// A library root with a function that takes a struct and a string, and one
+/// that returns a sum without payload.
+const LIBRARY: &str = r##"type Level = debug | info
+
+struct Event {
+  name:   Str
+  weight: Int
+}
+
+fn describe(event: Event, suffix: Str) -> Str = "#{event.name}#{suffix}"
+fn level() -> Level = info
+fn weigh(event: Event) -> Int = event.weight
+"##;
+
+#[test]
+fn call_prints_a_function_result() {
+    let files = [
+        ("lib.stav", LIBRARY),
+        ("args.json", r#"[{"name": "toc", "weight": 3}, "!"]"#),
+    ];
+    let output = run(
+        "call_prints_a_function_result",
+        &files,
+        &["call", "lib.stav", "describe", "--args", "args.json"],
+    );
+    assert_snapshot!("call_prints_a_function_result", output);
+}
+
+#[test]
+fn call_prints_a_sum_result_and_reads_standard_input() {
+    let dir = fixture("call_prints_a_sum_result", &[("lib.stav", LIBRARY)]);
+    assert_snapshot!(stav(&dir, &["call", "lib.stav", "level"], ""), @r#"
+    status: 0
+    --- stdout
+    "info"
+    --- stderr
+    "#);
+}
+
+#[test]
+fn call_reads_arguments_from_standard_input() {
+    let dir = fixture(
+        "call_reads_arguments_from_standard_input",
+        &[("lib.stav", LIBRARY)],
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &["call", "lib.stav", "weigh", "--args", "-"],
+            r#"[{"name": "toc", "weight": 3}]"#,
+        ),
+        @r"
+    status: 0
+    --- stdout
+    3
+    --- stderr
+    "
+    );
+}
+
+#[test]
+fn call_reports_an_argument_that_does_not_fit() {
+    let files = [
+        ("lib.stav", LIBRARY),
+        ("bad.json", r#"[{"name": "toc", "weight": "x"}]"#),
+    ];
+    let output = run(
+        "call_reports_an_argument_that_does_not_fit",
+        &files,
+        &["call", "lib.stav", "weigh", "--args", "bad.json"],
+    );
+    assert_snapshot!("call_reports_an_argument_that_does_not_fit", output);
+}
+
+#[test]
+fn call_reports_a_function_that_does_not_exist() {
+    let dir = fixture(
+        "call_reports_a_function_that_does_not_exist",
+        &[("lib.stav", LIBRARY)],
+    );
+    assert_snapshot!(stav(&dir, &["call", "lib.stav", "nope"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error: there is no function `nope`
+    ");
+}
+
+#[test]
+fn call_reports_arguments_that_are_not_an_array() {
+    let files = [("lib.stav", LIBRARY), ("args.json", r#"{"name": "toc"}"#)];
+    let output = run(
+        "call_reports_arguments_that_are_not_an_array",
+        &files,
+        &["call", "lib.stav", "describe", "--args", "args.json"],
+    );
+    assert_snapshot!("call_reports_arguments_that_are_not_an_array", output);
+}
+
+#[test]
+fn call_reports_a_wrong_number_of_arguments() {
+    let files = [
+        ("lib.stav", LIBRARY),
+        ("args.json", r#"[{"name": "toc", "weight": 3}]"#),
+    ];
+    let output = run(
+        "call_reports_a_wrong_number_of_arguments",
+        &files,
+        &["call", "lib.stav", "describe", "--args", "args.json"],
+    );
+    assert_snapshot!("call_reports_a_wrong_number_of_arguments", output);
+}
+
+#[test]
+fn call_reports_an_integer_beyond_int() {
+    let files = [
+        ("lib.stav", "fn echo(x: Data) -> Data = x\n"),
+        ("args.json", "[{\"n\": 9223372036854775808}]"),
+    ];
+    let output = run(
+        "call_reports_an_integer_beyond_int",
+        &files,
+        &["call", "lib.stav", "echo", "--args", "args.json"],
+    );
+    assert_snapshot!("call_reports_an_integer_beyond_int", output);
+}
+
+#[test]
+fn call_refuses_a_function_result_that_holds_a_function() {
+    let files = [(
+        "lib.stav",
+        "fn handlers() -> List<Fn(Int) -> Int> = [fn(x: Int) = x]\n",
+    )];
+    let output = run(
+        "call_refuses_a_function_result_that_holds_a_function",
+        &files,
+        &["call", "lib.stav", "handlers"],
+    );
+    assert_snapshot!(
+        "call_refuses_a_function_result_that_holds_a_function",
+        output
+    );
+}
