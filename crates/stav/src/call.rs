@@ -224,54 +224,70 @@ impl fmt::Display for Signature {
 /// [`Param::of`] and [`Param::capability`] name the type exactly, and a
 /// function of another type fails the lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Param {
-    /// Any type the function declares.
+pub struct Param(ParamKind);
+
+/// The kinds of a [`Param`]. They are private, so that a host cannot name a
+/// type of the program itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParamKind {
     Dynamic,
-    /// The Stav type of a Rust type, made with [`Param::of`] or
-    /// [`Param::capability`].
-    #[doc(hidden)]
     Of(StavTy),
-    /// A type of the program, rendered as Stav writes it.
-    #[doc(hidden)]
     Declared(String),
 }
 
 impl Param {
+    /// Any type the function declares.
+    #[allow(
+        non_upper_case_globals,
+        reason = "the name is the one the API is written with"
+    )]
+    pub const Dynamic: Self = Self(ParamKind::Dynamic);
+
     /// Returns the parameter of the Stav type of `T`.
     pub fn of<T: StavType>() -> Self {
-        Self::Of(T::ty())
+        Self(ParamKind::Of(T::ty()))
     }
 
     /// Returns the parameter of a capability of the opaque type `T`.
     pub fn capability<T: Send + Sync + 'static>() -> Self {
-        Self::Of(<Capability<T>>::ty())
+        Self(ParamKind::Of(<Capability<T>>::ty()))
+    }
+
+    /// Returns the parameter of a Stav type.
+    fn of_stav(stav: StavTy) -> Self {
+        Self(ParamKind::Of(stav))
+    }
+
+    /// Returns the parameter of a type of the program, rendered as Stav
+    /// writes it.
+    fn declared(text: String) -> Self {
+        Self(ParamKind::Declared(text))
     }
 
     /// Returns whether a parameter of the declared type `ty` fits this one.
     pub(crate) fn fits(&self, checked: &Checked, ty: TypeId) -> bool {
-        match self {
-            Self::Dynamic => true,
-            Self::Of(stav) => matches(checked, ty, stav),
-            Self::Declared(text) => checked.types.render_plain(ty) == *text,
+        match &self.0 {
+            ParamKind::Dynamic => true,
+            ParamKind::Of(stav) => matches(checked, ty, stav),
+            ParamKind::Declared(text) => checked.types.render_plain(ty) == *text,
         }
     }
 
     /// Returns whether this parameter contains an opaque type.
     fn contains_opaque(&self) -> bool {
-        match self {
-            Self::Dynamic | Self::Declared(_) => false,
-            Self::Of(stav) => contains_opaque(stav),
+        match &self.0 {
+            ParamKind::Dynamic | ParamKind::Declared(_) => false,
+            ParamKind::Of(stav) => contains_opaque(stav),
         }
     }
 }
 
 impl fmt::Display for Param {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Dynamic => f.write_str("_"),
-            Self::Of(stav) => write!(f, "{stav}"),
-            Self::Declared(text) => f.write_str(text),
+        match &self.0 {
+            ParamKind::Dynamic => f.write_str("_"),
+            ParamKind::Of(stav) => write!(f, "{stav}"),
+            ParamKind::Declared(text) => f.write_str(text),
         }
     }
 }
@@ -479,9 +495,9 @@ impl Program {
         let expected = Signature::of(
             <A as sealed::Arguments>::types()
                 .into_iter()
-                .map(Param::Of)
+                .map(Param::of_stav)
                 .collect(),
-            Param::Of(R::ty()),
+            Param::of_stav(R::ty()),
         );
         if expected.body.returns.contains_opaque() {
             return Err(LookupError::ReturnsCapability {
@@ -1118,9 +1134,9 @@ fn declared_signature(checked: &Checked, params: &[TypeId], ret: TypeId) -> Sign
     Signature::of(
         params
             .iter()
-            .map(|ty| Param::Declared(checked.types.render_plain(*ty)))
+            .map(|ty| Param::declared(checked.types.render_plain(*ty)))
             .collect(),
-        Param::Declared(checked.types.render_plain(ret)),
+        Param::declared(checked.types.render_plain(ret)),
     )
 }
 

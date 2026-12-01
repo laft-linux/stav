@@ -2841,9 +2841,9 @@ Change the value so that `c` holds, change the rule, or give the field a default
 
 ### E0824
 
-A dynamic call passed a value that does not fit the parameter's declared type. A host uses a dynamic handle when it has no Rust type for a parameter, and passes each argument as a `Value`. The call checks every argument against the parameter's type before it evaluates anything, so the diagnostic names the parameter, its type and the first path inside the value where the two differ, and no step is charged before it is reported. A capability is passed as an argument of its own, and a value never stands for one.
+A dynamic call passed a value that does not fit the parameter's declared type, or passed a different number of arguments than the function takes. A host uses a dynamic handle when it has no Rust type for a parameter, and passes each argument as a `Value`. The call checks every argument against the parameter's type before it evaluates anything, so a value that does not fit is reported with the parameter, its type and the first path inside the value where the two differ, and no step is charged before it is reported. A capability is passed as an argument of its own, and a value never stands for one. An argument that the value model cannot hold at all, such as an integer beyond `Int`, and a call with a different number of arguments than the function takes, are reported without a path.
 
-The `stav` command registers no host functions and has no dynamic handles, so only a program that a host calls can report this.
+The `stav` command registers no host functions. `stav call` reports this code when an argument does not fit, and so does a program that a host calls through the call API.
 
 Pass a value of the declared type, or change the function's parameter type.
 

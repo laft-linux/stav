@@ -1228,8 +1228,9 @@ fn a_dynamic_argument_that_does_not_fit_is_e0824_at_its_path() {
 
 #[test]
 fn a_dynamic_argument_is_checked_before_any_step_is_charged() {
-    let source =
-        "struct Settings { name: Str }\n\nfn label(settings: Settings) -> Str = settings.name\n";
+    let source = "struct Settings { name: Str }\n\n\
+                  let bump: Fn(Int) -> Int = fn(x: Int) = x + 1\n\n\
+                  fn label(settings: Settings) -> Str = settings.name\n";
     let loader = MemoryLoader::new().with_file("app/lib.stav", source);
     let host = Host::new(loader);
     let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
@@ -1259,6 +1260,21 @@ fn a_dynamic_argument_is_checked_before_any_step_is_charged() {
     assert_eq!(
         diagnostics.iter().next().unwrap().diagnostic.code,
         "E0824",
+        "{diagnostics}"
+    );
+    // The top-level binding holds a function, so no call freezes it: a call
+    // evaluates it and charges a step, which proves that the `E0824` above
+    // came before the bindings ran.
+    let settings = Value::Struct {
+        name: "Settings".to_owned(),
+        fields: vec![("name".to_owned(), Value::Str("toc".to_owned()))],
+    };
+    let diagnostics = label
+        .call(&opts, vec![Arg::Value(settings)])
+        .expect_err("the binding needs a step that the call cannot spend");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0611",
         "{diagnostics}"
     );
 }
@@ -1720,4 +1736,137 @@ fn a_dynamic_handle_over_a_function_result_is_refused() {
             "{address}: {error}"
         );
     }
+}
+
+#[test]
+fn a_dynamic_call_returns_the_record_of_a_failure() {
+    let loader = MemoryLoader::new().with_file(
+        "app/read.stav",
+        "import \"ns/rules\" as rules\n\nfn read() -> Int = rules.read()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder.module("ns/rules").function(
+        "read",
+        HostFn::new(|cx: &stav::CallCx| {
+            cx.record_input("config", Digest::new([9; 32]));
+            Err::<i64, HostError>(HostError::from("denied"))
+        })
+        .deterministic(false),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/read.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let error = program
+        .function_dyn("read", &Signature::new().returns(Param::Dynamic))
+        .expect("`read` takes nothing")
+        .call_recorded(&CallOptions::default(), Vec::new())
+        .expect_err("the host reports an error");
+    assert_eq!(
+        error.diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0618",
+        "{}",
+        error.diagnostics
+    );
+    assert_eq!(error.record.inputs().len(), 1, "{:?}", error.record);
+    assert_eq!(error.record.calls().len(), 1, "{:?}", error.record);
+    assert_eq!(error.record.calls()[0].function, "ns/rules.read");
+}
+
+#[test]
+fn a_dynamic_refined_parameter_is_enforced() {
+    let loader =
+        MemoryLoader::new().with_file("app/lib.stav", "fn small(n: Int where 1..=9) -> Int = n\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let small = program
+        .function_dyn(
+            "small",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::Dynamic),
+        )
+        .expect("`small` takes an `Int`");
+    assert_eq!(
+        small
+            .call(&CallOptions::default(), vec![Arg::Value(Value::Int(5))])
+            .expect("five is in the range"),
+        Value::Int(5)
+    );
+    let diagnostics = small
+        .call(&CallOptions::default(), vec![Arg::Value(Value::Int(10))])
+        .expect_err("ten is outside the refinement");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0803",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_dynamic_option_does_not_count_a_depth_level() {
+    let loader =
+        MemoryLoader::new().with_file("app/lib.stav", "fn take(x: Option<List<Int>>) -> Int = 1\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let take = program
+        .function_dyn(
+            "take",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::Dynamic),
+        )
+        .expect("`take` takes an `Option<List<Int>>`");
+    let mut limits = Limits::default();
+    limits.depth = 1;
+    let mut opts = CallOptions::default();
+    opts.limits = limits;
+    assert_eq!(
+        take.call(&opts, vec![Arg::Value(Value::List(vec![Value::Int(1)]))])
+            .expect("the list is one level deep, as the typed path measures it"),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn a_hidden_field_is_accepted_as_an_argument() {
+    let source = "struct Item { name: Str, hidden secret: Str = \"s\" }\n\n\
+                  fn name(item: Item) -> Str = item.name\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let name = program
+        .function_dyn(
+            "name",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<String>()),
+        )
+        .expect("`name` takes an `Item`");
+    let item = Value::Struct {
+        name: "Item".to_owned(),
+        fields: vec![
+            ("name".to_owned(), Value::Str("x".to_owned())),
+            ("secret".to_owned(), Value::Str("hidden".to_owned())),
+        ],
+    };
+    assert_eq!(
+        name.call(&CallOptions::default(), vec![Arg::Value(item)])
+            .expect("a struct argument carries every field"),
+        Value::Str("x".to_owned())
+    );
 }

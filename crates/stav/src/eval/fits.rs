@@ -36,7 +36,7 @@ impl Eval<'_> {
             let types = &self.c.types;
             match (types.get(types.peel(ty)).clone(), value) {
                 (Type::Option(_), Value::None) => Ok(()),
-                (Type::Option(inner), _) => self.fits_at(inner, value, path, at, depth + 1),
+                (Type::Option(inner), _) => self.fits_at(inner, value, path, at, depth),
                 (Type::Bool, Value::Bool(_))
                 | (Type::Int, Value::Int(_))
                 | (Type::Str, Value::Str(_)) => Ok(()),

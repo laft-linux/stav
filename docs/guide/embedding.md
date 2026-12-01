@@ -184,12 +184,13 @@ let expect = Signature::new()
     .param(Param::of::<Buffer>())
     .returns(Param::of::<Vec<Edit>>());
 let update = program.function_dyn("update", &expect)?;
+// `settings` and `buffer` are `Value`s that the host built.
 let edits = update.call(&CallOptions::default(), vec![Arg::Value(settings), Arg::Value(buffer)])?;
 ```
 
 A `Param::Dynamic` parameter accepts whatever the function declares, and `Param::of` names a type exactly. The lookup checks the arity, every typed parameter and the result, so a plugin whose signature changed fails when the host loads it rather than on the first call. Each argument is checked against its parameter's type before evaluation starts, and a value that does not fit is `E0824`, naming the parameter and the first path where it differs. A capability travels as `Arg::Capability`, and only a parameter typed `Param::capability::<T>()` takes one.
 
-`CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made and the reads its host functions reported. An empty record means that the result can be cached under the inputs and the arguments.
+`CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made, the reads its host functions reported, and the records of the frozen values it read. An empty record means that the result can be cached under the inputs and the arguments.
 
 ## Diagnostics
 

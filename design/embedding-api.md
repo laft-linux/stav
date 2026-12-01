@@ -530,9 +530,9 @@ pub struct CallError {
     pub record: Record,
 }
 
-/// Why a lookup found no usable function. Every variant but the last names
-/// the address in its `Display`, and a mismatch shows the declared signature
-/// beside the expected one.
+/// Why a lookup found no usable function. Every variant names the address in
+/// its `Display`, and a mismatch shows the declared signature beside the
+/// expected one.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum LookupError {
@@ -576,13 +576,16 @@ plugin declares and the editor never sees.
 pub struct Signature {/* private */}
 
 /// One parameter of a [`Signature`].
+///
+/// Its kinds are private: the Stav type of a Rust type, a capability of an
+/// opaque type, and a type of the program itself, which only the program's
+/// own signatures use.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Param {
+pub struct Param(/* private */);
+
+impl Param {
     /// Any type the function declares.
-    Dynamic,
-    // The other variants are private: the Stav type of a Rust type, and a
-    // capability of an opaque type.
+    pub const Dynamic: Self;
 }
 
 impl Param {
@@ -765,8 +768,8 @@ stav call lib/levels.stav describe --args args.json -o toml
   mismatch is `E0824`.
 - The result is written as JSON, or as TOML or YAML with `-o`, as `stav eval`
   renders values.
-- The file is checked as a library root under the profile `--profile` names,
-  `config` by default.
+- The file is checked as a library root. An option that names the profile
+  arrives with profiles.
 - `--fuel`, `--memory` and `--wall-time` set the limits and the deadline.
 - `stav call` has no host, so no host function and no capability. A program
   that imports a host module fails the check at that import, as under
