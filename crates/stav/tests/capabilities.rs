@@ -301,3 +301,71 @@ fn a_capability_of_another_type_is_e0824() {
         first.diagnostic.message
     );
 }
+
+/// A loader that counts every read the program asks for.
+struct Recording {
+    inner: MemoryLoader,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl stav::Loader for Recording {
+    fn std_module(&self, name: &str) -> Option<std::borrow::Cow<'static, str>> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.std_module(name)
+    }
+
+    fn read(&self, root: &ImportRoot, rel: &stav::RelPath) -> Result<String, stav::LoadError> {
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.read(root, rel)
+    }
+}
+
+#[test]
+fn evaluation_reads_no_inputs() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let loader = Recording {
+        inner: MemoryLoader::new().with_file("app/main.stav", "struct Root { n: Int = 1 }\n"),
+        reads: reads.clone(),
+    };
+    let host = Host::new(loader);
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let checked = check(&host, &root).expect("the program checks");
+    assert!(reads.load(Ordering::Relaxed) > 0, "checking reads the file");
+    reads.store(0, Ordering::Relaxed);
+    checked
+        .eval(&Limits::default())
+        .expect("the root evaluates");
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        0,
+        "evaluation reads no input"
+    );
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let loader = Recording {
+        inner: MemoryLoader::new().with_file("app/lib.stav", "fn one() -> Int = 1\n"),
+        reads: reads.clone(),
+    };
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the library checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    reads.store(0, Ordering::Relaxed);
+    program
+        .function::<(), i64>("one")
+        .expect("`one` takes nothing")
+        .call(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "a call reads no input");
+}

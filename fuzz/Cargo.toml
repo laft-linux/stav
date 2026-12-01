@@ -43,6 +43,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "ambient"
+path = "fuzz_targets/ambient.rs"
+test = false
+doc = false
+bench = false
+
 [dependencies]
 libfuzzer-sys = "0.4.13"
 stav = { version = "0.2.0", path = "../crates/stav" }
