@@ -130,12 +130,19 @@ functions too, and a host may want to call them.
 /// itself. The other integer and float types are `Int` and `Float` too, and a
 /// value that does not fit them is `E0618`.
 ///
-/// A struct or enum of the host implements it with `#[derive(StavType)]`. The
-/// host declares it to a module with [`ModuleBuilder::ty`], which writes its
-/// `struct` or `type` declaration into the module. Structs are nominal and
-/// belong to the file that declares them, so this is the only way a Rust type
-/// stands for a Stav type, and a host function's signature is correct by
-/// construction.
+/// A struct or enum of the host implements it with `#[derive(StavType)]`, a
+/// macro of the `stav-derive` crate that `stav` re-exports under its `derive`
+/// feature. The derive reads the fields and variants of the type as they are
+/// written, maps the built-in types above and any type that implements
+/// `StavType` itself, and refuses any other with a compile error that names the
+/// field. It needs no `serde`. Anything it cannot read, such as a type alias,
+/// an instantiated generic type or a newtype, implements the trait by hand.
+///
+/// The host declares the type to a module with [`ModuleBuilder::ty`], which
+/// writes its `struct` or `type` declaration into the module. Structs are
+/// nominal and belong to the file that declares them, so this is the only way a
+/// Rust type stands for a Stav type, and a host function's signature is
+/// correct by construction.
 pub trait StavType: Sized + Send + Sync + 'static {
     /// The type as it is written in a Stav signature inside its own module,
     /// such as `Event` or `List<Str>`.
@@ -184,9 +191,12 @@ impl From<String> for HostError;
 ```
 
 `StavType` is a safe trait: a wrong implementation gives `E0618` or a type
-error, never undefined behaviour. How the derive produces the declaration, a
-proc macro or reflection through serde, is decided separately and does not
-change the trait.
+error, never undefined behaviour. The derive generates the declaration and both
+conversions from one field list, so they agree by construction. Serde offers no
+reflection to generate a declaration from, and a blanket implementation over
+`Serialize` would conflict with the implementations of the built-in types, so
+a hand-written implementation stays the general form and the derive the
+convenience.
 
 ### Registering
 
