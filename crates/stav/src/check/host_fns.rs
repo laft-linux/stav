@@ -33,6 +33,9 @@ pub(crate) struct HostFn {
 pub(crate) struct HostFns {
     functions: Vec<HostFn>,
     by_module: BTreeMap<String, BTreeMap<String, HostId>>,
+    /// The types the host declared, with the module that declares each, for
+    /// matching a signature against the Rust types of a handle.
+    declared: Vec<crate::host_builder::RegisteredType>,
 }
 
 impl HostFns {
@@ -53,6 +56,11 @@ impl HostFns {
     /// Returns the function with the identifier `id`.
     pub(crate) fn function(&self, id: HostId) -> &HostFn {
         &self.functions[id.index()]
+    }
+
+    /// Returns the types the host declared, with the module of each.
+    pub(crate) fn declared(&self) -> &[crate::host_builder::RegisteredType] {
+        &self.declared
     }
 }
 
@@ -141,6 +149,7 @@ impl Checker<'_> {
         self.host_fns = HostFns {
             functions,
             by_module,
+            declared: self.host.registry.types.clone(),
         };
     }
 

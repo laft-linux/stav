@@ -149,12 +149,11 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
                     });
                     continue;
                 }
-                entries.extend(loader.open_root_file(
-                    origin,
-                    Role::Entry,
-                    &spec.import_roots,
-                    None,
-                ));
+                let role = match spec.root_struct {
+                    Some(_) => Role::Entry,
+                    None => Role::Module,
+                };
+                entries.extend(loader.open_root_file(origin, role, &spec.import_roots, None));
             }
             None => loader.diagnostics.push(FileDiagnostic {
                 file: None,

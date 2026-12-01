@@ -1490,16 +1490,9 @@ impl<'p> Checker<'p> {
     /// Finds the root struct.
     pub(super) fn find_root(&mut self, name: Option<&str>) {
         let Some(name) = name else {
-            let file = self.program.entries.first().copied();
-            self.report(
-                file,
-                Diagnostic::error(
-                    "E0710",
-                    Span { start: 0, end: 0 },
-                    "the root has no root struct",
-                )
-                .with_help("name the struct that the entry files are bodies of"),
-            );
+            // A library root has no root struct, and its entries are
+            // modules rather than bodies.
+            self.root = None;
             return;
         };
         let found = self.entry_struct(name);
@@ -1667,7 +1660,12 @@ impl<'p> Checker<'p> {
     }
 
     fn check_ref_targets(&mut self) {
-        let Some(root) = self.root else { return };
+        let Some(root) = self.root else {
+            // A library root can hold a reference too, and none of its
+            // structs can have a target map.
+            self.target_maps = Some(BTreeMap::new());
+            return;
+        };
         let mut targets: BTreeMap<StructId, Vec<Vec<Step>>> = BTreeMap::new();
         let mut seen = vec![false; self.types.structs.len()];
         let mut queue = vec![(root, Vec::new())];

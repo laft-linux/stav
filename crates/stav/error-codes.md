@@ -2627,7 +2627,7 @@ Write the path as a literal. A path that a program computes is a `Str`, not a `P
 
 ### E0710
 
-The root struct does not exist, or a host checks a root that names no root struct. The `stav` command looks for a struct named `Root` in the entry file, or the struct `--root` names.
+The root struct does not exist, or a host asks a library root for a value, which it does not have. The `stav` command looks for a struct named `Root` in the entry file, or the struct `--root` names.
 
 <!-- file: e0710.stav -->
 

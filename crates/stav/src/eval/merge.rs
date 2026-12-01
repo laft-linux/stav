@@ -443,16 +443,23 @@ impl<'c> Eval<'c> {
             }
             self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
         }
-        self.static_paths(NodeId::ROOT, self.c.root_ty, false);
+        let Some(root_ty) = self.root_ty else {
+            let at = SourceSpan {
+                file: FileId::new(0),
+                span: Span { start: 0, end: 0 },
+            };
+            return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
+        };
+        self.static_paths(NodeId::ROOT, root_ty, false);
         self.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
-        self.structure(NodeId::ROOT, self.c.root_ty)?;
-        self.static_paths(NodeId::ROOT, self.c.root_ty, true);
+        self.structure(NodeId::ROOT, root_ty)?;
+        self.static_paths(NodeId::ROOT, root_ty, true);
         if !self.errors.is_empty() {
             return Ok(Vec::new());
         }
         self.phase = Phase::Shapes;
         self.prepare_default_shapes()?;
-        self.static_paths(NodeId::ROOT, self.c.root_ty, true);
+        self.static_paths(NodeId::ROOT, root_ty, true);
         self.merge.static_checked = true;
         if !self.errors.is_empty() {
             return Ok(Vec::new());

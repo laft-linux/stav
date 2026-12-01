@@ -19,11 +19,11 @@ mod call;
 mod env;
 mod expr;
 mod finish;
-mod input;
+pub(crate) mod input;
 mod merge;
 mod opaque;
 mod pattern;
-mod val;
+pub(crate) mod val;
 
 pub use self::body::Prio as Priority;
 pub use self::input::HostValues;
@@ -39,7 +39,7 @@ use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal, canonical, depth_of};
 use crate::check::model::{Fact, UnitId};
-use crate::check::types::{GlobalId, StructId, SumId, Types};
+use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::render::Format;
@@ -692,10 +692,24 @@ impl Checked {
         paths: &[AttrPath],
     ) -> Result<Evaluated, Diagnostics> {
         let files = self.named_sources();
+        let (Some(root), Some(root_ty)) = (self.root, self.root_ty) else {
+            return Err(Diagnostics {
+                files,
+                items: vec![FileDiagnostic {
+                    file: None,
+                    diagnostic: Diagnostic::error(
+                        "E0710",
+                        Span { start: 0, end: 0 },
+                        "a library root has no value",
+                    )
+                    .with_help("call a function of the program through `Program::function`"),
+                }],
+            });
+        };
         let mut fields = Vec::with_capacity(paths.len());
         let mut errors = Vec::new();
         for path in paths {
-            match self.field_path(path) {
+            match self.field_path(path, root) {
                 Ok(segs) => fields.push(segs),
                 Err(error) => errors.push(*error),
             }
@@ -711,7 +725,7 @@ impl Checked {
         chosen.sort_by_key(|(path, _)| path.keys().len());
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
-        let mut eval = Eval::new(self, *limits);
+        let mut eval = Eval::new(self, *limits, Some((root, root_ty)));
         eval.selection.paths = paths;
         eval.selection.listed = listed;
         let inputs = eval.host_inputs(values);
@@ -747,9 +761,9 @@ impl Checked {
 impl Checked {
     /// Returns the fields that `path` names from the root struct, or
     /// `E0805` when it names something else.
-    fn field_path(&self, path: &AttrPath) -> Result<Vec<Seg>, Box<FileDiagnostic>> {
+    fn field_path(&self, path: &AttrPath, root: StructId) -> Result<Vec<Seg>, Box<FileDiagnostic>> {
         let types = &self.types;
-        let mut s = self.root;
+        let mut s = root;
         let mut segs = Vec::new();
         let keys = path.keys();
         for (k, key) in keys.iter().enumerate() {
@@ -814,6 +828,10 @@ fn sorted(mut items: Vec<FileDiagnostic>) -> Vec<FileDiagnostic> {
 /// The state of one evaluation.
 pub(crate) struct Eval<'c> {
     pub(crate) c: &'c Checked,
+    /// The root struct being evaluated, which every caller that evaluates a
+    /// root has and a call of a function does not need.
+    pub(crate) root: Option<StructId>,
+    pub(crate) root_ty: Option<TypeId>,
     limits: Limits,
     steps: u64,
     bytes: u64,
@@ -828,7 +846,7 @@ pub(crate) struct Eval<'c> {
     pub(crate) merge: merge::Merge,
     /// The values the host supplied for top-level `let` declarations of
     /// host modules.
-    inputs: BTreeMap<GlobalId, Value>,
+    pub(crate) inputs: BTreeMap<GlobalId, Value>,
     /// The `part { }` bodies being evaluated, innermost last.
     pub(crate) parts: Vec<body::PartFrame>,
     /// The parts included into the blocks of the root so far, by the path
@@ -859,7 +877,11 @@ pub(crate) enum GlobalSlot {
 }
 
 impl<'c> Eval<'c> {
-    fn new(c: &'c Checked, limits: Limits) -> Self {
+    pub(crate) fn new(c: &'c Checked, limits: Limits, rooted: Option<(StructId, TypeId)>) -> Self {
+        let (root, root_ty) = match rooted {
+            Some((root, root_ty)) => (Some(root), Some(root_ty)),
+            None => (None, None),
+        };
         let mut file_units = BTreeMap::new();
         for (i, unit) in c.units.iter().enumerate() {
             if unit.target.is_none() {
@@ -868,6 +890,8 @@ impl<'c> Eval<'c> {
         }
         Self {
             c,
+            root,
+            root_ty,
             limits,
             steps: 0,
             bytes: 0,
@@ -1180,8 +1204,14 @@ impl<'c> Eval<'c> {
 
     /// Evaluates every top-level `let` in an order where each comes after
     /// the declarations it uses.
-    fn globals_in_order(&mut self) -> R<()> {
+    pub(crate) fn globals_in_order(&mut self) -> R<()> {
         for g in self.c.let_order.clone() {
+            if matches!(
+                self.globals.get(g.index()),
+                Some(GlobalSlot::Ready(_) | GlobalSlot::Late)
+            ) {
+                continue;
+            }
             if self.c.let_unchecked(g) {
                 continue;
             }
@@ -1200,6 +1230,27 @@ impl<'c> Eval<'c> {
 
     /// Evaluates the value of a top-level `let`, checking it against its
     /// annotation.
+    /// Puts a value a prepared program froze into the slot of its `let`, so
+    /// that a call does not evaluate it again.
+    pub(crate) fn seed(&mut self, global: GlobalId, value: Val) {
+        if let Some(slot) = self.globals.get_mut(global.index()) {
+            *slot = GlobalSlot::Ready(value);
+        }
+    }
+
+    /// Returns the value of every top-level `let` that was evaluated, for a
+    /// prepared program to freeze.
+    pub(crate) fn freeze(&self) -> BTreeMap<GlobalId, Val> {
+        self.globals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| match slot {
+                GlobalSlot::Ready(value) => Some((GlobalId::new(index), value.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn global_let(&mut self, g: GlobalId, frames: &[merge::Frame]) -> R<Val> {
         let global = &self.c.globals[g.index()];
         let file = global.file;

@@ -274,10 +274,12 @@ impl fmt::Debug for Host {
 #[non_exhaustive]
 pub struct RootSpec {
     /// The name of the root struct, declared in the prelude or in an entry
-    /// file. A root without one fails the check with `E0710`.
+    /// file. `None` makes a library root, whose entries are modules and
+    /// which has no value: see [`RootSpec::library`].
     pub root_struct: Option<String>,
-    /// The entry files, each a body of the root struct, in evaluation
-    /// order. Each must lie inside one of the import roots.
+    /// The entry files, in evaluation order: bodies of the root struct, or
+    /// modules when there is no root struct. Each must lie inside one of the
+    /// import roots.
     pub entries: Vec<PathBuf>,
     /// The directories that files of the root may reference.
     pub import_roots: Vec<ImportRoot>,
@@ -324,6 +326,34 @@ impl RootSpec {
     ) -> Self {
         Self {
             root_struct: Some(root_struct.into()),
+            entries,
+            import_roots,
+            opaque: Vec::new(),
+        }
+    }
+
+    /// Returns a library root: a program whose entry files are modules with
+    /// declarations, top-level `let` bindings and imports, and which has no
+    /// root struct. A library root is called through
+    /// [`Program`](crate::Program) and has no configuration value, so
+    /// [`Checked::eval`](crate::Checked::eval) refuses it with `E0710`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    ///
+    /// use stav::{ImportRoot, RootSpec};
+    ///
+    /// let root = RootSpec::library(
+    ///     vec![PathBuf::from("etc/rules.stav")],
+    ///     vec![ImportRoot::new("etc")],
+    /// );
+    /// assert_eq!(root.root_struct, None);
+    /// ```
+    pub fn library(entries: Vec<PathBuf>, import_roots: Vec<ImportRoot>) -> Self {
+        Self {
+            root_struct: None,
             entries,
             import_roots,
             opaque: Vec::new(),

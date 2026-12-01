@@ -9,11 +9,12 @@ use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Val};
 use super::{Eval, R, Stop};
+use crate::check::FileId;
 use crate::check::model::Fact;
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{Number, Predicate, RefinementId, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
-use crate::span::SourceSpan;
+use crate::span::{SourceSpan, Span};
 use crate::value::{AttrPath, Value};
 
 impl<'c> Eval<'c> {
@@ -50,7 +51,14 @@ impl<'c> Eval<'c> {
                 Selected::Missing(depth, _) => (&path[..depth], End::Missing),
             })
             .collect();
-        let value = self.partial(self.c.root, &ends);
+        let Some(root) = self.root else {
+            let at = SourceSpan {
+                file: FileId::new(0),
+                span: Span { start: 0, end: 0 },
+            };
+            return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
+        };
+        let value = self.partial(root, &ends);
         let nodes: Vec<NodeId> = found
             .iter()
             .filter_map(|(selected, _)| match selected {
@@ -488,7 +496,7 @@ impl<'c> Eval<'c> {
         let name = self.c.types.structure(target).name.clone();
         let mut kind = name.clone();
         if let Some(steps) = self.c.ref_targets.get(&target) {
-            let mut current = Some(self.c.root);
+            let mut current = self.root;
             for step in steps {
                 let (Some(s), crate::check::model::Step::Field(i)) = (current, step) else {
                     break;

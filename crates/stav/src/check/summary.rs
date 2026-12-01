@@ -24,7 +24,14 @@ impl Checked {
     /// in any release.
     pub fn summary(&self) -> String {
         let mut out = self.program.listing();
-        let _ = writeln!(out, "root {}", self.types.structure(self.root).name);
+        match self.root {
+            Some(root) => {
+                let _ = writeln!(out, "root {}", self.types.structure(root).name);
+            }
+            None => {
+                let _ = writeln!(out, "library root");
+            }
+        }
         for global in &self.globals {
             let file = &self.program.file(global.file).name;
             match &global.kind {
@@ -83,7 +90,7 @@ impl Checked {
         let _ = writeln!(out, "bodies {}", order.join(", "));
         for (target, steps) in &self.ref_targets {
             let mut names = Vec::new();
-            let mut current = Some(self.root);
+            let mut current = self.root;
             for step in steps {
                 if let (Step::Field(i), Some(s)) = (step, current) {
                     let field = &self.types.structure(s).fields[*i];
@@ -102,10 +109,11 @@ impl Checked {
         for (i, unit) in self.units.iter().enumerate() {
             let file = self.program.file(unit.file);
             let mut lines = Vec::new();
-            let start = if self.entries.contains(&super::model::UnitId::new(i)) {
-                Some(Target::Struct(self.root))
-            } else {
-                unit.target.map(Target::Struct)
+            let start = match self.root {
+                Some(root) if self.entries.contains(&super::model::UnitId::new(i)) => {
+                    Some(Target::Struct(root))
+                }
+                _ => unit.target.map(Target::Struct),
             };
             let mut stack = vec![(file.parsed.tree.root(), 0usize, start)];
             while let Some((node, depth, target)) = stack.pop() {

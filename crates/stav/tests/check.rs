@@ -264,11 +264,22 @@ fn entries_outside_their_import_root_are_refused() {
 }
 
 #[test]
-fn a_root_without_a_root_struct_is_refused() {
-    let loader = MemoryLoader::new().with_file("app/main.stav", "struct Root { a: Int = 1 }\n");
-    let mut root = app_root();
-    root.root_struct = None;
-    assert_eq!(codes(&Host::new(loader), &root), vec!["E0710"]);
+fn a_library_root_checks_and_has_no_value() {
+    let loader = MemoryLoader::new().with_file(
+        "app/rules.stav",
+        "struct Event { weight: Int }\n\nfn weigh(event: Event) -> Int = event.weight\n\nlet one = 1\n",
+    );
+    let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
+    assert!(root.root_struct.is_none());
+    let checked = check(&Host::new(loader), &root).expect("a library root checks");
+    let errors = checked
+        .eval(&stav::Limits::default())
+        .expect_err("a library root has no value");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0710",
+        "{errors}"
+    );
 }
 
 #[test]

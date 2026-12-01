@@ -16,7 +16,7 @@ mod expr;
 pub(crate) mod graph;
 mod host;
 mod host_fns;
-mod load;
+pub(crate) mod load;
 pub(crate) mod model;
 mod opaque;
 mod pattern;
@@ -58,8 +58,9 @@ pub struct Checked {
     pub(crate) types: Types,
     pub(crate) globals: Vec<Global>,
     pub(crate) units: Vec<Unit>,
-    pub(crate) root: StructId,
-    pub(crate) root_ty: types::TypeId,
+    /// The root struct, or `None` for a library root, which has no value.
+    pub(crate) root: Option<StructId>,
+    pub(crate) root_ty: Option<types::TypeId>,
     pub(crate) entries: Vec<UnitId>,
     pub(crate) implicit_parts: Vec<UnitId>,
     pub(crate) let_order: Vec<types::GlobalId>,
@@ -394,7 +395,9 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
             let warnings = diagnostics(&program, found);
             let inputs = inputs(&program, root, host);
             let mut types = parts.types;
-            let root_ty = types.intern(types::Type::Struct(parts.root));
+            let root_ty = parts
+                .root
+                .map(|root| types.intern(types::Type::Struct(root)));
             Ok(Checked {
                 program,
                 types,
@@ -431,7 +434,7 @@ struct Parts {
     types: Types,
     globals: Vec<Global>,
     units: Vec<Unit>,
-    root: StructId,
+    root: Option<StructId>,
     entries: Vec<UnitId>,
     implicit_parts: Vec<UnitId>,
     let_order: Vec<types::GlobalId>,
@@ -737,12 +740,14 @@ impl<'p> Checker<'p> {
             .any(|d| d.diagnostic.severity == Severity::Error);
         let implicit_targets = self.implicit_targets();
         let alias_names = self.aliases.iter().map(|a| a.name.clone()).collect();
-        let parts = match self.root {
-            Some(root) if !errors => Some(Parts {
+        let parts = if errors {
+            None
+        } else {
+            Some(Parts {
                 types: self.types,
                 globals: self.globals,
                 units: self.units,
-                root,
+                root: self.root,
                 entries: self.entries,
                 implicit_parts: self.implicit_parts,
                 let_order: self.let_order,
@@ -752,8 +757,7 @@ impl<'p> Checker<'p> {
                 ref_targets: self.ref_targets,
                 host_fns: self.host_fns,
                 nondeterministic: self.nondeterministic,
-            }),
-            _ => None,
+            })
         };
         (self.diagnostics, parts)
     }

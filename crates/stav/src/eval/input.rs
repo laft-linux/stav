@@ -417,6 +417,28 @@ impl Eval<'_> {
         Ok(value)
     }
 
+    /// Converts the value of one argument of a call the host makes to the
+    /// form the function takes.
+    pub(crate) fn host_argument(
+        &mut self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+    ) -> Result<Val, Failure> {
+        self.convert(ty, value, at, 0)
+    }
+
+    /// Converts the result of a call the host makes to the form the host
+    /// receives.
+    pub(crate) fn host_result(
+        &mut self,
+        ty: TypeId,
+        value: &Val,
+        at: SourceSpan,
+    ) -> Result<HostValue, Failure> {
+        self.host_view(ty, value, at, 0).map(HostValue::Data)
+    }
+
     /// Returns the size of a value the way the cost of a host call counts
     /// it: one unit per scalar, one per byte of a string or a symbol, and
     /// the sum of the parts of a collection, a struct or a variant.

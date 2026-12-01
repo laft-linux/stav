@@ -413,6 +413,7 @@ pub(crate) struct RegisteredFunction {
 }
 
 /// A type a built host declares.
+#[derive(Debug, Clone)]
 pub(crate) struct RegisteredType {
     /// The import path of its module.
     pub module: String,
