@@ -90,35 +90,63 @@ pub(crate) fn cycles_of(adj: &[Vec<usize>], components: &[Vec<usize>]) -> Vec<Ve
             }
             continue;
         }
-        let mut queue = std::collections::VecDeque::from([start]);
-        let mut last = None;
-        'search: while let Some(v) = queue.pop_front() {
-            for &w in &adj[v] {
-                if w == start {
-                    last = Some(v);
-                    break 'search;
-                }
-                if w < adj.len() && parent[w] == usize::MAX && component.binary_search(&w).is_ok() {
-                    parent[w] = v;
-                    visited.push(w);
-                    queue.push_back(w);
-                }
-            }
-        }
-        if let Some(mut node) = last {
-            let mut cycle = vec![node];
-            while node != start {
-                node = parent[node];
-                cycle.push(node);
-            }
-            cycle.reverse();
+        if let Some(cycle) = search_cycle(adj, component, start, &mut parent, &mut visited) {
             out.push(cycle);
-        }
-        for w in visited.drain(..) {
-            parent[w] = usize::MAX;
         }
     }
     out
+}
+
+/// Returns the shortest cycle through `start` inside `component`, or
+/// `None` when `start` has no edge back to itself.
+pub(crate) fn cycle_through(
+    adj: &[Vec<usize>],
+    component: &[usize],
+    start: usize,
+) -> Option<Vec<usize>> {
+    let mut parent = vec![usize::MAX; adj.len()];
+    let mut visited = Vec::new();
+    search_cycle(adj, component, start, &mut parent, &mut visited)
+}
+
+/// Searches for a cycle through `start` within `component`, using `parent`
+/// and `visited` as scratch space. The parents of the visited nodes are
+/// cleared before it returns, so the scratch can serve the next search.
+fn search_cycle(
+    adj: &[Vec<usize>],
+    component: &[usize],
+    start: usize,
+    parent: &mut [usize],
+    visited: &mut Vec<usize>,
+) -> Option<Vec<usize>> {
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut last = None;
+    'search: while let Some(v) = queue.pop_front() {
+        for &w in &adj[v] {
+            if w == start {
+                last = Some(v);
+                break 'search;
+            }
+            if w < adj.len() && parent[w] == usize::MAX && component.binary_search(&w).is_ok() {
+                parent[w] = v;
+                visited.push(w);
+                queue.push_back(w);
+            }
+        }
+    }
+    let cycle = last.map(|mut node| {
+        let mut cycle = vec![node];
+        while node != start {
+            node = parent[node];
+            cycle.push(node);
+        }
+        cycle.reverse();
+        cycle
+    });
+    for w in visited.drain(..) {
+        parent[w] = usize::MAX;
+    }
+    cycle
 }
 
 #[cfg(test)]

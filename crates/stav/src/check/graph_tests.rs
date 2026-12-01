@@ -1,4 +1,4 @@
-use super::{components, cycles};
+use super::{components, cycle_through, cycles};
 
 #[test]
 fn components_list_dependencies_first() {
@@ -75,4 +75,24 @@ fn many_small_cycles_are_found_in_linear_time() {
     assert_eq!(found.len(), pairs);
     assert_eq!(found[1], vec![2, 3]);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn a_cycle_can_start_at_any_node_of_its_component() {
+    // 0 -> 1 -> 2 -> 0, with 2 also pointing at 1.
+    let adj = vec![vec![1], vec![2], vec![0, 1]];
+    let component = [0, 1, 2];
+    assert_eq!(
+        cycle_through(&adj, &component, 0),
+        Some(vec![0, 1, 2]),
+        "the cycle through 0"
+    );
+    assert_eq!(
+        cycle_through(&adj, &component, 1),
+        Some(vec![1, 2]),
+        "the shortest cycle through 1"
+    );
+    assert_eq!(cycle_through(&adj, &component, 2), Some(vec![2, 1]));
+    let detached = vec![vec![]];
+    assert_eq!(cycle_through(&detached, &[0], 0), None);
 }

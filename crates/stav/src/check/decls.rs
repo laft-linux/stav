@@ -1670,16 +1670,23 @@ impl<'p> Checker<'p> {
         };
         let mut errors = Vec::new();
         for cycle in graph::cycles_of(&adj, &components) {
-            let first = cycle[0];
+            let mut cycle = cycle;
             // Under `script`, a cycle is allowed when every type in it has a
             // value that holds no value of the cycle.
-            if script
-                && components[component_of[first]]
-                    .iter()
-                    .all(|&node| has_value[node])
-            {
-                continue;
+            if script {
+                let component = &components[component_of[cycle[0]]];
+                if component.iter().all(|&node| has_value[node]) {
+                    continue;
+                }
+                // Report a type that has no finite value, rather than a type
+                // in the same component that has one.
+                if let Some(&unvalued) = component.iter().find(|&&node| !has_value[node])
+                    && let Some(found) = graph::cycle_through(&adj, component, unvalued)
+                {
+                    cycle = found;
+                }
             }
+            let first = cycle[0];
             let next = cycle.get(1).copied().unwrap_or(first);
             let Some(&(file, span)) = spans.get(&(first, next)) else {
                 continue;

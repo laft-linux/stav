@@ -244,3 +244,57 @@ fn a_recursive_payload_default_must_be_trivial() {
         "{errors}"
     );
 }
+
+#[test]
+fn an_unbounded_recursion_stops_cleanly() {
+    let cases = [
+        "fn down(n: Int) -> Int = down(n + 1)\n",
+        "fn left(n: Int) -> Int = right(n + 1)\n\nfn right(n: Int) -> Int = left(n)\n",
+    ];
+    for source in cases {
+        let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
+        let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+        root.profile = Profile::Script;
+        let program = check(&host, &root)
+            .expect("`script` allows the recursion")
+            .prepare(&Limits::default())
+            .expect("the bindings evaluate");
+        let address = if source.contains("down") {
+            "down"
+        } else {
+            "left"
+        };
+        let call = program
+            .function_dyn(
+                address,
+                &Signature::new()
+                    .param(Param::of::<i64>())
+                    .returns(Param::of::<i64>()),
+            )
+            .expect("the function takes an `Int`");
+        let args = || vec![Arg::Value(Value::Int(1))];
+        for _ in 0..2 {
+            let errors = call
+                .call(&CallOptions::default(), args())
+                .expect_err("the recursion does not terminate");
+            let code = errors.iter().next().unwrap().diagnostic.code;
+            assert!(matches!(code, "E0611" | "E0617"), "{source}: {errors}");
+        }
+    }
+}
+
+#[test]
+fn a_mixed_component_names_the_type_without_a_value() {
+    let source = "struct A { b: B, c: Option<C> }\n\nstruct B { a: Option<A> }\n\n\
+                  struct C { c: C, a: A }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
+    let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    root.profile = Profile::Script;
+    let errors = check(&host, &root).expect_err("`C` has no value without a `C`");
+    let first = errors.iter().next().unwrap();
+    assert_eq!(first.diagnostic.code, "E0410", "{errors}");
+    assert!(
+        first.diagnostic.message.contains("`C`"),
+        "the diagnostic names a type that has no value: {errors}"
+    );
+}
