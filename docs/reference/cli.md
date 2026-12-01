@@ -273,7 +273,7 @@ fn labels() -> Map<Str, Str> = { team = "core" }
 "toc!"
 ```
 
-Each element of the array is converted to the type of its parameter. A value that does not fit is [`E0824`](/reference/error-codes#e0824), naming the parameter and the first path where the value differs, and the command exits with status 1:
+Each element of the array is converted to the type of its parameter. A value that does not fit is [`E0824`](/reference/error-codes#e0824), naming the parameter and the first path where the value differs, and the command exits with status 1. A key that appears twice in an object keeps the last value, as a JSON parser does, and an argument that the value model cannot hold at all, such as an integer beyond `Int`, is `E0824` too. An arguments file that cannot be read, is not JSON, or is not an array exits with status 3:
 
 <!-- file: bad.json -->
 
@@ -308,6 +308,8 @@ team = "core"
 ```
 
 A value for a sum type is its JSON form: a string for a variant without payload. A variant with payload has no form here yet and fails with [`E0824`](/reference/error-codes#e0824).
+
+A result that the format cannot express, such as a list printed as TOML, is reported as an `error:` line on standard error and the command exits with status 1. `--fuel` and `--memory` apply to each evaluation, so preparing the top-level bindings and the call each get the full budget, and `--wall-time` bounds the call and not the preparation.
 
 `stav call` has no host, so it registers no host function and no capability. A program that imports a host module fails the check at that import, as it does under `stav eval`.
 
@@ -618,7 +620,7 @@ error[E0701]: there is no module `std/net`
 | 0 | Success. Warnings do not change the status. |
 | 1 | A diagnostic is an error, or `fmt --check` found a file that would change. |
 | 2 | The command line is wrong, for example an unknown option or value. |
-| 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file. |
+| 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file or an arguments file that is not a JSON array. |
 
 <!-- run: eval missing.stav -->
 

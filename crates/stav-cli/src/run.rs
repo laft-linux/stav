@@ -1,5 +1,5 @@
-//! The `check`, `eval` and `why` commands: type checking and evaluating a
-//! program read from disk.
+//! The `check`, `eval`, `call` and `why` commands: type checking and
+//! evaluating a program read from disk.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -492,8 +492,9 @@ fn invalid_arguments(name: &str, reason: &str) -> io::Error {
 }
 
 /// Converts a JSON element to the value model, as its JSON rendering reads:
-/// a number is an `Int` when it fits one and a `Float` otherwise, and an
-/// object is a map.
+/// a number is an `Int` when it fits one, a `Float` when it does not fit an
+/// `Int` but is not an integer, and a reason otherwise, and an object is a
+/// map.
 fn value_of(json: &serde_json::Value, path: &mut Vec<String>) -> Result<Value, String> {
     match json {
         serde_json::Value::Null => Ok(Value::None),

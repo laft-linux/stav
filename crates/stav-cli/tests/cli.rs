@@ -979,7 +979,7 @@ fn call_prints_a_function_result() {
 }
 
 #[test]
-fn call_prints_a_sum_result_and_reads_standard_input() {
+fn call_prints_a_sum_result() {
     let dir = fixture("call_prints_a_sum_result", &[("lib.stav", LIBRARY)]);
     assert_snapshot!(stav(&dir, &["call", "lib.stav", "level"], ""), @r#"
     status: 0
@@ -1092,4 +1092,48 @@ fn call_refuses_a_function_result_that_holds_a_function() {
         "call_refuses_a_function_result_that_holds_a_function",
         output
     );
+}
+
+#[test]
+fn call_reports_a_missing_arguments_file() {
+    let files = [("lib.stav", LIBRARY)];
+    let output = run(
+        "call_reports_a_missing_arguments_file",
+        &files,
+        &["call", "lib.stav", "describe", "--args", "nope.json"],
+    );
+    assert_snapshot!("call_reports_a_missing_arguments_file", output);
+}
+
+#[test]
+fn call_reports_arguments_that_are_not_json() {
+    let files = [("lib.stav", LIBRARY), ("args.json", "[{\"name\": \"toc\"")];
+    let output = run(
+        "call_reports_arguments_that_are_not_json",
+        &files,
+        &["call", "lib.stav", "describe", "--args", "args.json"],
+    );
+    assert_snapshot!("call_reports_arguments_that_are_not_json", output);
+}
+
+#[test]
+fn call_reports_a_failing_top_level_binding() {
+    let files = [("lib.stav", "let bad = 1 / 0\n\nfn one() -> Int = 1\n")];
+    let output = run(
+        "call_reports_a_failing_top_level_binding",
+        &files,
+        &["call", "lib.stav", "one"],
+    );
+    assert_snapshot!("call_reports_a_failing_top_level_binding", output);
+}
+
+#[test]
+fn call_reports_a_result_that_toml_cannot_express() {
+    let files = [("lib.stav", "fn one() -> Int = 1\n")];
+    let output = run(
+        "call_reports_a_result_that_toml_cannot_express",
+        &files,
+        &["call", "-o", "toml", "lib.stav", "one"],
+    );
+    assert_snapshot!("call_reports_a_result_that_toml_cannot_express", output);
 }
