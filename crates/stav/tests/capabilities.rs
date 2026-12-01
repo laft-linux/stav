@@ -369,3 +369,120 @@ fn evaluation_reads_no_inputs() {
         .expect("the call succeeds");
     assert_eq!(reads.load(Ordering::Relaxed), 0, "a call reads no input");
 }
+
+#[test]
+fn attenuation_returns_a_narrower_capability() {
+    let source =
+        "import \"app/fs\" as fs\n\nfn probe(dir: fs.Dir) -> Str = dir.narrow().read(\"x\")\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder.module("app/fs").opaque::<Dir>("Dir").method(
+        "read",
+        HostFn::new(|dir: Capability<Dir>, name: String| Ok(format!("{}/{}", dir.path, name))),
+    );
+    builder.module("app/fs").method(
+        "narrow",
+        HostFn::new(|dir: Capability<Dir>| {
+            Ok(Capability::new(Dir {
+                path: format!("{}/sub", dir.path),
+            }))
+        }),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let probe = program
+        .function::<(Capability<Dir>,), String>("probe")
+        .expect("`probe` takes a `Dir`");
+    assert_eq!(
+        probe
+            .call(
+                &CallOptions::default(),
+                (Capability::new(Dir {
+                    path: "/srv".to_owned(),
+                }),),
+            )
+            .expect("the narrowed capability is passed on"),
+        "/srv/sub/x"
+    );
+}
+
+#[test]
+fn a_contains_of_capabilities_is_e0401() {
+    let source = "import \"app/fs\" as fs\n\n\
+                  fn has(dirs: List<fs.Dir>, dir: fs.Dir) -> Bool = contains(dirs, dir)\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("app/fs")
+        .opaque::<Dir>("Dir")
+        .method("read", HostFn::new(|_dir: Capability<Dir>| Ok(1i64)));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).expect_err("a capability cannot be compared");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0401",
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_host_function_of_an_unimported_opaque_type_is_visible() {
+    let source = "import \"app/b\" as b\n\nfn run() -> Int = b.open()\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder.module("app/a").opaque::<Dir>("Dir");
+    builder
+        .module("app/b")
+        .function("open", HostFn::new(|_dir: Capability<Dir>| Ok(1i64)));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).expect_err("the function takes an argument");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0444",
+        "{errors}"
+    );
+}
+
+#[test]
+fn an_opaque_type_named_like_a_declaration_is_reported() {
+    let source = "import \"app/fs\" as fs\n\nfn read(dir: fs.Dir) -> Int = 1\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("app/fs")
+        .source("struct Dir { x: Int }\n")
+        .opaque::<Other>("Dir");
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).expect_err("the name is declared twice");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0306",
+        "{errors}"
+    );
+}
+
+#[test]
+fn two_opaque_types_of_one_name_are_told_apart() {
+    let source = "import \"app/a\" as a\nimport \"app/b\" as b\n\n\
+                  fn want(dir: a.Dir) -> Int = 1\n\n\
+                  fn give(dir: b.Dir) -> Int = want(dir)\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder.module("app/a").opaque::<Dir>("Dir");
+    builder.module("app/b").opaque::<Other>("Dir");
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).expect_err("the opaque types are different");
+    let text = errors.to_string();
+    assert!(
+        text.contains("the expected `Dir` is declared in `app/a`, the found one in `app/b`"),
+        "{text}"
+    );
+}

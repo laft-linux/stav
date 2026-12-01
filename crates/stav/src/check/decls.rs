@@ -210,14 +210,37 @@ impl<'p> Checker<'p> {
             if !decl.opaque {
                 continue;
             }
-            let Some(&file) = files.get(decl.module.as_str()) else {
-                continue;
-            };
+            let file = files.get(decl.module.as_str()).copied();
             let id = OpaqueId::new(self.types.opaques.len());
             self.types.opaques.push(OpaqueDef {
                 name: decl.name.clone(),
                 rust: decl.id,
+                file,
             });
+            let Some(file) = file else {
+                continue;
+            };
+            if let Some(item) = self.scopes[file.index()].types.get(&decl.name).copied() {
+                let span = match item {
+                    TypeItem::Struct(s) => self.types.structure(s).span,
+                    TypeItem::Sum(s) => self.types.sum(s).span,
+                    TypeItem::Alias(a) => self.aliases[a.index()].span,
+                    _ => Span { start: 0, end: 0 },
+                };
+                self.error(
+                    file,
+                    Diagnostic::error(
+                        "E0306",
+                        span,
+                        format!(
+                            "`{}` is declared here and registered as an opaque type by the host",
+                            decl.name
+                        ),
+                    )
+                    .with_help("rename the declaration or the opaque type"),
+                );
+                continue;
+            }
             self.scopes[file.index()]
                 .types
                 .insert(decl.name, TypeItem::Opaque(id));

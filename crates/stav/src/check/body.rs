@@ -465,6 +465,16 @@ impl<'p> Checker<'p> {
             Type::List(t) | Type::Set(t) => *t,
             _ => TypeId::ERROR,
         };
+        if self.types.has_code(element) {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0401",
+                    argument.syntax().span(),
+                    "functions, parts and capabilities cannot be compared",
+                ),
+            );
+        }
         self.expr(cx, argument, Some(element));
     }
 

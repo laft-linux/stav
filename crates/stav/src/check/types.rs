@@ -275,6 +275,8 @@ pub(crate) struct OpaqueDef {
     pub(crate) name: String,
     /// The Rust type that stands for it.
     pub(crate) rust: RustTypeId,
+    /// The host module file, when the program imports it.
+    pub(crate) file: Option<FileId>,
 }
 
 impl TypeId {
@@ -553,6 +555,7 @@ impl Types {
         match self.get(self.peel(id)) {
             Type::Struct(s) => Some(self.structure(*s).file),
             Type::Sum(s) => Some(self.sum(*s).file),
+            Type::Opaque(o) => self.opaques.get(o.index()).and_then(|def| def.file),
             _ => None,
         }
     }

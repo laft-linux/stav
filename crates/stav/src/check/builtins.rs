@@ -347,7 +347,19 @@ impl<'p> Checker<'p> {
                 let t = arg(self, cx, 0, None);
                 let needle = match self.shape(t) {
                     Shape::Str => s,
-                    Shape::List(e) | Shape::Set(e) => Some(e),
+                    Shape::List(e) | Shape::Set(e) => {
+                        if self.types.has_code(e) {
+                            self.error(
+                                cx.file,
+                                Diagnostic::error(
+                                    "E0401",
+                                    span,
+                                    "functions, parts and capabilities cannot be compared",
+                                ),
+                            );
+                        }
+                        Some(e)
+                    }
                     Shape::Error => Some(TypeId::ERROR),
                     _ => {
                         self.builtin_mismatch(cx, span, &name, t, "a string, a list or a set");

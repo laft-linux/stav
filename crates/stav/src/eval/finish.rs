@@ -342,19 +342,11 @@ impl<'c> Eval<'c> {
     /// rendered. The checker keeps capabilities out of data, so this guards
     /// against a value that slipped through.
     fn check_capabilities(&self, value: &Val) -> R<()> {
-        if !value.has_capability() {
-            return Ok(());
-        }
         let at = self.root_span();
-        Err(self.stop(
-            at,
-            Diagnostic::error(
-                "E0821",
-                at.span,
-                "a capability reaches a value that is rendered",
-            )
-            .with_help("use the capability inside the call that received it"),
-        ))
+        match capability_error(value, at) {
+            Some(diagnostic) => Err(self.stop(at, diagnostic)),
+            None => Ok(()),
+        }
     }
 
     /// Returns the span of the root struct, or the start of the first entry
@@ -723,4 +715,47 @@ enum End<'v> {
     Absent,
     /// At an attribute that has no value.
     Missing,
+}
+
+/// Returns the `E0821` a value needs when it holds a capability.
+fn capability_error(value: &Val, at: SourceSpan) -> Option<Diagnostic> {
+    value.has_capability().then(|| {
+        Diagnostic::error(
+            "E0821",
+            at.span,
+            "a capability reaches a value that is rendered",
+        )
+        .with_help("use the capability inside the call that received it")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::super::val::{Seq, Val};
+    use super::capability_error;
+    use crate::check::FileId;
+    use crate::host_fn::Capability;
+    use crate::span::{SourceSpan, Span};
+
+    struct Mark;
+
+    fn at() -> SourceSpan {
+        SourceSpan {
+            file: FileId::new(0),
+            span: Span { start: 0, end: 0 },
+        }
+    }
+
+    #[test]
+    fn a_value_that_holds_a_capability_is_e0821() {
+        let value = Val::List(Rc::new(Seq {
+            items: vec![Val::Capability(Capability::new(Mark).erase())],
+            depth: 1,
+        }));
+        let diagnostic = capability_error(&value, at()).expect("the value holds a capability");
+        assert_eq!(diagnostic.code, "E0821");
+        assert!(capability_error(&Val::Int(1), at()).is_none());
+    }
 }
