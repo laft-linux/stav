@@ -315,7 +315,11 @@ fn a_deadline_in_the_past_stops_the_call_with_e0616() {
         .function::<(Event,), i64>("weigh")
         .expect("`weigh` takes an `Event`");
     let mut opts = CallOptions::default();
-    opts.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    opts.deadline = Some(
+        std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(std::time::Instant::now),
+    );
     let diagnostics = weigh
         .call(&opts, (Event { weight: 3 },))
         .expect_err("the deadline has passed");
@@ -327,24 +331,38 @@ fn a_deadline_in_the_past_stops_the_call_with_e0616() {
 }
 
 #[test]
-fn a_host_call_checks_the_token_again_after_the_host_returns() {
-    let loader = MemoryLoader::new().with_file("app/rules.stav", "fn probe() -> Int = 1\n");
-    let host = Host::new(loader);
+fn a_host_call_that_trips_the_token_stops_with_e0616() {
+    let loader = MemoryLoader::new().with_file(
+        "app/rules.stav",
+        "import \"ns/rules\" as rules\n\nfn probe() -> Int = rules.probe()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    let token = stav::CancelToken::new();
+    let tripped = token.clone();
+    builder.module("ns/rules").function(
+        "probe",
+        HostFn::new(move |cx: &stav::CallCx| {
+            tripped.cancel();
+            Ok(i64::from(cx.cancelled()))
+        }),
+    );
+    let host = builder.build().expect("the host is valid");
     let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
-    let checked = check(&host, &root).expect("the program checks");
-    let program = checked.prepare(&Limits::default()).expect("it prepares");
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
     let probe = program
         .function::<(), i64>("probe")
         .expect("`probe` takes nothing");
-    let token = stav::CancelToken::new();
-    token.cancel();
     let mut opts = CallOptions::default();
     opts.cancel = Some(&token);
-    let diagnostics = probe.call(&opts, ()).expect_err("the token stops the call");
+    let diagnostics = probe
+        .call(&opts, ())
+        .expect_err("the token trips during the host call");
     assert_eq!(
         diagnostics.iter().next().unwrap().diagnostic.code,
         "E0616",
         "{diagnostics}"
     );
-    assert!(token.is_cancelled());
 }

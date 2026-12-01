@@ -105,8 +105,8 @@ The first digits of a code name the area it belongs to.
 | [E0612](#e0612) | a size limit was exceeded |
 | [E0613](#e0613) | a symbol whose text the host rejects |
 | [E0614](#e0614) | a host value that names no input or does not fit its type |
-| [E0616](#e0616) | the call was cancelled or its deadline passed |
 | [E0615](#e0615) | a host function panicked |
+| [E0616](#e0616) | the call was cancelled or its deadline passed |
 | [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
 | [E0701](#e0701) | a file or module that does not exist or cannot be read |
@@ -2440,17 +2440,22 @@ A host evaluated the program with a value for a host module declaration, and the
 
 The host gives values only for annotated declarations, in the shape of their types.
 
-### E0616
 
-The host cancelled the call, or the deadline it gave has passed. A call checks the token and the deadline between evaluation steps, and again when a host function returns, so a token tripped while no host function runs stops the call within a step. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
+A host function panicked. Evaluation catches the panic and stops the call with this code, and the host process keeps running. A host built with `panic = "abort"` cannot catch it, and the panic aborts the process as any Rust panic does. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
 
-Cancel the call again with a smaller workload, or raise the deadline.
+Fix what the host function does, or report the panic to whoever wrote it.
 
 ### E0615
 
 A host function panicked. Evaluation catches the panic and stops the call with this code, and the host process keeps running. A host built with `panic = "abort"` cannot catch it, and the panic aborts the process as any Rust panic does. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
 
 Fix what the host function does, or report the panic to whoever wrote it.
+
+### E0616
+
+The host cancelled the call, or the deadline it gave has passed. A call checks the token and the deadline between evaluation steps, and again when a host function returns, so a token tripped while no host function runs stops the call within a step. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
+
+Cancel the call again with a smaller workload, or raise the deadline.
 
 ### E0618
 

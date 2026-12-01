@@ -196,6 +196,9 @@ impl<'c> Eval<'c> {
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             callable.call(&CallCx::new(self.deadline, self.cancel.clone()), args)
         }));
+        // A token tripped while the host ran stops the call with `E0616`,
+        // whatever the host returned.
+        self.check_cancelled(at)?;
         let value = match called {
             Ok(Ok(HostValue::Data(value))) => value,
             Ok(Ok(HostValue::Capability(_))) => {
@@ -222,7 +225,6 @@ impl<'c> Eval<'c> {
             }
             Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
         };
-        self.check_cancelled(at)?;
         match self.convert(result, &value, at, 0) {
             Ok(value) => Ok(value),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),
