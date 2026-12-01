@@ -1550,7 +1550,7 @@ impl<'p> Checker<'p> {
             Type::Option(_) | Type::List(_) | Type::Set(_) | Type::Map(_, _) => true,
             Type::Struct(s) => has[s.index()],
             Type::Sum(s) => has[structs + s.index()],
-            Type::Fn(..) | Type::Part(_) => false,
+            // A function or a part field is `E0412`, which reports it once.
             _ => true,
         }
     }
@@ -1671,6 +1671,7 @@ impl<'p> Checker<'p> {
         let mut errors = Vec::new();
         for cycle in graph::cycles_of(&adj, &components) {
             let mut cycle = cycle;
+            let mut unguarded = None;
             // Under `script`, a cycle is allowed when every type in it has a
             // value that holds no value of the cycle.
             if script {
@@ -1679,12 +1680,50 @@ impl<'p> Checker<'p> {
                     continue;
                 }
                 // Report a type that has no finite value, rather than a type
-                // in the same component that has one.
-                if let Some(&unvalued) = component.iter().find(|&&node| !has_value[node])
-                    && let Some(found) = graph::cycle_through(&adj, component, unvalued)
-                {
-                    cycle = found;
+                // in the same component that has one, and point at the field
+                // that needs it without an empty value.
+                if let Some(&unvalued) = component.iter().find(|&&node| !has_value[node]) {
+                    unguarded = self
+                        .unguarded_field(unvalued, &has_value)
+                        .map(|(span, ty, field, variant)| (unvalued, span, ty, field, variant));
+                    if unguarded.is_none()
+                        && let Some(found) = graph::cycle_through(&adj, component, unvalued)
+                    {
+                        cycle = found;
+                    }
                 }
+            }
+            if let Some((unvalued, span, ty, field, variant)) = unguarded {
+                let owner = name(unvalued);
+                let file = if unvalued < structs {
+                    self.types.structs[unvalued].file
+                } else {
+                    self.types.sums[unvalued - structs].file
+                };
+                let shown = self.types.render_plain(ty);
+                let note = match variant {
+                    Some(variant) => format!(
+                        "the field `{field}` of the variant `{variant}` has type `{shown}`, which has no value either, and every variant needs a value"
+                    ),
+                    None => {
+                        format!("the field `{field}` has type `{shown}`, which has no value either")
+                    }
+                };
+                let mut diagnostic = Diagnostic::error(
+                    "E0410",
+                    span,
+                    format!("`{owner}` has no value that stops the recursion"),
+                )
+                .with_note(note)
+                .with_note(
+                    "a recursive type needs a value that holds no value of the type, such as `none`, `[]`, `{}` or a sum of another variant",
+                )
+                .with_help("give the field an empty value, or refer to other values by label with `Ref<T>`");
+                for (hop, hop_span) in self.import_chain(file) {
+                    diagnostic = diagnostic.with_label(Some(hop), hop_span, "imported here");
+                }
+                errors.push((file, diagnostic));
+                continue;
             }
             let first = cycle[0];
             let next = cycle.get(1).copied().unwrap_or(first);
@@ -1745,6 +1784,47 @@ impl<'p> Checker<'p> {
         for (file, diagnostic) in errors {
             self.error(file, diagnostic);
         }
+    }
+
+    /// Returns the first field of the struct or sum `node` whose type is a
+    /// struct or sum without a finite value, with its span, type and name.
+    /// Such a field is why `node` has no value either.
+    fn unguarded_field(
+        &self,
+        node: usize,
+        has: &[bool],
+    ) -> Option<(Span, TypeId, String, Option<String>)> {
+        let structs = self.types.structs.len();
+        let fields: Vec<(TypeId, Span, String, Option<String>)> = if node < structs {
+            self.types.structs[node]
+                .fields
+                .iter()
+                .map(|field| (field.ty, field.span, field.name.clone(), None))
+                .collect()
+        } else {
+            self.types.sums[node - structs]
+                .variants
+                .iter()
+                .flat_map(|variant| {
+                    variant.fields.iter().flatten().map(|field| {
+                        (
+                            field.ty,
+                            field.span,
+                            field.name.clone(),
+                            Some(variant.name.clone()),
+                        )
+                    })
+                })
+                .collect()
+        };
+        fields
+            .into_iter()
+            .find(|(ty, _, _, _)| match self.types.get(self.types.peel(*ty)) {
+                Type::Struct(s) => !has[s.index()],
+                Type::Sum(s) => !has[structs + s.index()],
+                _ => false,
+            })
+            .map(|(ty, span, name, variant)| (span, ty, name, variant))
     }
 
     /// Reports `E0410` when a field whose type takes part in a cycle has a

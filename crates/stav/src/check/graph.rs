@@ -98,7 +98,8 @@ pub(crate) fn cycles_of(adj: &[Vec<usize>], components: &[Vec<usize>]) -> Vec<Ve
 }
 
 /// Returns the shortest cycle through `start` inside `component`, or
-/// `None` when `start` has no edge back to itself.
+/// `None` when there is none. `component` is sorted, as [`components`]
+/// returns it.
 pub(crate) fn cycle_through(
     adj: &[Vec<usize>],
     component: &[usize],

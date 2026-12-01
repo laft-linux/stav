@@ -159,23 +159,17 @@ fn fixture(text: &str) -> Fixture {
     }
 }
 
-/// Evaluates a fixture and renders the value in its formats, or the
-/// diagnostics.
-fn run(text: &str) -> (bool, String) {
-    run_fixture(fixture(text))
-}
-
-/// Evaluates a fixture under `profile`.
-fn run_with(text: &str, profile: Profile) -> (bool, String) {
+/// Evaluates a fixture under `profile`, naming it in a panic.
+fn run_named(text: &str, profile: Profile, name: &str) -> (bool, String) {
     let mut fixture = fixture(text);
     fixture.root.profile = profile;
-    run_fixture(fixture)
+    run_fixture(fixture, name)
 }
 
-fn run_fixture(fixture: Fixture) -> (bool, String) {
+fn run_fixture(fixture: Fixture, label: &str) -> (bool, String) {
     let checked = match check(&fixture.host, &fixture.root) {
         Ok(checked) => checked,
-        Err(diagnostics) => panic!("the fixture does not check:\n{diagnostics}"),
+        Err(diagnostics) => panic!("{label} does not check:\n{diagnostics}"),
     };
     match checked.eval(&fixture.limits) {
         Ok(evaluated) => {
@@ -240,7 +234,7 @@ fn fixtures_evaluate_to_their_snapshots() {
     for path in fixtures() {
         let text = fs::read_to_string(&path).expect("the fixture is readable");
         let name = name(&path);
-        let (ok, output) = run(&text);
+        let (ok, output) = run_fixture(fixture(&text), name);
         if ok == name.starts_with("err_") {
             unexpected.push(format!("{name}:\n{output}"));
         }
@@ -2307,8 +2301,8 @@ fn script_gives_the_same_values() {
     for path in fixtures() {
         let text = fs::read_to_string(&path).expect("the fixture is readable");
         let name = name(&path);
-        let config = run_with(&text, Profile::Config);
-        let script = run_with(&text, Profile::Script);
+        let config = run_named(&text, Profile::Config, name);
+        let script = run_named(&text, Profile::Script, name);
         assert_eq!(config, script, "{name} gives another value under `script`");
     }
 }

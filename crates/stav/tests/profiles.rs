@@ -285,16 +285,38 @@ fn an_unbounded_recursion_stops_cleanly() {
 
 #[test]
 fn a_mixed_component_names_the_type_without_a_value() {
-    let source = "struct A { b: B, c: Option<C> }\n\nstruct B { a: Option<A> }\n\n\
-                  struct C { c: C, a: A }\n";
+    let source = "struct A { c: Option<C> }\n\nstruct C { d: D, next: Option<C>, a: Option<A> }\n\n\
+                  struct D { c: C }\n";
     let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
     let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
     root.profile = Profile::Script;
-    let errors = check(&host, &root).expect_err("`C` has no value without a `C`");
+    let errors = check(&host, &root).expect_err("`C` has no value without a `D` and a `C`");
     let first = errors.iter().next().unwrap();
     assert_eq!(first.diagnostic.code, "E0410", "{errors}");
     assert!(
         first.diagnostic.message.contains("`C`"),
         "the diagnostic names a type that has no value: {errors}"
+    );
+    assert_eq!(
+        &source[first.diagnostic.span.range()],
+        "d",
+        "the diagnostic points at the field without an empty value: {errors}"
+    );
+}
+
+#[test]
+fn a_function_field_does_not_make_a_recursive_type() {
+    let source = "struct C { f: Fn(Int) -> Int, next: Option<C> }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/lib.stav", source));
+    let mut root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    root.profile = Profile::Script;
+    let errors = check(&host, &root).expect_err("a field cannot hold a function");
+    assert!(
+        errors.iter().any(|d| d.diagnostic.code == "E0412"),
+        "{errors}"
+    );
+    assert!(
+        !errors.iter().any(|d| d.diagnostic.code == "E0410"),
+        "the function field is not a recursive type: {errors}"
     );
 }
