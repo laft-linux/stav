@@ -123,6 +123,11 @@ pub enum LookupError {
         /// The address that was looked up.
         address: String,
     },
+    /// The function's result is a function or a part, which no value holds.
+    ReturnsNoValue {
+        /// The address that was looked up.
+        address: String,
+    },
 }
 
 impl fmt::Display for LookupError {
@@ -143,6 +148,10 @@ impl fmt::Display for LookupError {
             Self::ReturnsCapability { address } => write!(
                 f,
                 "`{address}` returns an opaque type, which no call can hand back"
+            ),
+            Self::ReturnsNoValue { address } => write!(
+                f,
+                "`{address}` returns a function or a part, which no value holds"
             ),
         }
     }
@@ -265,6 +274,30 @@ impl fmt::Display for Param {
             Self::Declared(text) => f.write_str(text),
         }
     }
+}
+
+/// Returns whether `ty` holds a function or a part anywhere, which no value
+/// can hold.
+fn holds_no_value(checked: &Checked, ty: TypeId) -> bool {
+    let types = &checked.types;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut work = vec![ty];
+    while let Some(ty) = work.pop() {
+        let ty = types.peel(ty);
+        if !seen.insert(ty) {
+            continue;
+        }
+        match types.get(ty) {
+            Type::Fn(..) | Type::Part(_) => return true,
+            Type::List(item) | Type::Set(item) | Type::Option(item) => work.push(*item),
+            Type::Map(key, value) => {
+                work.push(*key);
+                work.push(*value);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Returns whether `ty` is an opaque type or holds one.
@@ -519,6 +552,11 @@ impl Program {
                 address: address.to_owned(),
             });
         }
+        if holds_no_value(checked, ret) {
+            return Err(LookupError::ReturnsNoValue {
+                address: address.to_owned(),
+            });
+        }
         let fits = expect.body.params.len() == params.len()
             && expect
                 .body
@@ -539,7 +577,6 @@ impl Program {
             global,
             address: address.to_owned(),
             params,
-            ret,
         })
     }
 
@@ -799,7 +836,6 @@ pub struct FunctionDyn<'p> {
     global: GlobalId,
     address: String,
     params: Vec<(String, TypeId)>,
-    ret: TypeId,
 }
 
 /// One argument of a dynamic call: a value, or a capability.
@@ -843,8 +879,7 @@ impl FunctionDyn<'_> {
     /// # Errors
     ///
     /// Returns `E0824` when an argument does not fit its parameter's type,
-    /// the errors of the evaluation, and `E0618` when the result cannot be
-    /// handed back as a [`Value`].
+    /// and the errors of the evaluation.
     pub fn call(&self, opts: &CallOptions<'_>, args: Vec<Arg>) -> Result<Value, Diagnostics> {
         self.call_recorded(opts, args)
             .map(|(value, _)| value)
@@ -957,30 +992,9 @@ impl FunctionDyn<'_> {
             values.push(value);
         }
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
-        let value = match eval.host_result(self.ret, &raw, at) {
-            Ok(HostValue::Data(value)) => value,
-            Ok(HostValue::Capability(_)) => {
-                return Err(CallError {
-                    diagnostics: self.result_error(&files(), "it is a capability", at),
-                    record: eval.take_record(),
-                });
-            }
-            Err(Failure::Mismatch(reason)) => {
-                return Err(CallError {
-                    diagnostics: self.result_error(&files(), &reason, at),
-                    record: eval.take_record(),
-                });
-            }
-            Err(Failure::Stopped(stop)) => {
-                return Err(CallError {
-                    diagnostics: Diagnostics {
-                        files: files(),
-                        items: vec![*stop.0],
-                    },
-                    record: eval.take_record(),
-                });
-            }
-        };
+        // The result is the value the language produces: each struct field
+        // under its key, and no hidden field.
+        let value = raw.to_value(&checked.types, &checked.import_roots);
         let record = self.program.finish(&mut eval, at)?;
         Ok((value, record))
     }
@@ -1013,25 +1027,6 @@ impl FunctionDyn<'_> {
                     at.span,
                     format!(
                         "the value for the parameter `{name}` of `{}` does not fit `{shown}`: {detail}",
-                        self.address
-                    ),
-                ),
-            }],
-        }
-    }
-
-    /// Returns the `E0618` a call stops with when the result cannot be handed
-    /// back.
-    fn result_error(&self, files: &[NamedSource], reason: &str, at: SourceSpan) -> Diagnostics {
-        Diagnostics {
-            files: files.to_vec(),
-            items: vec![FileDiagnostic {
-                file: Some(at.file),
-                diagnostic: Diagnostic::error(
-                    "E0618",
-                    at.span,
-                    format!(
-                        "the result of `{}` cannot be handed to the host: {reason}",
                         self.address
                     ),
                 ),

@@ -1669,3 +1669,55 @@ fn a_dynamic_symbol_argument_the_host_rejects_is_e0824() {
         Value::Int(1)
     );
 }
+
+#[test]
+fn a_dynamic_result_is_the_evaluated_value() {
+    let source = "struct Item { name: Str as \"Name\", hidden secret: Str = \"s\" }\n\n\
+                  fn item() -> Item = Item { name = \"x\" }\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let item = program
+        .function_dyn("item", &Signature::new().returns(Param::Dynamic))
+        .expect("`item` takes nothing");
+    let value = item
+        .call(&CallOptions::default(), Vec::new())
+        .expect("the call succeeds");
+    assert_eq!(
+        value,
+        Value::Struct {
+            name: "Item".to_owned(),
+            fields: vec![("Name".to_owned(), Value::Str("x".to_owned()))],
+        }
+    );
+}
+
+#[test]
+fn a_dynamic_handle_over_a_function_result_is_refused() {
+    let source = "struct S { a: Int = 1 }\n\n\
+                  fn make() -> Fn(Int) -> Int = fn(x: Int) = x\n\n\
+                  fn body() -> Part<S> = part { a = 2 }\n\n\
+                  fn handlers() -> List<Fn(Int) -> Int> = [fn(x: Int) = x]\n\n\
+                  fn parts() -> Map<Str, Part<S>> = { a = part { a = 3 } }\n\n\
+                  fn maybe() -> Option<Fn(Int) -> Int> = none\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    for address in ["make", "body", "handlers", "parts", "maybe"] {
+        let error = program
+            .function_dyn(address, &Signature::new().returns(Param::Dynamic))
+            .unwrap_err();
+        assert!(
+            matches!(error, LookupError::ReturnsNoValue { .. }),
+            "{address}: {error}"
+        );
+    }
+}

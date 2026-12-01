@@ -547,6 +547,8 @@ pub enum LookupError {
     /// The result type contains an opaque type, and a capability never leaves
     /// the call.
     ReturnsCapability,
+    /// The result is a function or a part, which no value holds.
+    ReturnsNoValue,
 }
 ```
 
@@ -633,7 +635,14 @@ the host loads it, not on its first call.
 A handle, typed or dynamic, over a function whose result type contains an
 opaque type is refused at the lookup with [`LookupError::ReturnsCapability`],
 because a capability never leaves the call that received it. Inside the
-program, functions pass capabilities to each other freely.
+program, functions pass capabilities to each other freely. A dynamic handle
+over a function that returns a function or a part is refused with
+[`LookupError::ReturnsNoValue`], because a value holds neither.
+
+The result of a dynamic call is the value the language produces, the same
+`Value` that `Evaluated::value` gives: each struct field under its key, and no
+hidden field. The arguments of a call are host-shaped data, so a struct
+argument names its fields as the source names them.
 
 ## 5. Capabilities
 
