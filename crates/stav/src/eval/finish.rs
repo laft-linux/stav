@@ -37,6 +37,7 @@ impl<'c> Eval<'c> {
             .iter()
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
+            self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.import_roots);
             self.check_refs(root, &value);
             self.collect_symbols(root, &mut Vec::new(), &mut symbols);
@@ -58,6 +59,11 @@ impl<'c> Eval<'c> {
             };
             return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
         };
+        for (_, end) in &ends {
+            if let End::Value(value) = end {
+                self.check_capabilities(value)?;
+            }
+        }
         let value = self.partial(root, &ends);
         let nodes: Vec<NodeId> = found
             .iter()
@@ -330,6 +336,52 @@ impl<'c> Eval<'c> {
             found.push(diagnostic);
         }
         Ok(())
+    }
+
+    /// Returns `E0821` when a capability is in a value that would be
+    /// rendered. The checker keeps capabilities out of data, so this guards
+    /// against a value that slipped through.
+    fn check_capabilities(&self, value: &Val) -> R<()> {
+        if !value.has_capability() {
+            return Ok(());
+        }
+        let at = self.root_span();
+        Err(self.stop(
+            at,
+            Diagnostic::error(
+                "E0821",
+                at.span,
+                "a capability reaches a value that is rendered",
+            )
+            .with_help("use the capability inside the call that received it"),
+        ))
+    }
+
+    /// Returns the span of the root struct, or the start of the first entry
+    /// file for a library root.
+    fn root_span(&self) -> SourceSpan {
+        match self.root {
+            Some(root) => {
+                let def = self.c.types.structure(root);
+                SourceSpan {
+                    file: def.file,
+                    span: def.span,
+                }
+            }
+            None => {
+                let file = self
+                    .c
+                    .program
+                    .entries
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| FileId::new(0));
+                SourceSpan {
+                    file,
+                    span: Span { start: 0, end: 0 },
+                }
+            }
+        }
     }
 
     /// Returns what is wrong when `value` violates `predicate`.

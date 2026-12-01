@@ -126,6 +126,7 @@ The first digits of a code name the area it belongs to.
 | [E0804](#e0804) | a value that cannot be rendered in the requested format |
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
 | [E0806](#e0806) | a value that fails a `check` of its struct |
+| [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [W0101](#w0101) | a doc comment that documents nothing |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
@@ -2840,6 +2841,12 @@ error[E0806]: a check of `Service` fails
 ```
 
 Change the value so that `c` holds, change the rule, or give the field a default that keeps it. A rule that needs what the root does not hold, such as a package index, belongs to the host.
+
+### E0821
+
+A capability is in a value that the host renders. A capability is not data: the checker keeps it out of struct fields, sum payloads and `Data`, so a well-typed program cannot reach this. The evaluator refuses a value that holds one rather than rendering it, because the output would hand the program's authority to anything that reads it.
+
+Use the capability inside the call that received it. A rendered value carries no capability.
 
 ### E0824
 

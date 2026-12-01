@@ -332,6 +332,29 @@ impl Val {
         matches!(self, Val::None)
     }
 
+    /// Returns whether a capability is anywhere in the value. The checker
+    /// keeps capabilities out of data, so this only holds for a value that
+    /// would otherwise reach a rendered value.
+    pub(crate) fn has_capability(&self) -> bool {
+        let mut work = vec![self];
+        while let Some(value) = work.pop() {
+            match value {
+                Val::Capability(_) => return true,
+                Val::List(s) | Val::Set(s) => work.extend(&s.items),
+                Val::Map(m) => {
+                    for (key, item) in &m.entries {
+                        work.push(key);
+                        work.push(item);
+                    }
+                }
+                Val::Struct(s) => work.extend(&s.fields),
+                Val::Variant(v) => work.extend(&v.fields),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Returns whether two values are structurally equal. Symbols and
     /// references compare by their text, not by where they were written.
     pub(crate) fn equals(&self, other: &Val) -> bool {
@@ -547,3 +570,7 @@ fn order_all(a: &[Val], b: &[Val]) -> Ordering {
     }
     a.len().cmp(&b.len())
 }
+
+#[cfg(test)]
+#[path = "val_tests.rs"]
+mod tests;
