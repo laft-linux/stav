@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use super::body::Pending;
 use super::env::Env;
+use super::grow;
 use super::merge::Seg;
 use crate::check::model::UnitId;
 use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, Types};
@@ -103,6 +104,138 @@ pub(crate) struct VariantVal {
     pub(crate) depth: u32,
 }
 
+/// One thing waiting to be dropped without recursing through the native
+/// stack: a value, or the root of an environment trie.
+enum Work {
+    Value(Val),
+    Env(Rc<super::env::Node>),
+}
+
+/// Drops the elements of a collection without recursing through the native
+/// stack, so that a value at the depth limit is released on any stack.
+fn drop_items(items: impl IntoIterator<Item = Val>) {
+    let mut work = Vec::new();
+    for item in items {
+        queue(item, &mut work);
+    }
+    drop_work(work);
+}
+
+/// Drops an environment trie and everything its bindings hold without
+/// recursing through the native stack.
+pub(crate) fn drop_env(root: Rc<super::env::Node>) {
+    drop_work(vec![Work::Env(root)]);
+}
+
+fn drop_work(mut work: Vec<Work>) {
+    use super::env::Slot;
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Value(value) => match value {
+                Val::List(rc) | Val::Set(rc) => {
+                    if let Ok(mut seq) = Rc::try_unwrap(rc) {
+                        for item in seq.items.drain(..) {
+                            queue(item, &mut work);
+                        }
+                    }
+                }
+                Val::Map(rc) => {
+                    if let Ok(mut map) = Rc::try_unwrap(rc) {
+                        for (key, item) in map.entries.drain(..) {
+                            queue(key, &mut work);
+                            queue(item, &mut work);
+                        }
+                    }
+                }
+                Val::Struct(rc) => {
+                    if let Ok(mut structure) = Rc::try_unwrap(rc) {
+                        for item in structure.fields.drain(..) {
+                            queue(item, &mut work);
+                        }
+                    }
+                }
+                Val::Variant(rc) => {
+                    if let Ok(mut variant) = Rc::try_unwrap(rc) {
+                        for item in variant.fields.drain(..) {
+                            queue(item, &mut work);
+                        }
+                    }
+                }
+                Val::Fn(rc) => {
+                    if let Ok(FnVal::Lambda { env, .. }) = Rc::try_unwrap(rc)
+                        && let Some(root) = env.into_root()
+                    {
+                        work.push(Work::Env(root));
+                    }
+                }
+                _ => {}
+            },
+            Work::Env(rc) => {
+                if let Ok(node) = Rc::try_unwrap(rc) {
+                    match node {
+                        super::env::Node::Branch { children, .. } => {
+                            for child in children.into_iter().flatten() {
+                                work.push(Work::Env(child));
+                            }
+                        }
+                        super::env::Node::Leaf(slot) => match slot {
+                            Slot::Ready(value) => queue(value, &mut work),
+                            Slot::Late(late) => {
+                                if let Ok(late) = Rc::try_unwrap(late)
+                                    && let Some(root) = late.env.into_root()
+                                {
+                                    work.push(Work::Env(root));
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adds a value that holds others to the drop worklist, and drops one that
+/// does not.
+fn queue(value: Val, work: &mut Vec<Work>) {
+    match value {
+        Val::List(_)
+        | Val::Set(_)
+        | Val::Map(_)
+        | Val::Struct(_)
+        | Val::Variant(_)
+        | Val::Fn(_) => {
+            work.push(Work::Value(value));
+        }
+        _ => {}
+    }
+}
+
+impl Drop for Seq {
+    fn drop(&mut self) {
+        drop_items(std::mem::take(&mut self.items));
+    }
+}
+
+impl Drop for MapVal {
+    fn drop(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        drop_items(entries.into_iter().flat_map(|(key, item)| [key, item]));
+    }
+}
+
+impl Drop for StructVal {
+    fn drop(&mut self) {
+        drop_items(std::mem::take(&mut self.fields));
+    }
+}
+
+impl Drop for VariantVal {
+    fn drop(&mut self) {
+        drop_items(std::mem::take(&mut self.fields));
+    }
+}
+
 /// A function value.
 #[derive(Debug)]
 pub(crate) enum FnVal {
@@ -153,16 +286,6 @@ pub(crate) struct Nested {
     pub(crate) range: Range<usize>,
 }
 
-/// Returns the depth of a collection holding `items`.
-pub(crate) fn depth_of<'a>(items: impl IntoIterator<Item = &'a Val>) -> u32 {
-    items
-        .into_iter()
-        .map(Val::depth)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1)
-}
-
 /// A value ordered by [`Val::order`], so that map keys can be found in
 /// ordered collections. Keys are strings and variants without payload,
 /// whose order agrees with [`Val::equals`].
@@ -208,7 +331,7 @@ impl Val {
     /// Returns whether two values are structurally equal. Symbols and
     /// references compare by their text, not by where they were written.
     pub(crate) fn equals(&self, other: &Val) -> bool {
-        match (self, other) {
+        grow(|| match (self, other) {
             (Val::None, Val::None) => true,
             (Val::Bool(a), Val::Bool(b)) => a == b,
             (Val::Int(a), Val::Int(b)) => a == b,
@@ -234,7 +357,7 @@ impl Val {
                 a.sum == b.sum && a.index == b.index && all_equal(&a.fields, &b.fields)
             }
             _ => false,
-        }
+        })
     }
 
     fn rank(&self) -> u8 {
@@ -262,7 +385,7 @@ impl Val {
     /// bytewise, variants in declaration order, and collections
     /// lexicographically. Sets, map keys and `sort` use this order.
     pub(crate) fn order(&self, other: &Val) -> Ordering {
-        match (self, other) {
+        grow(|| match (self, other) {
             (Val::Bool(a), Val::Bool(b)) => a.cmp(b),
             (Val::Int(a), Val::Int(b)) => a.cmp(b),
             (Val::Float(a), Val::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
@@ -291,7 +414,7 @@ impl Val {
                     .then_with(|| order_all(&a.fields, &b.fields))
             }
             _ => self.rank().cmp(&other.rank()),
-        }
+        })
     }
 
     /// Returns the text a value has in interpolation and `toStr`: strings
@@ -326,77 +449,83 @@ impl Val {
     /// Converts the value to its public form, where a struct holds each
     /// field under its key and no hidden field.
     pub(crate) fn to_value(&self, types: &Types, roots: &[ImportRoot]) -> Value {
-        let fields = |defs: Vec<&str>, values: &[Val]| -> Vec<(String, Value)> {
-            defs.into_iter()
-                .zip(values)
-                .map(|(name, v)| (name.to_owned(), v.to_value(types, roots)))
-                .collect()
-        };
-        match self {
-            Val::None | Val::Fn(_) | Val::Part(_) => Value::None,
-            Val::Bool(b) => Value::Bool(*b),
-            Val::Int(i) => Value::Int(*i),
-            Val::Float(f) => Value::Float(*f),
-            Val::Str(s) => Value::Str(s.to_string()),
-            Val::Path(p) => Value::Path {
-                root: roots
-                    .get(p.root)
-                    .map(|r| r.path().to_path_buf())
-                    .unwrap_or_default(),
-                rel: p.rel.clone(),
-            },
-            Val::Symbol(s) => Value::Symbol {
-                ty: types
-                    .symbols
-                    .get(s.ty.index())
-                    .map_or_else(String::new, |d| d.name.clone()),
-                text: s.text.clone(),
-            },
-            Val::Ref(r) => Value::Ref(r.label.clone()),
-            Val::List(s) => Value::List(s.items.iter().map(|v| v.to_value(types, roots)).collect()),
-            Val::Set(s) => Value::Set(s.items.iter().map(|v| v.to_value(types, roots)).collect()),
-            Val::Map(m) => Value::Map(
-                m.entries
-                    .iter()
-                    .map(|(k, v)| (k.text(types), v.to_value(types, roots)))
-                    .collect(),
-            ),
-            Val::Struct(s) => {
-                let def = types.structure(s.id);
-                Value::Struct {
-                    name: def.name.clone(),
-                    fields: def
-                        .fields
+        grow(|| {
+            let fields = |defs: Vec<&str>, values: &[Val]| -> Vec<(String, Value)> {
+                defs.into_iter()
+                    .zip(values)
+                    .map(|(name, v)| (name.to_owned(), v.to_value(types, roots)))
+                    .collect()
+            };
+            match self {
+                Val::None | Val::Fn(_) | Val::Part(_) => Value::None,
+                Val::Bool(b) => Value::Bool(*b),
+                Val::Int(i) => Value::Int(*i),
+                Val::Float(f) => Value::Float(*f),
+                Val::Str(s) => Value::Str(s.to_string()),
+                Val::Path(p) => Value::Path {
+                    root: roots
+                        .get(p.root)
+                        .map(|r| r.path().to_path_buf())
+                        .unwrap_or_default(),
+                    rel: p.rel.clone(),
+                },
+                Val::Symbol(s) => Value::Symbol {
+                    ty: types
+                        .symbols
+                        .get(s.ty.index())
+                        .map_or_else(String::new, |d| d.name.clone()),
+                    text: s.text.clone(),
+                },
+                Val::Ref(r) => Value::Ref(r.label.clone()),
+                Val::List(s) => {
+                    Value::List(s.items.iter().map(|v| v.to_value(types, roots)).collect())
+                }
+                Val::Set(s) => {
+                    Value::Set(s.items.iter().map(|v| v.to_value(types, roots)).collect())
+                }
+                Val::Map(m) => Value::Map(
+                    m.entries
                         .iter()
-                        .zip(&s.fields)
-                        .filter_map(|(f, v)| {
-                            Some((f.output_key()?.to_owned(), v.to_value(types, roots)))
-                        })
+                        .map(|(k, v)| (k.text(types), v.to_value(types, roots)))
                         .collect(),
+                ),
+                Val::Struct(s) => {
+                    let def = types.structure(s.id);
+                    Value::Struct {
+                        name: def.name.clone(),
+                        fields: def
+                            .fields
+                            .iter()
+                            .zip(&s.fields)
+                            .filter_map(|(f, v)| {
+                                Some((f.output_key()?.to_owned(), v.to_value(types, roots)))
+                            })
+                            .collect(),
+                    }
+                }
+                Val::Tag(sum, _) => {
+                    let def = types.sum(*sum);
+                    Value::Variant {
+                        ty: def.name.clone(),
+                        name: self.text(types),
+                        fields: None,
+                    }
+                }
+                Val::Variant(v) => {
+                    let def = types.sum(v.sum);
+                    let variant = def.variants.get(v.index as usize);
+                    let names = variant
+                        .and_then(|v| v.fields.as_ref())
+                        .map(|f| f.iter().map(|p| p.name.as_str()).collect())
+                        .unwrap_or_default();
+                    Value::Variant {
+                        ty: def.name.clone(),
+                        name: variant.map_or_else(String::new, |v| v.name.clone()),
+                        fields: Some(fields(names, &v.fields)),
+                    }
                 }
             }
-            Val::Tag(sum, _) => {
-                let def = types.sum(*sum);
-                Value::Variant {
-                    ty: def.name.clone(),
-                    name: self.text(types),
-                    fields: None,
-                }
-            }
-            Val::Variant(v) => {
-                let def = types.sum(v.sum);
-                let variant = def.variants.get(v.index as usize);
-                let names = variant
-                    .and_then(|v| v.fields.as_ref())
-                    .map(|f| f.iter().map(|p| p.name.as_str()).collect())
-                    .unwrap_or_default();
-                Value::Variant {
-                    ty: def.name.clone(),
-                    name: variant.map_or_else(String::new, |v| v.name.clone()),
-                    fields: Some(fields(names, &v.fields)),
-                }
-            }
-        }
+        })
     }
 }
 
@@ -412,11 +541,4 @@ fn order_all(a: &[Val], b: &[Val]) -> Ordering {
         }
     }
     a.len().cmp(&b.len())
-}
-
-/// Sorts values into canonical order and removes duplicates.
-pub(crate) fn canonical(mut items: Vec<Val>) -> Vec<Val> {
-    items.sort_by(Val::order);
-    items.dedup_by(|a, b| a.equals(b));
-    items
 }

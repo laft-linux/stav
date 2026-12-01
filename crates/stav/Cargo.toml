@@ -17,6 +17,7 @@ workspace = true
 regex.workspace = true
 regex-syntax.workspace = true
 serde.workspace = true
+stacker.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

@@ -206,6 +206,54 @@ impl Value {
         render::json::canonical(self)
     }
 
+    /// Drops the value without recursing through the thread's stack.
+    ///
+    /// Dropping a `Value` normally recurses once per level of nesting, so a
+    /// host that drops a value nested near [`Limits::depth`](crate::Limits)
+    /// on a small stack can exhaust it. This method walks the tree with a
+    /// worklist instead. Stav itself drops the values it evaluates this way,
+    /// so only a value the host holds needs the call.
+    ///
+    /// ```
+    /// use stav::Value;
+    ///
+    /// let mut value = Value::None;
+    /// for _ in 0..1000 {
+    ///     value = Value::List(vec![value]);
+    /// }
+    /// value.drop_deep();
+    /// ```
+    pub fn drop_deep(self) {
+        let mut work = Vec::new();
+        queue_value(self, &mut work);
+        while let Some(value) = work.pop() {
+            match value {
+                Value::List(items) | Value::Set(items) => {
+                    for item in items {
+                        queue_value(item, &mut work);
+                    }
+                }
+                Value::Map(entries)
+                | Value::Struct {
+                    fields: entries, ..
+                } => {
+                    for (_, item) in entries {
+                        queue_value(item, &mut work);
+                    }
+                }
+                Value::Variant {
+                    fields: Some(fields),
+                    ..
+                } => {
+                    for (_, item) in fields {
+                        queue_value(item, &mut work);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Returns a short description of the value for diagnostics, cut off
     /// after about 40 characters.
     pub(crate) fn describe(&self) -> String {
@@ -216,6 +264,20 @@ impl Value {
             return format!("{cut}...");
         }
         text
+    }
+}
+
+/// Queues a value that holds others for [`Value::drop_deep`], and drops
+/// one that does not.
+fn queue_value(value: Value, work: &mut Vec<Value>) {
+    match value {
+        Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Struct { .. } => {
+            work.push(value);
+        }
+        Value::Variant {
+            fields: Some(_), ..
+        } => work.push(value),
+        _ => {}
     }
 }
 

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::val::{FnVal, Val};
+use super::val::{FnVal, Val, drop_env};
 use crate::check::model::{LocalId, UnitId};
 use crate::check::types::TypeId;
 
@@ -27,7 +27,7 @@ const BITS: u32 = 4;
 const WIDTH: usize = 1 << BITS;
 
 #[derive(Debug)]
-enum Node {
+pub(crate) enum Node {
     /// The children for the next bits of a local, which start at bit
     /// `shift`.
     Branch {
@@ -35,6 +35,21 @@ enum Node {
         children: [Option<Rc<Node>>; WIDTH],
     },
     Leaf(Slot),
+}
+
+impl Env {
+    /// Returns the root of the trie, for dropping it without recursion.
+    pub(crate) fn into_root(mut self) -> Option<Rc<Node>> {
+        self.0.take()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        if let Some(root) = self.0.take() {
+            drop_env(root);
+        }
+    }
 }
 
 /// What a local is bound to.

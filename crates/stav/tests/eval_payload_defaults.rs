@@ -268,10 +268,8 @@ fn constructor_defaults_are_evaluated_before_custom_refinements() {
 #[test]
 fn read_free_declared_payload_defaults_are_cached_across_constructions() {
     let source = "type B = item(n: Int = len(range(0, 10000)))\nfn read(b: B) -> Int = match b { B.item(n) => n + n + n }\nstruct Root { a: Int = read(B.item()), b: Int = read(B.item()) }";
-    let limits = Limits {
-        steps: 15000,
-        ..Limits::default()
-    };
+    let mut limits = Limits::default();
+    limits.steps = 15000;
     let value = evaluate_with_limits(source, &limits).unwrap_or_else(|errors| {
         panic!("cached defaults must stay within the step limit:\n{errors}")
     });

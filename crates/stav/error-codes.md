@@ -101,12 +101,13 @@ The first digits of a code name the area it belongs to.
 | [E0608](#e0608) | `fail(...)` was called |
 | [E0609](#e0609) | an invalid computed regular expression |
 | [E0610](#e0610) | a recursive function |
-| [E0611](#e0611) | the step limit or the nesting limit was exceeded |
+| [E0611](#e0611) | the step limit was exceeded |
 | [E0612](#e0612) | a size limit was exceeded |
 | [E0613](#e0613) | a symbol whose text the host rejects |
 | [E0614](#e0614) | a host value that names no input or does not fit its type |
 | [E0615](#e0615) | a host function panicked |
 | [E0616](#e0616) | the call was cancelled or its deadline passed |
+| [E0617](#e0617) | the depth limit was exceeded |
 | [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
 | [E0701](#e0701) | a file or module that does not exist or cannot be read |
@@ -2378,7 +2379,7 @@ Iterate over a finite collection instead, as the help shows with `fold` over `ra
 
 ### E0611
 
-Evaluation needs more steps than its step limit allows, or nests calls and expressions deeper than the evaluator allows. The default step limit is 50 000 000. `stav eval --fuel` sets another one.
+Evaluation needs more steps than its step limit allows. The default step limit is 50 000 000. `stav eval --fuel` sets another one.
 
 <!-- file: e0611.stav -->
 
@@ -2404,7 +2405,7 @@ Make the computation smaller, or raise the limit with `--fuel`.
 
 ### E0612
 
-A value grows larger than a size limit. One string may hold 16 MiB, one collection 10 000 000 elements, and all values built together 512 MiB. Values nested more than 128 levels deep and attribute paths longer than 128 steps are reported too.
+A value grows larger than a size limit. One string may hold 16 MiB, one collection 10 000 000 elements, and all values built together 512 MiB.
 
 <!-- file: e0612.stav -->
 
@@ -2456,6 +2457,14 @@ Fix what the host function does, or report the panic to whoever wrote it.
 The host cancelled the call, or the deadline it gave has passed. A call checks the token and the deadline between evaluation steps, and again when a host function returns, so a token tripped while no host function runs stops the call within a step. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
 
 Cancel the call again with a smaller workload, or raise the deadline.
+
+### E0617
+
+Evaluation nests calls or values deeper than the depth limit allows. The limit is 1000 by default, and `Limits.depth` sets it. Calls and expressions count one level each, and so does every collection that holds another. A value built deeper than the limit stops the evaluation where it is built, and so does a `Data` value that the host supplies. An attribute path longer than the limit is reported too.
+
+Stav grows the stack of its own walks, so the limit describes the shape of a program rather than the stack of the host's thread. A platform whose stack cannot grow clamps the limit to 384. Dropping a value that Stav returned is the host's own work: a host that drops such a value on a small stack calls `Value::drop_deep`, and Stav drops its own values without growing the stack.
+
+Flatten the chain of calls or the value, or raise the depth limit. The `stav` command uses the default, so a program it evaluates can only flatten its work.
 
 ### E0618
 

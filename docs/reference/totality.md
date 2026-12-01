@@ -286,6 +286,7 @@ Terminating is not the same as finishing quickly. Nested folds can build a strin
 | total size of the strings and collections built | 512 MiB | [`E0612`](/reference/error-codes#e0612) |
 | length of one string | 16 MiB | [`E0612`](/reference/error-codes#e0612) |
 | number of elements of one list, set or map | 10 000 000 | [`E0612`](/reference/error-codes#e0612) |
+| depth of calls and values | 1000 | [`E0617`](/reference/error-codes#e0617) |
 
 The size limit counts every value evaluation builds, intermediate ones included, so it bounds the memory that live values can take.
 
@@ -297,7 +298,7 @@ Evaluation counts one step for:
 - every entry of the `Data` maps it merges,
 - every byte of every regular expression it compiles, and every 64 bytes of every string matched against one.
 
-Two more bounds keep evaluation from exhausting the stack. Expressions, calls and the computing of merged attributes may nest at most 384 levels deep, beyond which evaluation stops with `E0611`. Values may nest at most 128 levels deep, beyond which it stops with `E0612`. Typed values never come close, so these bounds only matter for `Data` values built in loops.
+The depth limit counts calls and expressions, and every collection that holds another. Stav grows the stack of its own walks as it needs to, so the limit describes the shape of a program rather than the stack of the host's thread. A host sets the limit through `Limits::depth`, and a host that drops a deep value on a small stack calls `Value::drop_deep` instead of dropping it directly.
 
 ### Step limit
 

@@ -448,6 +448,14 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
         };
+        if let Err(Stop(stop)) = eval.check_cancelled(at) {
+            let mut items = eval.errors;
+            items.push(*stop);
+            return Err(Diagnostics {
+                files: files(),
+                items: sorted(items),
+            });
+        }
         R::from_stav(HostValue::Data(value)).map_err(|reason| {
             self.result_error(
                 &files(),

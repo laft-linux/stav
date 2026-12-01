@@ -88,7 +88,7 @@ impl<'c> Eval<'c> {
                     let key = self.apply(f, vec![item.clone()], at)?;
                     keyed.push((key, item.clone()));
                 }
-                keyed.sort_by(|(a, _), (b, _)| a.order(b));
+                self.sort_by(&mut keyed, at, |(a, _), (b, _)| a.order(b))?;
                 self.new_list(keyed.into_iter().map(|(_, item)| item).collect(), at)
             }
             _ => {
@@ -168,6 +168,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut out = String::new();
                 for (i, item) in items.items.iter().enumerate() {
+                    self.loop_check(i, at)?;
                     if i > 0 {
                         out.push_str(sep);
                     }
@@ -186,7 +187,8 @@ impl<'c> Eval<'c> {
                     return Err(self.empty_argument(span(1), "split", "sep"));
                 }
                 let mut items = Vec::new();
-                for part in s.split(&**sep) {
+                for (i, part) in s.split(&**sep).enumerate() {
+                    self.loop_check(i, at)?;
                     items.push(self.new_str(part.to_owned(), at)?);
                 }
                 self.new_list(items, at)
@@ -213,8 +215,8 @@ impl<'c> Eval<'c> {
                 s.trim_end_matches(|c: char| c.is_ascii_whitespace())
                     .to_owned()
             }),
-            Builtin::Lower => self.text_fn(&a, at, str::to_ascii_lowercase),
-            Builtin::Upper => self.text_fn(&a, at, str::to_ascii_uppercase),
+            Builtin::Lower => self.case_fn(&a, at, false),
+            Builtin::Upper => self.case_fn(&a, at, true),
             Builtin::StartsWith | Builtin::EndsWith => {
                 let (Val::Str(s), Val::Str(p)) = (&a, &b0) else {
                     return Err(self.wrong(at));
@@ -227,7 +229,17 @@ impl<'c> Eval<'c> {
             }
             Builtin::Contains => Ok(Val::Bool(match (&a, &b0) {
                 (Val::Str(s), Val::Str(needle)) => s.contains(&**needle),
-                (Val::List(list), needle) => list.items.iter().any(|v| v.equals(needle)),
+                (Val::List(list), needle) => {
+                    let mut found = false;
+                    for (i, value) in list.items.iter().enumerate() {
+                        self.loop_check(i, at)?;
+                        if value.equals(needle) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found
+                }
                 (Val::Set(set), needle) => set.items.binary_search_by(|v| v.order(needle)).is_ok(),
                 _ => return Err(self.wrong(at)),
             })),
@@ -276,7 +288,8 @@ impl<'c> Eval<'c> {
                     lines.pop();
                 }
                 let mut items = Vec::with_capacity(lines.len());
-                for line in lines {
+                for (i, line) in lines.into_iter().enumerate() {
+                    self.loop_check(i, at)?;
                     items.push(self.new_str(line.to_owned(), at)?);
                 }
                 self.new_list(items, at)
@@ -293,16 +306,15 @@ impl<'c> Eval<'c> {
                     ));
                 }
                 let prefix = " ".repeat(usize::try_from(*n).unwrap_or(0));
-                let lines: Vec<String> = s
-                    .split('\n')
-                    .map(|line| {
-                        if line.is_empty() {
-                            String::new()
-                        } else {
-                            format!("{prefix}{line}")
-                        }
-                    })
-                    .collect();
+                let mut lines: Vec<String> = Vec::with_capacity(s.matches('\n').count() + 1);
+                for (i, line) in s.split('\n').enumerate() {
+                    self.loop_check(i, at)?;
+                    lines.push(if line.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{prefix}{line}")
+                    });
+                }
                 let len: usize = lines.iter().map(|l| l.len() + 1).sum();
                 self.reserve_str(len, at)?;
                 self.new_str(lines.join("\n"), at)
@@ -313,36 +325,44 @@ impl<'c> Eval<'c> {
                 };
                 let len: usize = list.items.iter().map(|l| l.items().len()).sum();
                 self.reserve(u64::try_from(len).unwrap_or(u64::MAX), at)?;
-                let items = list
-                    .items
-                    .iter()
-                    .flat_map(|l| l.items().iter().cloned())
-                    .collect();
+                let mut items = Vec::with_capacity(len);
+                let mut count = 0;
+                for item in &list.items {
+                    for value in item.items() {
+                        self.loop_check(count, at)?;
+                        count += 1;
+                        items.push(value.clone());
+                    }
+                }
                 self.new_list(items, at)
             }
             Builtin::Sort => {
                 let mut items = a.items().to_vec();
-                items.sort_by(Val::order);
+                self.sort_by(&mut items, at, |a, b| a.order(b))?;
                 self.new_list(items, at)
             }
             Builtin::Unique => {
                 let items = a.items();
                 let mut order: Vec<usize> = (0..items.len()).collect();
-                order.sort_by(|&x, &y| items[x].order(&items[y]).then(x.cmp(&y)));
+                self.sort_by(&mut order, at, |x, y| {
+                    items[*x].order(&items[*y]).then(x.cmp(y))
+                })?;
                 let mut keep = vec![false; items.len()];
                 let mut previous: Option<usize> = None;
-                for i in order {
-                    if previous.is_none_or(|p| !items[p].equals(&items[i])) {
-                        keep[i] = true;
+                for (i, position) in order.into_iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    if previous.is_none_or(|p| !items[p].equals(&items[position])) {
+                        keep[position] = true;
                     }
-                    previous = Some(i);
+                    previous = Some(position);
                 }
-                let unique = items
-                    .iter()
-                    .zip(keep)
-                    .filter(|(_, k)| *k)
-                    .map(|(v, _)| v.clone())
-                    .collect();
+                let mut unique = Vec::with_capacity(items.len());
+                for (i, (value, kept)) in items.iter().zip(keep).enumerate() {
+                    self.loop_check(i, at)?;
+                    if kept {
+                        unique.push(value.clone());
+                    }
+                }
                 self.new_list(unique, at)
             }
             Builtin::Reverse => {
@@ -359,7 +379,12 @@ impl<'c> Eval<'c> {
                 }
                 let len = u64::try_from(i128::from(end) - i128::from(start)).unwrap_or(u64::MAX);
                 self.reserve(len, at)?;
-                self.new_list((start..end).map(Val::Int).collect(), at)
+                let mut items = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+                for (i, value) in (start..end).enumerate() {
+                    self.loop_check(i, at)?;
+                    items.push(Val::Int(value));
+                }
+                self.new_list(items, at)
             }
             Builtin::First => Ok(a.items().first().cloned().unwrap_or(Val::None)),
             Builtin::Last => Ok(a.items().last().cloned().unwrap_or(Val::None)),
@@ -373,28 +398,34 @@ impl<'c> Eval<'c> {
                 _ => return Err(self.wrong(at)),
             }),
             Builtin::ToList => {
-                let items = a.items().to_vec();
+                let mut items = Vec::with_capacity(a.items().len());
+                for (i, item) in a.items().iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    items.push(item.clone());
+                }
                 self.new_list(items, at)
             }
             Builtin::ToSet => {
-                let items = a.items().to_vec();
+                let mut items = Vec::with_capacity(a.items().len());
+                for (i, item) in a.items().iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    items.push(item.clone());
+                }
                 self.new_set(items, at)
             }
             Builtin::Keys | Builtin::Values => {
                 let Val::Map(map) = &a else {
                     return Err(self.wrong(at));
                 };
-                let items = map
-                    .entries
-                    .iter()
-                    .map(|(k, v)| {
-                        if b == Builtin::Keys {
-                            k.clone()
-                        } else {
-                            v.clone()
-                        }
-                    })
-                    .collect();
+                let mut items = Vec::with_capacity(map.entries.len());
+                for (i, (k, v)) in map.entries.iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    items.push(if b == Builtin::Keys {
+                        k.clone()
+                    } else {
+                        v.clone()
+                    });
+                }
                 self.new_list(items, at)
             }
             Builtin::HasKey => match &a {
@@ -413,13 +444,17 @@ impl<'c> Eval<'c> {
                 let (Val::Map(left), Val::Map(right)) = (&a, &b0) else {
                     return Err(self.wrong(at));
                 };
-                let mut entries: Vec<(Val, Val)> = left
-                    .entries
-                    .iter()
-                    .filter(|(k, _)| map_get(right, k).is_none())
-                    .cloned()
-                    .collect();
-                entries.extend(right.entries.iter().cloned());
+                let mut entries: Vec<(Val, Val)> = Vec::with_capacity(left.entries.len());
+                for (i, entry) in left.entries.iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    if map_get(right, &entry.0).is_none() {
+                        entries.push(entry.clone());
+                    }
+                }
+                for (i, entry) in right.entries.iter().enumerate() {
+                    self.loop_check(i, at)?;
+                    entries.push(entry.clone());
+                }
                 self.new_map(entries, at)
             }
             Builtin::Min | Builtin::Max => {
@@ -451,6 +486,25 @@ impl<'c> Eval<'c> {
             }
             _ => Err(self.wrong(at)),
         }
+    }
+
+    /// Converts an ASCII string to lower or upper case, checking the
+    /// cancellation flag as it scans.
+    fn case_fn(&mut self, a: &Val, at: SourceSpan, upper: bool) -> R<Val> {
+        let Val::Str(s) = a else {
+            return Err(self.wrong(at));
+        };
+        let mut bytes = Vec::with_capacity(s.len());
+        for (i, chunk) in s.as_bytes().chunks(4096).enumerate() {
+            self.loop_check(i, at)?;
+            if upper {
+                bytes.extend(chunk.to_ascii_uppercase());
+            } else {
+                bytes.extend(chunk.to_ascii_lowercase());
+            }
+        }
+        let text = String::from_utf8(bytes).expect("ASCII case conversion keeps UTF-8 valid");
+        self.new_str(text, at)
     }
 
     fn empty_argument(&self, at: SourceSpan, function: &str, param: &str) -> super::Stop {

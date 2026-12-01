@@ -20,7 +20,7 @@ use super::call::Building;
 use super::env::Env;
 use super::opaque::{Need, Phase};
 use super::val::{Key, Val};
-use super::{Eval, MAX_VALUE_DEPTH, R, Stop};
+use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::graph;
 use crate::check::model::{SelfRead, UnitId};
@@ -433,12 +433,12 @@ impl<'c> Eval<'c> {
     ) -> R<Vec<(Selected, Val)>> {
         self.merge.nodes.push(Node::new(None, None, 0));
         for p in pending {
-            if p.path.len() > MAX_VALUE_DEPTH as usize {
+            if p.path.len() > self.depth as usize {
                 let at = p.contrib.at();
                 return Err(self.fail(
                     at,
-                    "E0612",
-                    format!("an attribute path is longer than {MAX_VALUE_DEPTH} steps"),
+                    "E0617",
+                    format!("an attribute path is longer than {} steps", self.depth),
                 ));
             }
             self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
@@ -713,17 +713,14 @@ impl<'c> Eval<'c> {
 
     fn structure(&mut self, n: NodeId, ty: TypeId) -> R<()> {
         let at = self.node_at(n);
-        if self.merge.node(n).depth > MAX_VALUE_DEPTH {
+        if self.merge.node(n).depth > self.depth {
             return Err(self.fail(
                 at,
-                "E0612",
-                format!("a value nests more than {MAX_VALUE_DEPTH} levels deep"),
+                "E0617",
+                format!("a value nests more than {} levels deep", self.depth),
             ));
         }
-        self.enter(at)?;
-        let result = self.structure_inner(n, ty);
-        self.leave();
-        result
+        grow(|| self.structure_inner(n, ty))
     }
 
     fn structure_inner(&mut self, n: NodeId, ty: TypeId) -> R<()> {
@@ -1013,7 +1010,7 @@ impl<'c> Eval<'c> {
                         .collect();
                     for (i, ty) in fields {
                         if let Some(field) = self.merge.child(child, &field_seg(i)) {
-                            self.static_paths(field, ty, validate);
+                            grow(|| self.static_paths(field, ty, validate));
                         }
                     }
                     None
@@ -1021,7 +1018,7 @@ impl<'c> Eval<'c> {
                 _ => None,
             };
             if let Some(ty) = child_ty {
-                self.static_paths(child, ty, validate);
+                grow(|| self.static_paths(child, ty, validate));
             }
         }
     }
@@ -1119,7 +1116,7 @@ impl<'c> Eval<'c> {
         if let Some(found) = self.merge.node(n).coverage.get()[priority as usize] {
             return found;
         }
-        let result = self.covered_inner(n, priority);
+        let result = grow(|| self.covered_inner(n, priority));
         let node = self.merge.node(n);
         let mut cache = node.coverage.get();
         cache[priority as usize] = Some(result);
@@ -1727,13 +1724,10 @@ impl<'c> Eval<'c> {
             }
             State::Open => {}
         }
-        let at = self.node_at(n);
-        self.enter(at)?;
         self.merge.node_mut(n).state = State::Busy;
         self.finalizing.push(n);
-        let result = self.finalize_inner(n);
+        let result = grow(|| self.finalize_inner(n));
         self.finalizing.pop();
-        self.leave();
         match result {
             Ok(Some(value)) => {
                 self.merge.node_mut(n).state = State::Done(value.clone());
@@ -2117,80 +2111,83 @@ impl<'c> Eval<'c> {
         values: Vec<(Val, u32)>,
         at: SourceSpan,
     ) -> R<Val> {
-        let shape = |v: &Val| match v {
-            Val::Map(_) | Val::Struct(_) => 0,
-            Val::List(_) => 1,
-            Val::Set(_) => 2,
-            _ => 3,
-        };
-        let Some(first) = values.first().map(|(v, _)| shape(v)) else {
-            return Ok(Val::None);
-        };
-        if values.iter().any(|(v, _)| shape(v) != first) {
-            let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
-            let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
-            self.report_conflict(n, keys, &ids, Some(&shown), "E0503");
-            return Ok(Val::None);
-        }
-        match first {
-            0 => {
-                if let Some((Val::Struct(s), _)) = values.first()
-                    && values
-                        .iter()
-                        .all(|(v, _)| matches!(v, Val::Struct(o) if o.id == s.id))
-                {
-                    let id = s.id;
-                    let count = s.fields.len();
-                    let mut fields = Vec::with_capacity(count);
-                    for i in 0..count {
-                        let name = self.c.types.structure(id).fields[i].name.clone();
-                        let column = values
+        grow(|| {
+            let shape = |v: &Val| match v {
+                Val::Map(_) | Val::Struct(_) => 0,
+                Val::List(_) => 1,
+                Val::Set(_) => 2,
+                _ => 3,
+            };
+            let Some(first) = values.first().map(|(v, _)| shape(v)) else {
+                return Ok(Val::None);
+            };
+            if values.iter().any(|(v, _)| shape(v) != first) {
+                let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
+                let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
+                self.report_conflict(n, keys, &ids, Some(&shown), "E0503");
+                return Ok(Val::None);
+            }
+            match first {
+                0 => {
+                    if let Some((Val::Struct(s), _)) = values.first()
+                        && values
                             .iter()
-                            .filter_map(|(v, c)| match v {
-                                Val::Struct(s) => s.fields.get(i).map(|f| (f.clone(), *c)),
-                                _ => None,
-                            })
-                            .collect();
-                        keys.push(name);
-                        let merged = self.merge_data(n, keys, column, at);
+                            .all(|(v, _)| matches!(v, Val::Struct(o) if o.id == s.id))
+                    {
+                        let id = s.id;
+                        let count = s.fields.len();
+                        let mut fields = Vec::with_capacity(count);
+                        for i in 0..count {
+                            let name = self.c.types.structure(id).fields[i].name.clone();
+                            let column = values
+                                .iter()
+                                .filter_map(|(v, c)| match v {
+                                    Val::Struct(s) => s.fields.get(i).map(|f| (f.clone(), *c)),
+                                    _ => None,
+                                })
+                                .collect();
+                            keys.push(name);
+                            let merged = self.merge_data(n, keys, column, at);
+                            keys.pop();
+                            fields.push(merged?);
+                        }
+                        return self.new_struct(id, fields, at);
+                    }
+                    let mut grouped: BTreeMap<Key, Vec<(Val, u32)>> = BTreeMap::new();
+                    for (index, (value, id)) in values.iter().enumerate() {
+                        self.loop_check(index, at)?;
+                        let entries = self.entries(value);
+                        self.charge(u64::try_from(entries.len()).unwrap_or(u64::MAX), at)?;
+                        for (key, item) in entries {
+                            grouped.entry(Key(key)).or_default().push((item, *id));
+                        }
+                    }
+                    let mut entries = Vec::with_capacity(grouped.len());
+                    for (Key(key), items) in grouped {
+                        keys.push(key.text(&self.c.types));
+                        let merged = self.merge_data(n, keys, items, at);
                         keys.pop();
-                        fields.push(merged?);
+                        entries.push((key, merged?));
                     }
-                    return self.new_struct(id, fields, at);
+                    self.new_map(entries, at)
                 }
-                let mut grouped: BTreeMap<Key, Vec<(Val, u32)>> = BTreeMap::new();
-                for (value, id) in &values {
-                    let entries = self.entries(value);
-                    self.charge(u64::try_from(entries.len()).unwrap_or(u64::MAX), at)?;
-                    for (key, item) in entries {
-                        grouped.entry(Key(key)).or_default().push((item, *id));
-                    }
+                1 => {
+                    let items = values
+                        .iter()
+                        .flat_map(|(v, _)| v.items().iter().cloned())
+                        .collect();
+                    self.new_list(items, at)
                 }
-                let mut entries = Vec::with_capacity(grouped.len());
-                for (Key(key), items) in grouped {
-                    keys.push(key.text(&self.c.types));
-                    let merged = self.merge_data(n, keys, items, at);
-                    keys.pop();
-                    entries.push((key, merged?));
+                2 => {
+                    let items = values
+                        .iter()
+                        .flat_map(|(v, _)| v.items().iter().cloned())
+                        .collect();
+                    self.new_set(items, at)
                 }
-                self.new_map(entries, at)
+                _ => Ok(self.scalar(n, keys, values)),
             }
-            1 => {
-                let items = values
-                    .iter()
-                    .flat_map(|(v, _)| v.items().iter().cloned())
-                    .collect();
-                self.new_list(items, at)
-            }
-            2 => {
-                let items = values
-                    .iter()
-                    .flat_map(|(v, _)| v.items().iter().cloned())
-                    .collect();
-                self.new_set(items, at)
-            }
-            _ => Ok(self.scalar(n, keys, values)),
-        }
+        })
     }
 
     /// Returns the entries of a map, or the fields of a struct keyed by
@@ -3004,24 +3001,26 @@ impl Eval<'_> {
         children: Vec<(String, &Val, Vec<Origin<'_>>)>,
         prio: Option<Prio>,
     ) -> Vec<(String, usize)> {
-        let mut out = Vec::new();
-        for (key, value, origins) in children {
-            if origins.is_empty() {
-                continue;
+        grow(|| {
+            let mut out = Vec::new();
+            for (key, value, origins) in children {
+                if origins.is_empty() {
+                    continue;
+                }
+                let spans = origins.iter().map(|o| o.placed()).collect();
+                let index = tree.nodes.len();
+                tree.nodes.push(SpanNode {
+                    spans,
+                    prio,
+                    ..SpanNode::default()
+                });
+                let mut inner = self.add_spans(tree, self.inner_origins(value, &origins), prio);
+                inner.sort();
+                tree.nodes[index].children = inner;
+                out.push((key, index));
             }
-            let spans = origins.iter().map(|o| o.placed()).collect();
-            let index = tree.nodes.len();
-            tree.nodes.push(SpanNode {
-                spans,
-                prio,
-                ..SpanNode::default()
-            });
-            let mut inner = self.add_spans(tree, self.inner_origins(value, &origins), prio);
-            inner.sort();
-            tree.nodes[index].children = inner;
-            out.push((key, index));
-        }
-        out
+            out
+        })
     }
 
     /// Returns the parts of `value` with the places that wrote each,

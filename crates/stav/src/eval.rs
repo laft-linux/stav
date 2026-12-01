@@ -37,7 +37,7 @@ use serde::de::DeserializeOwned;
 use self::env::Env;
 use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
-use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal, canonical, depth_of};
+use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
@@ -47,12 +47,17 @@ use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
 use crate::value::{AttrPath, Key, Value};
 
-/// Limits on the work and the memory one evaluation may use.
+/// Limits on the work, the memory and the nesting one evaluation may use.
 ///
 /// Evaluation always terminates, but a terminating program can still take
 /// very long or build very large values, for example by doubling a string
 /// in a loop. Crossing a limit stops evaluation with an error instead.
+///
+/// A host may construct a value with [`Limits::default`] and change the
+/// fields it needs. Fields added in later releases do not break such a
+/// value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     /// The number of evaluation steps. Evaluation counts one per
     /// expression and per statement evaluated, one per element of every
@@ -71,30 +76,58 @@ pub struct Limits {
     /// The number of elements of one list, set or map. Crossing it is
     /// `E0612`.
     pub collection_len: u64,
+    /// How deeply calls and values may nest. Crossing it is `E0617`.
+    ///
+    /// Evaluation and the walks over its values grow their stack as they
+    /// need to, so a host's thread may have any stack size. A platform
+    /// that cannot grow a stack clamps the limit to 384.
+    pub depth: u32,
 }
 
 impl Default for Limits {
     /// Returns 50 000 000 steps, 512 MiB of values, strings of up to
-    /// 16 MiB and collections of up to 10 000 000 elements.
+    /// 16 MiB, collections of up to 10 000 000 elements and a depth of
+    /// 1000.
     fn default() -> Self {
         Self {
             steps: 50_000_000,
             value_bytes: 512 * 1024 * 1024,
             string_bytes: 16 * 1024 * 1024,
             collection_len: 10_000_000,
+            depth: 1000,
         }
     }
 }
 
-/// How deeply values may nest. Every typed value nests far less, so this
-/// only stops `Data` values built in loops, and keeps every recursive walk
-/// over values shallow.
-pub(crate) const MAX_VALUE_DEPTH: u32 = 128;
+/// How deeply an evaluation may nest when the platform cannot grow a
+/// stack.
+pub(crate) const NO_GROW_DEPTH: u32 = 384;
 
-/// How deeply expression evaluation, calls and the finalizing of merged
-/// attributes may nest before evaluation stops with `E0611`, so that a
-/// long chain of calls cannot exhaust the stack.
-pub(crate) const MAX_NESTING: u32 = 384;
+/// The stack kept free before a recursive walk moves to another segment.
+const STACK_RED_ZONE: usize = 64 * 1024;
+
+/// The stack of each segment a recursive walk moves to.
+const STACK_SIZE: usize = 1024 * 1024;
+
+/// Runs `f` on the current stack, or on a new segment when the current one
+/// is nearly exhausted.
+///
+/// Every recursive walk over expressions or values enters a region of its
+/// own, so that an evaluation bounded only by [`Limits::depth`] cannot
+/// exhaust the stack of the host's thread.
+pub(crate) fn grow<T>(f: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(STACK_RED_ZONE, STACK_SIZE, f)
+}
+
+/// Returns the depth limit in force for an evaluation, which is clamped
+/// where the platform cannot grow a stack.
+fn effective_depth(limits: Limits, remaining: Option<usize>) -> u32 {
+    if remaining.is_some() {
+        limits.depth
+    } else {
+        limits.depth.min(NO_GROW_DEPTH)
+    }
+}
 
 /// An evaluation error that stops evaluation.
 pub(crate) struct Stop(pub(crate) Box<FileDiagnostic>);
@@ -149,6 +182,13 @@ pub struct Evaluated {
     spans: SpanTree,
     symbols: Vec<finish::Symbol>,
     keys: FieldKeys,
+}
+
+impl Drop for Evaluated {
+    fn drop(&mut self) {
+        let value = std::mem::replace(&mut self.value, Value::None);
+        value.drop_deep();
+    }
 }
 
 /// The fields of each struct that has a renamed or a hidden field: from
@@ -732,16 +772,31 @@ impl Checked {
         eval.inputs = inputs;
         let result = eval.run(&fields);
         match result {
-            Ok((value, spans, symbols)) if eval.errors.is_empty() => Ok(Evaluated {
-                keys: FieldKeys::of(&self.types),
-                value,
-                diagnostics: Diagnostics {
-                    files,
-                    items: Vec::new(),
-                },
-                spans,
-                symbols,
-            }),
+            Ok((value, spans, symbols)) if eval.errors.is_empty() => {
+                let def = self.types.structure(root);
+                let at = SourceSpan {
+                    file: def.file,
+                    span: def.span,
+                };
+                if let Err(Stop(stop)) = eval.check_cancelled(at) {
+                    let mut items = eval.errors;
+                    items.push(*stop);
+                    return Err(Diagnostics {
+                        files,
+                        items: sorted(items),
+                    });
+                }
+                Ok(Evaluated {
+                    keys: FieldKeys::of(&self.types),
+                    value,
+                    diagnostics: Diagnostics {
+                        files,
+                        items: Vec::new(),
+                    },
+                    spans,
+                    symbols,
+                })
+            }
             Ok(_) => Err(Diagnostics {
                 files,
                 items: sorted(eval.errors),
@@ -833,6 +888,8 @@ pub(crate) struct Eval<'c> {
     pub(crate) root: Option<StructId>,
     pub(crate) root_ty: Option<TypeId>,
     limits: Limits,
+    /// The depth limit in force, clamped where a stack cannot grow.
+    depth: u32,
     steps: u64,
     bytes: u64,
     pub(crate) nesting: u32,
@@ -850,7 +907,7 @@ pub(crate) struct Eval<'c> {
     pub(crate) merge: merge::Merge,
     /// The values the host supplied for top-level `let` declarations of
     /// host modules.
-    pub(crate) inputs: BTreeMap<GlobalId, Value>,
+    pub(crate) inputs: BTreeMap<GlobalId, std::sync::Arc<Value>>,
     /// The `part { }` bodies being evaluated, innermost last.
     pub(crate) parts: Vec<body::PartFrame>,
     /// The parts included into the blocks of the root so far, by the path
@@ -892,6 +949,7 @@ impl<'c> Eval<'c> {
             Some((root, root_ty)) => (Some(root), Some(root_ty)),
             None => (None, None),
         };
+        let depth = effective_depth(limits, stacker::remaining_stack());
         let mut file_units = BTreeMap::new();
         for (i, unit) in c.units.iter().enumerate() {
             if unit.target.is_none() {
@@ -903,6 +961,7 @@ impl<'c> Eval<'c> {
             root,
             root_ty,
             limits,
+            depth,
             deadline,
             cancel,
             steps: 0,
@@ -1017,20 +1076,80 @@ impl<'c> Eval<'c> {
     /// Stops the evaluation with `E0616` when the host cancelled the call or
     /// its deadline passed.
     pub(crate) fn check_cancelled(&self, at: SourceSpan) -> R<()> {
+        if self.is_cancelled() {
+            return Err(self.cancelled(at));
+        }
+        Ok(())
+    }
+
+    /// Returns whether the host cancelled the call or its deadline passed.
+    pub(crate) fn is_cancelled(&self) -> bool {
         let cancelled = self
             .cancel
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
-        let expired = self
-            .deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline);
-        if cancelled || expired {
-            let what = if cancelled {
-                "the host cancelled the call"
+        cancelled
+            || self
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }
+
+    /// Returns the error of a call that was cancelled or passed its
+    /// deadline.
+    fn cancelled(&self, at: SourceSpan) -> Stop {
+        let cancelled = self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        let what = if cancelled {
+            "the host cancelled the call"
+        } else {
+            "the call passed its deadline"
+        };
+        self.stop(at, Diagnostic::error("E0616", at.span, what))
+    }
+
+    /// Checks the cancellation flag and the deadline every 4096 iterations
+    /// of a loop over values.
+    ///
+    /// A built-in function that walks a collection is one step of the
+    /// evaluation, so without this a token tripped during it would be
+    /// observed only when it returns.
+    pub(crate) fn loop_check(&self, index: usize, at: SourceSpan) -> R<()> {
+        if index.is_multiple_of(4096) {
+            self.check_cancelled(at)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sorts `items` with `order`, checking the cancellation flag and the
+    /// deadline every 1024 comparisons.
+    ///
+    /// A sort is one step of the evaluation, so a token tripped while it
+    /// runs would otherwise be observed only when it returns. The bound
+    /// keeps a cancelled call within the time one comparison loop takes.
+    pub(crate) fn sort_by<T>(
+        &self,
+        items: &mut [T],
+        at: SourceSpan,
+        order: impl Fn(&T, &T) -> std::cmp::Ordering,
+    ) -> R<()> {
+        let mut comparisons = 0u32;
+        let mut stopped = false;
+        items.sort_by(|a, b| {
+            comparisons = comparisons.wrapping_add(1);
+            if !stopped && comparisons.is_multiple_of(1024) {
+                stopped = self.is_cancelled();
+            }
+            if stopped {
+                std::cmp::Ordering::Equal
             } else {
-                "the call passed its deadline"
-            };
-            return Err(self.stop(at, Diagnostic::error("E0616", at.span, what)));
+                order(a, b)
+            }
+        });
+        if stopped {
+            return Err(self.cancelled(at));
         }
         Ok(())
     }
@@ -1055,15 +1174,15 @@ impl<'c> Eval<'c> {
     /// Enters one level of nesting.
     pub(crate) fn enter(&mut self, at: SourceSpan) -> R<()> {
         self.nesting += 1;
-        if self.nesting > MAX_NESTING {
+        if self.nesting > self.depth {
             return Err(self.stop(
                 at,
                 Diagnostic::error(
-                    "E0611",
+                    "E0617",
                     at.span,
-                    format!("evaluation nests more than {MAX_NESTING} levels deep"),
+                    format!("evaluation nests more than {} levels deep", self.depth),
                 )
-                .with_help("flatten the chain of calls or of `self` dependencies"),
+                .with_help("flatten the chain of calls or of `self` dependencies, or raise the depth limit"),
             ));
         }
         Ok(())
@@ -1107,10 +1226,15 @@ impl<'c> Eval<'c> {
                 ),
             ));
         }
-        if depth > MAX_VALUE_DEPTH {
-            return Err(self.too_large(
+        if depth > self.depth {
+            return Err(self.stop(
                 at,
-                format!("a value nests more than {MAX_VALUE_DEPTH} levels deep"),
+                Diagnostic::error(
+                    "E0617",
+                    at.span,
+                    format!("a value nests more than {} levels deep", self.depth),
+                )
+                .with_help("make the value shallower, or raise the depth limit"),
             ));
         }
         self.charge(len, at)?;
@@ -1156,23 +1280,50 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Returns how deeply a collection holding `items` nests, checking the
+    /// cancellation flag as it scans.
+    fn value_depth<'a>(&self, items: impl IntoIterator<Item = &'a Val>, at: SourceSpan) -> R<u32> {
+        let mut depth = 0;
+        for (i, item) in items.into_iter().enumerate() {
+            self.loop_check(i, at)?;
+            depth = depth.max(item.depth());
+        }
+        Ok(depth.saturating_add(1))
+    }
+
+    /// Removes adjacent equal values, checking the cancellation flag as it
+    /// scans.
+    fn dedup_sorted(&self, items: &mut Vec<Val>, at: SourceSpan) -> R<()> {
+        let mut write = 0;
+        for read in 0..items.len() {
+            self.loop_check(read, at)?;
+            if write == 0 || !items[write - 1].equals(&items[read]) {
+                items.swap(write, read);
+                write += 1;
+            }
+        }
+        items.truncate(write);
+        Ok(())
+    }
+
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let depth = depth_of(&items);
+        let depth = self.value_depth(&items, at)?;
         self.collection(items.len(), depth, at)?;
         Ok(Val::List(Rc::new(Seq { items, depth })))
     }
 
-    pub(crate) fn new_set(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let items = canonical(items);
-        let depth = depth_of(&items);
+    pub(crate) fn new_set(&mut self, mut items: Vec<Val>, at: SourceSpan) -> R<Val> {
+        self.sort_by(&mut items, at, |a, b| a.order(b))?;
+        self.dedup_sorted(&mut items, at)?;
+        let depth = self.value_depth(&items, at)?;
         self.collection(items.len(), depth, at)?;
         Ok(Val::Set(Rc::new(Seq { items, depth })))
     }
 
     /// Builds a map from entries whose keys are distinct.
     pub(crate) fn new_map(&mut self, mut entries: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
-        entries.sort_by(|a, b| a.0.order(&b.0));
-        let depth = depth_of(entries.iter().map(|(_, v)| v));
+        self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
+        let depth = self.value_depth(entries.iter().map(|(_, v)| v), at)?;
         self.collection(entries.len(), depth, at)?;
         Ok(Val::Map(Rc::new(MapVal { entries, depth })))
     }
@@ -1191,7 +1342,7 @@ impl<'c> Eval<'c> {
         set: Vec<bool>,
         at: SourceSpan,
     ) -> R<Val> {
-        let depth = depth_of(&fields);
+        let depth = self.value_depth(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
         Ok(Val::Struct(Rc::new(StructVal {
             id,
@@ -1225,7 +1376,7 @@ impl<'c> Eval<'c> {
         let Some((fields, set)) = payload else {
             return Ok(Val::Tag(sum, index));
         };
-        let depth = depth_of(&fields);
+        let depth = self.value_depth(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
         Ok(Val::Variant(Rc::new(VariantVal {
             sum,
@@ -1253,7 +1404,7 @@ impl<'c> Eval<'c> {
                 self.globals[g.index()] = GlobalSlot::Late;
                 continue;
             }
-            let value = match self.inputs.get(&g).cloned() {
+            let value = match self.inputs.remove(&g) {
                 Some(input) => self.host_input(g, &input)?,
                 None => self.global_let(g, &[])?,
             };
@@ -1343,3 +1494,7 @@ impl<'c> Eval<'c> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eval_tests.rs"]
+mod tests;

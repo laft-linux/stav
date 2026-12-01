@@ -366,3 +366,51 @@ fn a_host_call_that_trips_the_token_stops_with_e0616() {
         "{diagnostics}"
     );
 }
+
+#[test]
+fn a_call_cancelled_while_it_computes_stops_within_ten_milliseconds() {
+    let loader = MemoryLoader::new().with_file(
+        "app/spin.stav",
+        "fn spin(n: Int) -> Int = fold(range(0, n), 0, fn(acc: Int, i: Int) = acc + i)\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/spin.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let spin = program
+        .function::<(i64,), i64>("spin")
+        .expect("`spin` takes an `Int`");
+    let token = stav::CancelToken::new();
+    let tripper = token.clone();
+    let (sent, received) = std::sync::mpsc::channel();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let tripped = std::time::Instant::now();
+        tripper.cancel();
+        sent.send(tripped).expect("the call is still running");
+    });
+    let mut opts = CallOptions::default();
+    opts.cancel = Some(&token);
+    let diagnostics = spin
+        .call(&opts, (10_000_000,))
+        .expect_err("the token trips while the call computes");
+    let stopped = std::time::Instant::now();
+    let cancelled = received.recv().expect("the token was tripped");
+    canceller.join().expect("the cancelling thread finishes");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0616",
+        "{diagnostics}"
+    );
+    let elapsed = stopped.saturating_duration_since(cancelled);
+    assert!(
+        stopped >= cancelled,
+        "the call returned before the token was tripped"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(10),
+        "the call took {elapsed:?} after the token was tripped"
+    );
+}

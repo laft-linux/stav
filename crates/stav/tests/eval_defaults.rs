@@ -324,10 +324,8 @@ fn read_free_fragments_are_cached_across_instances_and_evaluations_are_fresh() {
     "#
     );
     let program = checked(&source);
-    let limits = Limits {
-        steps: 30_000,
-        ..Limits::default()
-    };
+    let mut limits = Limits::default();
+    limits.steps = 30_000;
     for _ in 0..2 {
         let evaluated = program.eval(&limits).unwrap();
         let actual: Value = serde_json::from_str(&evaluated.to_canonical_json()).unwrap();

@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{Item, text};
+use crate::eval::grow;
 use crate::value::Value;
 
 /// Returns the value as JSON with two spaces of indentation and a final
@@ -22,48 +23,50 @@ fn indent(out: &mut String, level: usize) {
 }
 
 fn write_pretty(item: Item<'_>, level: usize, out: &mut String) {
-    if let Some(entries) = item.entries() {
-        if entries.len() == 0 {
-            out.push_str("{}");
-            return;
-        }
-        out.push('{');
-        let mut first = true;
-        let _ = entries.each(|key, item| {
-            if !first {
-                out.push(',');
-            }
-            first = false;
-            indent(out, level + 1);
-            string(key, out);
-            out.push_str(": ");
-            write_pretty(item, level + 1, out);
-            Ok::<(), ()>(())
-        });
-        indent(out, level);
-        out.push('}');
-        return;
-    }
-    let Some(value) = item.value() else { return };
-    match value {
-        Value::List(items) | Value::Set(items) => {
-            if items.is_empty() {
-                out.push_str("[]");
+    grow(|| {
+        if let Some(entries) = item.entries() {
+            if entries.len() == 0 {
+                out.push_str("{}");
                 return;
             }
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
+            out.push('{');
+            let mut first = true;
+            let _ = entries.each(|key, item| {
+                if !first {
                     out.push(',');
                 }
+                first = false;
                 indent(out, level + 1);
-                write_pretty(Item::Value(item), level + 1, out);
-            }
+                string(key, out);
+                out.push_str(": ");
+                write_pretty(item, level + 1, out);
+                Ok::<(), ()>(())
+            });
             indent(out, level);
-            out.push(']');
+            out.push('}');
+            return;
         }
-        _ => scalar(value, false, out),
-    }
+        let Some(value) = item.value() else { return };
+        match value {
+            Value::List(items) | Value::Set(items) => {
+                if items.is_empty() {
+                    out.push_str("[]");
+                    return;
+                }
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    indent(out, level + 1);
+                    write_pretty(Item::Value(item), level + 1, out);
+                }
+                indent(out, level);
+                out.push(']');
+            }
+            _ => scalar(value, false, out),
+        }
+    })
 }
 
 /// Writes a value that is neither an object nor an array.
@@ -115,39 +118,41 @@ pub(crate) fn canonical(value: &Value) -> String {
 }
 
 fn write_canonical(item: Item<'_>, out: &mut String) {
-    if let Some(entries) = item.entries() {
-        let mut pairs: Vec<(&str, Item<'_>)> = Vec::with_capacity(entries.len());
-        let _ = entries.each(|key, item| {
-            pairs.push((key, item));
-            Ok::<(), ()>(())
-        });
-        pairs.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
-        out.push('{');
-        for (i, (key, item)) in pairs.into_iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            string(key, out);
-            out.push(':');
-            write_canonical(item, out);
-        }
-        out.push('}');
-        return;
-    }
-    let Some(value) = item.value() else { return };
-    match value {
-        Value::List(items) | Value::Set(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
+    grow(|| {
+        if let Some(entries) = item.entries() {
+            let mut pairs: Vec<(&str, Item<'_>)> = Vec::with_capacity(entries.len());
+            let _ = entries.each(|key, item| {
+                pairs.push((key, item));
+                Ok::<(), ()>(())
+            });
+            pairs.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+            out.push('{');
+            for (i, (key, item)) in pairs.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                write_canonical(Item::Value(item), out);
+                string(key, out);
+                out.push(':');
+                write_canonical(item, out);
             }
-            out.push(']');
+            out.push('}');
+            return;
         }
-        _ => scalar(value, true, out),
-    }
+        let Some(value) = item.value() else { return };
+        match value {
+            Value::List(items) | Value::Set(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_canonical(Item::Value(item), out);
+                }
+                out.push(']');
+            }
+            _ => scalar(value, true, out),
+        }
+    })
 }
 
 /// Returns a finite float the way ECMAScript's `Number.prototype.toString`

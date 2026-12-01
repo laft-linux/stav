@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{Item, text};
+use crate::eval::grow;
 use crate::value::Value;
 
 /// Returns the value as a YAML document.
@@ -26,46 +27,48 @@ pub(crate) fn render(value: &Value) -> String {
 /// Returns the lines of a non-empty mapping or sequence, indented as if
 /// at the top. Returns `None` for a value written on one line.
 fn block(item: Item<'_>) -> Option<Vec<String>> {
-    if let Some(entries) = item.entries() {
-        if entries.len() == 0 {
+    grow(|| {
+        if let Some(entries) = item.entries() {
+            if entries.len() == 0 {
+                return None;
+            }
+            let mut lines = Vec::new();
+            let _ = entries.each(|key, item| {
+                let key = string(key);
+                match block(item) {
+                    Some(nested) => {
+                        lines.push(format!("{key}:"));
+                        lines.extend(nested.into_iter().map(|l| format!("  {l}")));
+                    }
+                    None => lines.push(format!("{key}: {}", scalar(item))),
+                }
+                Ok::<(), ()>(())
+            });
+            return Some(lines);
+        }
+        let (Value::List(items) | Value::Set(items)) = item.value()? else {
+            return None;
+        };
+        if items.is_empty() {
             return None;
         }
         let mut lines = Vec::new();
-        let _ = entries.each(|key, item| {
-            let key = string(key);
-            match block(item) {
+        for item in items {
+            match block(Item::Value(item)) {
                 Some(nested) => {
-                    lines.push(format!("{key}:"));
-                    lines.extend(nested.into_iter().map(|l| format!("  {l}")));
+                    for (i, line) in nested.into_iter().enumerate() {
+                        lines.push(if i == 0 {
+                            format!("- {line}")
+                        } else {
+                            format!("  {line}")
+                        });
+                    }
                 }
-                None => lines.push(format!("{key}: {}", scalar(item))),
+                None => lines.push(format!("- {}", scalar(Item::Value(item)))),
             }
-            Ok::<(), ()>(())
-        });
-        return Some(lines);
-    }
-    let (Value::List(items) | Value::Set(items)) = item.value()? else {
-        return None;
-    };
-    if items.is_empty() {
-        return None;
-    }
-    let mut lines = Vec::new();
-    for item in items {
-        match block(Item::Value(item)) {
-            Some(nested) => {
-                for (i, line) in nested.into_iter().enumerate() {
-                    lines.push(if i == 0 {
-                        format!("- {line}")
-                    } else {
-                        format!("  {line}")
-                    });
-                }
-            }
-            None => lines.push(format!("- {}", scalar(Item::Value(item)))),
         }
-    }
-    Some(lines)
+        Some(lines)
+    })
 }
 
 /// Returns a value written on one line: a scalar, or an empty mapping or

@@ -132,12 +132,11 @@ fuzz_target!(|input: &str| {
         vec!["app/main.stav".into()],
         vec![ImportRoot::new("app")],
     );
-    let limits = Limits {
-        steps: 200_000,
-        value_bytes: 16 * 1024 * 1024,
-        string_bytes: 1024 * 1024,
-        collection_len: 100_000,
-    };
+    let mut limits = Limits::default();
+    limits.steps = 200_000;
+    limits.value_bytes = 16 * 1024 * 1024;
+    limits.string_bytes = 1024 * 1024;
+    limits.collection_len = 100_000;
     let whole = [AttrPath::root()];
     if let Ok(checked) = stav::check(&host, &root) {
         let first = run(&checked, &limits, &whole);

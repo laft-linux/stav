@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::call::Field;
 use super::val::{PathVal, Val};
-use super::{Eval, MAX_VALUE_DEPTH, R};
+use super::{Eval, R, grow};
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::check::{FileId, decls};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
@@ -58,7 +58,23 @@ use crate::value::Value;
 /// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostValues {
-    values: BTreeMap<(String, String), Value>,
+    values: BTreeMap<(String, String), std::sync::Arc<Value>>,
+}
+
+impl Drop for HostValues {
+    fn drop(&mut self) {
+        for (_, value) in std::mem::take(&mut self.values) {
+            drop_shared(value);
+        }
+    }
+}
+
+/// Drops a value shared with a host, without recursing through the native
+/// stack when this is the last owner.
+fn drop_shared(value: std::sync::Arc<Value>) {
+    if let Ok(value) = std::sync::Arc::try_unwrap(value) {
+        value.drop_deep();
+    }
 }
 
 impl HostValues {
@@ -83,14 +99,22 @@ impl HostValues {
     /// Sets the value of the `let` named `name` of the host module
     /// `module`, in place of any value set before.
     pub fn insert(&mut self, module: impl Into<String>, name: impl Into<String>, value: Value) {
-        self.values.insert((module.into(), name.into()), value);
+        let old = self
+            .values
+            .insert((module.into(), name.into()), std::sync::Arc::new(value));
+        if let Some(old) = old {
+            drop_shared(old);
+        }
     }
 }
 
 impl Eval<'_> {
     /// Finds the declaration of every supplied value, and reports the
     /// values that name no annotated `let` of a host module.
-    pub(crate) fn host_inputs(&mut self, values: &HostValues) -> BTreeMap<GlobalId, Value> {
+    pub(crate) fn host_inputs(
+        &mut self,
+        values: &HostValues,
+    ) -> BTreeMap<GlobalId, std::sync::Arc<Value>> {
         let mut found = BTreeMap::new();
         for ((module, name), value) in &values.values {
             let files = self.c.host_module_files(module);
@@ -163,6 +187,19 @@ impl Eval<'_> {
         Ok(converted)
     }
 
+    /// Returns the failure of a value that nests deeper than the depth
+    /// limit.
+    fn too_deep(&self, at: SourceSpan) -> Failure {
+        Stopped(
+            self.fail(
+                at,
+                "E0617",
+                format!("a value nests more than {} levels deep", self.depth),
+            )
+            .with_help("make the value shallower, or raise the depth limit"),
+        )
+    }
+
     pub(crate) fn convert(
         &mut self,
         ty: TypeId,
@@ -170,135 +207,141 @@ impl Eval<'_> {
         at: SourceSpan,
         depth: u32,
     ) -> Result<Val, Failure> {
-        if depth > MAX_VALUE_DEPTH {
-            return Err(Mismatch(format!(
-                "it nests more than {MAX_VALUE_DEPTH} levels deep"
-            )));
+        if depth > self.depth {
+            return Err(self.too_deep(at));
         }
-        let types = &self.c.types;
-        let shown = || types.render_plain(ty);
-        let wrong = |what: &str| Mismatch(format!("expected `{}`, found {what}", shown()));
-        let found = kind(value);
-        let val = match (types.get(ty).clone(), value) {
-            (Type::Refined(base, _), _) => return self.convert(base, value, at, depth),
-            (Type::Option(_), Value::None) => Val::None,
-            (Type::Option(inner), _) => return self.convert(inner, value, at, depth),
-            (Type::Bool, Value::Bool(b)) => Val::Bool(*b),
-            (Type::Int, Value::Int(i)) => Val::Int(*i),
-            (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
-            (Type::Str, Value::Str(s)) => self.new_str(s.clone(), at).map_err(Stopped)?,
-            (Type::Path, Value::Path { root, rel }) => {
-                let joined = root.join(rel);
-                self.path_input(&joined).ok_or_else(|| {
-                    Mismatch(format!(
-                        "`{}` is not inside an import root",
-                        joined.display()
-                    ))
-                })?
-            }
-            (Type::Symbol(s), Value::Str(text) | Value::Symbol { text, .. }) => {
-                self.symbol(s, text, at).map_err(Stopped)?
-            }
-            (Type::Ref(t), Value::Str(label) | Value::Ref(label)) => {
-                self.reference(t, label.clone(), at)
-            }
-            (Type::List(t), Value::List(items)) => {
-                let items = self.convert_all(t, items, at, depth)?;
-                self.new_list(items, at).map_err(Stopped)?
-            }
-            (Type::Set(t), Value::Set(items) | Value::List(items)) => {
-                let items = self.convert_all(t, items, at, depth)?;
-                self.new_set(items, at).map_err(Stopped)?
-            }
-            (Type::Map(k, v), Value::Map(entries)) => {
-                let mut out = Vec::with_capacity(entries.len());
-                for (key, item) in entries {
-                    let key = self.input_key(k, key)?;
-                    out.push((key, self.convert(v, item, at, depth + 1)?));
+        grow(|| {
+            let types = &self.c.types;
+            let shown = || types.render_plain(ty);
+            let wrong = |what: &str| Mismatch(format!("expected `{}`, found {what}", shown()));
+            let found = kind(value);
+            let val = match (types.get(ty).clone(), value) {
+                (Type::Refined(base, _), _) => return self.convert(base, value, at, depth),
+                (Type::Option(_), Value::None) => Val::None,
+                (Type::Option(inner), _) => return self.convert(inner, value, at, depth),
+                (Type::Bool, Value::Bool(b)) => Val::Bool(*b),
+                (Type::Int, Value::Int(i)) => Val::Int(*i),
+                (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
+                (Type::Str, Value::Str(s)) => self.new_str(s.clone(), at).map_err(Stopped)?,
+                (Type::Path, Value::Path { root, rel }) => {
+                    let joined = root.join(rel);
+                    self.path_input(&joined).ok_or_else(|| {
+                        Mismatch(format!(
+                            "`{}` is not inside an import root",
+                            joined.display()
+                        ))
+                    })?
                 }
-                out.sort_by(|a, b| a.0.order(&b.0));
-                if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
-                    return Err(Mismatch("a key appears twice".to_owned()));
+                (Type::Symbol(s), Value::Str(text) | Value::Symbol { text, .. }) => {
+                    self.symbol(s, text, at).map_err(Stopped)?
                 }
-                self.new_map(out, at).map_err(Stopped)?
-            }
-            (Type::Struct(s), Value::Struct { fields, .. } | Value::Map(fields)) => {
-                let def = self.c.types.structure(s).clone();
-                if let Some((extra, _)) = fields.iter().find(|(k, _)| def.field(k).is_none()) {
-                    return Err(Mismatch(format!("`{}` has no field `{extra}`", def.name)));
+                (Type::Ref(t), Value::Str(label) | Value::Ref(label)) => {
+                    self.reference(t, label.clone(), at)
                 }
-                let mut out = Vec::with_capacity(def.fields.len());
-                for field in &def.fields {
-                    let given = fields.iter().find(|(k, _)| *k == field.name);
-                    out.push(match given {
-                        Some((_, item)) => {
-                            Field::Ready(self.convert(field.ty, item, at, depth + 1)?)
-                        }
-                        None if field.default.is_some()
-                            || self.c.types.unwrap_option(field.ty).is_some() =>
-                        {
-                            Field::Pending
-                        }
-                        None => {
-                            return Err(Mismatch(format!("the field `{}` is missing", field.name)));
-                        }
-                    });
+                (Type::List(t), Value::List(items)) => {
+                    let items = self.convert_all(t, items, at, depth)?;
+                    self.new_list(items, at).map_err(Stopped)?
                 }
-                self.build(s, out, at).map_err(Stopped)?
-            }
-            (Type::Sum(s), Value::Str(name)) => {
-                let sum = self.c.types.sum(s);
-                match sum.variant(name) {
-                    Some((index, v)) if v.fields.is_none() => {
-                        self.new_variant(s, index, None, at).map_err(Stopped)?
+                (Type::Set(t), Value::Set(items) | Value::List(items)) => {
+                    let items = self.convert_all(t, items, at, depth)?;
+                    self.new_set(items, at).map_err(Stopped)?
+                }
+                (Type::Map(k, v), Value::Map(entries)) => {
+                    let mut out = Vec::with_capacity(entries.len());
+                    for (key, item) in entries {
+                        let key = self.input_key(k, key)?;
+                        out.push((key, self.convert(v, item, at, depth + 1)?));
                     }
-                    _ => {
+                    self.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
+                        .map_err(Stopped)?;
+                    if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
+                        return Err(Mismatch("a key appears twice".to_owned()));
+                    }
+                    self.new_map(out, at).map_err(Stopped)?
+                }
+                (Type::Struct(s), Value::Struct { fields, .. } | Value::Map(fields)) => {
+                    let def = self.c.types.structure(s).clone();
+                    if let Some((extra, _)) = fields.iter().find(|(k, _)| def.field(k).is_none()) {
+                        return Err(Mismatch(format!("`{}` has no field `{extra}`", def.name)));
+                    }
+                    let mut out = Vec::with_capacity(def.fields.len());
+                    for field in &def.fields {
+                        let given = fields.iter().find(|(k, _)| *k == field.name);
+                        out.push(match given {
+                            Some((_, item)) => {
+                                Field::Ready(self.convert(field.ty, item, at, depth + 1)?)
+                            }
+                            None if field.default.is_some()
+                                || self.c.types.unwrap_option(field.ty).is_some() =>
+                            {
+                                Field::Pending
+                            }
+                            None => {
+                                return Err(Mismatch(format!(
+                                    "the field `{}` is missing",
+                                    field.name
+                                )));
+                            }
+                        });
+                    }
+                    self.build(s, out, at).map_err(Stopped)?
+                }
+                (Type::Sum(s), Value::Str(name)) => {
+                    let sum = self.c.types.sum(s);
+                    match sum.variant(name) {
+                        Some((index, v)) if v.fields.is_none() => {
+                            self.new_variant(s, index, None, at).map_err(Stopped)?
+                        }
+                        _ => {
+                            return Err(Mismatch(format!(
+                                "`{name}` is no variant without fields of `{}`",
+                                sum.name
+                            )));
+                        }
+                    }
+                }
+                (Type::Sum(s), Value::Variant { name, fields, .. }) => {
+                    let sum = self.c.types.sum(s).clone();
+                    let Some((index, variant)) = sum.variant(name) else {
                         return Err(Mismatch(format!(
-                            "`{name}` is no variant without fields of `{}`",
+                            "`{name}` is no variant of `{}`",
                             sum.name
                         )));
-                    }
+                    };
+                    let payload = match (&variant.fields, fields) {
+                        (None, None) => None,
+                        (Some(params), Some(given)) => {
+                            if let Some((extra, _)) = given
+                                .iter()
+                                .find(|(k, _)| !params.iter().any(|p| p.name == *k))
+                            {
+                                return Err(Mismatch(format!("`{name}` has no field `{extra}`")));
+                            }
+                            let mut out = Vec::with_capacity(params.len());
+                            for param in params {
+                                let Some((_, item)) = given.iter().find(|(k, _)| *k == param.name)
+                                else {
+                                    return Err(Mismatch(format!(
+                                        "the field `{}` of `{name}` is missing",
+                                        param.name
+                                    )));
+                                };
+                                out.push(self.convert(param.ty, item, at, depth + 1)?);
+                            }
+                            Some(out)
+                        }
+                        (None, Some(_)) => return Err(Mismatch(format!("`{name}` has no fields"))),
+                        (Some(_), None) => {
+                            return Err(Mismatch(format!("`{name}` needs its fields")));
+                        }
+                    };
+                    self.new_variant(s, index, payload, at).map_err(Stopped)?
                 }
-            }
-            (Type::Sum(s), Value::Variant { name, fields, .. }) => {
-                let sum = self.c.types.sum(s).clone();
-                let Some((index, variant)) = sum.variant(name) else {
-                    return Err(Mismatch(format!(
-                        "`{name}` is no variant of `{}`",
-                        sum.name
-                    )));
-                };
-                let payload = match (&variant.fields, fields) {
-                    (None, None) => None,
-                    (Some(params), Some(given)) => {
-                        if let Some((extra, _)) = given
-                            .iter()
-                            .find(|(k, _)| !params.iter().any(|p| p.name == *k))
-                        {
-                            return Err(Mismatch(format!("`{name}` has no field `{extra}`")));
-                        }
-                        let mut out = Vec::with_capacity(params.len());
-                        for param in params {
-                            let Some((_, item)) = given.iter().find(|(k, _)| *k == param.name)
-                            else {
-                                return Err(Mismatch(format!(
-                                    "the field `{}` of `{name}` is missing",
-                                    param.name
-                                )));
-                            };
-                            out.push(self.convert(param.ty, item, at, depth + 1)?);
-                        }
-                        Some(out)
-                    }
-                    (None, Some(_)) => return Err(Mismatch(format!("`{name}` has no fields"))),
-                    (Some(_), None) => return Err(Mismatch(format!("`{name}` needs its fields"))),
-                };
-                self.new_variant(s, index, payload, at).map_err(Stopped)?
-            }
-            (Type::Data, _) => self.data(value, at, depth)?,
-            _ => return Err(wrong(found)),
-        };
-        Ok(val)
+                (Type::Data, _) => self.data(value, at, depth)?,
+                _ => return Err(wrong(found)),
+            };
+            Ok(val)
+        })
     }
 
     fn convert_all(
@@ -310,10 +353,12 @@ impl Eval<'_> {
     ) -> Result<Vec<Val>, Failure> {
         self.reserve(u64::try_from(items.len()).unwrap_or(u64::MAX), at)
             .map_err(Stopped)?;
-        items
-            .iter()
-            .map(|item| self.convert(ty, item, at, depth + 1))
-            .collect()
+        let mut out = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            self.loop_check(i, at).map_err(Stopped)?;
+            out.push(self.convert(ty, item, at, depth + 1)?);
+        }
+        Ok(out)
     }
 
     /// Converts a value to the form a host function receives: the fields of
@@ -327,94 +372,94 @@ impl Eval<'_> {
         at: SourceSpan,
         depth: u32,
     ) -> Result<Value, Failure> {
-        if depth > MAX_VALUE_DEPTH {
-            return Err(Mismatch(format!(
-                "it nests more than {MAX_VALUE_DEPTH} levels deep"
-            )));
+        if depth > self.depth {
+            return Err(self.too_deep(at));
         }
-        let types = &self.c.types;
-        let shown = types.render_plain(ty);
-        let wrong = || Mismatch(format!("the value is not `{shown}`"));
-        let value = match (types.get(ty).clone(), value) {
-            (Type::Refined(base, _), _) => return self.host_view(base, value, at, depth),
-            (Type::Option(_), Val::None) => Value::None,
-            (Type::Option(inner), _) => return self.host_view(inner, value, at, depth),
-            (Type::Bool, Val::Bool(b)) => Value::Bool(*b),
-            (Type::Int, Val::Int(i)) => Value::Int(*i),
-            (Type::Float, Val::Float(f)) => Value::Float(*f),
-            (Type::Str, Val::Str(s)) => Value::Str(s.to_string()),
-            (Type::Path, Val::Path(p)) => Value::Path {
-                root: self
-                    .c
-                    .import_roots
-                    .get(p.root)
-                    .map(|r| r.path().to_path_buf())
-                    .unwrap_or_default(),
-                rel: p.rel.clone(),
-            },
-            (Type::Ref(_), Val::Ref(label)) => Value::Ref(label.label.clone()),
-            (Type::Symbol(s), Val::Symbol(v)) => Value::Symbol {
-                ty: self
-                    .c
-                    .types
-                    .symbols
-                    .get(s.index())
-                    .map_or_else(String::new, |d| d.name.clone()),
-                text: v.text.clone(),
-            },
-            (Type::List(inner), Val::List(seq)) => {
-                Value::List(self.host_views(inner, &seq.items, at, depth)?)
-            }
-            (Type::Set(inner), Val::Set(seq)) => {
-                Value::Set(self.host_views(inner, &seq.items, at, depth)?)
-            }
-            (Type::Map(_key, inner), Val::Map(map)) => {
-                let mut entries = Vec::with_capacity(map.entries.len());
-                for (k, v) in &map.entries {
-                    let key = k.text(&self.c.types);
-                    entries.push((key, self.host_view(inner, v, at, depth + 1)?));
+        grow(|| {
+            let types = &self.c.types;
+            let shown = types.render_plain(ty);
+            let wrong = || Mismatch(format!("the value is not `{shown}`"));
+            let value = match (types.get(ty).clone(), value) {
+                (Type::Refined(base, _), _) => return self.host_view(base, value, at, depth),
+                (Type::Option(_), Val::None) => Value::None,
+                (Type::Option(inner), _) => return self.host_view(inner, value, at, depth),
+                (Type::Bool, Val::Bool(b)) => Value::Bool(*b),
+                (Type::Int, Val::Int(i)) => Value::Int(*i),
+                (Type::Float, Val::Float(f)) => Value::Float(*f),
+                (Type::Str, Val::Str(s)) => Value::Str(s.to_string()),
+                (Type::Path, Val::Path(p)) => Value::Path {
+                    root: self
+                        .c
+                        .import_roots
+                        .get(p.root)
+                        .map(|r| r.path().to_path_buf())
+                        .unwrap_or_default(),
+                    rel: p.rel.clone(),
+                },
+                (Type::Ref(_), Val::Ref(label)) => Value::Ref(label.label.clone()),
+                (Type::Symbol(s), Val::Symbol(v)) => Value::Symbol {
+                    ty: self
+                        .c
+                        .types
+                        .symbols
+                        .get(s.index())
+                        .map_or_else(String::new, |d| d.name.clone()),
+                    text: v.text.clone(),
+                },
+                (Type::List(inner), Val::List(seq)) => {
+                    Value::List(self.host_views(inner, &seq.items, at, depth)?)
                 }
-                Value::Map(entries)
-            }
-            (Type::Struct(s), Val::Struct(v)) => {
-                let def = self.c.types.structure(s);
-                let name = def.name.clone();
-                let fields: Vec<(String, TypeId)> =
-                    def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                let mut out = Vec::with_capacity(fields.len());
-                for ((name, ty), value) in fields.iter().zip(&v.fields) {
-                    out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                (Type::Set(inner), Val::Set(seq)) => {
+                    Value::Set(self.host_views(inner, &seq.items, at, depth)?)
                 }
-                Value::Struct { name, fields: out }
-            }
-            (Type::Sum(s), Val::Tag(..)) => Value::Variant {
-                ty: self.c.types.sum(s).name.clone(),
-                name: value.text(&self.c.types),
-                fields: None,
-            },
-            (Type::Sum(s), Val::Variant(v)) => {
-                let def = self.c.types.sum(s);
-                let ty = def.name.clone();
-                let variant = &def.variants.get(v.index as usize);
-                let name = variant.map_or_else(String::new, |v| v.name.clone());
-                let fields: Vec<(String, TypeId)> = variant
-                    .and_then(|v| v.fields.as_ref())
-                    .map(|fields| fields.iter().map(|f| (f.name.clone(), f.ty)).collect())
-                    .unwrap_or_default();
-                let mut out = Vec::with_capacity(fields.len());
-                for ((name, ty), value) in fields.iter().zip(&v.fields) {
-                    out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                (Type::Map(_key, inner), Val::Map(map)) => {
+                    let mut entries = Vec::with_capacity(map.entries.len());
+                    for (k, v) in &map.entries {
+                        let key = k.text(&self.c.types);
+                        entries.push((key, self.host_view(inner, v, at, depth + 1)?));
+                    }
+                    Value::Map(entries)
                 }
-                Value::Variant {
-                    ty,
-                    name,
-                    fields: Some(out),
+                (Type::Struct(s), Val::Struct(v)) => {
+                    let def = self.c.types.structure(s);
+                    let name = def.name.clone();
+                    let fields: Vec<(String, TypeId)> =
+                        def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                    let mut out = Vec::with_capacity(fields.len());
+                    for ((name, ty), value) in fields.iter().zip(&v.fields) {
+                        out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                    }
+                    Value::Struct { name, fields: out }
                 }
-            }
-            (Type::Data, _) => value.to_value(&self.c.types, &self.c.import_roots),
-            _ => return Err(wrong()),
-        };
-        Ok(value)
+                (Type::Sum(s), Val::Tag(..)) => Value::Variant {
+                    ty: self.c.types.sum(s).name.clone(),
+                    name: value.text(&self.c.types),
+                    fields: None,
+                },
+                (Type::Sum(s), Val::Variant(v)) => {
+                    let def = self.c.types.sum(s);
+                    let ty = def.name.clone();
+                    let variant = &def.variants.get(v.index as usize);
+                    let name = variant.map_or_else(String::new, |v| v.name.clone());
+                    let fields: Vec<(String, TypeId)> = variant
+                        .and_then(|v| v.fields.as_ref())
+                        .map(|fields| fields.iter().map(|f| (f.name.clone(), f.ty)).collect())
+                        .unwrap_or_default();
+                    let mut out = Vec::with_capacity(fields.len());
+                    for ((name, ty), value) in fields.iter().zip(&v.fields) {
+                        out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                    }
+                    Value::Variant {
+                        ty,
+                        name,
+                        fields: Some(out),
+                    }
+                }
+                (Type::Data, _) => value.to_value(&self.c.types, &self.c.import_roots),
+                _ => return Err(wrong()),
+            };
+            Ok(value)
+        })
     }
 
     /// Converts the value of one argument of a call the host makes to the
@@ -471,7 +516,7 @@ impl Eval<'_> {
             HostValue::Data(value) => value,
             HostValue::Capability(_) => return 8,
         };
-        size(value)
+        grow(|| size(value))
     }
 
     /// Converts each item to the form a host function receives.
@@ -514,63 +559,64 @@ impl Eval<'_> {
     /// Converts a value of type `Data`: maps, structs and variants become
     /// maps, and symbols, references and paths become strings.
     fn data(&mut self, value: &Value, at: SourceSpan, depth: u32) -> Result<Val, Failure> {
-        if depth > MAX_VALUE_DEPTH {
-            return Err(Mismatch(format!(
-                "it nests more than {MAX_VALUE_DEPTH} levels deep"
-            )));
+        if depth > self.depth {
+            return Err(self.too_deep(at));
         }
-        let entries = |this: &mut Self, entries: &[(String, Value)]| -> Result<Val, Failure> {
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, item) in entries {
-                out.push((
-                    Val::Str(key.as_str().into()),
-                    this.data(item, at, depth + 1)?,
-                ));
-            }
-            out.sort_by(|a, b| a.0.order(&b.0));
-            if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
-                return Err(Mismatch("a key appears twice".to_owned()));
-            }
-            this.new_map(out, at).map_err(Stopped)
-        };
-        Ok(match value {
-            Value::None => Val::None,
-            Value::Bool(b) => Val::Bool(*b),
-            Value::Int(i) => Val::Int(*i),
-            Value::Float(f) if f.is_finite() => Val::Float(*f),
-            Value::Float(_) => return Err(Mismatch("a float is not finite".to_owned())),
-            Value::Str(s) | Value::Symbol { text: s, .. } | Value::Ref(s) => {
-                self.new_str(s.clone(), at).map_err(Stopped)?
-            }
-            Value::Path { rel, .. } => self
-                .new_str(crate::render::path_text(rel), at)
-                .map_err(Stopped)?,
-            Value::List(items) | Value::Set(items) => {
-                self.reserve(u64::try_from(items.len()).unwrap_or(u64::MAX), at)
+        grow(|| {
+            let entries = |this: &mut Self, entries: &[(String, Value)]| -> Result<Val, Failure> {
+                let mut out = Vec::with_capacity(entries.len());
+                for (key, item) in entries {
+                    out.push((
+                        Val::Str(key.as_str().into()),
+                        this.data(item, at, depth + 1)?,
+                    ));
+                }
+                this.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
                     .map_err(Stopped)?;
-                let mut out = Vec::with_capacity(items.len());
-                for item in items {
-                    out.push(self.data(item, at, depth + 1)?);
+                if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
+                    return Err(Mismatch("a key appears twice".to_owned()));
                 }
-                if matches!(value, Value::Set(_)) {
-                    self.new_set(out, at).map_err(Stopped)?
-                } else {
-                    self.new_list(out, at).map_err(Stopped)?
+                this.new_map(out, at).map_err(Stopped)
+            };
+            Ok(match value {
+                Value::None => Val::None,
+                Value::Bool(b) => Val::Bool(*b),
+                Value::Int(i) => Val::Int(*i),
+                Value::Float(f) if f.is_finite() => Val::Float(*f),
+                Value::Float(_) => return Err(Mismatch("a float is not finite".to_owned())),
+                Value::Str(s) | Value::Symbol { text: s, .. } | Value::Ref(s) => {
+                    self.new_str(s.clone(), at).map_err(Stopped)?
                 }
-            }
-            Value::Map(fields) | Value::Struct { fields, .. } => entries(self, fields)?,
-            Value::Variant {
-                name, fields: None, ..
-            } => self.new_str(name.clone(), at).map_err(Stopped)?,
-            Value::Variant {
-                name,
-                fields: Some(fields),
-                ..
-            } => {
-                let payload = entries(self, fields)?;
-                self.new_map(vec![(Val::Str(name.as_str().into()), payload)], at)
-                    .map_err(Stopped)?
-            }
+                Value::Path { rel, .. } => self
+                    .new_str(crate::render::path_text(rel), at)
+                    .map_err(Stopped)?,
+                Value::List(items) | Value::Set(items) => {
+                    self.reserve(u64::try_from(items.len()).unwrap_or(u64::MAX), at)
+                        .map_err(Stopped)?;
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        out.push(self.data(item, at, depth + 1)?);
+                    }
+                    if matches!(value, Value::Set(_)) {
+                        self.new_set(out, at).map_err(Stopped)?
+                    } else {
+                        self.new_list(out, at).map_err(Stopped)?
+                    }
+                }
+                Value::Map(fields) | Value::Struct { fields, .. } => entries(self, fields)?,
+                Value::Variant {
+                    name, fields: None, ..
+                } => self.new_str(name.clone(), at).map_err(Stopped)?,
+                Value::Variant {
+                    name,
+                    fields: Some(fields),
+                    ..
+                } => {
+                    let payload = entries(self, fields)?;
+                    self.new_map(vec![(Val::Str(name.as_str().into()), payload)], at)
+                        .map_err(Stopped)?
+                }
+            })
         })
     }
 

@@ -1031,10 +1031,8 @@ fn a_host_call_charges_the_cost_the_host_declared() {
         vec![stav::ImportRoot::new("app")],
     );
     let checked = check(&host, &root).unwrap();
-    let limits = Limits {
-        steps: 1_000,
-        ..Limits::default()
-    };
+    let mut limits = Limits::default();
+    limits.steps = 1_000;
     let diagnostics = checked.eval(&limits).unwrap_err();
     let errors: Vec<_> = diagnostics.iter().collect();
     assert_eq!(errors[0].diagnostic.code, "E0611", "{diagnostics}");
@@ -1058,10 +1056,8 @@ fn a_host_call_defaults_to_one_plus_the_size_of_its_arguments() {
             vec![stav::ImportRoot::new("app")],
         );
         let checked = check(&host, &root).unwrap();
-        let limits = Limits {
-            steps: 50,
-            ..Limits::default()
-        };
+        let mut limits = Limits::default();
+        limits.steps = 50;
         checked
             .eval(&limits)
             .map(|_| ())

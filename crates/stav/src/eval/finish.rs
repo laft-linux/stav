@@ -8,7 +8,7 @@ use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Val};
-use super::{Eval, R, Stop};
+use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::model::Fact;
 use crate::check::suggest::did_you_mean;
@@ -124,7 +124,7 @@ impl<'c> Eval<'c> {
                 .unwrap_option(field.ty)
                 .unwrap_or_else(|| types.peel(field.ty));
             if let (false, Some(next)) = (inner.is_empty(), types.as_struct(ty)) {
-                fields.push((key, self.partial(next, &inner)));
+                fields.push((key, grow(|| self.partial(next, &inner))));
             }
         }
         Value::Struct {
@@ -222,12 +222,12 @@ impl<'c> Eval<'c> {
         match (self.c.types.get(current).clone(), value) {
             (Type::List(t) | Type::Set(t), Val::List(s) | Val::Set(s)) => {
                 for item in &s.items {
-                    self.refinements(t, item, at, depth, found)?;
+                    grow(|| self.refinements(t, item, at, depth, found))?;
                 }
             }
             (Type::Map(_, v), Val::Map(m)) => {
                 for (_, item) in &m.entries {
-                    self.refinements(v, item, at, depth, found)?;
+                    grow(|| self.refinements(v, item, at, depth, found))?;
                 }
             }
             (Type::Struct(s), Val::Struct(v)) if deep => {
@@ -240,7 +240,7 @@ impl<'c> Eval<'c> {
                     .map(|f| f.ty)
                     .collect();
                 for (field, item) in fields.into_iter().zip(&v.fields) {
-                    self.refinements(field, item, at, depth, found)?;
+                    grow(|| self.refinements(field, item, at, depth, found))?;
                 }
             }
             (Type::Sum(s), Val::Variant(v)) if deep => {
@@ -254,7 +254,7 @@ impl<'c> Eval<'c> {
                     .map(|f| f.iter().map(|p| p.ty).collect())
                     .unwrap_or_default();
                 for (param, item) in params.into_iter().zip(&v.fields) {
-                    self.refinements(param, item, at, depth, found)?;
+                    grow(|| self.refinements(param, item, at, depth, found))?;
                 }
             }
             _ => {}
@@ -524,7 +524,7 @@ impl<'c> Eval<'c> {
     ) {
         let mut nested = |key: String, item: &'v Val, path: &mut Vec<String>| {
             path.push(key);
-            self.collect_refs(item, path, out);
+            grow(|| self.collect_refs(item, path, out));
             path.pop();
         };
         match value {
@@ -538,7 +538,7 @@ impl<'c> Eval<'c> {
             }
             Val::List(s) | Val::Set(s) => {
                 for item in &s.items {
-                    self.collect_refs(item, path, out);
+                    grow(|| self.collect_refs(item, path, out));
                 }
             }
             Val::Map(m) => {
@@ -573,7 +573,7 @@ impl<'c> Eval<'c> {
     fn collect_symbols(&self, value: &Val, path: &mut Vec<String>, out: &mut Vec<Symbol>) {
         let mut nested = |key: String, item: &Val, path: &mut Vec<String>| {
             path.push(key);
-            self.collect_symbols(item, path, out);
+            grow(|| self.collect_symbols(item, path, out));
             path.pop();
         };
         match value {

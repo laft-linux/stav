@@ -1189,7 +1189,7 @@ fn deeply_nested_evaluation_stops_without_overflowing_the_stack() {
     }
     let deep = format!("struct Root {{ n: Int = 0 }}\n{functions}n = f1999(0)\n");
     let data = "struct Root { d: Data = none }\n\
-                d = fold(range(0, 1000), [], fn(acc: Data, i: Int) -> Data = [acc])\n"
+                d = fold(range(0, 2000), [], fn(acc: Data, i: Int) -> Data = [acc])\n"
         .to_owned();
     for text in [deep, data] {
         let result = std::thread::Builder::new()
@@ -1206,10 +1206,7 @@ fn deeply_nested_evaluation_stops_without_overflowing_the_stack() {
             .join()
             .expect("evaluation does not overflow the stack");
         let error = result.expect_err("evaluation stops");
-        assert!(
-            error.contains("E0611") || error.contains("E0612"),
-            "{error}"
-        );
+        assert!(error.contains("E0617"), "{error}");
     }
 }
 

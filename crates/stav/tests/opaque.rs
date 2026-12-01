@@ -1111,10 +1111,8 @@ fn both_phases_agree_on_the_selected_attributes() {
 /// Returns the fewest steps with which the selection evaluates.
 fn fewest_steps(checked: &Checked, paths: &[AttrPath]) -> u64 {
     let fits = |steps: u64| {
-        let limits = Limits {
-            steps,
-            ..Limits::default()
-        };
+        let mut limits = Limits::default();
+        limits.steps = steps;
         checked
             .eval_selected(&limits, &HostValues::new(), paths)
             .is_ok()

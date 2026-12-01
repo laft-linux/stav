@@ -90,10 +90,8 @@ pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
-    let limits = Limits {
-        steps: args.fuel,
-        ..Limits::default()
-    };
+    let mut limits = Limits::default();
+    limits.steps = args.fuel;
     let rendered = checked
         .eval(&limits)
         .and_then(|evaluated| render(&evaluated, args));
@@ -135,10 +133,8 @@ pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
-    let limits = Limits {
-        steps: args.fuel,
-        ..Limits::default()
-    };
+    let mut limits = Limits::default();
+    limits.steps = args.fuel;
     let evaluated = match checked.eval(&limits) {
         Ok(evaluated) => evaluated,
         Err(diagnostics) => {

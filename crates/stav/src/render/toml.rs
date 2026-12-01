@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use super::{Entries, Item, RenderError, text};
+use crate::eval::grow;
 use crate::value::{AttrPath, Value};
 
 /// Where an entry of a table goes.
@@ -79,50 +80,52 @@ fn table(
     path: &mut Vec<String>,
     out: &mut String,
 ) -> Result<(), RenderError> {
-    let mut later: Vec<(&str, Place<'_>)> = Vec::new();
-    entries.each(|key, item| {
-        path.push(key.to_owned());
-        let found = place(item, path);
-        path.pop();
-        match found? {
-            Place::Omitted => {}
-            Place::Inline => {
-                path.push(key.to_owned());
-                let value = item.value().map(|v| inline(v, path)).transpose();
-                path.pop();
-                if let Some(value) = value? {
-                    write_key(key, out);
-                    out.push_str(" = ");
-                    out.push_str(&value);
-                    out.push('\n');
-                }
-            }
-            nested => later.push((key, nested)),
-        }
-        Ok(())
-    })?;
-    for (key, nested) in later {
-        path.push(key.to_owned());
-        match nested {
-            Place::Table(sub) => {
-                if needs_header(&sub, path)? {
-                    header(path, "[", "]", out);
-                }
-                table(&sub, path, out)?;
-            }
-            Place::Array(items) => {
-                for item in items {
-                    header(path, "[[", "]]", out);
-                    if let Some(sub) = Entries::of(item) {
-                        table(&sub, path, out)?;
+    grow(|| {
+        let mut later: Vec<(&str, Place<'_>)> = Vec::new();
+        entries.each(|key, item| {
+            path.push(key.to_owned());
+            let found = place(item, path);
+            path.pop();
+            match found? {
+                Place::Omitted => {}
+                Place::Inline => {
+                    path.push(key.to_owned());
+                    let value = item.value().map(|v| inline(v, path)).transpose();
+                    path.pop();
+                    if let Some(value) = value? {
+                        write_key(key, out);
+                        out.push_str(" = ");
+                        out.push_str(&value);
+                        out.push('\n');
                     }
                 }
+                nested => later.push((key, nested)),
             }
-            Place::Omitted | Place::Inline => {}
+            Ok(())
+        })?;
+        for (key, nested) in later {
+            path.push(key.to_owned());
+            match nested {
+                Place::Table(sub) => {
+                    if needs_header(&sub, path)? {
+                        header(path, "[", "]", out);
+                    }
+                    table(&sub, path, out)?;
+                }
+                Place::Array(items) => {
+                    for item in items {
+                        header(path, "[[", "]]", out);
+                        if let Some(sub) = Entries::of(item) {
+                            table(&sub, path, out)?;
+                        }
+                    }
+                }
+                Place::Omitted | Place::Inline => {}
+            }
+            path.pop();
         }
-        path.pop();
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Returns whether a table needs a header of its own: when it has keys
@@ -181,54 +184,56 @@ fn inline(value: &Value, path: &[String]) -> Result<String, RenderError> {
 }
 
 fn write_inline(item: Item<'_>, path: &[String], out: &mut String) -> Result<(), RenderError> {
-    if let Some(entries) = item.entries() {
-        let mut first = true;
-        out.push('{');
-        entries.each(|key, item| {
-            if matches!(item.value(), Some(Value::None)) {
-                return Ok(());
-            }
-            out.push_str(if first { " " } else { ", " });
-            first = false;
-            write_key(key, out);
-            out.push_str(" = ");
-            write_inline(item, path, out)
-        })?;
-        out.push_str(if first { "}" } else { " }" });
-        return Ok(());
-    }
-    let Some(value) = item.value() else {
-        return Ok(());
-    };
-    match value {
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Int(i) => {
-            let _ = write!(out, "{i}");
-        }
-        Value::Float(f) => {
-            let _ = write!(out, "{f:?}");
-        }
-        Value::List(items) | Value::Set(items) => {
-            check_list(items, path)?;
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+    grow(|| {
+        if let Some(entries) = item.entries() {
+            let mut first = true;
+            out.push('{');
+            entries.each(|key, item| {
+                if matches!(item.value(), Some(Value::None)) {
+                    return Ok(());
                 }
-                write_inline(Item::Value(item), path, out)?;
+                out.push_str(if first { " " } else { ", " });
+                first = false;
+                write_key(key, out);
+                out.push_str(" = ");
+                write_inline(item, path, out)
+            })?;
+            out.push_str(if first { "}" } else { " }" });
+            return Ok(());
+        }
+        let Some(value) = item.value() else {
+            return Ok(());
+        };
+        match value {
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Int(i) => {
+                let _ = write!(out, "{i}");
             }
-            out.push(']');
-        }
-        Value::None => {
-            return Err(error(path, "`none` cannot be written in TOML here"));
-        }
-        _ => {
-            if let Some(text) = text(value) {
-                string(&text, out);
+            Value::Float(f) => {
+                let _ = write!(out, "{f:?}");
+            }
+            Value::List(items) | Value::Set(items) => {
+                check_list(items, path)?;
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_inline(Item::Value(item), path, out)?;
+                }
+                out.push(']');
+            }
+            Value::None => {
+                return Err(error(path, "`none` cannot be written in TOML here"));
+            }
+            _ => {
+                if let Some(text) = text(value) {
+                    string(&text, out);
+                }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Writes a basic string, escaping quotes, backslashes and control

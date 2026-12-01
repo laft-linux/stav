@@ -9,7 +9,7 @@ use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
-use super::{Eval, R};
+use super::{Eval, R, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
 use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, SelfRead, UnitId};
@@ -53,7 +53,7 @@ impl<'c> Eval<'c> {
         let at = cx.at(e.syntax().span());
         self.step(at)?;
         self.enter(at)?;
-        let result = self.expr_inner(cx, e, at);
+        let result = grow(|| self.expr_inner(cx, e, at));
         self.leave();
         result
     }
@@ -184,7 +184,7 @@ impl<'c> Eval<'c> {
         }
         self.step(at)?;
         self.enter(at)?;
-        let result = self.written_inner(cx, e, &fact.meaning, ty, at);
+        let result = grow(|| self.written_inner(cx, e, &fact.meaning, ty, at));
         self.leave();
         result
     }

@@ -17,7 +17,7 @@ use super::env::{Env, LateLet, Slot, bind, identity};
 use super::expr::Cx;
 use super::merge::{Frame, Seg};
 use super::val::{Nested, PartId, PartVal, Val};
-use super::{Eval, R};
+use super::{Eval, R, grow};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
 use crate::check::model::{
@@ -472,7 +472,7 @@ impl<'c> Eval<'c> {
     ) -> R<()> {
         let env = body.env.clone();
         for statement in statements {
-            self.statement(body, statement, out)?;
+            grow(|| self.statement(body, statement, out))?;
         }
         body.env = env;
         Ok(())
@@ -639,174 +639,177 @@ impl<'c> Eval<'c> {
         template: &Contrib,
         out: &mut Vec<Pending>,
     ) -> R<()> {
-        let cx = &body.cx();
-        let types = &self.c.types;
-        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
-        let meaning = match self.fact(cx.unit, e.syntax().index()) {
-            Fact::Expr(f) => Some(&f.meaning),
-            Fact::Unchecked(read) => {
-                out.push(Pending {
-                    path,
-                    contrib: template.with(Kind::Unchecked(Rc::new(Unchecked::new(read)))),
-                });
-                return Ok(());
-            }
-            _ => None,
-        };
-        if self.merge.graph_only
-            && let (Expr::Call(_), Some(Meaning::Call(call))) = (e, meaning)
-            && let Callee::Variant { sum, variant } = call.callee
-        {
-            let variant = u32::try_from(variant).unwrap_or(u32::MAX);
-            out.push(Pending {
-                path: path.clone(),
-                contrib: template.with(Kind::Select(variant)),
-            });
-            let params = self.c.types.sum(sum).variants[variant as usize]
-                .fields
-                .as_deref()
-                .unwrap_or_default();
-            for (i, (param, argument)) in params.iter().zip(&call.args).enumerate() {
-                let Some(node) = argument else { continue };
-                let value = self.expr_at(body.unit, *node)?;
-                let mut sub = path.clone();
-                sub.push(Seg::Variant(variant));
-                sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
-                let template = template.spanning(value.syntax().span());
-                self.contribute(body, sub, param.ty, value, &template, out)?;
-            }
-            return Ok(());
-        }
-        match (e, types.get(inner).clone()) {
-            (Expr::Paren(paren), _) => {
-                if let Some(e) = paren.expr() {
-                    return self.contribute(body, path, ty, e, template, out);
+        grow(|| {
+            let cx = &body.cx();
+            let types = &self.c.types;
+            let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+            let meaning = match self.fact(cx.unit, e.syntax().index()) {
+                Fact::Expr(f) => Some(&f.meaning),
+                Fact::Unchecked(read) => {
+                    out.push(Pending {
+                        path,
+                        contrib: template.with(Kind::Unchecked(Rc::new(Unchecked::new(read)))),
+                    });
+                    return Ok(());
                 }
-                Ok(())
-            }
-            (Expr::StructLit(_) | Expr::Map(_), Type::Struct(s))
-                if meaning == Some(&Meaning::Struct(s)) && !template.complete =>
+                _ => None,
+            };
+            if self.merge.graph_only
+                && let (Expr::Call(_), Some(Meaning::Call(call))) = (e, meaning)
+                && let Callee::Variant { sum, variant } = call.callee
             {
+                let variant = u32::try_from(variant).unwrap_or(u32::MAX);
                 out.push(Pending {
                     path: path.clone(),
-                    contrib: template.with(Kind::Present),
+                    contrib: template.with(Kind::Select(variant)),
                 });
-                let entries: Vec<ast::MapEntry<'c>> = match e {
-                    Expr::StructLit(lit) => lit.entries().collect(),
-                    Expr::Map(map) => map.entries().collect(),
-                    _ => Vec::new(),
-                };
-                for entry in entries {
-                    let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
-                        continue;
-                    };
-                    let name = self.key_text(cx, key)?;
-                    let def = self.c.types.structure(s);
-                    let Some((index, field)) = def.field(&name) else {
-                        return Err(self.bug(
-                            cx.file,
-                            key.span(),
-                            "a struct literal names an unknown field",
-                        ));
-                    };
-                    let field_ty = field.ty;
+                let params = self.c.types.sum(sum).variants[variant as usize]
+                    .fields
+                    .as_deref()
+                    .unwrap_or_default();
+                for (i, (param, argument)) in params.iter().zip(&call.args).enumerate() {
+                    let Some(node) = argument else { continue };
+                    let value = self.expr_at(body.unit, *node)?;
                     let mut sub = path.clone();
-                    sub.push(Seg::Field(u32::try_from(index).unwrap_or(u32::MAX)));
-                    let template = template.spanning(entry.syntax().span());
-                    self.contribute(body, sub, field_ty, value, &template, out)?;
+                    sub.push(Seg::Variant(variant));
+                    sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
+                    let template = template.spanning(value.syntax().span());
+                    self.contribute(body, sub, param.ty, value, &template, out)?;
                 }
-                Ok(())
+                return Ok(());
             }
-            (Expr::Map(map), Type::Map(_, _)) if !template.complete => {
-                let mut reads = Vec::new();
-                let mut computed_keys = false;
-                if body.defer_values {
-                    for entry in map.entries() {
-                        if !matches!(entry.key(), Some(Key::Str(string)) if string.value().is_none())
-                        {
-                            continue;
-                        }
-                        computed_keys = true;
-                        let Some(value) = entry.value() else { continue };
-                        let Fact::Expr(fact) = self.fact(body.unit, value.syntax().index()) else {
-                            return Err(self.bug(
-                                body.file,
-                                value.syntax().span(),
-                                "an expression has no facts",
-                            ));
-                        };
-                        reads.extend(fact.reads.iter().cloned());
+            match (e, types.get(inner).clone()) {
+                (Expr::Paren(paren), _) => {
+                    if let Some(e) = paren.expr() {
+                        return self.contribute(body, path, ty, e, template, out);
                     }
+                    Ok(())
                 }
-                if computed_keys {
+                (Expr::StructLit(_) | Expr::Map(_), Type::Struct(s))
+                    if meaning == Some(&Meaning::Struct(s)) && !template.complete =>
+                {
                     out.push(Pending {
                         path: path.clone(),
-                        contrib: template.with(Kind::Deferred(Rc::new(Deferred {
-                            form: DeferredForm::MapLiteral,
+                        contrib: template.with(Kind::Present),
+                    });
+                    let entries: Vec<ast::MapEntry<'c>> = match e {
+                        Expr::StructLit(lit) => lit.entries().collect(),
+                        Expr::Map(map) => map.entries().collect(),
+                        _ => Vec::new(),
+                    };
+                    for entry in entries {
+                        let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
+                            continue;
+                        };
+                        let name = self.key_text(cx, key)?;
+                        let def = self.c.types.structure(s);
+                        let Some((index, field)) = def.field(&name) else {
+                            return Err(self.bug(
+                                cx.file,
+                                key.span(),
+                                "a struct literal names an unknown field",
+                            ));
+                        };
+                        let field_ty = field.ty;
+                        let mut sub = path.clone();
+                        sub.push(Seg::Field(u32::try_from(index).unwrap_or(u32::MAX)));
+                        let template = template.spanning(entry.syntax().span());
+                        self.contribute(body, sub, field_ty, value, &template, out)?;
+                    }
+                    Ok(())
+                }
+                (Expr::Map(map), Type::Map(_, _)) if !template.complete => {
+                    let mut reads = Vec::new();
+                    let mut computed_keys = false;
+                    if body.defer_values {
+                        for entry in map.entries() {
+                            if !matches!(entry.key(), Some(Key::Str(string)) if string.value().is_none())
+                            {
+                                continue;
+                            }
+                            computed_keys = true;
+                            let Some(value) = entry.value() else { continue };
+                            let Fact::Expr(fact) = self.fact(body.unit, value.syntax().index())
+                            else {
+                                return Err(self.bug(
+                                    body.file,
+                                    value.syntax().span(),
+                                    "an expression has no facts",
+                                ));
+                            };
+                            reads.extend(fact.reads.iter().cloned());
+                        }
+                    }
+                    if computed_keys {
+                        out.push(Pending {
+                            path: path.clone(),
+                            contrib: template.with(Kind::Deferred(Rc::new(Deferred {
+                                form: DeferredForm::MapLiteral,
+                                unit: body.unit,
+                                node: e.syntax().index(),
+                                env: body.env.clone(),
+                                frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
+                                ty,
+                                reads,
+                            }))),
+                        });
+                    }
+                    self.contribute_map(body, path, map, template, out, !body.defer_values)
+                }
+                _ => {
+                    let reads = match self.fact(body.unit, e.syntax().index()) {
+                        Fact::Expr(fact) => &fact.reads,
+                        _ => {
+                            return Err(self.bug(
+                                body.file,
+                                e.syntax().span(),
+                                "an expression has no facts",
+                            ));
+                        }
+                    };
+                    if matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::Absent))
+                    {
+                        out.push(Pending {
+                            path,
+                            contrib: template.with(Kind::Absent),
+                        });
+                        return Ok(());
+                    }
+                    if body.defer_values
+                        && matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::None))
+                    {
+                        out.push(Pending {
+                            path,
+                            contrib: template.with(Kind::Value(Val::None)),
+                        });
+                        return Ok(());
+                    }
+                    if body.defer_values || !reads.is_empty() {
+                        let deferred = Deferred {
+                            form: DeferredForm::Value,
                             unit: body.unit,
                             node: e.syntax().index(),
                             env: body.env.clone(),
                             frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
                             ty,
-                            reads,
-                        }))),
-                    });
-                }
-                self.contribute_map(body, path, map, template, out, !body.defer_values)
-            }
-            _ => {
-                let reads = match self.fact(body.unit, e.syntax().index()) {
-                    Fact::Expr(fact) => &fact.reads,
-                    _ => {
-                        return Err(self.bug(
-                            body.file,
-                            e.syntax().span(),
-                            "an expression has no facts",
-                        ));
+                            reads: reads.clone(),
+                        };
+                        out.push(Pending {
+                            path,
+                            contrib: template.with(Kind::Deferred(Rc::new(deferred))),
+                        });
+                        return Ok(());
                     }
-                };
-                if matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::Absent))
-                {
-                    out.push(Pending {
-                        path,
-                        contrib: template.with(Kind::Absent),
-                    });
-                    return Ok(());
-                }
-                if body.defer_values
-                    && matches!(e, Expr::Literal(literal) if literal.kind() == Some(ast::LiteralKind::None))
-                {
-                    out.push(Pending {
-                        path,
-                        contrib: template.with(Kind::Value(Val::None)),
-                    });
-                    return Ok(());
-                }
-                if body.defer_values || !reads.is_empty() {
-                    let deferred = Deferred {
-                        form: DeferredForm::Value,
-                        unit: body.unit,
-                        node: e.syntax().index(),
-                        env: body.env.clone(),
-                        frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
-                        ty,
-                        reads: reads.clone(),
+                    let (value, parts) = self.written(cx, e)?;
+                    let template = Contrib {
+                        parts,
+                        ..template.clone()
                     };
-                    out.push(Pending {
-                        path,
-                        contrib: template.with(Kind::Deferred(Rc::new(deferred))),
-                    });
-                    return Ok(());
+                    self.decompose(path, ty, value, &template, out);
+                    Ok(())
                 }
-                let (value, parts) = self.written(cx, e)?;
-                let template = Contrib {
-                    parts,
-                    ..template.clone()
-                };
-                self.decompose(path, ty, value, &template, out);
-                Ok(())
             }
-        }
+        })
     }
 
     /// Exposes literal keys statically and resolves computed keys only at runtime.
@@ -949,45 +952,47 @@ impl<'c> Eval<'c> {
         template: &Contrib,
         out: &mut Vec<Pending>,
     ) {
-        let types = &self.c.types;
-        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
-        match (&value, types.get(inner)) {
-            (Val::Struct(v), Type::Struct(s)) if v.id == *s => {
-                out.push(Pending {
-                    path: path.clone(),
-                    contrib: template.with(Kind::Present),
-                });
-                let def = types.structure(*s);
-                for (i, (field, val)) in def.fields.iter().zip(&v.fields).enumerate() {
-                    if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
-                        continue;
+        grow(|| {
+            let types = &self.c.types;
+            let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+            match (&value, types.get(inner)) {
+                (Val::Struct(v), Type::Struct(s)) if v.id == *s => {
+                    out.push(Pending {
+                        path: path.clone(),
+                        contrib: template.with(Kind::Present),
+                    });
+                    let def = types.structure(*s);
+                    for (i, (field, val)) in def.fields.iter().zip(&v.fields).enumerate() {
+                        if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
+                            continue;
+                        }
+                        let mut sub = path.clone();
+                        sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
+                        let part = template.parts.as_ref().map(|_| template.part(&field.name));
+                        let template = part.as_ref().unwrap_or(template);
+                        self.decompose(sub, field.ty, val.clone(), template, out);
                     }
-                    let mut sub = path.clone();
-                    sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
-                    let part = template.parts.as_ref().map(|_| template.part(&field.name));
-                    let template = part.as_ref().unwrap_or(template);
-                    self.decompose(sub, field.ty, val.clone(), template, out);
                 }
-            }
-            (Val::Map(m), Type::Map(_, value_ty)) => {
-                out.push(Pending {
-                    path: path.clone(),
-                    contrib: template.with(Kind::Present),
-                });
-                for (key, val) in &m.entries {
-                    let text = key.text(types);
-                    let part = template.parts.as_ref().map(|_| template.part(&text));
-                    let template = part.as_ref().unwrap_or(template);
-                    let mut sub = path.clone();
-                    sub.push(Seg::Key(text.into()));
-                    self.decompose(sub, *value_ty, val.clone(), template, out);
+                (Val::Map(m), Type::Map(_, value_ty)) => {
+                    out.push(Pending {
+                        path: path.clone(),
+                        contrib: template.with(Kind::Present),
+                    });
+                    for (key, val) in &m.entries {
+                        let text = key.text(types);
+                        let part = template.parts.as_ref().map(|_| template.part(&text));
+                        let template = part.as_ref().unwrap_or(template);
+                        let mut sub = path.clone();
+                        sub.push(Seg::Key(text.into()));
+                        self.decompose(sub, *value_ty, val.clone(), template, out);
+                    }
                 }
+                _ => out.push(Pending {
+                    path,
+                    contrib: template.with(Kind::Value(value)),
+                }),
             }
-            _ => out.push(Pending {
-                path,
-                contrib: template.with(Kind::Value(value)),
-            }),
-        }
+        })
     }
 
     /// Returns the unchecked contribution of a statement that writes an
@@ -1081,92 +1086,94 @@ impl<'c> Eval<'c> {
         include: ast::Include<'c>,
         out: &mut Vec<Pending>,
     ) -> R<()> {
-        let node = include.syntax();
-        let site = SourceSpan {
-            file: body.file,
-            span: node.span(),
-        };
-        let mut chain = body.via.as_deref().cloned().unwrap_or_default();
-        match self.fact(body.unit, node.index()) {
-            Fact::Include(IncludeFact::File(unit)) => {
-                let unit = *unit;
-                let id = PartId::File(self.unit_file(unit));
-                chain.insert(0, site);
-                let via = Some(Rc::new(chain));
-                let Some(frame) = self.parts.last_mut() else {
-                    if !self.first_include(&body.base, id) {
-                        return Ok(());
-                    }
-                    return self.part_file(unit, body.base.clone(), via, out);
-                };
-                let index = frame.nested.len();
-                frame.nested.push(Nested {
-                    base: body.base.clone(),
-                    part: id,
-                    parent: frame.open.last().copied(),
-                    range: out.len()..out.len(),
-                });
-                frame.open.push(index);
-                self.part_file(unit, body.base.clone(), via, out)?;
-                if let Some(frame) = self.parts.last_mut() {
-                    frame.open.pop();
-                    if let Some(nested) = frame.nested.get_mut(index) {
-                        nested.range.end = out.len();
-                    }
-                }
-                Ok(())
-            }
-            Fact::Include(IncludeFact::Value) => {
-                let Some(value) = include.value() else {
-                    return Ok(());
-                };
-                let Val::Part(part) = self.expr(&body.cx(), value)? else {
-                    return Err(self.bug(
-                        body.file,
-                        node.span(),
-                        "an included value is not a part",
-                    ));
-                };
-                let size = part.contributions.len() + part.nested.len();
-                self.charge(u64::try_from(size).unwrap_or(u64::MAX), site)?;
-                let keep = match self.parts.last_mut() {
-                    Some(frame) => {
-                        let own = frame.nested.len();
-                        let start = out.len();
-                        frame.nested.push(Nested {
-                            base: body.base.clone(),
-                            part: PartId::Value(part.id),
-                            parent: frame.open.last().copied(),
-                            range: start..start + part.contributions.len(),
-                        });
-                        frame.nested.extend(part.nested.iter().map(|n| {
-                            let mut base = body.base.clone();
-                            base.extend(n.base.iter().cloned());
-                            Nested {
-                                base,
-                                part: n.part,
-                                parent: Some(n.parent.map_or(own, |p| p + own + 1)),
-                                range: start + n.range.start..start + n.range.end,
-                            }
-                        }));
-                        vec![true; part.contributions.len()]
-                    }
-                    None => {
-                        if !self.first_include(&body.base, PartId::Value(part.id)) {
+        grow(|| {
+            let node = include.syntax();
+            let site = SourceSpan {
+                file: body.file,
+                span: node.span(),
+            };
+            let mut chain = body.via.as_deref().cloned().unwrap_or_default();
+            match self.fact(body.unit, node.index()) {
+                Fact::Include(IncludeFact::File(unit)) => {
+                    let unit = *unit;
+                    let id = PartId::File(self.unit_file(unit));
+                    chain.insert(0, site);
+                    let via = Some(Rc::new(chain));
+                    let Some(frame) = self.parts.last_mut() else {
+                        if !self.first_include(&body.base, id) {
                             return Ok(());
                         }
-                        self.unseen(&body.base, &part)
+                        return self.part_file(unit, body.base.clone(), via, out);
+                    };
+                    let index = frame.nested.len();
+                    frame.nested.push(Nested {
+                        base: body.base.clone(),
+                        part: id,
+                        parent: frame.open.last().copied(),
+                        range: out.len()..out.len(),
+                    });
+                    frame.open.push(index);
+                    self.part_file(unit, body.base.clone(), via, out)?;
+                    if let Some(frame) = self.parts.last_mut() {
+                        frame.open.pop();
+                        if let Some(nested) = frame.nested.get_mut(index) {
+                            nested.range.end = out.len();
+                        }
                     }
-                };
-                chain.insert(0, site);
-                let kept = part.contributions.iter().zip(keep).filter(|(_, k)| *k);
-                for (pending, _) in kept {
-                    out.push(self.relocate(&body.base, pending, &chain));
+                    Ok(())
                 }
-                Ok(())
+                Fact::Include(IncludeFact::Value) => {
+                    let Some(value) = include.value() else {
+                        return Ok(());
+                    };
+                    let Val::Part(part) = self.expr(&body.cx(), value)? else {
+                        return Err(self.bug(
+                            body.file,
+                            node.span(),
+                            "an included value is not a part",
+                        ));
+                    };
+                    let size = part.contributions.len() + part.nested.len();
+                    self.charge(u64::try_from(size).unwrap_or(u64::MAX), site)?;
+                    let keep = match self.parts.last_mut() {
+                        Some(frame) => {
+                            let own = frame.nested.len();
+                            let start = out.len();
+                            frame.nested.push(Nested {
+                                base: body.base.clone(),
+                                part: PartId::Value(part.id),
+                                parent: frame.open.last().copied(),
+                                range: start..start + part.contributions.len(),
+                            });
+                            frame.nested.extend(part.nested.iter().map(|n| {
+                                let mut base = body.base.clone();
+                                base.extend(n.base.iter().cloned());
+                                Nested {
+                                    base,
+                                    part: n.part,
+                                    parent: Some(n.parent.map_or(own, |p| p + own + 1)),
+                                    range: start + n.range.start..start + n.range.end,
+                                }
+                            }));
+                            vec![true; part.contributions.len()]
+                        }
+                        None => {
+                            if !self.first_include(&body.base, PartId::Value(part.id)) {
+                                return Ok(());
+                            }
+                            self.unseen(&body.base, &part)
+                        }
+                    };
+                    chain.insert(0, site);
+                    let kept = part.contributions.iter().zip(keep).filter(|(_, k)| *k);
+                    for (pending, _) in kept {
+                        out.push(self.relocate(&body.base, pending, &chain));
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
-        }
+        })
     }
 
     /// Records that the part `id` is included into the block at `base` of
@@ -1261,7 +1268,7 @@ impl<'c> Eval<'c> {
         }
         match branch.else_branch() {
             Some(ast::ElseBranch::Body(inner)) => self.statements(body, inner.statements(), out),
-            Some(ast::ElseBranch::If(nested)) => self.if_statement(body, nested, out),
+            Some(ast::ElseBranch::If(nested)) => grow(|| self.if_statement(body, nested, out)),
             None => Ok(()),
         }
     }

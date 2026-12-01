@@ -3,7 +3,7 @@
 use super::env::{Env, Slot, bind};
 use super::expr::Cx;
 use super::val::Val;
-use super::{Eval, R};
+use super::{Eval, R, grow};
 use crate::ast::{self, Expr, LiteralKind, Pattern, UnaryOp};
 use crate::check::model::{Fact, PatternFact, UnitId};
 use crate::lexer::parse_int;
@@ -46,60 +46,64 @@ impl<'c> Eval<'c> {
     /// `env` when it does. A name that binds a value of an `Option` type
     /// matches only a present value.
     fn matches(&self, unit: UnitId, pattern: Pattern<'c>, value: &Val, env: &mut Env) -> bool {
-        let fact = self.fact(unit, pattern.syntax().index());
-        match pattern {
-            Pattern::Wildcard(_) => true,
-            Pattern::Literal(literal) => literal.expr().is_some_and(|e| literal_matches(e, value)),
-            Pattern::Or(or) => {
-                for alternative in or.alternatives() {
-                    let mut inner = env.clone();
-                    if self.matches(unit, alternative, value, &mut inner) {
-                        *env = inner;
-                        return true;
+        grow(|| {
+            let fact = self.fact(unit, pattern.syntax().index());
+            match pattern {
+                Pattern::Wildcard(_) => true,
+                Pattern::Literal(literal) => {
+                    literal.expr().is_some_and(|e| literal_matches(e, value))
+                }
+                Pattern::Or(or) => {
+                    for alternative in or.alternatives() {
+                        let mut inner = env.clone();
+                        if self.matches(unit, alternative, value, &mut inner) {
+                            *env = inner;
+                            return true;
+                        }
                     }
+                    false
                 }
-                false
-            }
-            Pattern::Name(_) => match fact {
-                Fact::Pattern(PatternFact::Binder(id)) => {
-                    if value.is_none() {
-                        return false;
+                Pattern::Name(_) => match fact {
+                    Fact::Pattern(PatternFact::Binder(id)) => {
+                        if value.is_none() {
+                            return false;
+                        }
+                        *env = bind(env, *id, Slot::Ready(value.clone()));
+                        true
                     }
-                    *env = bind(env, *id, Slot::Ready(value.clone()));
-                    true
-                }
-                Fact::Pattern(PatternFact::Variant { variant, .. }) => {
-                    variant_fields(value, *variant).is_some()
-                }
-                _ => false,
-            },
-            Pattern::Variant(pattern) => {
-                let Fact::Pattern(PatternFact::Variant {
-                    variant, fields, ..
-                }) = fact
-                else {
-                    return false;
-                };
-                let Some(payload) = variant_fields(value, *variant) else {
-                    return false;
-                };
-                for (field_pattern, (index, local)) in pattern.fields().zip(fields) {
-                    let Some(field) = payload.get(*index) else {
+                    Fact::Pattern(PatternFact::Variant { variant, .. }) => {
+                        variant_fields(value, *variant).is_some()
+                    }
+                    _ => false,
+                },
+                Pattern::Variant(pattern) => {
+                    let Fact::Pattern(PatternFact::Variant {
+                        variant, fields, ..
+                    }) = fact
+                    else {
                         return false;
                     };
-                    match (local, field_pattern.pattern()) {
-                        (Some(id), _) => *env = bind(env, *id, Slot::Ready(field.clone())),
-                        (None, Some(nested)) => {
-                            if !self.matches(unit, nested, field, env) {
-                                return false;
+                    let Some(payload) = variant_fields(value, *variant) else {
+                        return false;
+                    };
+                    for (field_pattern, (index, local)) in pattern.fields().zip(fields) {
+                        let Some(field) = payload.get(*index) else {
+                            return false;
+                        };
+                        match (local, field_pattern.pattern()) {
+                            (Some(id), _) => *env = bind(env, *id, Slot::Ready(field.clone())),
+                            (None, Some(nested)) => {
+                                if !self.matches(unit, nested, field, env) {
+                                    return false;
+                                }
                             }
+                            (None, None) => {}
                         }
-                        (None, None) => {}
                     }
+                    true
                 }
-                true
             }
-        }
+        })
     }
 }
 
