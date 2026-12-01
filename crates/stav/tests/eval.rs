@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use stav::{
     AttrPath, Format, Host, HostModule, HostValues, ImplicitRefs, ImportRoot, Limits, MemoryLoader,
-    Priority, RootSpec, Source, Span, SymbolType, Value, check,
+    Priority, Profile, RootSpec, Source, Span, SymbolType, Value, check,
 };
 
 const ROOT_DIR: &str = "app";
@@ -162,7 +162,17 @@ fn fixture(text: &str) -> Fixture {
 /// Evaluates a fixture and renders the value in its formats, or the
 /// diagnostics.
 fn run(text: &str) -> (bool, String) {
-    let fixture = fixture(text);
+    run_fixture(fixture(text))
+}
+
+/// Evaluates a fixture under `profile`.
+fn run_with(text: &str, profile: Profile) -> (bool, String) {
+    let mut fixture = fixture(text);
+    fixture.root.profile = profile;
+    run_fixture(fixture)
+}
+
+fn run_fixture(fixture: Fixture) -> (bool, String) {
     let checked = match check(&fixture.host, &fixture.root) {
         Ok(checked) => checked,
         Err(diagnostics) => panic!("the fixture does not check:\n{diagnostics}"),
@@ -2290,4 +2300,15 @@ fn suspended_sum_defaults_are_not_payload_competitors() {
     .unwrap_err();
     assert!(error.contains("E0603"), "{error}");
     assert!(!error.contains("E0504"), "{error}");
+}
+
+#[test]
+fn script_gives_the_same_values() {
+    for path in fixtures() {
+        let text = fs::read_to_string(&path).expect("the fixture is readable");
+        let name = name(&path);
+        let config = run_with(&text, Profile::Config);
+        let script = run_with(&text, Profile::Script);
+        assert_eq!(config, script, "{name} gives another value under `script`");
+    }
 }
