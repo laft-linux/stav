@@ -91,6 +91,7 @@ fn a_handle_whose_signature_differs_fails_at_the_lookup() {
     let error = program.function::<(i64,), i64>("weigh").unwrap_err();
     assert!(matches!(error, LookupError::Mismatch { .. }), "{error}");
     assert!(error.to_string().contains("Fn(Int) -> Int"), "{error}");
+    assert!(error.to_string().contains("Fn(Event) -> Int"), "{error}");
     let error = program.function::<(Event,), i64>("nope").unwrap_err();
     assert!(matches!(error, LookupError::NotFound { .. }), "{error}");
 }
@@ -393,17 +394,20 @@ fn a_call_cancelled_while_it_computes_stops_within_ten_milliseconds() {
     });
     let mut opts = CallOptions::default();
     opts.cancel = Some(&token);
-    let diagnostics = spin
-        .call(&opts, (10_000_000,))
+    let error = spin
+        .call_recorded(&opts, (10_000_000,))
         .expect_err("the token trips while the call computes");
     let stopped = std::time::Instant::now();
     let cancelled = received.recv().expect("the token was tripped");
     canceller.join().expect("the cancelling thread finishes");
     assert_eq!(
-        diagnostics.iter().next().unwrap().diagnostic.code,
+        error.diagnostics.iter().next().unwrap().diagnostic.code,
         "E0616",
-        "{diagnostics}"
+        "{}",
+        error.diagnostics
     );
+    assert!(error.record.calls().is_empty(), "{:?}", error.record);
+    assert!(error.record.inputs().is_empty(), "{:?}", error.record);
     let elapsed = stopped.saturating_duration_since(cancelled);
     assert!(
         stopped >= cancelled,
@@ -931,4 +935,173 @@ fn every_higher_order_host_call_is_recorded() {
         .call_recorded(&CallOptions::default(), ())
         .expect("the call succeeds");
     assert_eq!(record.calls().len(), 3, "{record:?}");
+}
+
+#[test]
+fn a_cancelled_call_returns_its_record() {
+    let loader = MemoryLoader::new().with_file(
+        "app/rules.stav",
+        "import \"ns/rules\" as rules\n\nfn probe() -> Int = rules.probe()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    let token = stav::CancelToken::new();
+    let tripped = token.clone();
+    builder.module("ns/rules").function(
+        "probe",
+        HostFn::new(move |_cx: &stav::CallCx| {
+            tripped.cancel();
+            Ok::<i64, HostError>(1)
+        })
+        .deterministic(false),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let mut opts = CallOptions::default();
+    opts.cancel = Some(&token);
+    let error = program
+        .function::<(), i64>("probe")
+        .expect("`probe` takes nothing")
+        .call_recorded(&opts, ())
+        .expect_err("the token trips during the host call");
+    assert_eq!(
+        error.diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0616",
+        "{}",
+        error.diagnostics
+    );
+    assert_eq!(error.record.calls().len(), 1, "{:?}", error.record);
+    assert_eq!(error.record.calls()[0].function, "ns/rules.probe");
+}
+
+fn steps_for(program: &stav::Program, address: &str, steps: u64) -> Result<i64, String> {
+    let mut opts = CallOptions::default();
+    opts.limits.steps = steps;
+    match address {
+        "add" => program
+            .function::<(i64, i64), i64>("add")
+            .expect("`add` takes two `Int`s")
+            .call(&opts, (2, 3))
+            .map_err(|errors| errors.to_string()),
+        "total" => program
+            .function::<(i64,), i64>("total")
+            .expect("`total` takes an `Int`")
+            .call(&opts, (2,))
+            .map_err(|errors| errors.to_string()),
+        _ => unreachable!("the test names a known function"),
+    }
+}
+
+fn fewest_steps(program: &stav::Program, address: &str, upper: u64) -> u64 {
+    let (mut low, mut high) = (1, upper);
+    while low < high {
+        let mid = (low + high) / 2;
+        if steps_for(program, address, mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
+}
+
+#[test]
+fn a_thousand_calls_from_four_threads_are_identical_and_charged_the_same() {
+    let loader = MemoryLoader::new().with_file(
+        "app/bench.stav",
+        "let base = 10\nfn add(a: Int, b: Int) -> Int = a + b\nfn total(a: Int) -> Int = base + add(a, 1)\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/bench.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    for (address, expected) in [("add", 5), ("total", 13)] {
+        let minimal = fewest_steps(&program, address, 10_000);
+        assert!(
+            steps_for(&program, address, minimal).is_ok(),
+            "{address} does not fit {minimal} steps"
+        );
+        if minimal > 1 {
+            let error = steps_for(&program, address, minimal - 1)
+                .expect_err("one step less must stop the call");
+            assert!(error.contains("E0611"), "{address}: {error}");
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut opts = CallOptions::default();
+                    opts.limits.steps = minimal;
+                    for _ in 0..250 {
+                        let value = match address {
+                            "add" => program
+                                .function::<(i64, i64), i64>("add")
+                                .expect("`add` takes two `Int`s")
+                                .call(&opts, (2, 3))
+                                .expect("every call fits the same steps"),
+                            "total" => program
+                                .function::<(i64,), i64>("total")
+                                .expect("`total` takes an `Int`")
+                                .call(&opts, (2,))
+                                .expect("every call fits the same steps"),
+                            _ => unreachable!("the test names a known function"),
+                        };
+                        assert_eq!(value, expected);
+                    }
+                });
+            }
+        });
+        let reduced = minimal - 1;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut opts = CallOptions::default();
+                    opts.limits.steps = reduced;
+                    for _ in 0..250 {
+                        let diagnostics = match address {
+                            "add" => program
+                                .function::<(i64, i64), i64>("add")
+                                .expect("`add` takes two `Int`s")
+                                .call(&opts, (2, 3))
+                                .expect_err("one step less must stop every call"),
+                            "total" => program
+                                .function::<(i64,), i64>("total")
+                                .expect("`total` takes an `Int`")
+                                .call(&opts, (2,))
+                                .expect_err("one step less must stop every call"),
+                            _ => unreachable!("the test names a known function"),
+                        };
+                        assert_eq!(
+                            diagnostics.iter().next().unwrap().diagnostic.code,
+                            "E0611",
+                            "{address}: {diagnostics}"
+                        );
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn a_failing_function_typed_binding_fails_prepare() {
+    let loader = MemoryLoader::new().with_file(
+        "app/fail.stav",
+        "let bad: Fn(Int) -> Int = fail(\"boom\")\nfn ok() -> Int = 1\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/fail.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect_err("the failing function-typed binding stops prepare");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0608",
+        "{errors}"
+    );
 }
