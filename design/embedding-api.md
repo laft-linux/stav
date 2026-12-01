@@ -99,7 +99,7 @@ impl Checked {
     /// Returns the profile the [`RootSpec`] named.
     pub fn profile(&self) -> Profile;
 
-    /// Returns whether some file of the program calls a host function that is
+    /// Returns whether some file of the program names a host function that is
     /// marked as non-deterministic. When this is `false`, the evaluation of the
     /// whole root depends on nothing outside [`Checked::inputs`].
     pub fn may_be_nondeterministic(&self) -> bool;

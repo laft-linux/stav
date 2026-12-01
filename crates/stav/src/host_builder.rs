@@ -228,9 +228,17 @@ impl ModuleBuilder<'_> {
 
     /// Registers `function` under `name`.
     ///
-    /// A host function only reads: it must not change anything the program
-    /// or its user relies on, because a call written in a program may run
-    /// once, never, or in another order than the text suggests.
+    /// A host function only reads: it must not change anything that the
+    /// program or its user relies on, such as a file, a buffer or a message
+    /// queue, because a call written in a program may run once, never, or in
+    /// another order than the text suggests: evaluation skips what it does
+    /// not need, since `&&`, `||`, `??`, `if` and `match` evaluate only what
+    /// they select, and a contribution that loses the merge is never
+    /// evaluated. A call that fails therefore changes nothing. A program that
+    /// wants something changed returns the change as a value, for example a
+    /// list of edits, and the host applies it once the call returns. Logging
+    /// and metrics are allowed, because nothing depends on them, and
+    /// registration cannot enforce any of this.
     pub fn function<F, M>(mut self, name: impl Into<String>, function: HostFn<F, M>) -> Self
     where
         F: HostFunction<M>,
@@ -251,7 +259,8 @@ impl ModuleBuilder<'_> {
     /// opaque type, or whose first parameter is of another type, is refused
     /// by [`HostBuilder::build`].
     ///
-    /// A method is a host function in every other respect, and only reads.
+    /// A method is a host function in every other respect, and only reads,
+    /// for the reason [`ModuleBuilder::function`] gives.
     ///
     /// [`Capability<T>`]: crate::Capability
     pub fn method<F, M>(mut self, name: impl Into<String>, function: HostFn<F, M>) -> Self
@@ -364,7 +373,7 @@ enum Receiver {
 }
 
 /// The functions and types a built host registered. The checker and the
-/// evaluator read it, and nothing does yet.
+/// evaluator read it.
 #[derive(Default)]
 pub(crate) struct Registry {
     /// The functions, in the order the host registered them.
@@ -374,10 +383,6 @@ pub(crate) struct Registry {
 }
 
 /// A function of a built host.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read once the checker knows host functions")
-)]
 pub(crate) struct RegisteredFunction {
     /// The import path of its module.
     pub module: String,

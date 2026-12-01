@@ -688,6 +688,13 @@ fn check_program(program: &str) -> Result<stav::Checked, stav::Diagnostics> {
         .module("ns/text")
         .function("boom", HostFn::new(panic_fn));
     builder
+        .module("ns/text")
+        .function("now", HostFn::new(|| Ok(0)).deterministic(false))
+        .function(
+            "stamp",
+            HostFn::new(|x: i64| Ok(x + 1)).deterministic(false),
+        );
+    builder
         .module("ns/fs")
         .opaque::<Dir>("Dir")
         .function("open", HostFn::new(|_dir: Capability<Dir>| Ok(0)));
@@ -1235,4 +1242,58 @@ fn a_nested_call_with_the_wrong_count_gets_no_signature_note() {
     assert_eq!(errors.len(), 1, "{diagnostics}");
     assert_eq!(errors[0].diagnostic.code, "E0444");
     assert!(errors[0].diagnostic.notes.is_empty(), "{diagnostics}");
+}
+
+#[test]
+fn a_program_that_names_a_nondeterministic_host_function_may_be_nondeterministic() {
+    let deterministic = check_program(
+        "import \"ns/text\" as text\n\nstruct Root {\n  n: Int = text.words(\"a b\")\n}\n",
+    )
+    .unwrap();
+    assert!(!deterministic.may_be_nondeterministic());
+
+    let calls =
+        check_program("import \"ns/text\" as text\n\nstruct Root {\n  n: Int = text.now()\n}\n")
+            .unwrap();
+    assert!(calls.may_be_nondeterministic());
+
+    let names = check_program(
+        "import \"ns/text\" as text\n\nstruct Root {\n  ns: List<Int> = map([1, 2], text.stamp)\n}\n",
+    )
+    .unwrap();
+    assert!(names.may_be_nondeterministic());
+
+    let imports =
+        check_program("import \"ns/text\" as text\n\nstruct Root {\n  n: Int = 1\n}\n").unwrap();
+    assert!(!imports.may_be_nondeterministic());
+}
+
+#[test]
+fn a_function_body_that_names_a_nondeterministic_host_function_counts() {
+    let checked = check_program(
+        "import \"ns/text\" as text\n\nfn stamp() -> Int = text.now()\n\nstruct Root {\n  n: Int = stamp()\n}\n",
+    )
+    .unwrap();
+    assert!(checked.may_be_nondeterministic());
+}
+
+#[test]
+fn a_name_in_an_unchecked_definition_does_not_count() {
+    let loader = MemoryLoader::new().with_file(
+        "app/main.stav",
+        "import \"ns/text\" as text\n\nstruct Root {\n  hidden: Int = text.now()\n  n: Int = 1\n}\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/text")
+        .function("now", HostFn::new(|| Ok(0)).deterministic(false));
+    let host = builder.build().unwrap();
+    let mut root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![stav::ImportRoot::new("app")],
+    );
+    root.opaque = vec![stav::FieldName::new("Root", "hidden")];
+    let checked = check(&host, &root).unwrap();
+    assert!(!checked.may_be_nondeterministic());
 }

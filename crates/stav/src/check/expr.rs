@@ -1691,6 +1691,9 @@ impl<'p> Checker<'p> {
     pub(super) fn host_value(&mut self, h: HostId) -> (TypeId, Meaning) {
         let function = self.host_fns.function(h);
         let (params, result) = (function.params.clone(), function.result);
+        if !function.deterministic {
+            self.nondeterministic = true;
+        }
         (
             self.types.intern(Type::Fn(params, result)),
             Meaning::Host(h),

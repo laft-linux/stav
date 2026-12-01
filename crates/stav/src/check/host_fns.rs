@@ -21,6 +21,8 @@ pub(crate) struct HostFn {
     pub(crate) params: Vec<TypeId>,
     /// The type of the result.
     pub(crate) result: TypeId,
+    /// Whether the result depends on nothing but the arguments.
+    pub(crate) deterministic: bool,
     /// The closure the evaluator calls.
     pub(crate) callable: ErasedFn,
 }
@@ -109,13 +111,14 @@ impl Checker<'_> {
                     function.params.clone(),
                     function.result.clone(),
                     function.callable.clone(),
+                    function.deterministic,
                 ))
             })
             .collect();
 
         let mut functions: Vec<HostFn> = Vec::with_capacity(registered.len());
         let mut by_module: BTreeMap<String, BTreeMap<String, HostId>> = BTreeMap::new();
-        for (module, name, params, result, callable) in registered {
+        for (module, name, params, result, callable, deterministic) in registered {
             let params: Option<Vec<TypeId>> = params
                 .iter()
                 .map(|ty| self.host_type(ty, &files, &declared))
@@ -130,6 +133,7 @@ impl Checker<'_> {
                 name: name.clone(),
                 params,
                 result,
+                deterministic,
                 callable,
             });
             by_module.entry(module).or_default().insert(name, id);

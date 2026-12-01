@@ -76,11 +76,24 @@ pub struct Checked {
     pub(crate) import_roots: Vec<ImportRoot>,
     /// The import paths of the host modules.
     pub(crate) host_modules: Vec<String>,
+    /// Whether the program names a host function that is not deterministic.
+    pub(crate) nondeterministic: bool,
     /// The host functions of those modules, with their signatures.
     pub(crate) host_fns: HostFns,
 }
 
 impl Checked {
+    /// Returns whether some file of the program names a host function that
+    /// is marked as non-deterministic. When this is `false`, the evaluation
+    /// of the whole root depends on nothing outside [`Checked::inputs`].
+    ///
+    /// A name in code that the checker leaves unchecked does not count, such
+    /// as a definition that reads an opaque field, because no evaluation runs
+    /// that code.
+    pub fn may_be_nondeterministic(&self) -> bool {
+        self.nondeterministic
+    }
+
     /// Returns the warnings found while checking.
     pub fn warnings(&self) -> &Diagnostics {
         &self.warnings
@@ -144,7 +157,9 @@ impl Checked {
     /// implicit part by the name the host gave it. The program depends only
     /// on these texts and on the configuration of the host, so a host can
     /// key a cache of evaluations by hashing both with a hash function of
-    /// its choice.
+    /// its choice. When [`Checked::may_be_nondeterministic`] is true, these
+    /// texts alone are no such key: the evaluation depends on something else
+    /// too, and only the record of the evaluation says what.
     pub fn inputs(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.inputs
             .iter()
@@ -302,6 +317,7 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
                     .collect(),
                 import_roots: root.import_roots.clone(),
                 host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
+                nondeterministic: parts.nondeterministic,
                 host_fns: parts.host_fns,
             })
         }
@@ -323,6 +339,7 @@ struct Parts {
     implicit_targets: Vec<Vec<StructId>>,
     alias_names: Vec<String>,
     host_fns: HostFns,
+    nondeterministic: bool,
 }
 
 fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
@@ -511,6 +528,8 @@ struct Checker<'p> {
     holders: opaque::Holders,
     /// The host functions the imported host modules expose.
     host_fns: HostFns,
+    /// Whether the program names a host function that is not deterministic.
+    nondeterministic: bool,
     /// The span of the argument of a host call whose signature the note of
     /// a diagnostic about it shows, with the note.
     signature_note: Option<(Span, String)>,
@@ -548,6 +567,7 @@ impl<'p> Checker<'p> {
             opaque: BTreeMap::new(),
             holders: (Vec::new(), Vec::new()),
             host_fns: HostFns::default(),
+            nondeterministic: false,
             signature_note: None,
         }
     }
@@ -630,6 +650,7 @@ impl<'p> Checker<'p> {
                 alias_names,
                 ref_targets: self.ref_targets,
                 host_fns: self.host_fns,
+                nondeterministic: self.nondeterministic,
             }),
             _ => None,
         };

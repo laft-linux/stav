@@ -834,8 +834,11 @@ where
 
     /// Marks whether the result depends on nothing but the arguments. The
     /// default is `true`. A function that reads a clock, a file or anything
-    /// else outside its arguments is `false`, and every call of it is listed
-    /// in the record of the evaluation or call.
+    /// else outside its arguments is `false`: a program that names it reports
+    /// [`Checked::may_be_nondeterministic`], so its inputs alone are no cache
+    /// key for an evaluation.
+    ///
+    /// [`Checked::may_be_nondeterministic`]: crate::Checked::may_be_nondeterministic
     pub fn deterministic(mut self, yes: bool) -> Self {
         self.deterministic = yes;
         self
