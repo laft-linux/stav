@@ -2441,11 +2441,6 @@ A host evaluated the program with a value for a host module declaration, and the
 
 The host gives values only for annotated declarations, in the shape of their types.
 
-
-A host function panicked. Evaluation catches the panic and stops the call with this code, and the host process keeps running. A host built with `panic = "abort"` cannot catch it, and the panic aborts the process as any Rust panic does. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
-
-Fix what the host function does, or report the panic to whoever wrote it.
-
 ### E0615
 
 A host function panicked. Evaluation catches the panic and stops the call with this code, and the host process keeps running. A host built with `panic = "abort"` cannot catch it, and the panic aborts the process as any Rust panic does. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
