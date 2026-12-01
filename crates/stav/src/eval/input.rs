@@ -10,6 +10,7 @@ use super::{Eval, MAX_VALUE_DEPTH, R};
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::check::{FileId, decls};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::host_fn::HostValue;
 use crate::span::{SourceSpan, Span};
 use crate::value::Value;
 
@@ -162,7 +163,7 @@ impl Eval<'_> {
         Ok(converted)
     }
 
-    fn convert(
+    pub(crate) fn convert(
         &mut self,
         ty: TypeId,
         value: &Value,
@@ -315,6 +316,157 @@ impl Eval<'_> {
             .collect()
     }
 
+    /// Converts a value to the form a host function receives: the fields of
+    /// a struct under the names Stav writes them, with every field, including
+    /// the ones the output hides. The inverse of [`Eval::convert`] for the
+    /// types a host function can take.
+    pub(crate) fn host_view(
+        &mut self,
+        ty: TypeId,
+        value: &Val,
+        at: SourceSpan,
+        depth: u32,
+    ) -> Result<Value, Failure> {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(Mismatch(format!(
+                "it nests more than {MAX_VALUE_DEPTH} levels deep"
+            )));
+        }
+        let types = &self.c.types;
+        let shown = types.render_plain(ty);
+        let wrong = || Mismatch(format!("the value is not `{shown}`"));
+        let value = match (types.get(ty).clone(), value) {
+            (Type::Refined(base, _), _) => return self.host_view(base, value, at, depth),
+            (Type::Option(_), Val::None) => Value::None,
+            (Type::Option(inner), _) => return self.host_view(inner, value, at, depth),
+            (Type::Bool, Val::Bool(b)) => Value::Bool(*b),
+            (Type::Int, Val::Int(i)) => Value::Int(*i),
+            (Type::Float, Val::Float(f)) => Value::Float(*f),
+            (Type::Str, Val::Str(s)) => Value::Str(s.to_string()),
+            (Type::Path, Val::Path(p)) => Value::Path {
+                root: self
+                    .c
+                    .import_roots
+                    .get(p.root)
+                    .map(|r| r.path().to_path_buf())
+                    .unwrap_or_default(),
+                rel: p.rel.clone(),
+            },
+            (Type::Ref(_), Val::Ref(label)) => Value::Ref(label.label.clone()),
+            (Type::Symbol(s), Val::Symbol(v)) => Value::Symbol {
+                ty: self
+                    .c
+                    .types
+                    .symbols
+                    .get(s.index())
+                    .map_or_else(String::new, |d| d.name.clone()),
+                text: v.text.clone(),
+            },
+            (Type::List(inner), Val::List(seq)) => {
+                Value::List(self.host_views(inner, &seq.items, at, depth)?)
+            }
+            (Type::Set(inner), Val::Set(seq)) => {
+                Value::Set(self.host_views(inner, &seq.items, at, depth)?)
+            }
+            (Type::Map(_key, inner), Val::Map(map)) => {
+                let mut entries = Vec::with_capacity(map.entries.len());
+                for (k, v) in &map.entries {
+                    let key = k.text(&self.c.types);
+                    entries.push((key, self.host_view(inner, v, at, depth + 1)?));
+                }
+                Value::Map(entries)
+            }
+            (Type::Struct(s), Val::Struct(v)) => {
+                let def = self.c.types.structure(s);
+                let name = def.name.clone();
+                let fields: Vec<(String, TypeId)> =
+                    def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                let mut out = Vec::with_capacity(fields.len());
+                for ((name, ty), value) in fields.iter().zip(&v.fields) {
+                    out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                }
+                Value::Struct { name, fields: out }
+            }
+            (Type::Sum(s), Val::Tag(..)) => Value::Variant {
+                ty: self.c.types.sum(s).name.clone(),
+                name: value.text(&self.c.types),
+                fields: None,
+            },
+            (Type::Sum(s), Val::Variant(v)) => {
+                let def = self.c.types.sum(s);
+                let ty = def.name.clone();
+                let variant = &def.variants.get(v.index as usize);
+                let name = variant.map_or_else(String::new, |v| v.name.clone());
+                let fields: Vec<(String, TypeId)> = variant
+                    .and_then(|v| v.fields.as_ref())
+                    .map(|fields| fields.iter().map(|f| (f.name.clone(), f.ty)).collect())
+                    .unwrap_or_default();
+                let mut out = Vec::with_capacity(fields.len());
+                for ((name, ty), value) in fields.iter().zip(&v.fields) {
+                    out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                }
+                Value::Variant {
+                    ty,
+                    name,
+                    fields: Some(out),
+                }
+            }
+            (Type::Data, _) => value.to_value(&self.c.types, &self.c.import_roots),
+            _ => return Err(wrong()),
+        };
+        Ok(value)
+    }
+
+    /// Returns the size of a value the way the cost of a host call counts
+    /// it: one unit per scalar, one per byte of a string or a symbol, and
+    /// the sum of the parts of a collection, a struct or a variant.
+    pub(crate) fn host_value_size(value: &HostValue) -> u64 {
+        fn size(value: &Value) -> u64 {
+            match value {
+                Value::None | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 8,
+                Value::Str(text) | Value::Ref(text) => text.len() as u64,
+                Value::Path { root, rel } => (root.as_os_str().len() + rel.len()) as u64,
+                Value::Symbol { ty, text } => (ty.len() + text.len()) as u64,
+                Value::List(items) | Value::Set(items) => {
+                    items.iter().map(size).fold(8, u64::saturating_add)
+                }
+                Value::Map(entries) => entries
+                    .iter()
+                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .fold(8, u64::saturating_add),
+                Value::Struct { name, fields } => fields
+                    .iter()
+                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .fold(name.len() as u64, u64::saturating_add),
+                Value::Variant { ty, name, fields } => fields
+                    .iter()
+                    .flatten()
+                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .fold((ty.len() + name.len()) as u64, u64::saturating_add),
+            }
+        }
+        let value = match value {
+            HostValue::Data(value) => value,
+            HostValue::Capability(_) => return 8,
+        };
+        size(value)
+    }
+
+    /// Converts each item to the form a host function receives.
+    fn host_views(
+        &mut self,
+        ty: TypeId,
+        items: &[Val],
+        at: SourceSpan,
+        depth: u32,
+    ) -> Result<Vec<Value>, Failure> {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            out.push(self.host_view(ty, item, at, depth + 1)?);
+        }
+        Ok(out)
+    }
+
     /// Converts a map key: a string, or the name of a variant without
     /// fields of a sum key type.
     fn input_key(&mut self, ty: TypeId, key: &str) -> Result<Val, Failure> {
@@ -425,7 +577,7 @@ impl Eval<'_> {
 }
 
 /// Why a supplied value could not be converted.
-enum Failure {
+pub(crate) enum Failure {
     /// The value does not fit the type, for the reason given.
     Mismatch(String),
     /// Building the value crossed a limit.

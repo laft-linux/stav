@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use super::host::RelPath;
 use super::load::FileId;
-use super::types::{GlobalId, StructId, SumId, SymbolId, TypeId};
+use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
 use crate::span::Span;
 
 macro_rules! id {
@@ -170,6 +170,8 @@ pub(crate) enum Meaning {
     Local(LocalId),
     /// A top-level function or `let`.
     Global(GlobalId),
+    /// A host function of an imported host module.
+    Host(HostId),
     /// A nullary variant.
     Variant { sum: SumId, variant: usize },
     /// An identifier, symbol word or string literal read as a literal of a
@@ -215,6 +217,8 @@ pub(crate) enum Callee {
     Global(GlobalId),
     /// A built-in function.
     Builtin(super::builtins::Builtin),
+    /// A host function of an imported host module.
+    Host(HostId),
     /// The constructor of a symbol type.
     Constructor(SymbolId),
     /// A payload variant.

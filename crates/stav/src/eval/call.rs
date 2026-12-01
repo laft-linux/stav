@@ -10,8 +10,9 @@ use super::{Eval, R};
 use crate::ast;
 use crate::check::decls::GlobalKind;
 use crate::check::model::{CallFact, Callee, Fact, Meaning};
-use crate::check::types::{GlobalId, ParamDef, StructId, Type, TypeId};
+use crate::check::types::{GlobalId, HostId, ParamDef, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Label};
+use crate::host_fn::{CallCx, HostValue};
 use crate::span::SourceSpan;
 use crate::syntax::NodeKind;
 
@@ -69,6 +70,31 @@ impl<'c> Eval<'c> {
                 self.new_variant_set(sum, variant, Some(payload), at)
             }
             Callee::Builtin(b) => self.builtin(cx, b, &fact.args, at),
+            Callee::Host(h) => {
+                let params = self.c.host_fns.function(h).params.clone();
+                if fact.args.len() != params.len() {
+                    return Err(self.bug(
+                        cx.file,
+                        at.span,
+                        "a host call has the wrong number of arguments",
+                    ));
+                }
+                let mut args = Vec::with_capacity(params.len());
+                for (param, node) in params.iter().zip(&fact.args) {
+                    let Some(node) = *node else {
+                        return Err(self.bug(
+                            cx.file,
+                            at.span,
+                            "a host call has an argument without a value",
+                        ));
+                    };
+                    let e = self.expr_at(cx.unit, node)?;
+                    let value = self.expr(cx, e)?;
+                    let value_at = cx.at(e.syntax().span());
+                    args.push(self.host_value(*param, &value, value_at)?);
+                }
+                self.host_call(h, args, at)
+            }
             Callee::Constructor(s) => {
                 let Some(Some(node)) = fact.args.first() else {
                     return Err(self.bug(cx.file, at.span, "a constructor has no argument"));
@@ -92,6 +118,125 @@ impl<'c> Eval<'c> {
                     args.push(self.expr(cx, e)?);
                 }
                 self.apply(&f, args, at)
+            }
+        }
+    }
+
+    /// Returns the stop of a panic in the code of a host function, which is
+    /// `E0615` with the panic's message when it carries one.
+    fn host_panic(
+        &self,
+        module: &str,
+        name: &str,
+        payload: &(dyn std::any::Any + Send),
+        at: SourceSpan,
+    ) -> super::Stop {
+        let reason = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        self.stop(
+            at,
+            Diagnostic::error(
+                "E0615",
+                at.span,
+                format!("the host function `{module}::{name}` panicked: {reason}"),
+            ),
+        )
+    }
+
+    /// Converts the value of one argument of a host function to the form the
+    /// closure receives.
+    fn host_value(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<HostValue> {
+        match self.host_view(ty, value, at, 0) {
+            Ok(value) => Ok(HostValue::Data(value)),
+            Err(super::input::Failure::Stopped(stop)) => Err(stop),
+            Err(super::input::Failure::Mismatch(reason)) => Err(self.bug(
+                at.file,
+                at.span,
+                &format!("the argument of a host function does not fit its parameter: {reason}"),
+            )),
+        }
+    }
+
+    /// Calls the host function `id` with `args`, and converts its result to
+    /// a value of the declared result type. It charges the cost the host
+    /// declared, or 1 plus the size of the arguments. A host error is
+    /// `E0618` and a panic in the host, which is caught here, is `E0615`.
+    fn host_call(&mut self, id: HostId, args: Vec<HostValue>, at: SourceSpan) -> R<Val> {
+        let function = self.c.host_fns.function(id);
+        let (module, name, result, callable) = (
+            function.module.clone(),
+            function.name.clone(),
+            function.result,
+            function.callable.clone(),
+        );
+        let cost =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callable.cost(&args))) {
+                Ok(Ok(cost)) => cost,
+                Ok(Err(error)) => {
+                    return Err(self.stop(
+                        at,
+                        Diagnostic::error(
+                            "E0618",
+                            at.span,
+                            format!("the arguments of `{module}::{name}` do not fit: {error}"),
+                        ),
+                    ));
+                }
+                Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
+            };
+        let cost = cost.unwrap_or_else(|| {
+            args.iter()
+                .map(Eval::host_value_size)
+                .fold(1, u64::saturating_add)
+        });
+        self.charge(cost, at)?;
+        let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            callable.call(&CallCx::new(), args)
+        }));
+        let value = match called {
+            Ok(Ok(HostValue::Data(value))) => value,
+            Ok(Ok(HostValue::Capability(_))) => {
+                return Err(self.stop(
+                    at,
+                    Diagnostic::error(
+                        "E0618",
+                        at.span,
+                        format!(
+                            "the host function `{module}::{name}` returned a capability, which a program cannot hold"
+                        ),
+                    ),
+                ));
+            }
+            Ok(Err(error)) => {
+                return Err(self.stop(
+                    at,
+                    Diagnostic::error(
+                        "E0618",
+                        at.span,
+                        format!("the host function `{module}::{name}` failed: {error}"),
+                    ),
+                ));
+            }
+            Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
+        };
+        match self.convert(result, &value, at, 0) {
+            Ok(value) => Ok(value),
+            Err(super::input::Failure::Stopped(stop)) => Err(stop),
+            Err(super::input::Failure::Mismatch(reason)) => {
+                let ty = self.c.types.render_plain(result);
+                Err(self.stop(
+                    at,
+                    Diagnostic::error(
+                        "E0618",
+                        at.span,
+                        format!(
+                            "the host function `{module}::{name}` returned a value that does not fit `{ty}`: {reason}"
+                        ),
+                    ),
+                ))
             }
         }
     }
@@ -249,6 +394,21 @@ impl<'c> Eval<'c> {
                     }
                 }
                 self.call_global(*g, args, at)
+            }
+            FnVal::Host(h) => {
+                let params = self.c.host_fns.function(*h).params.clone();
+                if args.len() != params.len() {
+                    return Err(self.bug(
+                        at.file,
+                        at.span,
+                        "a call of a host value has the wrong number of arguments",
+                    ));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for (param, value) in params.iter().zip(&args) {
+                    values.push(self.host_value(*param, value, at)?);
+                }
+                self.host_call(*h, values, at)
             }
             FnVal::Lambda { unit, node, env } => {
                 let file = self.unit_file(*unit);

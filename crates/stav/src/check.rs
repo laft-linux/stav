@@ -15,6 +15,7 @@ pub(crate) mod decls;
 mod expr;
 pub(crate) mod graph;
 mod host;
+mod host_fns;
 mod load;
 pub(crate) mod model;
 mod opaque;
@@ -37,6 +38,7 @@ pub use load::{FileId, MAX_SOURCE_LEN};
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};
 
 use self::decls::{FileScope, Global};
+use self::host_fns::HostFns;
 use self::load::{Origin, Program, Role, file_kind};
 use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
 use self::totality::{CallGraph, Node};
@@ -74,6 +76,8 @@ pub struct Checked {
     pub(crate) import_roots: Vec<ImportRoot>,
     /// The import paths of the host modules.
     pub(crate) host_modules: Vec<String>,
+    /// The host functions of those modules, with their signatures.
+    pub(crate) host_fns: HostFns,
 }
 
 impl Checked {
@@ -298,6 +302,7 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
                     .collect(),
                 import_roots: root.import_roots.clone(),
                 host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
+                host_fns: parts.host_fns,
             })
         }
         None => Err(diagnostics(&program, found)),
@@ -317,6 +322,7 @@ struct Parts {
     ref_targets: BTreeMap<StructId, Vec<model::Step>>,
     implicit_targets: Vec<Vec<StructId>>,
     alias_names: Vec<String>,
+    host_fns: HostFns,
 }
 
 fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
@@ -503,6 +509,11 @@ struct Checker<'p> {
     opaque: opaque::Requested,
     /// The first opaque field that values of each struct and sum hold.
     holders: opaque::Holders,
+    /// The host functions the imported host modules expose.
+    host_fns: HostFns,
+    /// The span of the argument of a host call whose signature the note of
+    /// a diagnostic about it shows, with the note.
+    signature_note: Option<(Span, String)>,
 }
 
 impl<'p> Checker<'p> {
@@ -536,6 +547,8 @@ impl<'p> Checker<'p> {
             parts: Vec::new(),
             opaque: BTreeMap::new(),
             holders: (Vec::new(), Vec::new()),
+            host_fns: HostFns::default(),
+            signature_note: None,
         }
     }
 
@@ -543,6 +556,7 @@ impl<'p> Checker<'p> {
         self.declare();
         self.find_opaque_structs(&spec.opaque);
         self.resolve_declarations();
+        self.declare_host_functions();
         self.check_opaque_fields();
         self.find_root(spec.root_struct.as_deref());
         self.check_structure();
@@ -615,6 +629,7 @@ impl<'p> Checker<'p> {
                 implicit_targets,
                 alias_names,
                 ref_targets: self.ref_targets,
+                host_fns: self.host_fns,
             }),
             _ => None,
         };

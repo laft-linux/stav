@@ -13,7 +13,7 @@ use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
 use super::suggest::did_you_mean;
 use super::totality::Node;
-use super::types::{GlobalId, StructId, SumId, Type, TypeId};
+use super::types::{GlobalId, HostId, StructId, SumId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
@@ -26,6 +26,8 @@ pub(super) enum PathItem {
     Module(Option<super::FileId>),
     Type(TypeItem),
     Value(GlobalId),
+    /// A host function of an imported host module.
+    Host(HostId),
     Variant(SumId, usize),
     /// A path whose error has been reported.
     Error,
@@ -90,6 +92,11 @@ impl<'p> Checker<'p> {
         );
         let mut diagnostic =
             Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"));
+        if let Some((at, note)) = &self.signature_note
+            && *at == span
+        {
+            diagnostic = diagnostic.with_note(note.clone());
+        }
         if e == f {
             let names: Vec<String> = [expected, found]
                 .iter()
@@ -1526,12 +1533,21 @@ impl<'p> Checker<'p> {
                         if let Some(&t) = scope.types.get(text) {
                             return Some(PathItem::Type(self.expand_alias(t)));
                         }
+                        if let Some(host) = self.host_function(m, text) {
+                            return Some(PathItem::Host(host));
+                        }
                         let candidates: Vec<String> = scope
                             .values
                             .iter()
                             .filter(|(_, v)| matches!(v, ValueItem::Global(_)))
                             .map(|(n, _)| n.clone())
                             .chain(scope.types.keys().cloned())
+                            .chain(
+                                self.host_module(m)
+                                    .into_iter()
+                                    .flat_map(|module| self.host_fns.names(module))
+                                    .map(str::to_owned),
+                            )
                             .collect();
                         let help = did_you_mean(text, candidates.iter().map(String::as_str));
                         let module = base.syntax().text().to_owned();
@@ -1576,7 +1592,7 @@ impl<'p> Checker<'p> {
                         );
                         Some(PathItem::Error)
                     }
-                    PathItem::Value(_) | PathItem::Variant(..) => None,
+                    PathItem::Value(_) | PathItem::Host(_) | PathItem::Variant(..) => None,
                 }
             }
             _ => None,
@@ -1671,10 +1687,21 @@ impl<'p> Checker<'p> {
         (ty, Meaning::Field { index, optional })
     }
 
+    /// Returns the type of a host function used as a value, and its meaning.
+    pub(super) fn host_value(&mut self, h: HostId) -> (TypeId, Meaning) {
+        let function = self.host_fns.function(h);
+        let (params, result) = (function.params.clone(), function.result);
+        (
+            self.types.intern(Type::Fn(params, result)),
+            Meaning::Host(h),
+        )
+    }
+
     /// Returns the value a static path names in expression position.
     fn path_value(&mut self, cx: &mut Cx, item: PathItem, span: Span) -> (TypeId, Meaning) {
         match item {
             PathItem::Value(g) => self.global_value(cx, g, span),
+            PathItem::Host(h) => self.host_value(h),
             PathItem::Variant(s, index) => {
                 let variant = &self.types.sum(s).variants[index];
                 if variant.fields.is_some() {

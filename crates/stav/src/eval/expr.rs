@@ -518,6 +518,7 @@ impl<'c> Eval<'c> {
                 }
             }
             Meaning::Global(g) => self.global(*g, at, cx.frames),
+            Meaning::Host(h) => Ok(Val::Fn(Rc::new(FnVal::Host(*h)))),
             Meaning::Variant { sum, variant } => self.new_variant(*sum, *variant, None, at),
             Meaning::SelfField(read) => self.self_read(cx, *read, at),
             _ => Err(self.bug(cx.file, at.span, "a field access means nothing")),

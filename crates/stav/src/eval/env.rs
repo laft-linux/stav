@@ -225,6 +225,7 @@ fn compare_val<'a>(x: &'a Val, y: &'a Val, stack: &mut Vec<Pair<'a>>) -> Orderin
         (Val::Fn(a), Val::Fn(b)) => match (a.as_ref(), b.as_ref()) {
             _ if Rc::ptr_eq(a, b) => Ordering::Equal,
             (FnVal::Global(g), FnVal::Global(h)) => g.cmp(h),
+            (FnVal::Host(g), FnVal::Host(h)) => g.cmp(h),
             (
                 FnVal::Lambda { unit, node, env },
                 FnVal::Lambda {
@@ -239,16 +240,20 @@ fn compare_val<'a>(x: &'a Val, y: &'a Val, stack: &mut Vec<Pair<'a>>) -> Orderin
                 }
                 order
             }
-            (a, _) => {
-                if matches!(a, FnVal::Global(_)) {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
+            (a, b) => fn_rank(a).cmp(&fn_rank(b)),
         },
         (Val::Part(a), Val::Part(b)) => a.id.cmp(&b.id),
         _ => x.order(y),
+    }
+}
+
+/// The order of the kinds of function value, so that any two of them
+/// compare.
+fn fn_rank(f: &FnVal) -> u8 {
+    match f {
+        FnVal::Global(_) => 0,
+        FnVal::Host(_) => 1,
+        FnVal::Lambda { .. } => 2,
     }
 }
 

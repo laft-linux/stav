@@ -105,6 +105,8 @@ The first digits of a code name the area it belongs to.
 | [E0612](#e0612) | a size limit was exceeded |
 | [E0613](#e0613) | a symbol whose text the host rejects |
 | [E0614](#e0614) | a host value that names no input or does not fit its type |
+| [E0615](#e0615) | a host function panicked |
+| [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
 | [E0701](#e0701) | a file or module that does not exist or cannot be read |
 | [E0702](#e0702) | a path that leaves its import root |
@@ -2436,6 +2438,18 @@ Write the symbol in a form the host accepts.
 A host evaluated the program with a value for a host module declaration, and the value cannot be used. Either it names a module that the host does not provide, or a name that is no top-level `let` with a type annotation in a host module the program imports, or it does not fit the annotated type. A value does not fit when it is a string where an `Int` is declared, a variant name the sum type does not have, or a struct that leaves out a required field. A struct may leave out a field with a default or an `Option` type, as a struct literal may. Values for a host module that the program does not import are ignored. The `stav` command supplies no host values, so only programs that a host evaluates can report this.
 
 The host gives values only for annotated declarations, in the shape of their types.
+
+### E0615
+
+A host function panicked. Evaluation catches the panic and stops the call with this code, and the host process keeps running. A host built with `panic = "abort"` cannot catch it, and the panic aborts the process as any Rust panic does. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
+
+Fix what the host function does, or report the panic to whoever wrote it.
+
+### E0618
+
+A host function stopped the call: it returned an error, or a value that does not fit the type the program reads it as. The message carries the host's own reason. The `stav` command registers no host functions, so only programs that a host evaluates can report this.
+
+Handle the condition the host reported, or fix the host function.
 
 ### E0619
 

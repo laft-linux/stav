@@ -56,6 +56,10 @@ id!(
     /// A type alias.
     AliasId
 );
+id!(
+    /// A host function of a checked program.
+    HostId
+);
 
 /// A type. Types are interned, so equal types have equal [`TypeId`]s.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

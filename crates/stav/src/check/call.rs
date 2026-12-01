@@ -8,7 +8,7 @@ use super::expr::PathItem;
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
 use super::suggest::did_you_mean;
 use super::totality::Node;
-use super::types::{GlobalId, ParamDef, SumId, SymbolId, Type, TypeId};
+use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId};
 use super::{Checker, Cx};
 use crate::ast::{self, Expr};
 use crate::diagnostic::Diagnostic;
@@ -21,6 +21,8 @@ enum CallTarget {
     Global(GlobalId),
     Variant(SumId, usize),
     Builtin(Builtin),
+    /// A host function of an imported host module.
+    Host(HostId),
     Constructor(SymbolId),
     /// The `path(...)` constructor.
     Path,
@@ -92,6 +94,41 @@ impl<'p> Checker<'p> {
                     args: slots,
                 };
                 (self.types.intern(Type::Sum(s)), Meaning::Call(fact))
+            }
+            CallTarget::Host(h) => {
+                let (params, ret) = {
+                    let function = self.host_fns.function(h);
+                    (function.params.clone(), function.result)
+                };
+                let spelling = call.callee().map_or_else(
+                    || "the host function".to_owned(),
+                    |c| c.syntax().text().to_owned(),
+                );
+                let signature = self.types.intern(Type::Fn(params.clone(), ret));
+                let signature = self.types.render_plain(signature);
+                let note = format!("`{spelling}` has the signature `{signature}`");
+                let what = format!("`{spelling}`");
+                let saved = self.signature_note.replace((span, note.clone()));
+                let bound = self.arity(cx, &args, params.len(), &what, span, None);
+                if bound {
+                    for (arg, param) in args.iter().zip(&params) {
+                        let Some(value) = arg.value() else { continue };
+                        let at = value.syntax().span();
+                        let saved = self.signature_note.replace((at, note.clone()));
+                        self.expr(cx, value, Some(*param));
+                        self.signature_note = saved;
+                    }
+                }
+                self.signature_note = saved;
+                let slots = args
+                    .iter()
+                    .map(|arg| arg.value().map(|value| value.syntax().index()))
+                    .collect();
+                let fact = CallFact {
+                    callee: Callee::Host(h),
+                    args: slots,
+                };
+                (ret, Meaning::Call(fact))
             }
             CallTarget::Builtin(b) => {
                 let ty = self.builtin(cx, b, &args, expected, span, receiver);
@@ -169,28 +206,34 @@ impl<'p> Checker<'p> {
         receiver: Option<Expr<'p>>,
     ) -> bool {
         if let Some(named) = args.iter().find(|a| a.name().is_some()) {
-            self.error(
-                cx.file,
-                Diagnostic::error(
-                    "E0444",
-                    named.syntax().span(),
-                    format!("{what} takes positional arguments only"),
-                ),
+            let mut diagnostic = Diagnostic::error(
+                "E0444",
+                named.syntax().span(),
+                format!("{what} takes positional arguments only"),
             );
+            if let Some((at, note)) = &self.signature_note
+                && (*at == span || *at == named.syntax().span())
+            {
+                diagnostic = diagnostic.with_note(note.clone());
+            }
+            self.error(cx.file, diagnostic);
             self.synth_args(cx, args, receiver);
             return false;
         }
         let found = args.len() + usize::from(receiver.is_some());
         if found != count {
             let plural = if count == 1 { "" } else { "s" };
-            self.error(
-                cx.file,
-                Diagnostic::error(
-                    "E0444",
-                    span,
-                    format!("{what} takes {count} argument{plural}, found {found}"),
-                ),
+            let mut diagnostic = Diagnostic::error(
+                "E0444",
+                span,
+                format!("{what} takes {count} argument{plural}, found {found}"),
             );
+            if let Some((at, note)) = &self.signature_note
+                && *at == span
+            {
+                diagnostic = diagnostic.with_note(note.clone());
+            }
+            self.error(cx.file, diagnostic);
             self.synth_args(cx, args, receiver);
             return false;
         }
@@ -360,6 +403,16 @@ impl<'p> Checker<'p> {
                     GlobalKind::Fn(_) => CallTarget::Global(g),
                     GlobalKind::Let(_) => CallTarget::Value(ty),
                 }
+            }
+            Some(PathItem::Host(h)) => {
+                let (ty, meaning) = self.host_value(h);
+                let reads = cx.reads[start..].to_vec();
+                self.fact(
+                    cx,
+                    callee.syntax(),
+                    Fact::Expr(ExprFact { ty, meaning, reads }),
+                );
+                CallTarget::Host(h)
             }
             Some(PathItem::Variant(s, index)) => CallTarget::Variant(s, index),
             Some(PathItem::Error) => CallTarget::Error,

@@ -13,7 +13,7 @@ use super::body::Pending;
 use super::env::Env;
 use super::merge::Seg;
 use crate::check::model::UnitId;
-use crate::check::types::{GlobalId, StructId, SumId, SymbolId, Types};
+use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, Types};
 use crate::check::{FileId, ImportRoot};
 use crate::span::Span;
 use crate::value::Value;
@@ -107,6 +107,8 @@ pub(crate) struct VariantVal {
 #[derive(Debug)]
 pub(crate) enum FnVal {
     Global(GlobalId),
+    /// A host function of an imported host module.
+    Host(HostId),
     /// A lambda with the bindings it captured.
     Lambda {
         unit: UnitId,

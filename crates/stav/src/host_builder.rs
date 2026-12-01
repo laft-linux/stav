@@ -396,10 +396,6 @@ pub(crate) struct RegisteredFunction {
 }
 
 /// A type a built host declares.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read once the checker knows host functions")
-)]
 pub(crate) struct RegisteredType {
     /// The import path of its module.
     pub module: String,

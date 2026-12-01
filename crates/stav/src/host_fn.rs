@@ -56,22 +56,17 @@ mod sealed {
 }
 
 /// A host function after the types of its parameters were erased, which is
-/// the form the evaluator calls. A host gets one only inside a [`HostFn`].
-pub struct ErasedFn(pub(crate) Box<dyn sealed::Callable>);
+/// the form the evaluator calls. A host gets one only inside a [`HostFn`],
+/// and a checked program holds a share of it, so that the host and every
+/// evaluation of it call the same closure.
+#[derive(Clone)]
+pub struct ErasedFn(pub(crate) std::sync::Arc<dyn sealed::Callable>);
 
 impl ErasedFn {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once the evaluator calls host functions")
-    )]
     pub(crate) fn cost(&self, args: &[HostValue]) -> Result<Option<u64>, HostError> {
         self.0.cost(args)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called once the evaluator calls host functions")
-    )]
     pub(crate) fn call(
         &self,
         cx: &CallCx<'_>,
@@ -761,6 +756,13 @@ pub struct CallCx<'a> {
     _call: PhantomData<&'a ()>,
 }
 
+impl CallCx<'_> {
+    /// Returns the context of a call the evaluator makes.
+    pub(crate) fn new() -> Self {
+        Self { _call: PhantomData }
+    }
+}
+
 /// A typed Rust function that Stav code calls.
 ///
 /// `HostFn::new` takes a closure `Fn(A1, ..., An) -> Result<R, HostError>`
@@ -878,7 +880,7 @@ macro_rules! host_functions {
                 self,
                 cost: sealed::Cost<Self::Args>,
             ) -> ErasedFn {
-                ErasedFn(Box::new(sealed::Erased::<Self, Self::Args, fn(&CallCx<'_>, $($t),+) -> Result<R, HostError>> {
+                ErasedFn(std::sync::Arc::new(sealed::Erased::<Self, Self::Args, fn(&CallCx<'_>, $($t),+) -> Result<R, HostError>> {
                     function: self,
                     cost,
                     args: PhantomData,
@@ -930,7 +932,7 @@ macro_rules! host_functions {
                 self,
                 cost: sealed::Cost<Self::Args>,
             ) -> ErasedFn {
-                ErasedFn(Box::new(sealed::Erased::<Self, Self::Args, fn($($t),+) -> Result<R, HostError>> {
+                ErasedFn(std::sync::Arc::new(sealed::Erased::<Self, Self::Args, fn($($t),+) -> Result<R, HostError>> {
                     function: self,
                     cost,
                     args: PhantomData,
@@ -997,7 +999,7 @@ where
     type Args = ();
 
     fn into_callable(self, cost: sealed::Cost<Self::Args>) -> ErasedFn {
-        ErasedFn(Box::new(sealed::Erased::<
+        ErasedFn(std::sync::Arc::new(sealed::Erased::<
             Self,
             Self::Args,
             fn(&CallCx<'_>) -> Result<R, HostError>,
@@ -1036,7 +1038,7 @@ where
     type Args = ();
 
     fn into_callable(self, cost: sealed::Cost<Self::Args>) -> ErasedFn {
-        ErasedFn(Box::new(sealed::Erased::<
+        ErasedFn(std::sync::Arc::new(sealed::Erased::<
             Self,
             Self::Args,
             fn() -> Result<R, HostError>,
