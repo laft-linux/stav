@@ -13,6 +13,7 @@ use crate::check::model::{CallFact, Callee, Fact, Meaning};
 use crate::check::types::{GlobalId, HostId, ParamDef, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Label};
 use crate::host_fn::{CallCx, HostValue};
+use crate::record::Call;
 use crate::span::SourceSpan;
 use crate::syntax::NodeKind;
 
@@ -193,8 +194,17 @@ impl<'c> Eval<'c> {
                 .fold(1, u64::saturating_add)
         });
         self.charge(cost, at)?;
+        if !function.deterministic {
+            self.record.call(Call {
+                function: format!("{module}.{name}"),
+                at,
+            });
+        }
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            callable.call(&CallCx::new(self.deadline, self.cancel.clone()), args)
+            callable.call(
+                &CallCx::new(self.deadline, self.cancel.clone(), Some(&self.record)),
+                args,
+            )
         }));
         // A token tripped while the host ran stops the call with `E0616`,
         // whatever the host returned.
@@ -294,7 +304,7 @@ impl<'c> Eval<'c> {
                         };
                         (
                             if cache_defaults {
-                                self.default_fragment(unit, node)?.0
+                                self.default_fragment(unit, node)?.value
                             } else {
                                 self.expr(&inner, e)?
                             },
@@ -619,6 +629,7 @@ impl<'c> Eval<'c> {
         ) else {
             return Err(self.bug(file, span, "a default is missing"));
         };
-        self.default_fragment(unit, node).map(|(value, _)| value)
+        self.default_fragment(unit, node)
+            .map(|fragment| fragment.value)
     }
 }

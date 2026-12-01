@@ -67,13 +67,16 @@ mod host_builder;
 mod host_fn;
 mod lexer;
 mod parser;
+mod record;
 mod render;
 mod span;
 mod syntax;
 mod token;
 mod value;
 
-pub use call::{Arguments, CallOptions, CancelToken, Function, LookupError, Program, Signature};
+pub use call::{
+    Arguments, CallError, CallOptions, CancelToken, Function, LookupError, Program, Signature,
+};
 pub use check::{
     Checked, FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
     MAX_SOURCE_LEN, MemoryLoader, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct,
@@ -90,6 +93,7 @@ pub use host_fn::{
 };
 pub use lexer::{Lexed, lex};
 pub use parser::{MAX_DEPTH, Parsed, parse};
+pub use record::{Call, Digest, Input, Record};
 pub use render::{Format, RenderError};
 pub use span::{SourceSpan, Span};
 pub use syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};

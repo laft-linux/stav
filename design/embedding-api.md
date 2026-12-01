@@ -691,7 +691,8 @@ pub struct Record {/* private */}
 /// A call of a host function marked as non-deterministic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    /// The function's canonical address, such as `text.slugify`.
+    /// The function's canonical address: its module path and name, such as
+    /// `app/text.slugify`.
     pub function: String,
     /// The call in the program.
     pub at: SourceSpan,

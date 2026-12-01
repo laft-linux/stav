@@ -226,8 +226,14 @@ pub(crate) enum Parts {
     Payload(Written),
 }
 
-/// A computed default fragment and the literal parts that wrote its value.
-pub(crate) type DefaultFragment = (Val, Option<Rc<Parts>>);
+/// A computed default fragment: its value, the literal parts that wrote it,
+/// and the record of what evaluating it read.
+#[derive(Debug, Clone)]
+pub(crate) struct DefaultFragment {
+    pub(crate) value: Val,
+    pub(crate) parts: Option<Rc<Parts>>,
+    pub(crate) record: crate::record::Record,
+}
 
 impl Contrib {
     pub(crate) fn with(&self, kind: Kind) -> Self {
@@ -858,13 +864,32 @@ impl<'c> Eval<'c> {
                 && let Key::Str(string) = key
             {
                 let cache_key = (body.unit, string.syntax().index());
-                if let Some((Val::Str(text), _)) = self.caches.defaults.get(&cache_key) {
-                    text.to_string()
+                if let Some(found) = self.caches.defaults.get(&cache_key) {
+                    self.record.reuse_fragment(cache_key, &found.record);
+                    match &found.value {
+                        Val::Str(text) => text.to_string(),
+                        _ => {
+                            return Err(self.bug(
+                                cx.file,
+                                string.syntax().span(),
+                                "a cached key is not a string",
+                            ));
+                        }
+                    }
                 } else {
-                    let text = self.key_text(&cx, key)?;
-                    self.caches
-                        .defaults
-                        .insert(cache_key, (Val::Str(text.as_str().into()), None));
+                    self.record.push_scope();
+                    let evaluated = self.key_text(&cx, key);
+                    let record = self.record.pop_scope();
+                    let text = evaluated?;
+                    self.record.first_fragment(cache_key);
+                    self.caches.defaults.insert(
+                        cache_key,
+                        DefaultFragment {
+                            value: Val::Str(text.as_str().into()),
+                            parts: None,
+                            record,
+                        },
+                    );
                     text
                 }
             } else {
@@ -1309,19 +1334,32 @@ impl<'c> Eval<'c> {
 
     /// Evaluates a read-free default fragment once, retaining its written parts.
     pub(crate) fn default_fragment(&mut self, unit: UnitId, node: usize) -> R<DefaultFragment> {
-        if let Some(found) = self.caches.defaults.get(&(unit, node)) {
+        let key = (unit, node);
+        if let Some(found) = self.caches.defaults.get(&key) {
+            self.record.reuse_fragment(key, &found.record);
             return Ok(found.clone());
         }
-        let e = self.expr_at(unit, node)?;
-        let cx = Cx {
-            unit,
-            file: self.unit_file(unit),
-            env: Env::default(),
-            frames: &[],
+        self.record.push_scope();
+        let evaluated = (|| {
+            let e = self.expr_at(unit, node)?;
+            let cx = Cx {
+                unit,
+                file: self.unit_file(unit),
+                env: Env::default(),
+                frames: &[],
+            };
+            self.written(&cx, e)
+        })();
+        let record = self.record.pop_scope();
+        let (value, parts) = evaluated?;
+        self.record.first_fragment(key);
+        let fragment = DefaultFragment {
+            value,
+            parts,
+            record,
         };
-        let result = self.written(&cx, e)?;
-        self.caches.defaults.insert((unit, node), result.clone());
-        Ok(result)
+        self.caches.defaults.insert(key, fragment.clone());
+        Ok(fragment)
     }
 
     /// Evaluates a deferred contribution with the blocks it reads, and
@@ -1363,7 +1401,8 @@ impl<'c> Eval<'c> {
         };
         let mut out = Vec::new();
         let (value, parts) = if template.prio == Prio::Declared && deferred.reads.is_empty() {
-            self.default_fragment(deferred.unit, deferred.node)?
+            let fragment = self.default_fragment(deferred.unit, deferred.node)?;
+            (fragment.value, fragment.parts)
         } else {
             self.written(&cx, e)?
         };

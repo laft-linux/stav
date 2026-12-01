@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use crate::record::{Digest, Input, Recorder};
 use crate::value::Value;
 
 mod sealed {
@@ -755,19 +756,20 @@ impl std::error::Error for HostError {}
 pub struct CallCx<'a> {
     deadline: Option<std::time::Instant>,
     cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    _call: PhantomData<&'a ()>,
+    record: Option<&'a Recorder>,
 }
 
-impl CallCx<'_> {
+impl<'a> CallCx<'a> {
     /// Returns the context of a call the evaluator makes.
     pub(crate) fn new(
         deadline: Option<std::time::Instant>,
         cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        record: Option<&'a Recorder>,
     ) -> Self {
         Self {
             deadline,
             cancelled,
-            _call: PhantomData,
+            record,
         }
     }
 
@@ -785,6 +787,20 @@ impl CallCx<'_> {
     /// [`CallCx::cancelled`].
     pub fn deadline(&self) -> Option<std::time::Instant> {
         self.deadline
+    }
+
+    /// Records that the function read something outside its arguments, such
+    /// as a file, under `name` and with the digest of what it read. The
+    /// record of the evaluation or the call lists the read, so a host that
+    /// caches can key on the inputs and the reads. A function that records a
+    /// read is marked [`HostFn::deterministic`] with `false`.
+    pub fn record_input(&self, name: impl Into<String>, digest: Digest) {
+        if let Some(record) = self.record {
+            record.input(Input {
+                name: name.into(),
+                digest,
+            });
+        }
     }
 }
 

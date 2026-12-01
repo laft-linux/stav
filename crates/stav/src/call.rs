@@ -15,6 +15,7 @@ use crate::eval::frozen::Frozen;
 use crate::eval::input::Failure;
 use crate::eval::{Eval, Limits, Stop};
 use crate::host_fn::{HostValue, StavTy, StavType};
+use crate::record::Record;
 use crate::span::SourceSpan;
 
 /// A checked program whose top-level bindings are evaluated, ready to be
@@ -29,6 +30,19 @@ pub struct Program {
     /// The value of every top-level `let` that has a value form, evaluated
     /// once, in an owned form a call copies when it reads it.
     pub(crate) frozen: BTreeMap<GlobalId, Frozen>,
+    /// The record of each frozen value, merged into a call that reads it.
+    pub(crate) records: BTreeMap<GlobalId, Record>,
+    /// The union of the records of the frozen values, in top-level order.
+    pub(crate) record: Record,
+}
+
+/// A call that failed, with the record of what it read before it failed.
+#[derive(Debug, Clone)]
+pub struct CallError {
+    /// The diagnostics that stopped the call.
+    pub diagnostics: Diagnostics,
+    /// What the call read before it failed.
+    pub record: Record,
 }
 
 /// The options of one call: the limits, which are deterministic, and a
@@ -236,24 +250,38 @@ impl Checked {
     /// Returns the diagnostics of the evaluation of the bindings.
     pub fn prepare(self, limits: &Limits) -> Result<Program, Diagnostics> {
         let rooted = self.root.zip(self.root_ty);
-        let (result, errors, frozen) = {
+        let (result, errors, frozen, records) = {
             let mut eval = Eval::new(&self, *limits, rooted, None, None);
-            let result = eval.globals_in_order();
-            let frozen = if result.is_ok() {
-                eval.freeze()
+            let result = eval.globals_in_order(true);
+            let (frozen, records) = if result.is_ok() {
+                let frozen: BTreeMap<GlobalId, Frozen> = eval
+                    .freeze()
                     .into_iter()
                     .filter_map(|(g, value)| Some((g, Frozen::of(&value)?)))
-                    .collect()
+                    .collect();
+                let mut records = std::mem::take(&mut eval.records);
+                records.retain(|g, _| frozen.contains_key(g));
+                (frozen, records)
             } else {
-                BTreeMap::new()
+                (BTreeMap::new(), BTreeMap::new())
             };
-            (result, eval.errors, frozen)
+            (result, eval.errors, frozen, records)
         };
         match result {
-            Ok(()) if errors.is_empty() => Ok(Program {
-                checked: self,
-                frozen,
-            }),
+            Ok(()) if errors.is_empty() => {
+                let mut record = Record::default();
+                for g in &self.let_order {
+                    if let Some(found) = records.get(g) {
+                        record.merge_unique(found);
+                    }
+                }
+                Ok(Program {
+                    checked: self,
+                    frozen,
+                    records,
+                    record,
+                })
+            }
             Ok(()) => Err(Diagnostics {
                 files: self.named_sources(),
                 items: sorted(errors),
@@ -271,6 +299,11 @@ impl Checked {
 }
 
 impl Program {
+    /// Returns the records of the frozen values, as one record.
+    pub fn record(&self) -> &Record {
+        &self.record
+    }
+
     /// Returns a handle to the function at `address`, or fails if no function
     /// has it, two entry files name different functions with it, or its
     /// signature is not `(A) -> R`.
@@ -362,6 +395,21 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
     /// the errors of the evaluation, and `E0618` when the result does not fit
     /// the Rust type of the handle.
     pub fn call(&self, opts: &CallOptions<'_>, args: A) -> Result<R, Diagnostics> {
+        self.call_recorded(opts, args)
+            .map(|(value, _)| value)
+            .map_err(|error| error.diagnostics)
+    }
+
+    /// Calls the function with `args`, under `opts`, and returns the result
+    /// with the record of what the call depended on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CallError`] that carries the same diagnostics as [`call`]
+    /// and the record of what the call read before it failed.
+    ///
+    /// [`call`]: Function::call
+    pub fn call_recorded(&self, opts: &CallOptions<'_>, args: A) -> Result<(R, Record), CallError> {
         let checked = &self.program.checked;
         let global = &checked.globals[self.global.index()];
         let at = SourceSpan {
@@ -372,7 +420,10 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
         let wanted = match args.to_host() {
             Ok(values) => values,
             Err(reason) => {
-                return Err(self.argument_error(&files(), &reason, at));
+                return Err(CallError {
+                    diagnostics: self.argument_error(&files(), &reason, at),
+                    record: Record::default(),
+                });
             }
         };
         let mut eval = Eval::new(
@@ -383,91 +434,130 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             opts.cancel.map(CancelToken::flag),
         );
         eval.frozen = Some(&self.program.frozen);
+        eval.frozen_records = Some(&self.program.records);
         let mut values = Vec::with_capacity(self.params.len());
         for (index, (ty, value)) in self.params.iter().zip(wanted).enumerate() {
             let HostValue::Data(value) = value else {
-                return Err(self.argument_error(
-                    &files(),
-                    &format!(
-                        "the argument {} is a capability, but the parameter is not an opaque type",
-                        index + 1
+                return Err(CallError {
+                    diagnostics: self.argument_error(
+                        &files(),
+                        &format!(
+                            "the argument {} is a capability, but the parameter is not an opaque type",
+                            index + 1
+                        ),
+                        at,
                     ),
-                    at,
-                ));
+                    record: eval.take_record(),
+                });
             };
             let value = match eval.host_argument(*ty, &value, at) {
                 Ok(value) => value,
                 Err(Failure::Mismatch(reason)) => {
-                    return Err(self.argument_error(
-                        &files(),
-                        &format!("argument {}: {reason}", index + 1),
-                        at,
-                    ));
+                    return Err(CallError {
+                        diagnostics: self.argument_error(
+                            &files(),
+                            &format!("argument {}: {reason}", index + 1),
+                            at,
+                        ),
+                        record: eval.take_record(),
+                    });
                 }
                 Err(Failure::Stopped(stop)) => {
-                    return Err(Diagnostics {
-                        files: files(),
-                        items: vec![*stop.0],
+                    return Err(CallError {
+                        diagnostics: Diagnostics {
+                            files: files(),
+                            items: vec![*stop.0],
+                        },
+                        record: eval.take_record(),
                     });
                 }
             };
             if let Err(Stop(stop)) = eval.refine(*ty, &value, at) {
-                return Err(Diagnostics {
-                    files: files(),
-                    items: vec![*stop],
+                return Err(CallError {
+                    diagnostics: Diagnostics {
+                        files: files(),
+                        items: vec![*stop],
+                    },
+                    record: eval.take_record(),
                 });
             }
             values.push(value);
         }
-        if let Err(Stop(stop)) = eval.globals_in_order() {
+        if let Err(Stop(stop)) = eval.globals_in_order(false) {
+            let record = eval.take_record();
             let mut items = eval.errors;
             items.push(*stop);
-            return Err(Diagnostics {
-                files: files(),
-                items: sorted(items),
+            return Err(CallError {
+                diagnostics: Diagnostics {
+                    files: files(),
+                    items: sorted(items),
+                },
+                record,
             });
         }
         let value = match eval.call_global(self.global, values, at) {
             Ok(value) => value,
             Err(Stop(stop)) => {
+                let record = eval.take_record();
                 let mut items = eval.errors;
                 items.push(*stop);
-                return Err(Diagnostics {
-                    files: files(),
-                    items: sorted(items),
+                return Err(CallError {
+                    diagnostics: Diagnostics {
+                        files: files(),
+                        items: sorted(items),
+                    },
+                    record,
                 });
             }
         };
         let value = match eval.host_result(self.ret, &value, at) {
             Ok(HostValue::Data(value)) => value,
             Ok(HostValue::Capability(_)) => {
-                return Err(self.result_error(&files(), "it is a capability", at));
+                return Err(CallError {
+                    diagnostics: self.result_error(&files(), "it is a capability", at),
+                    record: eval.take_record(),
+                });
             }
             Err(Failure::Mismatch(reason)) => {
-                return Err(self.result_error(&files(), &reason, at));
+                return Err(CallError {
+                    diagnostics: self.result_error(&files(), &reason, at),
+                    record: eval.take_record(),
+                });
             }
             Err(Failure::Stopped(stop)) => {
-                return Err(Diagnostics {
-                    files: files(),
-                    items: vec![*stop.0],
+                return Err(CallError {
+                    diagnostics: Diagnostics {
+                        files: files(),
+                        items: vec![*stop.0],
+                    },
+                    record: eval.take_record(),
                 });
             }
         };
         if let Err(Stop(stop)) = eval.check_cancelled(at) {
+            let record = eval.take_record();
             let mut items = eval.errors;
             items.push(*stop);
-            return Err(Diagnostics {
-                files: files(),
-                items: sorted(items),
+            return Err(CallError {
+                diagnostics: Diagnostics {
+                    files: files(),
+                    items: sorted(items),
+                },
+                record,
             });
         }
-        R::from_stav(HostValue::Data(value)).map_err(|reason| {
-            self.result_error(
-                &files(),
-                &format!("it does not fit the Rust type of the handle: {reason}"),
-                at,
-            )
-        })
+        let record = eval.take_record();
+        match R::from_stav(HostValue::Data(value)) {
+            Ok(value) => Ok((value, record)),
+            Err(reason) => Err(CallError {
+                diagnostics: self.result_error(
+                    &files(),
+                    &format!("it does not fit the Rust type of the handle: {reason}"),
+                    at,
+                ),
+                record,
+            }),
+        }
     }
 
     /// Returns the `E0618` a call stops with when an argument does not fit.

@@ -1,8 +1,8 @@
 //! Calls functions of a prepared program through typed handles.
 
 use stav::{
-    CallOptions, Host, HostBuilder, HostFn, HostValue, ImportRoot, Limits, LookupError,
-    MemoryLoader, RootSpec, StavTy, StavType, Value, check,
+    CallOptions, Digest, Host, HostBuilder, HostError, HostFn, HostValue, ImportRoot, Limits,
+    LookupError, MemoryLoader, RootSpec, StavTy, StavType, Value, check,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -587,4 +587,348 @@ fn a_program_serves_calls_from_several_threads() {
             });
         }
     });
+}
+
+#[test]
+fn a_nondeterministic_call_is_recorded_with_its_function_and_span() {
+    let source = "import \"ns/rules\" as rules\n\nfn probe() -> Int = rules.probe()\n";
+    let loader = MemoryLoader::new().with_file("app/rules.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("probe", HostFn::new(|| Ok(7i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let probe = program
+        .function::<(), i64>("probe")
+        .expect("`probe` takes nothing");
+    let (value, record) = probe
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(value, 7);
+    let calls = record.calls();
+    assert_eq!(calls.len(), 1, "{record:?}");
+    assert_eq!(calls[0].function, "ns/rules.probe");
+    let start = source
+        .find("rules.probe()")
+        .expect("the call is in the source");
+    assert_eq!(calls[0].at.span.start, start);
+    assert_eq!(calls[0].at.span.end, start + "rules.probe()".len());
+    assert!(record.inputs().is_empty());
+}
+
+#[test]
+fn a_recorded_read_is_returned_with_the_call() {
+    let loader = MemoryLoader::new().with_file(
+        "app/read.stav",
+        "import \"ns/rules\" as rules\n\nfn read() -> Int = rules.read()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder.module("ns/rules").function(
+        "read",
+        HostFn::new(|cx: &stav::CallCx| {
+            cx.record_input("config", Digest::new([7; 32]));
+            cx.record_input("config", Digest::new([7; 32]));
+            Ok::<i64, HostError>(1)
+        })
+        .deterministic(false),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/read.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let (_, record) = program
+        .function::<(), i64>("read")
+        .expect("`read` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(record.inputs().len(), 2, "{record:?}");
+    assert_eq!(record.inputs()[0].name, "config");
+    assert_eq!(record.inputs()[0].digest, Digest::new([7; 32]));
+    assert_eq!(record.calls().len(), 1, "{record:?}");
+}
+
+#[test]
+fn a_failed_call_returns_its_record() {
+    let loader = MemoryLoader::new().with_file(
+        "app/read.stav",
+        "import \"ns/rules\" as rules\n\nfn read() -> Int = rules.read()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder.module("ns/rules").function(
+        "read",
+        HostFn::new(|cx: &stav::CallCx| {
+            cx.record_input("config", Digest::new([9; 32]));
+            Err::<i64, HostError>(HostError::from("denied"))
+        })
+        .deterministic(false),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/read.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let error = program
+        .function::<(), i64>("read")
+        .expect("`read` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect_err("the host reports an error");
+    assert_eq!(
+        error.diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0618",
+        "{}",
+        error.diagnostics
+    );
+    assert_eq!(error.record.inputs().len(), 1, "{:?}", error.record);
+    assert_eq!(error.record.calls().len(), 1, "{:?}", error.record);
+    assert_eq!(error.record.calls()[0].function, "ns/rules.read");
+}
+
+#[test]
+fn program_and_call_records_include_the_frozen_values() {
+    let loader = MemoryLoader::new().with_file(
+        "app/frozen.stav",
+        "import \"ns/rules\" as rules\n\nlet seed = rules.seed()\nlet other = 1\n\nfn seed_value() -> Int = seed\nfn other_value() -> Int = other\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("seed", HostFn::new(|| Ok(7i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/frozen.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    assert_eq!(program.record().calls().len(), 1, "{:?}", program.record());
+    assert_eq!(program.record().calls()[0].function, "ns/rules.seed");
+    let (_, record) = program
+        .function::<(), i64>("seed_value")
+        .expect("`seed_value` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(record.calls().len(), 1, "{record:?}");
+    let (_, record) = program
+        .function::<(), i64>("other_value")
+        .expect("`other_value` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert!(record.calls().is_empty(), "{record:?}");
+}
+
+#[test]
+fn an_evaluated_root_returns_its_record() {
+    let loader = MemoryLoader::new().with_file(
+        "app/main.stav",
+        "import \"ns/rules\" as rules\n\nstruct Root { n: Int = 0 }\nn = rules.seed()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("seed", HostFn::new(|| Ok(7i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let evaluated = check(&host, &root)
+        .expect("the program checks")
+        .eval(&Limits::default())
+        .expect("the root evaluates");
+    assert_eq!(evaluated.record().calls().len(), 1);
+}
+
+#[test]
+fn a_reused_default_fragment_keeps_its_record() {
+    let loader = MemoryLoader::new().with_file(
+        "app/default.stav",
+        "import \"ns/rules\" as rules\n\nstruct S { x: Int = rules.seed() }\n\nlet a = S {}\nlet b = S {}\n\nfn ax() -> Int = a.x\nfn bx() -> Int = b.x\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("seed", HostFn::new(|| Ok(7i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(
+        vec!["app/default.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    assert_eq!(
+        program.record().calls().len(),
+        1,
+        "the default ran once: {:?}",
+        program.record()
+    );
+    for name in ["ax", "bx"] {
+        let (_, record) = program
+            .function::<(), i64>(name)
+            .expect("the function takes nothing")
+            .call_recorded(&CallOptions::default(), ())
+            .expect("the call succeeds");
+        assert_eq!(record.calls().len(), 1, "{name}: {record:?}");
+        assert_eq!(record.calls()[0].function, "ns/rules.seed", "{name}");
+    }
+}
+
+#[test]
+fn a_frozen_value_reusing_a_cached_default_records_it() {
+    let loader = MemoryLoader::new().with_file(
+        "app/default.stav",
+        "import \"ns/rules\" as rules\n\nstruct S { x: Int = rules.seed() }\nstruct Root { a: Int = 0 }\n\nlet p: Part<Root> = part { a = S {}.x }\nlet b = S {}\ninclude p\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("seed", HostFn::new(|| Ok(7i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/default.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    assert_eq!(
+        program.record().calls().len(),
+        1,
+        "the frozen value depends on the cached default: {:?}",
+        program.record()
+    );
+}
+
+#[test]
+fn records_keep_the_order_the_evaluation_made_them() {
+    let loader = MemoryLoader::new().with_file(
+        "app/order.stav",
+        "import \"ns/rules\" as rules\n\nlet one = rules.first()\nlet two = one + rules.second()\n\nfn value() -> Int = two\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("first", HostFn::new(|| Ok(1i64)).deterministic(false));
+    builder
+        .module("ns/rules")
+        .function("second", HostFn::new(|| Ok(2i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/order.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let names: Vec<&str> = program
+        .record()
+        .calls()
+        .iter()
+        .map(|call| call.function.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["ns/rules.first", "ns/rules.second"],
+        "{:?}",
+        program.record()
+    );
+    let (_, record) = program
+        .function::<(), i64>("value")
+        .expect("`value` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    let names: Vec<&str> = record
+        .calls()
+        .iter()
+        .map(|call| call.function.as_str())
+        .collect();
+    assert_eq!(names, ["ns/rules.first", "ns/rules.second"], "{record:?}");
+}
+
+#[test]
+fn a_deterministic_host_call_is_not_recorded() {
+    let loader = MemoryLoader::new().with_file(
+        "app/plain.stav",
+        "import \"ns/rules\" as rules\n\nfn probe() -> Int = rules.probe()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("probe", HostFn::new(|| Ok(7i64)));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/plain.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let (_, record) = program
+        .function::<(), i64>("probe")
+        .expect("`probe` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert!(record.calls().is_empty(), "{record:?}");
+}
+
+#[test]
+fn a_frozen_value_keeps_the_reads_of_its_host_calls() {
+    let loader = MemoryLoader::new().with_file(
+        "app/read.stav",
+        "import \"ns/rules\" as rules\n\nlet seed = rules.read()\nfn value() -> Int = seed\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder.module("ns/rules").function(
+        "read",
+        HostFn::new(|cx: &stav::CallCx| {
+            cx.record_input("config", Digest::new([3; 32]));
+            Ok::<i64, HostError>(7)
+        })
+        .deterministic(false),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/read.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    assert_eq!(program.record().inputs().len(), 1);
+    let (_, record) = program
+        .function::<(), i64>("value")
+        .expect("`value` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(record.inputs().len(), 1, "{record:?}");
+    assert_eq!(record.inputs()[0].name, "config");
+}
+
+#[test]
+fn every_higher_order_host_call_is_recorded() {
+    let loader = MemoryLoader::new().with_file(
+        "app/many.stav",
+        "import \"ns/rules\" as rules\n\nfn many() -> Int = len(map(range(0, 3), fn(i: Int) -> Int = rules.probe()))\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("probe", HostFn::new(|| Ok(1i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/many.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let (_, record) = program
+        .function::<(), i64>("many")
+        .expect("`many` takes nothing")
+        .call_recorded(&CallOptions::default(), ())
+        .expect("the call succeeds");
+    assert_eq!(record.calls().len(), 3, "{record:?}");
 }

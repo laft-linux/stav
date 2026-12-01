@@ -44,6 +44,7 @@ use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
+use crate::record::{Record, Recorder};
 use crate::render::Format;
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
@@ -184,6 +185,7 @@ pub struct Evaluated {
     spans: SpanTree,
     symbols: Vec<finish::Symbol>,
     keys: FieldKeys,
+    record: Record,
 }
 
 impl Drop for Evaluated {
@@ -288,6 +290,12 @@ impl Evaluated {
     /// Returns the value of the root struct.
     pub fn value(&self) -> &Value {
         &self.value
+    }
+
+    /// Returns the record of the evaluation: the non-deterministic calls it
+    /// made and the reads its host functions reported.
+    pub fn record(&self) -> &Record {
+        &self.record
     }
 
     /// Returns the value of the attribute at `path`.
@@ -773,6 +781,7 @@ impl Checked {
         let inputs = eval.host_inputs(values);
         eval.inputs = inputs;
         let result = eval.run(&fields);
+        let record = eval.take_record();
         match result {
             Ok((value, spans, symbols)) if eval.errors.is_empty() => {
                 let def = self.types.structure(root);
@@ -797,6 +806,7 @@ impl Checked {
                     },
                     spans,
                     symbols,
+                    record,
                 })
             }
             Ok(_) => Err(Diagnostics {
@@ -907,6 +917,12 @@ pub(crate) struct Eval<'c> {
     pub(crate) caches: merge::Caches,
     pub(crate) regexes: BTreeMap<String, Option<Rc<regex::Regex>>>,
     pub(crate) merge: merge::Merge,
+    /// The calls and reads this evaluation made.
+    pub(crate) record: Recorder,
+    /// The records of the frozen values, for a call that thaws one.
+    pub(crate) frozen_records: Option<&'c BTreeMap<GlobalId, Record>>,
+    /// The record of each top-level `let` evaluated at prepare.
+    pub(crate) records: BTreeMap<GlobalId, Record>,
     /// The values the prepared program froze, for a call to copy when it
     /// reads one.
     pub(crate) frozen: Option<&'c BTreeMap<GlobalId, Frozen>>,
@@ -978,6 +994,9 @@ impl<'c> Eval<'c> {
             caches: merge::Caches::default(),
             regexes: BTreeMap::new(),
             merge: merge::Merge::default(),
+            record: Recorder::default(),
+            frozen_records: None,
+            records: BTreeMap::new(),
             frozen: None,
             inputs: BTreeMap::new(),
             parts: Vec::new(),
@@ -995,7 +1014,7 @@ impl<'c> Eval<'c> {
         if !self.errors.is_empty() {
             return Ok((Value::None, SpanTree::default(), Vec::new()));
         }
-        self.globals_in_order()?;
+        self.globals_in_order(false)?;
         let pending = self.bodies()?;
         let found = self.merge_all(pending, paths)?;
         if !self.errors.is_empty() {
@@ -1429,7 +1448,7 @@ impl<'c> Eval<'c> {
 
     /// Evaluates every top-level `let` in an order where each comes after
     /// the declarations it uses.
-    pub(crate) fn globals_in_order(&mut self) -> R<()> {
+    pub(crate) fn globals_in_order(&mut self, track: bool) -> R<()> {
         for g in self.c.let_order.clone() {
             if matches!(
                 self.globals.get(g.index()),
@@ -1447,13 +1466,26 @@ impl<'c> Eval<'c> {
                 self.globals[g.index()] = GlobalSlot::Late;
                 continue;
             }
+            if track {
+                self.record.push_scope();
+            }
             let value = match self.inputs.remove(&g) {
                 Some(input) => self.host_input(g, &input)?,
                 None => self.global_let(g, &[])?,
             };
+            if track {
+                let own = self.record.pop_scope();
+                self.records.insert(g, own);
+            }
             self.globals[g.index()] = GlobalSlot::Ready(value);
         }
         Ok(())
+    }
+
+    /// Returns the calls and reads this evaluation made, and leaves an empty
+    /// record behind.
+    pub(crate) fn take_record(&mut self) -> Record {
+        self.record.take_all()
     }
 
     /// Returns the value of every top-level `let` that was evaluated, for a
@@ -1513,6 +1545,9 @@ impl<'c> Eval<'c> {
         };
         frozen.check(self, at)?;
         let value = frozen.to_val(self, at)?;
+        if let Some(record) = self.frozen_records.and_then(|records| records.get(&g)) {
+            self.record.to_cumulative(record);
+        }
         self.globals[g.index()] = GlobalSlot::Ready(value.clone());
         Ok(value)
     }
@@ -1525,7 +1560,12 @@ impl<'c> Eval<'c> {
         frames: &[merge::Frame],
     ) -> R<Val> {
         match self.globals.get(g.index()).cloned() {
-            Some(GlobalSlot::Ready(v)) => Ok(v),
+            Some(GlobalSlot::Ready(v)) => {
+                if let Some(record) = self.records.get(&g) {
+                    self.record.dependency(record);
+                }
+                Ok(v)
+            }
             Some(GlobalSlot::Late) => {
                 let root = [merge::Frame::Node(NodeId::ROOT)];
                 let frames = if frames.is_empty() { &root[..] } else { frames };
