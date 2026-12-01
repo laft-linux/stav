@@ -160,6 +160,37 @@ A `Path` renders as its path relative to its import root, such as `./files/x.con
 
 The value is what any output shows. A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
 
+## Call a function
+
+A host that runs the same program many times, such as an editor calling a plugin for every keystroke, evaluates the top-level bindings once and calls functions afterwards. The types in these examples are the host's own:
+
+```rust
+use stav::{CallOptions, Limits};
+
+let program = stav::check(&host, &root)?.prepare(&Limits::default())?;
+let update = program.function::<(Settings, Buffer), Vec<Edit>>("update")?;
+let edits = update.call(&CallOptions::default(), (settings, buffer))?;
+```
+
+`prepare` evaluates every top-level `let` once, under the given limits, and reports an error there rather than in a later call. `Program` is immutable and `Send + Sync`, so one program serves many threads. Each call is independent: a call that reads a top-level value copies it and is charged for the copy, so the same call is charged the same whatever ran before it and on whichever thread. The address is a top-level function of an entry file, or `alias.name` through an import alias of an entry file. A handle whose signature differs from the declared one fails at the lookup, with both signatures.
+
+When the host has no Rust type for a parameter, as an editor has none for the settings a plugin declares, use a dynamic handle. The host states the contract it expects with a `Signature` and passes each argument as a `Value`:
+
+```rust
+use stav::{Arg, Param, Signature};
+
+let expect = Signature::new()
+    .param(Param::Dynamic) // the plugin's settings, any type
+    .param(Param::of::<Buffer>())
+    .returns(Param::of::<Vec<Edit>>());
+let update = program.function_dyn("update", &expect)?;
+let edits = update.call(&CallOptions::default(), vec![Arg::Value(settings), Arg::Value(buffer)])?;
+```
+
+A `Param::Dynamic` parameter accepts whatever the function declares, and `Param::of` names a type exactly. The lookup checks the arity, every typed parameter and the result, so a plugin whose signature changed fails when the host loads it rather than on the first call. Each argument is checked against its parameter's type before evaluation starts, and a value that does not fit is `E0824`, naming the parameter and the first path where it differs. A capability travels as `Arg::Capability`, and only a parameter typed `Param::capability::<T>()` takes one.
+
+`CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made and the reads its host functions reported. An empty record means that the result can be cached under the inputs and the arguments.
+
 ## Diagnostics
 
 `check` and `eval` return `Diagnostics` when they fail. It holds every error found, each with its code, message, location, notes and help, together with the names and texts of the files they refer to. Its `Display` form lists them with file, line and column. With `weight = 900` in the production file, the program above prints:

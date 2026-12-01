@@ -19,6 +19,7 @@ mod call;
 mod env;
 mod expr;
 mod finish;
+mod fits;
 pub(crate) mod frozen;
 pub(crate) mod input;
 mod merge;

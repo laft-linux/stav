@@ -126,6 +126,7 @@ The first digits of a code name the area it belongs to.
 | [E0804](#e0804) | a value that cannot be rendered in the requested format |
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
 | [E0806](#e0806) | a value that fails a `check` of its struct |
+| [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [W0101](#w0101) | a doc comment that documents nothing |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
 | [W0434](#w0434) | a `match` arm that can never match |
@@ -2837,6 +2838,14 @@ error[E0806]: a check of `Service` fails
 ```
 
 Change the value so that `c` holds, change the rule, or give the field a default that keeps it. A rule that needs what the root does not hold, such as a package index, belongs to the host.
+
+### E0824
+
+A dynamic call passed a value that does not fit the parameter's declared type. A host uses a dynamic handle when it has no Rust type for a parameter, and passes each argument as a `Value`. The call checks every argument against the parameter's type before it evaluates anything, so the diagnostic names the parameter, its type and the first path inside the value where the two differ, and no step is charged before it is reported. A capability is passed as an argument of its own, and a value never stands for one.
+
+The `stav` command registers no host functions and has no dynamic handles, so only a program that a host calls can report this.
+
+Pass a value of the declared type, or change the function's parameter type.
 
 ## Warnings
 

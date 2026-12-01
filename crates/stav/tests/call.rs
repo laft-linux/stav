@@ -1,8 +1,9 @@
 //! Calls functions of a prepared program through typed handles.
 
 use stav::{
-    CallOptions, Digest, Host, HostBuilder, HostError, HostFn, HostValue, ImportRoot, Limits,
-    LookupError, MemoryLoader, RootSpec, StavTy, StavType, Value, check,
+    Arg, CallOptions, Capability, Digest, Host, HostBuilder, HostError, HostFn, HostValue,
+    ImportRoot, Limits, LookupError, MemoryLoader, Param, RootSpec, Signature, StavTy, StavType,
+    SymbolType, Value, check,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1103,5 +1104,568 @@ fn a_failing_function_typed_binding_fails_prepare() {
         errors.iter().next().unwrap().diagnostic.code,
         "E0608",
         "{errors}"
+    );
+}
+
+#[test]
+fn a_dynamic_handle_matches_a_typed_one() {
+    let loader = MemoryLoader::new().with_file("app/lib.stav", "fn twice(n: Int) -> Int = n * 2\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let typed = program
+        .function::<(i64,), i64>("twice")
+        .expect("`twice` takes an `Int`");
+    let dynamic = program
+        .function_dyn(
+            "twice",
+            &Signature::new()
+                .param(Param::of::<i64>())
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`twice` takes an `Int`");
+    assert_eq!(dynamic.params(), ["Int"]);
+    let expected = typed
+        .call(&CallOptions::default(), (21,))
+        .expect("the typed call succeeds");
+    let got = dynamic
+        .call(&CallOptions::default(), vec![Arg::Value(Value::Int(21))])
+        .expect("the dynamic call succeeds");
+    assert_eq!(got, Value::Int(expected));
+}
+
+#[test]
+fn a_dynamic_parameter_takes_any_declared_type() {
+    let loader =
+        MemoryLoader::new().with_file("app/lib.stav", "fn width(settings: Data) -> Int = 1\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let width = program
+        .function_dyn(
+            "width",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<i64>()),
+        )
+        .expect("the contract accepts the declared `Data`");
+    let settings = Value::Struct {
+        name: "Settings".to_owned(),
+        fields: vec![
+            ("name".to_owned(), Value::Str("toc".to_owned())),
+            (
+                "labels".to_owned(),
+                Value::Map(vec![("a".to_owned(), Value::Int(1))]),
+            ),
+        ],
+    };
+    assert_eq!(
+        width
+            .call(&CallOptions::default(), vec![Arg::Value(settings)])
+            .expect("a `Data` parameter takes any value"),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn a_dynamic_argument_that_does_not_fit_is_e0824_at_its_path() {
+    let source = "struct Settings { name: Str, labels: Map<Str, List<Int>> }\n\n\
+                  fn label(settings: Settings) -> Str = settings.name\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let label = program
+        .function_dyn(
+            "label",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<String>()),
+        )
+        .expect("`label` takes a `Settings`");
+    assert_eq!(label.params(), ["Settings"]);
+    let settings = |labels: Value| Value::Struct {
+        name: "Settings".to_owned(),
+        fields: vec![
+            ("name".to_owned(), Value::Str("toc".to_owned())),
+            ("labels".to_owned(), labels),
+        ],
+    };
+    let broken = Value::Map(vec![(
+        "a".to_owned(),
+        Value::List(vec![Value::Int(1), Value::Str("x".to_owned())]),
+    )]);
+    let diagnostics = label
+        .call(&CallOptions::default(), vec![Arg::Value(settings(broken))])
+        .expect_err("the second element of `labels.a` is a `Str`");
+    let first = diagnostics.iter().next().unwrap();
+    assert_eq!(first.diagnostic.code, "E0824", "{diagnostics}");
+    let message = &first.diagnostic.message;
+    assert!(message.contains("`settings`"), "{message}");
+    assert!(message.contains("labels.a.1"), "{message}");
+    assert!(message.contains("expected `Int`"), "{message}");
+
+    let fitting = Value::Map(vec![(
+        "a".to_owned(),
+        Value::List(vec![Value::Int(1), Value::Int(2)]),
+    )]);
+    assert_eq!(
+        label
+            .call(&CallOptions::default(), vec![Arg::Value(settings(fitting))])
+            .expect("the value fits"),
+        Value::Str("toc".to_owned())
+    );
+}
+
+#[test]
+fn a_dynamic_argument_is_checked_before_any_step_is_charged() {
+    let source =
+        "struct Settings { name: Str }\n\nfn label(settings: Settings) -> Str = settings.name\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let label = program
+        .function_dyn(
+            "label",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<String>()),
+        )
+        .expect("`label` takes a `Settings`");
+    let mut limits = Limits::default();
+    limits.steps = 0;
+    let mut opts = CallOptions::default();
+    opts.limits = limits;
+    let settings = Value::Struct {
+        name: "Settings".to_owned(),
+        fields: vec![("name".to_owned(), Value::Int(1))],
+    };
+    let diagnostics = label
+        .call(&opts, vec![Arg::Value(settings)])
+        .expect_err("the value does not fit");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0824",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_dynamic_argument_for_a_field_with_a_default_may_leave_it_out() {
+    let source = "struct Settings { name: Str, retries: Int = 3 }\n\n\
+                  fn retries(settings: Settings) -> Int = settings.retries\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let retries = program
+        .function_dyn(
+            "retries",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`retries` takes a `Settings`");
+    let settings = Value::Struct {
+        name: "Settings".to_owned(),
+        fields: vec![("name".to_owned(), Value::Str("toc".to_owned()))],
+    };
+    assert_eq!(
+        retries
+            .call(&CallOptions::default(), vec![Arg::Value(settings)])
+            .expect("the missing field takes its default"),
+        Value::Int(3)
+    );
+}
+
+#[test]
+fn a_data_argument_may_not_hold_a_non_finite_float() {
+    let loader = MemoryLoader::new().with_file("app/lib.stav", "fn width(x: Data) -> Int = 1\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let width = program
+        .function_dyn(
+            "width",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`width` takes a `Data`");
+    let value = Value::List(vec![Value::Float(f64::NAN)]);
+    let diagnostics = width
+        .call(&CallOptions::default(), vec![Arg::Value(value)])
+        .expect_err("a `Data` value may not hold a non-finite float");
+    let first = diagnostics.iter().next().unwrap();
+    assert_eq!(first.diagnostic.code, "E0824", "{diagnostics}");
+    assert!(
+        first.diagnostic.message.contains("0"),
+        "{}",
+        first.diagnostic.message
+    );
+}
+
+#[test]
+fn a_dynamic_handle_whose_contract_differs_fails_at_the_lookup() {
+    let source = "fn twice(n: Int) -> Int = n * 2\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    for expect in [
+        Signature::new().returns(Param::of::<i64>()),
+        Signature::new()
+            .param(Param::of::<String>())
+            .returns(Param::of::<i64>()),
+        Signature::new()
+            .param(Param::Dynamic)
+            .param(Param::Dynamic)
+            .returns(Param::of::<i64>()),
+        Signature::new()
+            .param(Param::Dynamic)
+            .returns(Param::of::<String>()),
+    ] {
+        let error = program.function_dyn("twice", &expect).unwrap_err();
+        assert!(matches!(error, LookupError::Mismatch { .. }), "{error}");
+        assert!(error.to_string().contains("Fn(Int) -> Int"), "{error}");
+    }
+    let error = program
+        .function_dyn(
+            "twice",
+            &Signature::new()
+                .param(Param::of::<String>())
+                .returns(Param::of::<i64>()),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("Fn(Str) -> Int"), "{error}");
+    let twice = program
+        .function_dyn(
+            "twice",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::Dynamic),
+        )
+        .expect("the contract accepts any signature");
+    let diagnostics = twice
+        .call(&CallOptions::default(), Vec::new())
+        .expect_err("`twice` takes one argument");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0824",
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn a_dynamic_call_is_recorded() {
+    let loader = MemoryLoader::new().with_file(
+        "app/lib.stav",
+        "import \"ns/rules\" as rules\n\nfn probe() -> Int = rules.probe()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .module("ns/rules")
+        .function("probe", HostFn::new(|| Ok(1i64)).deterministic(false));
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let probe = program
+        .function_dyn("probe", &Signature::new().returns(Param::of::<i64>()))
+        .expect("`probe` takes nothing");
+    let (value, record) = probe
+        .call_recorded(&CallOptions::default(), Vec::new())
+        .expect("the call succeeds");
+    assert_eq!(value, Value::Int(1));
+    assert_eq!(record.calls().len(), 1, "{record:?}");
+    assert_eq!(record.calls()[0].function, "ns/rules.probe");
+}
+
+#[test]
+fn a_capability_argument_to_a_typed_parameter_is_e0824() {
+    struct Dir;
+
+    let loader = MemoryLoader::new().with_file("app/lib.stav", "fn twice(n: Int) -> Int = n * 2\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let twice = program
+        .function_dyn(
+            "twice",
+            &Signature::new()
+                .param(Param::of::<i64>())
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`twice` takes an `Int`");
+    let args = vec![Arg::from(Capability::new(Dir))];
+    let diagnostics = twice
+        .call(&CallOptions::default(), args)
+        .expect_err("`Int` is not an opaque type");
+    let first = diagnostics.iter().next().unwrap();
+    assert_eq!(first.diagnostic.code, "E0824", "{diagnostics}");
+    assert!(
+        first.diagnostic.message.contains("not an opaque type"),
+        "{}",
+        first.diagnostic.message
+    );
+}
+
+#[test]
+fn a_handle_over_a_capability_result_is_refused() {
+    struct Dir;
+
+    let loader = MemoryLoader::new().with_file("app/lib.stav", "fn twice(n: Int) -> Int = n * 2\n");
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    for expect in [
+        Signature::new().returns(Param::of::<Capability<Dir>>()),
+        Signature::new().returns(Param::of::<Option<Capability<Dir>>>()),
+        Signature::new().returns(Param::capability::<Dir>()),
+    ] {
+        let error = program.function_dyn("twice", &expect).unwrap_err();
+        assert!(
+            matches!(error, LookupError::ReturnsCapability { .. }),
+            "{error}"
+        );
+    }
+    let error = program
+        .function::<(), Capability<Dir>>("twice")
+        .unwrap_err();
+    assert!(
+        matches!(error, LookupError::ReturnsCapability { .. }),
+        "{error}"
+    );
+    let error = program
+        .function::<(), Option<Capability<Dir>>>("twice")
+        .unwrap_err();
+    assert!(
+        matches!(error, LookupError::ReturnsCapability { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_dynamic_handle_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<stav::FunctionDyn<'static>>();
+}
+
+#[test]
+fn a_dynamic_argument_fits_the_shapes_of_its_parameter() {
+    let source = "type Mode = fast | slow(level: Int)\n\
+                  struct Job { mode: Mode, tags: Set<Str>, note: Option<Str>, retries: Int = 1 }\n\n\
+                  fn run(job: Job) -> Int = job.retries\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let run = program
+        .function_dyn(
+            "run",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`run` takes a `Job`");
+    let field = |name: &str, value: Value| (name.to_owned(), value);
+    let job = |fields: Vec<(String, Value)>| Value::Struct {
+        name: "Job".to_owned(),
+        fields,
+    };
+    let slow = |fields: Vec<(String, Value)>| Value::Variant {
+        ty: "Mode".to_owned(),
+        name: "slow".to_owned(),
+        fields: Some(fields),
+    };
+    let cases: Vec<(Value, Option<&str>)> = vec![
+        (
+            job(vec![
+                field("mode", Value::Str("fast".to_owned())),
+                field("tags", Value::Set(vec![Value::Str("a".to_owned())])),
+            ]),
+            None,
+        ),
+        (
+            job(vec![
+                field("mode", slow(vec![field("level", Value::Int(2))])),
+                field("tags", Value::Set(vec![Value::Str("a".to_owned())])),
+                field("note", Value::None),
+                field("retries", Value::Int(5)),
+            ]),
+            None,
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("fast".to_owned())),
+                field("tags", Value::Set(Vec::new())),
+                field("extra", Value::Int(1)),
+            ]),
+            Some("`Job` has no field `extra`"),
+        ),
+        (
+            job(vec![field("tags", Value::Set(Vec::new()))]),
+            Some("the field `mode` is missing"),
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("medium".to_owned())),
+                field("tags", Value::Set(Vec::new())),
+            ]),
+            Some("`medium` is no variant without fields of `Mode`"),
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("slow".to_owned())),
+                field("tags", Value::Set(Vec::new())),
+            ]),
+            Some("`slow` is no variant without fields of `Mode`"),
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("fast".to_owned())),
+                field("tags", Value::Set(Vec::new())),
+                field("note", Value::Int(3)),
+            ]),
+            Some("note"),
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("fast".to_owned())),
+                field("tags", Value::Str("a".to_owned())),
+            ]),
+            Some("tags"),
+        ),
+        (
+            job(vec![
+                field("mode", Value::Str("fast".to_owned())),
+                field("tags", Value::Set(vec![Value::Int(1)])),
+            ]),
+            Some("tags.0"),
+        ),
+        (
+            job(vec![
+                field(
+                    "mode",
+                    slow(vec![field("level", Value::Str("x".to_owned()))]),
+                ),
+                field("tags", Value::Set(Vec::new())),
+            ]),
+            Some("mode.slow.level"),
+        ),
+    ];
+    for (value, expected) in cases {
+        let result = run.call(&CallOptions::default(), vec![Arg::Value(value)]);
+        let Some(reason) = expected else {
+            assert!(result.is_ok(), "the value fits: {result:?}");
+            continue;
+        };
+        let diagnostics = result.expect_err("the value does not fit");
+        let first = diagnostics.iter().next().unwrap();
+        assert_eq!(first.diagnostic.code, "E0824", "{diagnostics}");
+        assert!(
+            first.diagnostic.message.contains(reason),
+            "{reason}: {}",
+            first.diagnostic.message
+        );
+    }
+}
+
+#[test]
+fn a_dynamic_symbol_argument_the_host_rejects_is_e0824() {
+    fn package(text: &str) -> Result<String, String> {
+        if text.contains(' ') {
+            return Err("a package has no spaces".to_owned());
+        }
+        Ok(text.to_lowercase())
+    }
+
+    let source = "struct Job { deps: List<Pkg> }\n\nfn count(job: Job) -> Int = len(job.deps)\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let mut builder = HostBuilder::new(loader);
+    builder.symbols.push(SymbolType {
+        name: "Pkg".to_owned(),
+        words: true,
+        strings: true,
+        constructor: "pkg".to_owned(),
+        parse: package,
+    });
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let count = program
+        .function_dyn(
+            "count",
+            &Signature::new()
+                .param(Param::Dynamic)
+                .returns(Param::of::<i64>()),
+        )
+        .expect("`count` takes a `Job`");
+    let with = |deps: Vec<Value>| Value::Struct {
+        name: "Job".to_owned(),
+        fields: vec![("deps".to_owned(), Value::List(deps))],
+    };
+    let diagnostics = count
+        .call(
+            &CallOptions::default(),
+            vec![Arg::Value(with(vec![Value::Str("a b".to_owned())]))],
+        )
+        .expect_err("the host rejects the symbol text");
+    let first = diagnostics.iter().next().unwrap();
+    assert_eq!(first.diagnostic.code, "E0824", "{diagnostics}");
+    assert!(
+        first.diagnostic.message.contains("deps.0"),
+        "{}",
+        first.diagnostic.message
+    );
+    assert!(
+        first.diagnostic.message.contains("no spaces"),
+        "{}",
+        first.diagnostic.message
+    );
+    assert_eq!(
+        count
+            .call(
+                &CallOptions::default(),
+                vec![Arg::Value(with(vec![Value::Str("Core".to_owned())]))],
+            )
+            .expect("the host accepts the symbol text"),
+        Value::Int(1)
     );
 }

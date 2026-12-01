@@ -13,10 +13,12 @@ use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::eval::frozen::Frozen;
 use crate::eval::input::Failure;
+use crate::eval::val::Val;
 use crate::eval::{Eval, Limits, Stop};
-use crate::host_fn::{HostValue, StavTy, StavType};
+use crate::host_fn::{Capability, HostValue, StavTy, StavType};
 use crate::record::Record;
 use crate::span::SourceSpan;
+use crate::value::Value;
 
 /// A checked program whose top-level bindings are evaluated, ready to be
 /// called.
@@ -150,16 +152,126 @@ impl std::error::Error for LookupError {}
 
 /// A signature, as Stav writes it: the declared types of the parameters and
 /// of the result.
+///
+/// A host builds a signature to state the contract it expects of a function
+/// it calls dynamically, with [`Signature::param`] and [`Signature::returns`].
+/// A parameter or a result that it leaves [`Param::Dynamic`] accepts whatever
+/// the function declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
-    pub(crate) params: Vec<String>,
-    pub(crate) returns: String,
+    body: Box<SignatureBody>,
+}
+
+/// The parts of a [`Signature`], boxed so that an error that carries two of
+/// them stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignatureBody {
+    params: Vec<Param>,
+    returns: Param,
+}
+
+impl Signature {
+    /// Returns a signature with no parameters that accepts any result.
+    pub fn new() -> Self {
+        Self::of(Vec::new(), Param::Dynamic)
+    }
+
+    /// Returns a signature of `params` and `returns`.
+    fn of(params: Vec<Param>, returns: Param) -> Self {
+        Self {
+            body: Box::new(SignatureBody { params, returns }),
+        }
+    }
+
+    /// Returns this signature with one more parameter.
+    pub fn param(mut self, param: Param) -> Self {
+        self.body.params.push(param);
+        self
+    }
+
+    /// Returns this signature with its result set to `param`.
+    pub fn returns(mut self, param: Param) -> Self {
+        self.body.returns = param;
+        self
+    }
+}
+
+impl Default for Signature {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl fmt::Display for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Fn({}) -> {}", self.params.join(", "), self.returns)
+        let params: Vec<String> = self.body.params.iter().map(ToString::to_string).collect();
+        write!(f, "Fn({}) -> {}", params.join(", "), self.body.returns)
     }
+}
+
+/// One parameter or result of a [`Signature`].
+///
+/// [`Param::Dynamic`] accepts the type the function declares, whatever it is.
+/// [`Param::of`] and [`Param::capability`] name the type exactly, and a
+/// function of another type fails the lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Param {
+    /// Any type the function declares.
+    Dynamic,
+    /// The Stav type of a Rust type, made with [`Param::of`] or
+    /// [`Param::capability`].
+    #[doc(hidden)]
+    Of(StavTy),
+    /// A type of the program, rendered as Stav writes it.
+    #[doc(hidden)]
+    Declared(String),
+}
+
+impl Param {
+    /// Returns the parameter of the Stav type of `T`.
+    pub fn of<T: StavType>() -> Self {
+        Self::Of(T::ty())
+    }
+
+    /// Returns the parameter of a capability of the opaque type `T`.
+    pub fn capability<T: Send + Sync + 'static>() -> Self {
+        Self::Of(<Capability<T>>::ty())
+    }
+
+    /// Returns whether a parameter of the declared type `ty` fits this one.
+    pub(crate) fn fits(&self, checked: &Checked, ty: TypeId) -> bool {
+        match self {
+            Self::Dynamic => true,
+            Self::Of(stav) => matches(checked, ty, stav),
+            Self::Declared(text) => checked.types.render_plain(ty) == *text,
+        }
+    }
+
+    /// Returns whether this parameter contains an opaque type.
+    fn contains_opaque(&self) -> bool {
+        match self {
+            Self::Dynamic | Self::Declared(_) => false,
+            Self::Of(stav) => contains_opaque(stav),
+        }
+    }
+}
+
+impl fmt::Display for Param {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dynamic => f.write_str("_"),
+            Self::Of(stav) => write!(f, "{stav}"),
+            Self::Declared(text) => f.write_str(text),
+        }
+    }
+}
+
+/// Returns whether `ty` is an opaque type or holds one.
+fn contains_opaque(ty: &StavTy) -> bool {
+    ty.leaves()
+        .iter()
+        .any(|leaf| matches!(leaf, StavTy::Opaque { .. }))
 }
 
 /// The parameters of a typed handle: a tuple of [`StavType`] values.
@@ -331,14 +443,14 @@ impl Program {
         let params: Vec<TypeId> = sig.params.iter().map(|param| param.ty).collect();
         let ret = sig.ret;
         let found = declared_signature(checked, &params, ret);
-        let expected = Signature {
-            params: <A as sealed::Arguments>::types()
-                .iter()
-                .map(ToString::to_string)
+        let expected = Signature::of(
+            <A as sealed::Arguments>::types()
+                .into_iter()
+                .map(Param::Of)
                 .collect(),
-            returns: R::ty().to_string(),
-        };
-        if let StavTy::Opaque { .. } = R::ty() {
+            Param::Of(R::ty()),
+        );
+        if expected.body.returns.contains_opaque() {
             return Err(LookupError::ReturnsCapability {
                 address: address.to_owned(),
             });
@@ -366,6 +478,133 @@ impl Program {
             marker: PhantomData,
         })
     }
+
+    /// Returns a dynamic handle to the function at `address`, or fails if no
+    /// function has it, two entry files name different functions with it, or
+    /// its signature does not satisfy `expect`.
+    ///
+    /// A dynamic handle serves a parameter the host has no Rust type for: the
+    /// function's declared type stands, and the call takes a [`Value`]
+    /// checked against it. Every parameter and the result that `expect`
+    /// leaves [`Param::Dynamic`] accept whatever the function declares, and a
+    /// parameter or result of another type fails the lookup, so a function
+    /// whose signature changed fails when the host loads it rather than on
+    /// the first call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LookupError`] that names the address.
+    pub fn function_dyn(
+        &self,
+        address: &str,
+        expect: &Signature,
+    ) -> Result<FunctionDyn<'_>, LookupError> {
+        let checked = &self.checked;
+        let global = find_function(checked, address)?;
+        let GlobalKind::Fn(sig) = &checked.globals[global.index()].kind else {
+            return Err(LookupError::NotFound {
+                address: address.to_owned(),
+            });
+        };
+        let params: Vec<(String, TypeId)> = sig
+            .params
+            .iter()
+            .map(|param| (param.name.clone(), param.ty))
+            .collect();
+        let ret = sig.ret;
+        let declared: Vec<TypeId> = params.iter().map(|(_, ty)| *ty).collect();
+        let found = declared_signature(checked, &declared, ret);
+        if expect.body.returns.contains_opaque() {
+            return Err(LookupError::ReturnsCapability {
+                address: address.to_owned(),
+            });
+        }
+        let fits = expect.body.params.len() == params.len()
+            && expect
+                .body
+                .params
+                .iter()
+                .zip(&params)
+                .all(|(param, (_, declared))| param.fits(checked, *declared))
+            && expect.body.returns.fits(checked, ret);
+        if !fits {
+            return Err(LookupError::Mismatch {
+                address: address.to_owned(),
+                expected: expect.clone(),
+                found,
+            });
+        }
+        Ok(FunctionDyn {
+            program: self,
+            global,
+            address: address.to_owned(),
+            params,
+            ret,
+        })
+    }
+
+    /// Returns an evaluation of a call under `opts`, with the frozen values
+    /// and their records ready to be read.
+    fn evaluation(&self, opts: &CallOptions<'_>) -> Eval<'_> {
+        let checked = &self.checked;
+        let mut eval = Eval::new(
+            checked,
+            opts.limits,
+            checked.root.zip(checked.root_ty),
+            opts.deadline,
+            opts.cancel.map(CancelToken::flag),
+        );
+        eval.frozen = Some(&self.frozen);
+        eval.frozen_records = Some(&self.records);
+        eval
+    }
+
+    /// Evaluates the top-level bindings a call reads and then calls `global`
+    /// with `values`, returning its raw result.
+    ///
+    /// # Errors
+    ///
+    /// Returns the diagnostics that stopped the call, with the record of what
+    /// it read before it stopped.
+    fn invoke(
+        &self,
+        eval: &mut Eval<'_>,
+        global: GlobalId,
+        values: Vec<Val>,
+        at: SourceSpan,
+    ) -> Result<Val, CallError> {
+        if let Err(stop) = eval.globals_in_order(false) {
+            return Err(self.stopped(eval, stop));
+        }
+        match eval.call_global(global, values, at) {
+            Ok(value) => Ok(value),
+            Err(stop) => Err(self.stopped(eval, stop)),
+        }
+    }
+
+    /// Checks the cancellation token once more before a call reports success,
+    /// and returns the record of what it read.
+    fn finish(&self, eval: &mut Eval<'_>, at: SourceSpan) -> Result<Record, CallError> {
+        if let Err(stop) = eval.check_cancelled(at) {
+            return Err(self.stopped(eval, stop));
+        }
+        Ok(eval.take_record())
+    }
+
+    /// Returns the failure of a call that stopped, with the errors that did
+    /// not stop it and the record of what it read.
+    fn stopped(&self, eval: &mut Eval<'_>, stop: Stop) -> CallError {
+        let record = eval.take_record();
+        let mut items = std::mem::take(&mut eval.errors);
+        items.push(*stop.0);
+        CallError {
+            diagnostics: Diagnostics {
+                files: self.checked.named_sources(),
+                items: sorted(items),
+            },
+            record,
+        }
+    }
 }
 
 impl<A, R> fmt::Debug for Function<'_, A, R> {
@@ -391,9 +630,9 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
     ///
     /// # Errors
     ///
-    /// Returns `E0824` when an argument does not fit its parameter's type,
-    /// the errors of the evaluation, and `E0618` when the result does not fit
-    /// the Rust type of the handle.
+    /// Returns `E0618` when an argument does not fit its parameter's type or
+    /// the result does not fit the Rust type of the handle, and the errors of
+    /// the evaluation.
     pub fn call(&self, opts: &CallOptions<'_>, args: A) -> Result<R, Diagnostics> {
         self.call_recorded(opts, args)
             .map(|(value, _)| value)
@@ -426,15 +665,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
         };
-        let mut eval = Eval::new(
-            checked,
-            opts.limits,
-            checked.root.zip(checked.root_ty),
-            opts.deadline,
-            opts.cancel.map(CancelToken::flag),
-        );
-        eval.frozen = Some(&self.program.frozen);
-        eval.frozen_records = Some(&self.program.records);
+        let mut eval = self.program.evaluation(opts);
         let mut values = Vec::with_capacity(self.params.len());
         for (index, (ty, value)) in self.params.iter().zip(wanted).enumerate() {
             let HostValue::Data(value) = value else {
@@ -483,34 +714,8 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             }
             values.push(value);
         }
-        if let Err(Stop(stop)) = eval.globals_in_order(false) {
-            let record = eval.take_record();
-            let mut items = eval.errors;
-            items.push(*stop);
-            return Err(CallError {
-                diagnostics: Diagnostics {
-                    files: files(),
-                    items: sorted(items),
-                },
-                record,
-            });
-        }
-        let value = match eval.call_global(self.global, values, at) {
-            Ok(value) => value,
-            Err(Stop(stop)) => {
-                let record = eval.take_record();
-                let mut items = eval.errors;
-                items.push(*stop);
-                return Err(CallError {
-                    diagnostics: Diagnostics {
-                        files: files(),
-                        items: sorted(items),
-                    },
-                    record,
-                });
-            }
-        };
-        let value = match eval.host_result(self.ret, &value, at) {
+        let raw = self.program.invoke(&mut eval, self.global, values, at)?;
+        let value = match eval.host_result(self.ret, &raw, at) {
             Ok(HostValue::Data(value)) => value,
             Ok(HostValue::Capability(_)) => {
                 return Err(CallError {
@@ -534,19 +739,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
         };
-        if let Err(Stop(stop)) = eval.check_cancelled(at) {
-            let record = eval.take_record();
-            let mut items = eval.errors;
-            items.push(*stop);
-            return Err(CallError {
-                diagnostics: Diagnostics {
-                    files: files(),
-                    items: sorted(items),
-                },
-                record,
-            });
-        }
-        let record = eval.take_record();
+        let record = self.program.finish(&mut eval, at)?;
         match R::from_stav(HostValue::Data(value)) {
             Ok(value) => Ok((value, record)),
             Err(reason) => Err(CallError {
@@ -589,6 +782,274 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                         "the result of `{}` cannot be handed to the host: {reason}",
                         self.address
                     ),
+                ),
+            }],
+        }
+    }
+}
+
+/// A dynamic handle to one function of a [`Program`].
+///
+/// A host uses it when it has no Rust type for a parameter, such as the
+/// settings an editor passes to a plugin. The contract is checked once, at
+/// [`Program::function_dyn`], and each argument is checked against its
+/// parameter's type before the call evaluates anything.
+pub struct FunctionDyn<'p> {
+    program: &'p Program,
+    global: GlobalId,
+    address: String,
+    params: Vec<(String, TypeId)>,
+    ret: TypeId,
+}
+
+/// One argument of a dynamic call: a value, or a capability.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Arg {
+    /// A data value, checked against the parameter's type.
+    Value(Value),
+    /// A capability of an opaque type, which only a parameter typed
+    /// [`Param::capability`] takes.
+    Capability(Capability<dyn std::any::Any + Send + Sync>),
+}
+
+impl<T: std::any::Any + Send + Sync> From<Capability<T>> for Arg {
+    fn from(capability: Capability<T>) -> Self {
+        Self::Capability(capability.erase())
+    }
+}
+
+impl fmt::Debug for FunctionDyn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FunctionDyn")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FunctionDyn<'_> {
+    /// Returns the declared types of the parameters, rendered without their
+    /// refinements: a struct or a sum by its name, and a collection with its
+    /// arguments.
+    pub fn params(&self) -> Vec<String> {
+        self.params
+            .iter()
+            .map(|(_, ty)| self.program.checked.types.render_plain(*ty))
+            .collect()
+    }
+
+    /// Calls the function with `args`, under `opts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E0824` when an argument does not fit its parameter's type,
+    /// the errors of the evaluation, and `E0618` when the result cannot be
+    /// handed back as a [`Value`].
+    pub fn call(&self, opts: &CallOptions<'_>, args: Vec<Arg>) -> Result<Value, Diagnostics> {
+        self.call_recorded(opts, args)
+            .map(|(value, _)| value)
+            .map_err(|error| error.diagnostics)
+    }
+
+    /// Calls the function with `args`, under `opts`, and returns the result
+    /// with the record of what the call depended on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CallError`] that carries the same diagnostics as [`call`]
+    /// and the record of what the call read before it failed.
+    ///
+    /// [`call`]: FunctionDyn::call
+    pub fn call_recorded(
+        &self,
+        opts: &CallOptions<'_>,
+        args: Vec<Arg>,
+    ) -> Result<(Value, Record), CallError> {
+        let checked = &self.program.checked;
+        let global = &checked.globals[self.global.index()];
+        let at = SourceSpan {
+            file: global.file,
+            span: global.span,
+        };
+        let files = || checked.named_sources();
+        if args.len() != self.params.len() {
+            return Err(CallError {
+                diagnostics: Diagnostics {
+                    files: files(),
+                    items: vec![FileDiagnostic {
+                        file: Some(at.file),
+                        diagnostic: Diagnostic::error(
+                            "E0824",
+                            at.span,
+                            format!(
+                                "the call of `{}` has {} arguments, but the function takes {}",
+                                self.address,
+                                args.len(),
+                                self.params.len()
+                            ),
+                        ),
+                    }],
+                },
+                record: Record::default(),
+            });
+        }
+        let mut eval = self.program.evaluation(opts);
+        // Every argument is checked before any of them is converted, so a
+        // value that does not fit is `E0824` whatever the call's limits are.
+        let mut given = Vec::with_capacity(args.len());
+        for ((name, ty), arg) in self.params.iter().zip(&args) {
+            match arg {
+                Arg::Value(value) => match eval.fits(*ty, value, at) {
+                    Ok(()) => given.push(value),
+                    Err(failure) => {
+                        return Err(CallError {
+                            diagnostics: self.fits_error(&files(), name, *ty, failure, at),
+                            record: eval.take_record(),
+                        });
+                    }
+                },
+                Arg::Capability(_) => {
+                    return Err(CallError {
+                        diagnostics: self.fits_error(
+                            &files(),
+                            name,
+                            *ty,
+                            Failure::Mismatch(
+                                "the parameter is not an opaque type, so it takes a value"
+                                    .to_owned(),
+                            ),
+                            at,
+                        ),
+                        record: eval.take_record(),
+                    });
+                }
+            }
+        }
+        let mut values = Vec::with_capacity(self.params.len());
+        for ((_, ty), value) in self.params.iter().zip(given) {
+            let value = match eval.host_argument(*ty, value, at) {
+                Ok(value) => value,
+                Err(Failure::Mismatch(reason)) => {
+                    return Err(CallError {
+                        diagnostics: self.argument_error(&files(), &reason, at),
+                        record: eval.take_record(),
+                    });
+                }
+                Err(Failure::Stopped(stop)) => {
+                    return Err(CallError {
+                        diagnostics: Diagnostics {
+                            files: files(),
+                            items: vec![*stop.0],
+                        },
+                        record: eval.take_record(),
+                    });
+                }
+            };
+            if let Err(Stop(stop)) = eval.refine(*ty, &value, at) {
+                return Err(CallError {
+                    diagnostics: Diagnostics {
+                        files: files(),
+                        items: vec![*stop],
+                    },
+                    record: eval.take_record(),
+                });
+            }
+            values.push(value);
+        }
+        let raw = self.program.invoke(&mut eval, self.global, values, at)?;
+        let value = match eval.host_result(self.ret, &raw, at) {
+            Ok(HostValue::Data(value)) => value,
+            Ok(HostValue::Capability(_)) => {
+                return Err(CallError {
+                    diagnostics: self.result_error(&files(), "it is a capability", at),
+                    record: eval.take_record(),
+                });
+            }
+            Err(Failure::Mismatch(reason)) => {
+                return Err(CallError {
+                    diagnostics: self.result_error(&files(), &reason, at),
+                    record: eval.take_record(),
+                });
+            }
+            Err(Failure::Stopped(stop)) => {
+                return Err(CallError {
+                    diagnostics: Diagnostics {
+                        files: files(),
+                        items: vec![*stop.0],
+                    },
+                    record: eval.take_record(),
+                });
+            }
+        };
+        let record = self.program.finish(&mut eval, at)?;
+        Ok((value, record))
+    }
+
+    /// Returns the `E0824` a call stops with when an argument does not fit.
+    fn fits_error(
+        &self,
+        files: &[NamedSource],
+        name: &str,
+        ty: TypeId,
+        failure: Failure,
+        at: SourceSpan,
+    ) -> Diagnostics {
+        let detail = match failure {
+            Failure::Mismatch(detail) => detail,
+            Failure::Stopped(stop) => {
+                return Diagnostics {
+                    files: files.to_vec(),
+                    items: vec![*stop.0],
+                };
+            }
+        };
+        let shown = self.program.checked.types.render_plain(ty);
+        Diagnostics {
+            files: files.to_vec(),
+            items: vec![FileDiagnostic {
+                file: Some(at.file),
+                diagnostic: Diagnostic::error(
+                    "E0824",
+                    at.span,
+                    format!(
+                        "the value for the parameter `{name}` of `{}` does not fit `{shown}`: {detail}",
+                        self.address
+                    ),
+                ),
+            }],
+        }
+    }
+
+    /// Returns the `E0618` a call stops with when the result cannot be handed
+    /// back.
+    fn result_error(&self, files: &[NamedSource], reason: &str, at: SourceSpan) -> Diagnostics {
+        Diagnostics {
+            files: files.to_vec(),
+            items: vec![FileDiagnostic {
+                file: Some(at.file),
+                diagnostic: Diagnostic::error(
+                    "E0618",
+                    at.span,
+                    format!(
+                        "the result of `{}` cannot be handed to the host: {reason}",
+                        self.address
+                    ),
+                ),
+            }],
+        }
+    }
+
+    /// Returns the `E0618` a call stops with when an argument cannot be
+    /// converted although it fits, as for a symbol whose text does not parse.
+    fn argument_error(&self, files: &[NamedSource], reason: &str, at: SourceSpan) -> Diagnostics {
+        Diagnostics {
+            files: files.to_vec(),
+            items: vec![FileDiagnostic {
+                file: Some(at.file),
+                diagnostic: Diagnostic::error(
+                    "E0618",
+                    at.span,
+                    format!("an argument of `{}` does not fit: {reason}", self.address),
                 ),
             }],
         }
@@ -659,13 +1120,13 @@ fn function_in(checked: &Checked, file: FileId, name: &str) -> Vec<GlobalId> {
 
 /// Returns the declared signature of a function as Stav writes it.
 fn declared_signature(checked: &Checked, params: &[TypeId], ret: TypeId) -> Signature {
-    Signature {
-        params: params
+    Signature::of(
+        params
             .iter()
-            .map(|ty| checked.types.render_plain(*ty))
+            .map(|ty| Param::Declared(checked.types.render_plain(*ty)))
             .collect(),
-        returns: checked.types.render_plain(ret),
-    }
+        Param::Declared(checked.types.render_plain(ret)),
+    )
 }
 
 /// Returns whether the declared type of a function is exactly the Stav type

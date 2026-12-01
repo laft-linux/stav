@@ -224,6 +224,14 @@ impl<T: Send + Sync + 'static> Capability<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> Capability<T> {
+    /// Returns this capability with its Rust type erased, as a call takes it
+    /// in [`Arg::Capability`](crate::Arg::Capability).
+    pub(crate) fn erase(self) -> Capability<dyn Any + Send + Sync> {
+        Capability(self.0)
+    }
+}
+
 impl<T: ?Sized> Clone for Capability<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())

@@ -189,7 +189,7 @@ impl Eval<'_> {
 
     /// Returns the failure of a value that nests deeper than the depth
     /// limit.
-    fn too_deep(&self, at: SourceSpan) -> Failure {
+    pub(super) fn too_deep(&self, at: SourceSpan) -> Failure {
         Stopped(
             self.fail(
                 at,
@@ -622,7 +622,7 @@ impl Eval<'_> {
 
     /// Returns the path value of an absolute or relative path inside one
     /// of the import roots.
-    fn path_input(&self, path: &std::path::Path) -> Option<Val> {
+    pub(super) fn path_input(&self, path: &std::path::Path) -> Option<Val> {
         self.c
             .import_roots
             .iter()
@@ -655,7 +655,7 @@ pub(crate) enum Failure {
 use Failure::{Mismatch, Stopped};
 
 /// Describes the kind of a value for a diagnostic.
-fn kind(value: &Value) -> &'static str {
+pub(super) fn kind(value: &Value) -> &'static str {
     match value {
         Value::None => "`none`",
         Value::Bool(_) => "a `Bool`",

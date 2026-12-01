@@ -75,7 +75,8 @@ mod token;
 mod value;
 
 pub use call::{
-    Arguments, CallError, CallOptions, CancelToken, Function, LookupError, Program, Signature,
+    Arg, Arguments, CallError, CallOptions, CancelToken, Function, FunctionDyn, LookupError, Param,
+    Program, Signature,
 };
 pub use check::{
     Checked, FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
