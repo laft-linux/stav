@@ -86,6 +86,8 @@ pub(crate) enum Type {
     Ref(StructId),
     Part(StructId),
     Fn(Vec<TypeId>, TypeId),
+    /// The name of a top-level function of type `Fn`.
+    FnName(TypeId),
     Struct(StructId),
     Sum(SumId),
     Symbol(SymbolId),
@@ -412,6 +414,7 @@ impl Types {
                     && p1.iter().zip(p2).all(|(x, y)| self.same(*x, *y))
                     && self.same(*r1, *r2)
             }
+            (Type::FnName(x), Type::FnName(y)) => self.same(*x, *y),
             _ => false,
         }
     }
@@ -522,6 +525,7 @@ impl Types {
                 let params: Vec<String> = params.iter().map(|p| self.render(*p)).collect();
                 format!("Fn({}) -> {}", params.join(", "), self.render(*ret))
             }
+            Type::FnName(f) => format!("FnName<{}>", self.render(*f)),
             Type::Struct(s) => self.structure(*s).name.clone(),
             Type::Sum(s) => self.sum(*s).name.clone(),
             Type::Symbol(s) => self.symbols[s.index()].name.clone(),

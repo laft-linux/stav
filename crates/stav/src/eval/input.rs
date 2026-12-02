@@ -223,6 +223,39 @@ impl Eval<'_> {
                 (Type::Int, Value::Int(i)) => Val::Int(*i),
                 (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
                 (Type::Str, Value::Str(s)) => self.new_str(s.clone(), at).map_err(Stopped)?,
+                (Type::FnName(f), Value::Str(address)) => {
+                    match crate::check::address::find_function(
+                        &self.c.program,
+                        &self.c.globals,
+                        address,
+                    ) {
+                        Err(crate::check::address::AddressError::NotFound) => {
+                            return Err(Mismatch(format!("`{address}` names no function")));
+                        }
+                        Err(crate::check::address::AddressError::Ambiguous) => {
+                            return Err(Mismatch(format!("`{address}` names two functions")));
+                        }
+                        Ok(g) => {
+                            let crate::check::decls::GlobalKind::Fn(sig) =
+                                &self.c.globals[g.index()].kind
+                            else {
+                                return Err(Mismatch(format!("`{address}` names no function")));
+                            };
+                            if !crate::check::address::fn_sig_matches(&self.c.types, sig, f) {
+                                return Err(Mismatch(format!(
+                                    "`{address}` is `{}`, not `{}`",
+                                    crate::check::address::fn_sig_text(&self.c.types, sig),
+                                    types.render(f)
+                                )));
+                            }
+                            let canonical = self
+                                .c
+                                .address_of(g)
+                                .ok_or_else(|| Mismatch(format!("`{address}` has no address")))?;
+                            self.new_fn_name(canonical, at).map_err(Stopped)?
+                        }
+                    }
+                }
                 (Type::Path, Value::Path { root, rel }) => {
                     let joined = root.join(rel);
                     self.path_input(&joined).ok_or_else(|| {

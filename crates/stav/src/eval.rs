@@ -1334,6 +1334,15 @@ impl<'c> Eval<'c> {
         Ok(Val::Str(text.into()))
     }
 
+    /// Builds the name of a top-level function, which is data, and charges
+    /// its bytes.
+    pub(crate) fn new_fn_name(&mut self, text: String, at: SourceSpan) -> R<Val> {
+        self.check_string(text.len(), at)?;
+        let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        self.allocate(len, at)?;
+        Ok(Val::FnName(text.into()))
+    }
+
     /// Checks that a string of `len` bytes may be built, before building
     /// it.
     pub(crate) fn reserve_str(&mut self, len: usize, at: SourceSpan) -> R<()> {

@@ -182,7 +182,7 @@ impl<'p> Checker<'p> {
                 None => (TypeId::ERROR, Meaning::Plain),
             },
             Expr::Call(call) => self.call(cx, call, expected, want),
-            Expr::Field(field) => self.field(cx, field),
+            Expr::Field(field) => self.field(cx, field, expected),
             Expr::Index(index) => self.index(cx, index),
             Expr::Binary(binary) => self.binary(cx, binary, expected),
             Expr::Unary(unary) => self.unary(cx, unary, want),
@@ -524,6 +524,35 @@ impl<'p> Checker<'p> {
     ) -> (TypeId, Meaning) {
         let name = token.text();
         let span = token.span();
+        if let Some((want, f)) = self.fn_name_type(want)
+            && cx.lookup(name).is_none()
+        {
+            match self.lookup_value(cx.file, name) {
+                Some(ValueItem::Global(g))
+                    if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)) =>
+                {
+                    return self.fn_name(cx, g, want, f, span, name);
+                }
+                None => {
+                    let candidates = self.value_names(cx.file);
+                    let help = did_you_mean(name, candidates.iter().map(String::as_str));
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0445",
+                            span,
+                            format!(
+                                "`{name}` names no top-level function of type `{}`",
+                                self.types.render(f)
+                            ),
+                        )
+                        .with_optional_help(help),
+                    );
+                    return (TypeId::ERROR, Meaning::Plain);
+                }
+                _ => {}
+            }
+        }
         if let Some(found) = self.literal_past_binding(cx, name, span, expected, want) {
             return found;
         }
@@ -572,6 +601,72 @@ impl<'p> Checker<'p> {
             self.unknown_name(cx, name, span, want);
         }
         (TypeId::ERROR, Meaning::Plain)
+    }
+
+    /// Returns the expected type of an `FnName<F>` position and its `F`.
+    fn fn_name_type(&self, want: Option<TypeId>) -> Option<(TypeId, TypeId)> {
+        let want = want?;
+        match self.types.get(self.types.peel(want)) {
+            Type::FnName(f) => Some((want, *f)),
+            _ => None,
+        }
+    }
+
+    /// Checks that `g` is a top-level function of exactly the type `f` and
+    /// that the call API can name it, and returns its name as a value.
+    fn fn_name(
+        &mut self,
+        cx: &mut Cx,
+        g: GlobalId,
+        want: TypeId,
+        f: TypeId,
+        span: Span,
+        written: &str,
+    ) -> (TypeId, Meaning) {
+        let (name, matches, found, broken) = {
+            let global = &self.globals[g.index()];
+            let GlobalKind::Fn(sig) = &global.kind else {
+                return (TypeId::ERROR, Meaning::Plain);
+            };
+            let broken = sig.params.iter().any(|p| self.types.has_error(p.ty))
+                || self.types.has_error(sig.ret);
+            (
+                global.name.clone(),
+                super::address::fn_sig_matches(&self.types, sig, f),
+                super::address::fn_sig_text(&self.types, sig),
+                broken,
+            )
+        };
+        if broken {
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        if !matches {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0445",
+                    span,
+                    format!("`{name}` is `{found}`, not `{}`", self.types.render(f)),
+                )
+                .with_help("name a top-level function of exactly this type"),
+            );
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        if super::address::address_of(self.program, &self.globals, g).is_none() {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0445",
+                    span,
+                    format!("`{written}` names no function with an address for the call API"),
+                )
+                .with_help(
+                    "import its module from an entry file, or give the function a unique name",
+                ),
+            );
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        (want, Meaning::FnName(g))
     }
 
     /// Resolves a name to the literal it spells when a lexical binding
@@ -1660,7 +1755,12 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn field(&mut self, cx: &mut Cx, field: ast::FieldExpr<'p>) -> (TypeId, Meaning) {
+    fn field(
+        &mut self,
+        cx: &mut Cx,
+        field: ast::FieldExpr<'p>,
+        expected: Option<TypeId>,
+    ) -> (TypeId, Meaning) {
         let span = field.syntax().span();
         let (Some(base), Some(member)) = (field.base(), field.field()) else {
             return (TypeId::ERROR, Meaning::Plain);
@@ -1668,7 +1768,15 @@ impl<'p> Checker<'p> {
         if let Expr::SelfExpr(_) = base {
             return self.self_field(cx, field, member);
         }
-        if let Some(item) = self.static_path(cx, Expr::Field(field)) {
+        let item = self.static_path(cx, Expr::Field(field));
+        if let Some((want, f)) = self.fn_name_type(self.look_through(expected))
+            && let Some(PathItem::Value(g)) = item
+            && matches!(self.globals[g.index()].kind, GlobalKind::Fn(_))
+        {
+            let written = field.syntax().text().to_string();
+            return self.fn_name(cx, g, want, f, span, &written);
+        }
+        if let Some(item) = item {
             return self.path_value(cx, item, span);
         }
         let base_ty = self.expr(cx, base, None);

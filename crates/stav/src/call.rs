@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::check::Checked;
+use crate::check::address::AddressError;
 use crate::check::decls::GlobalKind;
 use crate::check::load::Origin;
 use crate::check::types::{GlobalId, Type, TypeId};
-use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::eval::frozen::Frozen;
 use crate::eval::input::Failure;
@@ -1134,64 +1135,15 @@ impl FunctionDyn<'_> {
 
 /// Returns the function that `address` names among the entry files.
 fn find_function(checked: &Checked, address: &str) -> Result<GlobalId, LookupError> {
-    let parts: Vec<&str> = address.split('.').collect();
-    let mut found: Vec<GlobalId> = Vec::new();
-    match parts.as_slice() {
-        [name] => {
-            for &entry in &checked.program.entries {
-                found.extend(function_in(checked, entry, name));
-            }
-        }
-        [alias, name] => {
-            // An alias that two entries bind to different modules names no
-            // single function, whatever those modules declare.
-            let targets: std::collections::BTreeSet<FileId> = checked
-                .program
-                .entries
-                .iter()
-                .flat_map(|&entry| checked.program.file(entry).imports.iter())
-                .filter(|link| link.alias == *alias)
-                .filter_map(|link| link.target)
-                .collect();
-            if targets.len() > 1 {
-                return Err(LookupError::Ambiguous {
-                    address: address.to_owned(),
-                });
-            }
-            for target in targets {
-                found.extend(function_in(checked, target, name));
-            }
-        }
-        _ => {
-            return Err(LookupError::NotFound {
-                address: address.to_owned(),
-            });
-        }
-    }
-    found.sort_unstable();
-    found.dedup();
-    match found.as_slice() {
-        [] => Err(LookupError::NotFound {
+    match crate::check::address::find_function(&checked.program, &checked.globals, address) {
+        Ok(global) => Ok(global),
+        Err(AddressError::NotFound) => Err(LookupError::NotFound {
             address: address.to_owned(),
         }),
-        [global] => Ok(*global),
-        _ => Err(LookupError::Ambiguous {
+        Err(AddressError::Ambiguous) => Err(LookupError::Ambiguous {
             address: address.to_owned(),
         }),
     }
-}
-
-/// Returns the top-level functions of `file` named `name`.
-fn function_in(checked: &Checked, file: FileId, name: &str) -> Vec<GlobalId> {
-    checked
-        .globals
-        .iter()
-        .enumerate()
-        .filter(|(_, global)| {
-            global.file == file && global.name == name && matches!(global.kind, GlobalKind::Fn(_))
-        })
-        .map(|(index, _)| GlobalId::new(index))
-        .collect()
 }
 
 /// Returns the declared signature of a function as Stav writes it.

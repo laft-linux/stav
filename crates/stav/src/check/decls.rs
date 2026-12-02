@@ -28,12 +28,21 @@ pub(crate) const BUILTIN_TYPE_NAMES: [&str; 13] = [
     "Fn",
 ];
 
-/// Whether `name` is the name of a built-in type, which a file cannot
-/// declare.
+/// The built-in type names that a file may shadow, which the checker then
+/// reports as `W0301`.
+pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 1] = ["FnName"];
+
+/// Whether `name` is the name of a reserved built-in type, which a file
+/// cannot declare.
+///
+/// The built-in types added after the original names, such as `FnName`, are
+/// not reserved: a file may declare a type with one of those names, and the
+/// declaration wins with warning `W0301`.
 ///
 /// ```
 /// assert!(stav::is_builtin_type_name("Bool"));
 /// assert!(!stav::is_builtin_type_name("Drivers"));
+/// assert!(!stav::is_builtin_type_name("FnName"));
 /// ```
 pub fn is_builtin_type_name(name: &str) -> bool {
     BUILTIN_TYPE_NAMES.contains(&name)
@@ -436,6 +445,17 @@ impl<'p> Checker<'p> {
                 .with_help("choose another name"),
             );
             return false;
+        }
+        if UNRESERVED_TYPE_NAMES.contains(&name) {
+            self.report(
+                Some(file),
+                Diagnostic::warning(
+                    "W0301",
+                    span,
+                    format!("`{name}` is also the name of a built-in type"),
+                )
+                .with_help("the declaration shadows the built-in type in this file"),
+            );
         }
         if let Some(&first) = seen.get(name) {
             self.duplicate(file, name, span, first);
@@ -875,7 +895,11 @@ impl<'p> Checker<'p> {
                 if BUILTIN_TYPE_NAMES.contains(&name) {
                     return self.builtin_type(file, name, &args, named.syntax().span(), owner);
                 }
-                self.lookup_type(file, name)
+                let declared = self.lookup_type(file, name);
+                if declared.is_none() && UNRESERVED_TYPE_NAMES.contains(&name) {
+                    return self.builtin_type(file, name, &args, named.syntax().span(), owner);
+                }
+                declared
             }
             [alias, name] => match self.scopes[file.index()].values.get(alias.text()) {
                 Some(ValueItem::Module(Some(module))) => {
@@ -984,6 +1008,7 @@ impl<'p> Checker<'p> {
         let text = variant.text();
         if named.args().next().is_some()
             || BUILTIN_TYPE_NAMES.contains(&text)
+            || UNRESERVED_TYPE_NAMES.contains(&text)
             || self.lookup_type(file, text).is_some()
         {
             return false;
@@ -1045,6 +1070,7 @@ impl<'p> Checker<'p> {
                 .chain(self.prelude.types.keys())
                 .map(String::as_str)
                 .chain(BUILTIN_TYPE_NAMES)
+                .chain(UNRESERVED_TYPE_NAMES)
                 .collect()
         };
         did_you_mean(name, candidates)
@@ -1068,7 +1094,7 @@ impl<'p> Checker<'p> {
         owner: Option<Node>,
     ) -> TypeId {
         let arity = match name {
-            "List" | "Set" | "Option" | "Ref" | "Part" => 1,
+            "List" | "Set" | "Option" | "Ref" | "Part" | "FnName" => 1,
             "Map" => 2,
             "Fn" => {
                 self.error(
@@ -1153,6 +1179,27 @@ impl<'p> Checker<'p> {
                 } else {
                     self.types.intern(Type::Part(target))
                 }
+            }
+            "FnName" => {
+                if self.types.has_error(resolved[0]) {
+                    return TypeId::ERROR;
+                }
+                if !matches!(self.types.get(self.types.peel(resolved[0])), Type::Fn(..)) {
+                    self.error(
+                        file,
+                        Diagnostic::error(
+                            "E0401",
+                            arg_span(0),
+                            format!(
+                                "`FnName` needs a function type, found `{}`",
+                                self.types.render(resolved[0])
+                            ),
+                        )
+                        .with_help("write `FnName<Fn(A) -> R>`"),
+                    );
+                    return TypeId::ERROR;
+                }
+                self.types.intern(Type::FnName(resolved[0]))
             }
             _ => TypeId::ERROR,
         }

@@ -170,6 +170,9 @@ pub(crate) enum Meaning {
     Local(LocalId),
     /// A top-level function or `let`.
     Global(GlobalId),
+    /// The name of a top-level function, used where an `FnName` is
+    /// expected.
+    FnName(GlobalId),
     /// A host function of an imported host module.
     Host(HostId),
     /// A nullary variant.

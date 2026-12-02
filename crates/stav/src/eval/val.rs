@@ -44,6 +44,8 @@ pub(crate) enum Val {
     /// A variant with payload.
     Variant(Rc<VariantVal>),
     Fn(Rc<FnVal>),
+    /// The name of a top-level function, as its canonical address.
+    FnName(Rc<str>),
     Part(Rc<PartVal>),
     /// A capability of an opaque type.
     Capability(Capability<dyn Any + Send + Sync>),
@@ -365,6 +367,7 @@ impl Val {
             #[allow(clippy::float_cmp, reason = "equality of values is exact")]
             (Val::Float(a), Val::Float(b)) => a == b,
             (Val::Str(a), Val::Str(b)) => a == b,
+            (Val::FnName(a), Val::FnName(b)) => a == b,
             (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
             (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
             (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
@@ -406,6 +409,7 @@ impl Val {
             Val::Fn(_) => 14,
             Val::Part(_) => 15,
             Val::Capability(_) => 16,
+            Val::FnName(_) => 17,
         }
     }
 
@@ -418,6 +422,7 @@ impl Val {
             (Val::Int(a), Val::Int(b)) => a.cmp(b),
             (Val::Float(a), Val::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
             (Val::Str(a), Val::Str(b)) => a.as_bytes().cmp(b.as_bytes()),
+            (Val::FnName(a), Val::FnName(b)) => a.as_bytes().cmp(b.as_bytes()),
             (Val::Path(a), Val::Path(b)) => (a.root, &a.rel).cmp(&(b.root, &b.rel)),
             (Val::Symbol(a), Val::Symbol(b)) => (a.ty, &a.text).cmp(&(b.ty, &b.text)),
             (Val::Ref(a), Val::Ref(b)) => (a.target, &a.label).cmp(&(b.target, &b.label)),
@@ -452,6 +457,7 @@ impl Val {
     pub(crate) fn text(&self, types: &Types) -> String {
         match self {
             Val::Str(s) => s.to_string(),
+            Val::FnName(s) => s.to_string(),
             Val::Int(i) => i.to_string(),
             Val::Float(f) => format!("{f:?}"),
             Val::Bool(b) => b.to_string(),
@@ -490,6 +496,7 @@ impl Val {
                 Val::Int(i) => Value::Int(*i),
                 Val::Float(f) => Value::Float(*f),
                 Val::Str(s) => Value::Str(s.to_string()),
+                Val::FnName(s) => Value::Str(s.to_string()),
                 Val::Path(p) => Value::Path {
                     root: roots
                         .get(p.root)

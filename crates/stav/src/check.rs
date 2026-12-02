@@ -8,6 +8,7 @@
 //! warnings. Evaluation checks the winning dependencies per block instance
 //! after merging. Nothing is evaluated during checking.
 
+pub(crate) mod address;
 mod body;
 pub(crate) mod builtins;
 mod call;
@@ -89,6 +90,12 @@ impl Checked {
     /// Returns the profile this root was checked under.
     pub fn profile(&self) -> crate::check::host::Profile {
         self.profile
+    }
+
+    /// Returns the canonical address of a top-level function, or `None` when
+    /// no entry file reaches it or its name names two functions.
+    pub(crate) fn address_of(&self, function: crate::check::types::GlobalId) -> Option<String> {
+        crate::check::address::address_of(&self.program, &self.globals, function)
     }
 
     /// Returns whether some file of the program names a host function that

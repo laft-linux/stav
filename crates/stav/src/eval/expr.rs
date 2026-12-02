@@ -450,11 +450,21 @@ impl<'c> Eval<'c> {
         match meaning {
             Meaning::Local(id) => self.local(cx, *id, at),
             Meaning::Global(g) => self.global(*g, at, cx.frames),
+            Meaning::FnName(g) => self.fn_name(*g, at),
             Meaning::Variant { sum, variant } => self.new_variant(*sum, *variant, None, at),
             Meaning::Symbol(s) => self.symbol(*s, token.text(), at),
             Meaning::RefLabel(t) => Ok(self.reference(*t, token.text().to_owned(), at)),
             _ => Err(self.bug(cx.file, at.span, "a name means nothing")),
         }
+    }
+
+    /// Returns the canonical address of a top-level function as a value.
+    pub(crate) fn fn_name(&mut self, g: crate::check::types::GlobalId, at: SourceSpan) -> R<Val> {
+        let address = self
+            .c
+            .address_of(g)
+            .ok_or_else(|| self.bug(at.file, at.span, "a function has no address"))?;
+        self.new_fn_name(address, at)
     }
 
     /// Returns the value of a local binding.
@@ -519,6 +529,7 @@ impl<'c> Eval<'c> {
                 }
             }
             Meaning::Global(g) => self.global(*g, at, cx.frames),
+            Meaning::FnName(g) => self.fn_name(*g, at),
             Meaning::Host(h) => Ok(Val::Fn(Rc::new(FnVal::Host(*h)))),
             Meaning::Variant { sum, variant } => self.new_variant(*sum, *variant, None, at),
             Meaning::SelfField(read) => self.self_read(cx, *read, at),

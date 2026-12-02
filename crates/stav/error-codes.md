@@ -83,6 +83,7 @@ The first digits of a code name the area it belongs to.
 | [E0442](#e0442) | a part included into a body of another struct |
 | [E0443](#e0443) | a block name shared by fields |
 | [E0444](#e0444) | wrong arguments in a call or a type |
+| [E0445](#e0445) | a function name that names no function of the type, or has no address |
 | [E0447](#e0447) | a `block` clause on a field of the wrong type |
 | [E0448](#e0448) | a `match` binding that looks like a misspelled variant |
 | [E0449](#e0449) | `absent` or `remove(...)` where they contribute nothing |
@@ -129,6 +130,7 @@ The first digits of a code name the area it belongs to.
 | [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [W0101](#w0101) | a doc comment that documents nothing |
+| [W0301](#w0301) | a declaration that shadows a built-in type name |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
 | [W0434](#w0434) | a `match` arm that can never match |
 | [W0607](#w0607) | a provisional cycle of `self` dependencies inside one body |
@@ -1754,6 +1756,32 @@ error[E0444]: `add` is missing the argument `y`
 
 Pass the arguments the function or type expects.
 
+### E0445
+
+An `FnName<F>` value names no top-level function of type `F`, or names one that the call API cannot address. A function name is written bare where an `FnName<F>` is expected, and the declared type of the named function must be exactly `F`, with refinements left out. A function of another type, a misspelled name, and a function that no entry file reaches are all this error.
+
+<!-- file: e0445.stav -->
+
+```stav
+struct Root { next: FnName<Fn(Int) -> Bool> = decide }
+
+fn decide(n: Str) -> Bool = n == ""
+```
+
+<!-- run: check e0445.stav -->
+
+```text
+error[E0445]: `decide` is `Fn(Str) -> Bool`, not `Fn(Int) -> Bool`
+  ┌─ e0445.stav:1:47
+  │
+1 │ struct Root { next: FnName<Fn(Int) -> Bool> = decide }
+  │                                               ^^^^^^
+  │
+  = help: name a top-level function of exactly this type
+```
+
+Name a function whose declared type is exactly `F`. A function of a module is written `alias.name` through an import alias in scope, and its canonical address is the alias of the first entry file that reaches the module. A function that no entry file reaches has no address. A module member that the module does not declare is [E0302](/reference/error-codes#e0302), reported by the module lookup before this check. When the name is written in a `Value` the host passes in, such as a dynamic call's argument, the same check reports `E0824`.
+
 ### E0447
 
 A `block` clause is allowed on a map of structs, a sum type or an `Option` of a sum type. Other field types cannot receive block bodies.
@@ -2887,6 +2915,32 @@ warning[W0101]: this doc comment documents nothing
 ```
 
 Remove the blank line or the comment between the block and its item, or write the block with `#` when it is an ordinary comment.
+
+### W0301
+
+A file declares a type with the name of a built-in type that is not reserved, such as `FnName`. The declaration wins in that file, so the program keeps its meaning, but the name now stands for two types and a reader may confuse them. The built-in types that a file may shadow are the ones added after the original type names.
+
+<!-- file: w0301.stav -->
+
+```stav
+struct FnName { x: Int }
+
+struct Root { a: FnName = FnName { x = 1 } }
+```
+
+<!-- run: check w0301.stav -->
+
+```text
+warning[W0301]: `FnName` is also the name of a built-in type
+  ┌─ w0301.stav:1:8
+  │
+1 │ struct FnName { x: Int }
+  │        ^^^^^^
+  │
+  = help: the declaration shadows the built-in type in this file
+```
+
+Rename the declared type, so that the built-in type stays available under its usual name.
 
 ### W0302
 

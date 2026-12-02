@@ -22,6 +22,8 @@ pub(crate) enum Frozen {
     Int(i64),
     Float(f64),
     Str(String),
+    /// The canonical address of a top-level function.
+    FnName(String),
     Path {
         root: usize,
         rel: String,
@@ -128,6 +130,7 @@ impl Frozen {
                 Val::Int(i) => Frozen::Int(*i),
                 Val::Float(f) => Frozen::Float(*f),
                 Val::Str(s) => Frozen::Str(s.to_string()),
+                Val::FnName(s) => Frozen::FnName(s.to_string()),
                 Val::Path(p) => Frozen::Path {
                     root: p.root,
                     rel: p.rel.clone(),
@@ -178,6 +181,7 @@ impl Frozen {
                 Frozen::Int(i) => Val::Int(*i),
                 Frozen::Float(f) => Val::Float(*f),
                 Frozen::Str(s) => eval.new_str(s.clone(), at)?,
+                Frozen::FnName(s) => eval.new_fn_name(s.clone(), at)?,
                 Frozen::Path { root, rel } => Val::Path(Rc::new(PathVal {
                     root: *root,
                     rel: rel.clone(),
@@ -260,7 +264,7 @@ impl Frozen {
     ) -> R<(u32, u64, u64)> {
         grow(|| {
             Ok(match self {
-                Frozen::Str(text) => {
+                Frozen::Str(text) | Frozen::FnName(text) => {
                     eval.check_string(text.len(), at)?;
                     *max_string = (*max_string).max(text.len());
                     let len = u64::try_from(text.len()).unwrap_or(u64::MAX);

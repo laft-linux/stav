@@ -19,6 +19,7 @@ Every Stav expression has a type, and the whole program is type checked before a
 | `Ref<T>` | a reference to a labeled block of the struct `T` | see [references](#references) |
 | `Part<S>` | a fragment of a body of the struct `S` | see [parts](/guide/structuring) |
 | `Fn(A, B) -> R` | functions | see [function types](#function-types) |
+| `FnName<F>` | the name of a top-level function of type `F` | see [function names](#function-names) |
 
 Every `struct` and `type` declared in scope is a type as well, and so is every [symbol type](#symbol-types) the host program registers.
 
@@ -492,6 +493,7 @@ A value changes its type implicitly only where an expected type asks for it, and
 | an identifier or a string literal | `Ref<T>` | a reference to that label |
 | a string literal | a symbol type | only when the host allows strings for that type |
 | any value that can be rendered | `Data` | see [`Data`](#data) |
+| an identifier or `alias.name` naming a top-level function | `FnName<F>` | the function's name |
 
 There are no other conversions. An `Int` never becomes a `Str`, and arithmetic never mixes `Int` and `Float` ([E0431](/reference/error-codes#e0431)). Use [`toFloat`, `toInt` and `toStr`](/reference/builtins) to convert explicitly.
 
@@ -533,7 +535,7 @@ error[E0431]: cannot mix `Int` and `Float` in arithmetic
 
 A bare identifier in an expression is resolved before the program runs, in this order:
 
-1. A lexical binding: a `let`, a parameter, a `for` or comprehension variable, a pattern binding, a top-level `let` or `fn` of the file, an import alias or a declaration of the host's prelude. When the expected type is a sum type, a symbol type or `Ref<T>`, a binding whose type cannot be accepted there is skipped, as described below.
+1. A lexical binding: a `let`, a parameter, a `for` or comprehension variable, a pattern binding, a top-level `let` or `fn` of the file, an import alias or a declaration of the host's prelude. When the expected type is `FnName<F>` and the identifier, or an `alias.name`, names a top-level function, the result is the function's name, not a function value ([function names](#function-names)). When the expected type is a sum type, a symbol type or `Ref<T>`, a binding whose type cannot be accepted there is skipped, as described below.
 2. A variant, when the expected type is a sum type that has a variant of that name. In call position, `name(...)` is the variant with payload of that name.
 3. A symbol, when the expected type is a symbol type.
 4. A reference, when the expected type is `Ref<T>`.
@@ -705,7 +707,7 @@ enabled = true
 - A top-level `fn` used as a value has a function type without its parameter defaults. A call through a function value passes every argument, positionally.
 - A lambda captures the bindings around it.
 - [Builtins](/reference/builtins) are not values. Wrap one in a lambda to pass it on, as in `map(xs, fn(x: Int) = toStr(x))`.
-- Function types cannot be rendered and cannot appear in struct fields.
+- Function types cannot be rendered and cannot appear in struct fields, except as the argument of `FnName<F>`.
 
 <!-- file: functions.stav -->
 
@@ -731,6 +733,28 @@ labels = apply(label, [1, 2]) ++ [label(3)]
   ]
 }
 ```
+
+## Function names
+
+`FnName<F>` is the type of the name of a top-level function whose declared type is exactly `F`. Write the function name, bare or as `alias.name`, where an `FnName` is expected. The value is data: it can be stored in a field or in `Data`, compared and rendered as the function's address. Stav code cannot call it; only a host program can resolve it.
+
+<!-- file: fn-names.stav -->
+
+```stav
+struct Root { next: FnName<Fn(Int) -> Bool> = positive }
+
+fn positive(n: Int) -> Bool = n > 0
+```
+
+<!-- run: eval fn-names.stav -->
+
+```json
+{
+  "next": "positive"
+}
+```
+
+A module's function is written as `alias.name` through an import alias in scope, as in `rules.positive`. Its canonical address is the alias of the first entry file that reaches the module, so two aliases of one module name the same function. A function that no entry file reaches has no address, and a name that two functions share is ambiguous; both are [E0445](/reference/error-codes#e0445).
 
 ## Refinements
 

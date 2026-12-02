@@ -40,6 +40,39 @@ impl Eval<'_> {
                 (Type::Bool, Value::Bool(_))
                 | (Type::Int, Value::Int(_))
                 | (Type::Str, Value::Str(_)) => Ok(()),
+                (Type::FnName(f), Value::Str(address)) => {
+                    match crate::check::address::find_function(
+                        &self.c.program,
+                        &self.c.globals,
+                        address,
+                    ) {
+                        Err(crate::check::address::AddressError::NotFound) => {
+                            Err(misfit(path, format!("`{address}` names no function")))
+                        }
+                        Err(crate::check::address::AddressError::Ambiguous) => {
+                            Err(misfit(path, format!("`{address}` names two functions")))
+                        }
+                        Ok(g) => {
+                            let crate::check::decls::GlobalKind::Fn(sig) =
+                                &self.c.globals[g.index()].kind
+                            else {
+                                return Err(misfit(path, format!("`{address}` names no function")));
+                            };
+                            if crate::check::address::fn_sig_matches(&self.c.types, sig, f) {
+                                Ok(())
+                            } else {
+                                Err(misfit(
+                                    path,
+                                    format!(
+                                        "`{address}` is `{}`, not `{}`",
+                                        crate::check::address::fn_sig_text(&self.c.types, sig),
+                                        types.render(f)
+                                    ),
+                                ))
+                            }
+                        }
+                    }
+                }
                 (Type::Float, Value::Float(f)) if !f.is_finite() => {
                     Err(misfit(path, "a float is not finite"))
                 }
