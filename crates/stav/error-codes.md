@@ -122,6 +122,9 @@ The first digits of a code name the area it belongs to.
 | [E0708](#e0708) | an entry file listed twice |
 | [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
 | [E0710](#e0710) | no root struct |
+| [E0720](#e0720) | two packages depend on one name with different URLs and the root manifest has no entry for it |
+| [E0722](#e0722) | an extracted tree does not match the lock |
+| [E0723](#e0723) | the lock does not match the manifest |
 | [E0724](#e0724) | a manifest that is not data only, a bad dependency name or a bad archive URL |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
@@ -2770,6 +2773,62 @@ error[E0710]: there is no root struct `Root`
 ```
 
 Declare `struct Root { ... }`, or pass `--root Config`.
+
+### E0720
+
+Two packages depend on one name with different URLs, and the root manifest has no entry for that name. Types keep their identity across imports, so one name resolves to one package in a program; the root manifest settles the conflict.
+
+<!-- file: a.stav.pkg -->
+
+```stav
+name = "docs"
+version = "1.0.0"
+
+deps.markdown.url = "https://example.com/markdown-3.tar.gz"
+```
+
+The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names both packages. Add the name to the root manifest with the URL it should use:
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "site"
+version = "1.0.0"
+
+deps.docs.url = "https://example.com/docs-1.tar.gz"
+
+deps.markdown.url = "https://example.com/markdown-3.tar.gz"
+```
+
+### E0722
+
+An archive that `stav fetch` downloaded does not have the tree hash the lock records: the files at the URL changed after the lock was written, so the lock no longer describes them.
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "root"
+version = "1.0.0"
+
+deps.a.url = "https://example.com/a.tar.gz"
+```
+
+With the lock in place, `stav fetch` downloads only the archives missing from the cache and checks each one against its locked hash. A tree that differs stops the fetch and leaves the lock and the cache unchanged. Run `stav fetch --update a` to accept the new archive and record its hash.
+
+### E0723
+
+The lock does not describe the manifest: a dependency has another URL than the lock records, or the lock's format is not the one this Stav reads. When packages are checked, the lock must also have no entry that nothing declares.
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "root"
+version = "1.0.0"
+
+deps.a.url = "https://example.com/a-2.tar.gz"
+```
+
+Here the lock still names the previous URL of `a`. Change the URL back, or run `stav fetch --update a` to download the new archive and rewrite the lock.
 
 ### E0724
 

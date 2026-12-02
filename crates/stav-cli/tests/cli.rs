@@ -70,6 +70,7 @@ fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
         .args(args)
         .current_dir(dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
         .env_remove("NO_COLOR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1186,4 +1187,36 @@ fn profile_script_applies_to_check_and_eval() {
         &["eval", "--profile", "script", "app.stav"],
     );
     assert_snapshot!("profile_script_eval", evaluated);
+}
+
+const MANIFEST: &str = "name = \"app\"\nversion = \"1.0.0\"\n";
+
+#[test]
+fn fetch_writes_the_lock() {
+    let dir = fixture("fetch_writes_the_lock", &[("stav.pkg", MANIFEST)]);
+    let output = stav(&dir, &["fetch"], "");
+    let lock = fs::read_to_string(dir.join("stav.lock")).expect("the lock is written");
+    assert_snapshot!(
+        "fetch_writes_the_lock",
+        format!("{output}--- stav.lock\n{lock}")
+    );
+}
+
+#[test]
+fn fetch_refuses_another_lock_format() {
+    let dir = fixture(
+        "fetch_refuses_another_lock_format",
+        &[
+            ("stav.pkg", MANIFEST),
+            ("stav.lock", "{\"format\": 2, \"packages\": {}}"),
+        ],
+    );
+    assert_snapshot!(
+        "fetch_refuses_another_lock_format",
+        stav(&dir, &["fetch"], "")
+    );
+    assert_snapshot!(
+        "fetch_refuses_another_lock_format_json",
+        stav(&dir, &["fetch", "--message-format", "json"], "")
+    );
 }

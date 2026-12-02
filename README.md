@@ -83,6 +83,7 @@ This installs the `stav` command. Building it needs Rust 1.89 or newer.
 
 - `stav fmt <PATH>...` formats files in place. A directory stands for every `.stav` file below it, skipping hidden entries and symbolic links. `--check` lists the files that would change instead of changing them, and `-` formats standard input to standard output.
 - `stav check <ENTRY>` type checks a program and reports its errors and warnings.
+- `stav fetch [DIR]` downloads the dependencies of a package's `stav.pkg` into the cache and writes `stav.lock`. `--update [NAME]` re-resolves them.
 - `stav eval <ENTRY>` type checks and evaluates a program and prints its value as JSON. `-o toml` and `-o yaml` select another format, `--canonical` prints canonical JSON (RFC 8785) on one line, and `--path upstreams.dev` prints a single attribute.
 
 `check` and `eval` take the root struct `Root` from the entry file, and `--root` names another one. Imports and part files cannot leave the directory of the entry file unless `--root-dir` names a wider one. `--std <DIR>` serves the modules `std/<name>` from the files `<DIR>/<name>.stav`. `--message-format json` writes diagnostics as one JSON object per line.

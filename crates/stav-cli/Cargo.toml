@@ -20,11 +20,17 @@ doc = false
 workspace = true
 
 [dependencies]
+blake3.workspace = true
 clap.workspace = true
 codespan-reporting.workspace = true
+flate2.workspace = true
+liblzma.workspace = true
+nix.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 stav.workspace = true
+tar.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

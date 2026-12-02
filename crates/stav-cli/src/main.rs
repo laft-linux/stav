@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod fetch;
 mod fmt;
 mod loader;
 mod report;
@@ -56,6 +57,8 @@ enum Command {
     /// Explains the value of an attribute: every contribution to it, with
     /// its priority and where it was written.
     Why(run::WhyArgs),
+    /// Resolves the manifest's dependencies and writes `stav.lock`.
+    Fetch(fetch::FetchArgs),
     /// Prints the explanation of a diagnostic code, with an example and
     /// its fix.
     Explain {
@@ -82,6 +85,7 @@ fn main() -> ExitCode {
         Command::Eval(args) => run::eval(args, &emitter),
         Command::Call(args) => run::call(args, &emitter),
         Command::Why(args) => run::why(args, &emitter),
+        Command::Fetch(args) => fetch::run(args, &emitter),
         Command::Explain { code } => return explain(code),
     };
     match result {

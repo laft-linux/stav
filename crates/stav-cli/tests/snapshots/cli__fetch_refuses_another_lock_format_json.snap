@@ -1,0 +1,8 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: "stav(&dir, &[\"fetch\", \"--message-format\", \"json\"], \"\")"
+---
+status: 1
+--- stdout
+--- stderr
+{"code":"E0723","severity":"error","message":"`./stav.lock` has the lock format 2, but this Stav reads format 1","labels":[],"notes":[],"help":null}

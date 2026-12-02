@@ -9,6 +9,7 @@ stav eval [OPTIONS] <ENTRY>
 stav call [OPTIONS] <ENTRY> <FUNCTION>
 stav why [OPTIONS] <ENTRY> <PATH>
 stav explain <CODE>
+stav fetch [OPTIONS] [DIR]
 ```
 
 `stav help <COMMAND>` and `stav <COMMAND> --help` describe every option, and `stav --version` prints the version.
@@ -491,6 +492,55 @@ Shorten the identifier to at most 255 bytes.
 
 An unknown code is a usage error, with exit status 2.
 
+## `stav fetch`
+
+`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The lock records every package with its version, URL and the hash of its files, so that the next fetch and every later check use exactly the same files.
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "issue-links"
+version = "0.3.0"
+
+deps.markdown.url = "https://github.com/someone/stav-markdown/archive/v0.4.0.tar.gz"
+```
+
+`stav fetch` prints nothing and writes `stav.lock`. A program without dependencies gets an empty lock:
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "app"
+version = "1.0.0"
+```
+
+<!-- run: fetch -->
+
+<!-- unchecked -->
+
+```text
+{
+  "format": 1,
+  "packages": {}
+}
+```
+
+With a lock present, `stav fetch` downloads only the packages missing from the cache, and checks each downloaded archive against the hash in the lock. A differing archive is [`E0722`](/reference/error-codes#e0722), and a manifest whose dependency URL differs from the lock is [`E0723`](/reference/error-codes#e0723). `--update` re-resolves every dependency and rewrites the lock, and `--update <NAME>` or `--update=<NAME>` does it for one:
+
+```sh
+stav fetch --update             # every dependency of the package in .
+stav fetch --update markdown    # one dependency of the package in .
+stav fetch --update markdown ../app   # one dependency of the package in ../app
+```
+
+When two packages depend on one name with different URLs, the root manifest's own entry for the name decides. Without one, the fetch stops with [`E0720`](/reference/error-codes#e0720), which names both packages.
+
+The cache is `$XDG_CACHE_HOME/stav`, or `~/.cache/stav` when that variable is unset. A package is stored once per content hash under `pkgs/`, and a fetch that was interrupted leaves at most a staging directory under `tmp/`, which the next fetch removes.
+
+An archive is untrusted data, so the fetch limits how much it reads: 64 MiB per archive, 256 MiB of files per package, 20 000 entries per package, paths of at most 32 components and 1024 bytes, 128 MiB of memory for an `xz` archive, and 1 GiB of files for the whole fetch. `--max-archive`, `--max-expanded`, `--max-entries`, `--max-path-components`, `--max-path-bytes`, `--max-total` and `--max-xz` raise them for one run. Links, device files and paths that leave the archive's directory are refused.
+
+A dependency that cannot be downloaded or unpacked, and a lock of another format, stop the command with status 1 and leave the lock unchanged.
+
 ## Selecting a program
 
 `check`, `eval` and `why` share these options, and `call` shares `--root-dir`, `--std` and `--profile`.
@@ -639,7 +689,7 @@ error[E0701]: there is no module `std/net`
 | Status | Meaning |
 |---|---|
 | 0 | Success. Warnings do not change the status. |
-| 1 | A diagnostic is an error, or `fmt --check` found a file that would change. |
+| 1 | A diagnostic is an error, `fmt --check` found a file that would change, or `fetch` could not resolve, download or verify a dependency. |
 | 2 | The command line is wrong, for example an unknown option or value. |
 | 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file or an arguments file that is not a JSON array. |
 

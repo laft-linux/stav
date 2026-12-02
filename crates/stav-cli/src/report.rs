@@ -60,6 +60,15 @@ impl Emitter {
         }
     }
 
+    /// Writes one diagnostic that belongs to no file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard error cannot be written.
+    pub(crate) fn diagnostic(&self, diagnostic: &Diagnostic) -> io::Result<()> {
+        self.emit(&Sources::default(), None, diagnostic)
+    }
+
     /// Writes every diagnostic of a program, in order.
     ///
     /// # Errors

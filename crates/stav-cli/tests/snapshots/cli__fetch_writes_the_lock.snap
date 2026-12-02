@@ -1,0 +1,12 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: "format!(\"{output}--- stav.lock\\n{lock}\")"
+---
+status: 0
+--- stdout
+--- stderr
+--- stav.lock
+{
+  "format": 1,
+  "packages": {}
+}
