@@ -10,8 +10,13 @@ use stav::{
 
 const A_URL: &str = "https://e.com/a.tar.gz";
 const B_URL: &str = "https://e.com/b.tar.gz";
-const A_HASH: &str = "b3:aaaa";
-const B_HASH: &str = "b3:bbbb";
+const A_HASH: &str = "b3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B_HASH: &str = "b3:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The name of the tree of `hash` in the cache.
+fn tree(hash: &str) -> String {
+    format!("b3-{}", &hash[3..])
+}
 
 /// A project with a manifest, a lock and a cache, in a temporary directory.
 struct Fixture {
@@ -333,7 +338,7 @@ fn a_locked_package_missing_from_the_cache_is_e0721() {
         .manifest(&[("a", A_URL)])
         .lock(&[("a", "1.0.0", A_URL, A_HASH)])
         .package("a", A_HASH, &[], &[("lib.stav", twice())]);
-    fs::remove_dir_all(fixture.cache.join("b3-aaaa")).expect("the tree is removed");
+    fs::remove_dir_all(fixture.cache.join(tree(A_HASH))).expect("the tree is removed");
     let error = fixture.packages().expect_err("the package is missing");
     let text = error.to_string();
     assert!(
@@ -560,6 +565,91 @@ fn a_manifest_that_does_not_check_is_reported() {
 }
 
 #[test]
+fn a_cached_package_with_a_manifest_that_does_not_check_names_the_package() {
+    let fixture = Fixture::new("bad_cached_manifest")
+        .manifest(&[("a", A_URL)])
+        .lock(&[("a", "1.0.0", A_URL, A_HASH)])
+        .package("a", A_HASH, &[], &[("lib.stav", twice())]);
+    fs::write(
+        fixture.cache.join(tree(A_HASH)).join("stav.pkg"),
+        "name = \"a\"\nversion = \"1.0.0\"\nimport \"./x.stav\" as x\n",
+    )
+    .expect("the manifest is written");
+    let error = fixture
+        .packages()
+        .expect_err("the manifest is not data only");
+    assert!(matches!(error, PackageError::Manifest(_)), "{error}");
+    let PackageError::Manifest(diagnostics) = error else {
+        panic!()
+    };
+    let text = render(&diagnostics);
+    assert!(text.contains("E0724"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "note: the manifest of the locked package `a`, in `{}`",
+            fixture.cache.join(tree(A_HASH)).display()
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_cached_package_without_a_manifest_is_e0721() {
+    let fixture = Fixture::new("no_cached_manifest")
+        .manifest(&[("a", A_URL)])
+        .lock(&[("a", "1.0.0", A_URL, A_HASH)])
+        .package("a", A_HASH, &[], &[("lib.stav", twice())]);
+    fs::remove_file(fixture.cache.join(tree(A_HASH)).join("stav.pkg"))
+        .expect("the manifest is removed");
+    let error = fixture.packages().expect_err("the tree has no manifest");
+    assert!(
+        matches!(&error, PackageError::Lock(d) if d.code == "E0721"),
+        "{error}"
+    );
+    let text = error.to_string();
+    assert!(
+        text.contains("E0721: `a` is locked, but its tree in the cache has no manifest"),
+        "{text}"
+    );
+    let PackageError::Lock(diagnostic) = error else {
+        panic!()
+    };
+    assert!(
+        diagnostic
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("remove")),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
+fn a_path_literal_in_a_package_is_e0702() {
+    let fixture = Fixture::new("package_path")
+        .manifest(&[("a", A_URL)])
+        .lock(&[("a", "1.0.0", A_URL, A_HASH)])
+        .package(
+            "a",
+            A_HASH,
+            &[],
+            &[("lib.stav", "let data: Path = ./data.toml\n")],
+        )
+        .file("main.stav", USES_TWICE);
+    let errors = fixture.errors();
+    assert!(
+        errors.contains(
+            "E0702: the path `./data.toml` is in the package `a`, which has no import root"
+        ),
+        "{errors}"
+    );
+    assert!(
+        errors
+            .contains("help: declare the path in a file of the program and pass it to the package"),
+        "{errors}"
+    );
+}
+
+#[test]
 fn a_package_cannot_import_a_host_module() {
     let fixture = Fixture::new("host_module")
         .manifest(&[("a", A_URL)])
@@ -706,7 +796,7 @@ fn a_link_that_leaves_a_package_is_refused() {
         );
     let outside = fixture.dir.join("outside.stav");
     fs::write(&outside, "fn y() -> Int = 1\n").expect("the outside file is written");
-    std::os::unix::fs::symlink(&outside, fixture.cache.join("b3-aaaa/out.stav"))
+    std::os::unix::fs::symlink(&outside, fixture.cache.join(tree(A_HASH)).join("out.stav"))
         .expect("the link is created");
     let errors = fixture.errors();
     assert!(
@@ -821,11 +911,11 @@ fn the_inputs_list_the_manifest_the_lock_and_the_package_files() {
         "{paths:?}"
     );
     assert!(
-        paths.contains(&fixture.cache.join("b3-aaaa/lib.stav")),
+        paths.contains(&fixture.cache.join(tree(A_HASH)).join("lib.stav")),
         "{paths:?}"
     );
     assert!(
-        paths.contains(&fixture.cache.join("b3-aaaa/stav.pkg")),
+        paths.contains(&fixture.cache.join(tree(A_HASH)).join("stav.pkg")),
         "{paths:?}"
     );
 }

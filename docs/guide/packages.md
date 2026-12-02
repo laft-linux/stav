@@ -46,7 +46,7 @@ fn hello(name: Str) -> Str = "#{greet.hello(name)}!"
 
 Inside a package, the rules of the program's own files hold with these changes:
 
-- A relative import, such as `./lib.stav`, stays inside the package. A path that leaves it is [`E0702`](/reference/error-codes#e0702).
+- A relative import, such as `./lib.stav`, stays inside the package. A path that leaves it is [`E0702`](/reference/error-codes#e0702), and so is a path literal, because a package has no import root of its own. A program passes a `Path` to the package instead.
 - `pkg/<name>` names a dependency of the package's own manifest, not of the program's. A package cannot use a dependency it did not declare, and the program cannot use a dependency that only a package declares.
 - A package imports `std/...` modules like any file, and no host module. A host module may hold what the host meant for its own files, so the host allows one for packages explicitly, with `Packages::allow_host_module`.
 

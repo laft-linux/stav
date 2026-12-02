@@ -173,12 +173,19 @@ const ROOT: &str = "the root manifest";
 #[test]
 fn the_lock_json_is_canonical() {
     let lock = Lock {
-        packages: BTreeMap::from([("a".to_owned(), entry("1.0.0", A_URL, "b3:aa"))]),
+        packages: BTreeMap::from([(
+            "a".to_owned(),
+            entry(
+                "1.0.0",
+                A_URL,
+                "b3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
+        )]),
     };
     let text = lock.to_json();
     assert_eq!(
         text,
-        "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"hash\": \"b3:aa\",\n      \"url\": \"https://e.com/a.tar.gz\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n"
+        "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"hash\": \"b3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"url\": \"https://e.com/a.tar.gz\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n"
     );
 }
 
@@ -193,7 +200,14 @@ fn a_lock_round_trips_and_another_format_is_refused() {
         }
     );
     let lock = Lock {
-        packages: BTreeMap::from([("a".to_owned(), entry("1.0.0", A_URL, "b3:aa"))]),
+        packages: BTreeMap::from([(
+            "a".to_owned(),
+            entry(
+                "1.0.0",
+                A_URL,
+                "b3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
+        )]),
     };
     write_lock(&path, &lock).expect("the lock is written");
     assert_eq!(read_lock(&path).expect("the lock reads"), lock);
@@ -484,7 +498,7 @@ fn a_tree_that_differs_from_the_lock_is_not_published() {
         A_URL,
         &bytes,
         &FetchLimits::default(),
-        Some("b3:deadbeef"),
+        Some("b3:dededededededededededededededededededededededededededededededede"),
     )
     .expect_err("the tree hash differs");
     assert!(matches!(error, FetchError::Code("E0722", _)));
@@ -509,7 +523,7 @@ fn a_package_resolves_and_records_its_version() {
     assert_eq!(entry.version, "1.2.3");
     assert_eq!(entry.url, A_URL);
     assert!(entry.hash.starts_with("b3:"));
-    assert!(cache.tree(hash_hex(&entry.hash)).is_dir());
+    assert!(cache.tree(entry.tree_hex()).is_dir());
 }
 
 #[test]
@@ -612,12 +626,19 @@ fn a_locked_hash_that_differs_is_e0722() {
     let cache = cache(&temp);
     let root = root_with(&[("a", A_URL)]);
     let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
-    let lock = BTreeMap::from([("a".to_owned(), entry("1.2.3", A_URL, "b3:deadbeef"))]);
+    let lock = BTreeMap::from([(
+        "a".to_owned(),
+        entry(
+            "1.2.3",
+            A_URL,
+            "b3:dededededededededededededededededededededededededededededededede",
+        ),
+    )]);
     let error = fetcher(&cache, &download, &root, &lock, None)
         .fetch("a", A_URL, ROOT)
         .expect_err("the tree hash differs");
     assert!(
-        matches!(&error, FetchError::Code("E0722", m) if m.contains("b3:deadbeef")),
+        matches!(&error, FetchError::Code("E0722", m) if m.contains("b3:dededededededededededededededededededededededededededededededede")),
         "{error:?}"
     );
 }
@@ -631,7 +652,11 @@ fn a_changed_url_without_update_is_e0723() {
     let download = MapDownload(BTreeMap::new());
     let lock = BTreeMap::from([(
         "a".to_owned(),
-        entry("1.2.3", "https://e.com/old.tar.gz", "b3:deadbeef"),
+        entry(
+            "1.2.3",
+            "https://e.com/old.tar.gz",
+            "b3:dededededededededededededededededededededededededededededededede",
+        ),
     )]);
     let error = fetcher(&cache, &download, &root, &lock, None)
         .fetch("a", new, ROOT)
@@ -648,13 +673,23 @@ fn update_fetches_again() {
     let cache = cache(&temp);
     let root = root_with(&[("a", A_URL)]);
     let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
-    let stale = BTreeMap::from([("a".to_owned(), entry("0.0.1", A_URL, "b3:deadbeef"))]);
+    let stale = BTreeMap::from([(
+        "a".to_owned(),
+        entry(
+            "0.0.1",
+            A_URL,
+            "b3:dededededededededededededededededededededededededededededededede",
+        ),
+    )]);
     for update in [Some("a"), Some("")] {
         let entry = fetcher(&cache, &download, &root, &stale, update)
             .fetch("a", A_URL, ROOT)
             .expect("the update re-resolves");
         assert_eq!(entry.version, "1.2.3");
-        assert_ne!(entry.hash, "b3:deadbeef");
+        assert_ne!(
+            entry.hash,
+            "b3:dededededededededededededededededededededededededededededededede"
+        );
     }
 }
 
@@ -825,7 +860,7 @@ fn changed_bytes_with_the_same_tree_match_the_lock() {
         .fetch("a", A_URL, ROOT)
         .expect("the archive unpacks");
     let lock = BTreeMap::from([("a".to_owned(), first.clone())]);
-    fs::remove_dir_all(cache.tree(hash_hex(&first.hash))).expect("the tree is removed");
+    fs::remove_dir_all(cache.tree(first.tree_hex())).expect("the tree is removed");
     let second = fetcher(&cache, &repacked, &root, &lock, None)
         .fetch("a", A_URL, ROOT)
         .expect("the repacked archive has the locked tree");
@@ -904,7 +939,7 @@ fn a_killed_fetch_leaves_only_a_complete_final_directory() {
         None,
     )
     .expect("the archive unpacks");
-    fs::remove_dir_all(cache.tree(hash_hex(&unpacked.hash))).expect("the tree is removed");
+    fs::remove_dir_all(cache.tree(&unpacked.hash)).expect("the tree is removed");
 
     for millis in [
         20, 60, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800,
@@ -1006,7 +1041,7 @@ fn a_program_checks_after_the_fetch_and_not_before() {
         "{\n  \"x\": 4\n}\n"
     );
 
-    fs::remove_dir_all(fetched.tree(hash_hex(&entry.hash))).expect("the tree is removed");
+    fs::remove_dir_all(fetched.tree(entry.tree_hex())).expect("the tree is removed");
     let error = fetcher(&fetched, &tampered, &root, &lock.packages, None)
         .fetch("a", A_URL, ROOT)
         .expect_err("the archive changed");

@@ -1222,35 +1222,51 @@ fn fetch_refuses_another_lock_format() {
 }
 
 const A_MANIFEST: &str = "name = \"a\"\nversion = \"1.0.0\"\n";
-const A_LOCKED: &str = "{\"format\": 1, \"packages\": {\"a\": {\"hash\": \"b3:aaaa\", \"url\": \"https://example.com/a.tar.gz\", \"version\": \"1.0.0\"}}}\n";
+const A_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The lock of the package `a` at `url`.
+fn a_lock(url: &str) -> String {
+    format!(
+        "{{\"format\": 1, \"packages\": {{\"a\": {{\"hash\": \"b3:{A_HASH}\", \"url\": \"{url}\", \"version\": \"1.0.0\"}}}}}}\n"
+    )
+}
 
 /// A project that depends on the package `a`, with `a` in the cache unless
 /// `cached` is false.
 fn package_project(name: &str, cached: bool, lock: &str) -> PathBuf {
+    let tree = format!("cache/stav/pkgs/b3-{A_HASH}");
     let mut files = vec![
         (
-            "stav.pkg",
-            "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://example.com/a.tar.gz\"\n",
+            "stav.pkg".to_owned(),
+            "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://example.com/a.tar.gz\"\n".to_owned(),
         ),
-        ("stav.lock", lock),
+        ("stav.lock".to_owned(), lock.to_owned()),
         (
-            "main.stav",
-            "import \"pkg/a\" as a\n\nstruct Root { x: Int = a.twice(2) }\n",
+            "main.stav".to_owned(),
+            "import \"pkg/a\" as a\n\nstruct Root { x: Int = a.twice(2) }\n".to_owned(),
         ),
     ];
     if cached {
-        files.push(("cache/stav/pkgs/b3-aaaa/stav.pkg", A_MANIFEST));
+        files.push((format!("{tree}/stav.pkg"), A_MANIFEST.to_owned()));
         files.push((
-            "cache/stav/pkgs/b3-aaaa/lib.stav",
-            "fn twice(n: Int) -> Int = n * 2\n",
+            format!("{tree}/lib.stav"),
+            "fn twice(n: Int) -> Int = n * 2\n".to_owned(),
         ));
     }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
     fixture(name, &files)
 }
 
 #[test]
 fn check_imports_a_locked_package() {
-    let dir = package_project("check_imports_a_locked_package", true, A_LOCKED);
+    let dir = package_project(
+        "check_imports_a_locked_package",
+        true,
+        &a_lock("https://example.com/a.tar.gz"),
+    );
     assert_snapshot!(stav(&dir, &["check", "main.stav"], ""));
     assert_snapshot!(
         "check_imports_a_locked_package_eval",
@@ -1263,7 +1279,7 @@ fn check_reports_a_package_missing_from_the_cache() {
     let dir = package_project(
         "check_reports_a_package_missing_from_the_cache",
         false,
-        A_LOCKED,
+        &a_lock("https://example.com/a.tar.gz"),
     );
     let output =
         stav(&dir, &["check", "main.stav"], "").replace(&dir.display().to_string(), "<dir>");
@@ -1275,7 +1291,7 @@ fn check_reports_a_lock_that_does_not_match_the_manifest() {
     let dir = package_project(
         "check_reports_a_lock_that_does_not_match_the_manifest",
         true,
-        "{\"format\": 1, \"packages\": {\"a\": {\"hash\": \"b3:aaaa\", \"url\": \"https://example.com/old.tar.gz\", \"version\": \"1.0.0\"}}}\n",
+        &a_lock("https://example.com/old.tar.gz"),
     );
     assert_snapshot!(stav(&dir, &["check", "main.stav"], ""));
 }

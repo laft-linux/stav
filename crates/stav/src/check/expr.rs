@@ -391,15 +391,22 @@ impl<'p> Checker<'p> {
     fn path_literal(&mut self, cx: &Cx, text: &str, span: Span) -> Meaning {
         let file = self.program.file(cx.file);
         let Origin::Path { root, rel } = &file.origin else {
-            let name = file.name.clone();
-            self.error(
-                cx.file,
-                Diagnostic::error(
+            let diagnostic = match &file.origin {
+                Origin::Package { name, .. } => Diagnostic::error(
                     "E0702",
                     span,
-                    format!("the path `{text}` in `{name}` has no import root"),
+                    format!(
+                        "the path `{text}` is in the package `{name}`, which has no import root"
+                    ),
+                )
+                .with_help("declare the path in a file of the program and pass it to the package"),
+                _ => Diagnostic::error(
+                    "E0702",
+                    span,
+                    format!("the path `{text}` in `{}` has no import root", file.name),
                 ),
-            );
+            };
+            self.error(cx.file, diagnostic);
             return Meaning::Plain;
         };
         match join_relative(rel, text) {

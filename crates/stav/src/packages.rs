@@ -274,7 +274,7 @@ impl Packages {
             if self.packages.contains_key(&name) {
                 continue;
             }
-            let tree = self.cache.join(format!("b3-{}", hash_hex(&entry.hash)));
+            let tree = self.cache.join(format!("b3-{}", entry.tree_hex()));
             if !tree.is_dir() {
                 return Err(PackageError::Lock(Box::new(
                     Diagnostic::error(
@@ -288,8 +288,28 @@ impl Packages {
                     )),
                 )));
             }
-            let source = read_text(&tree.join("stav.pkg"))?;
-            let package = manifest::check(&source).map_err(PackageError::Manifest)?;
+            let source = match read_text(&tree.join("stav.pkg")) {
+                Ok(source) => source,
+                Err(PackageError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(PackageError::Lock(Box::new(
+                        Diagnostic::error(
+                            "E0721",
+                            Span { start: 0, end: 0 },
+                            format!(
+                                "`{name}` is locked, but its tree in the cache has no manifest"
+                            ),
+                        )
+                        .with_help(format!("remove `{}` and run `stav fetch`", tree.display())),
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+            let package = manifest::check(&source).map_err(|diagnostics| {
+                PackageError::Manifest(diagnostics.with_note_each(format!(
+                    "the manifest of the locked package `{name}`, in `{}`",
+                    tree.display()
+                )))
+            })?;
             queue.extend(package.deps.iter().map(|(dep, url)| {
                 let url = root.deps.get(dep).unwrap_or(url);
                 (
@@ -318,10 +338,6 @@ impl Packages {
         }
         Ok(())
     }
-}
-
-fn hash_hex(hash: &str) -> &str {
-    hash.strip_prefix("b3:").unwrap_or(hash)
 }
 
 fn lock_error(path: &Path, help: &str, message: String) -> PackageError {

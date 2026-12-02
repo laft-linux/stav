@@ -2611,7 +2611,7 @@ Fix the path, or create the file. The `stav` command serves `std/` modules only 
 
 ### E0702
 
-A path leaves its import root. Imports, part files, path literals and the text of `path(...)` are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too. The relative imports and part files of an imported package stay inside that package.
+A path leaves its import root. Imports, part files, path literals and the text of `path(...)` are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too. The relative imports and part files of an imported package stay inside that package, and a path literal in a package is refused because a package has no import root.
 
 <!-- file: e0702.stav -->
 
@@ -2803,7 +2803,7 @@ deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 
 ### E0721
 
-A package that `stav.lock` records is not in the cache. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
+A package that `stav.lock` records is not in the cache, or its directory in the cache has no `stav.pkg`. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
 
 <!-- file: stav.pkg -->
 
@@ -2814,7 +2814,7 @@ version = "1.0.0"
 deps.a.url = "https://example.com/a.tar.gz"
 ```
 
-With the lock in place and no `a` in the cache, `stav check` reports the package and names the cache directory. Run `stav fetch`, which downloads only what the cache lacks.
+With the lock in place and no `a` in the cache, `stav check` reports the package and names the cache directory. Run `stav fetch`, which downloads only what the cache lacks. When the directory of a package has no manifest, remove that directory as the help says, then run `stav fetch`.
 
 ### E0722
 
@@ -2833,7 +2833,7 @@ With the lock in place, `stav fetch` downloads only the archives missing from th
 
 ### E0723
 
-The lock does not describe the manifest: a dependency has another URL than the lock records, a dependency has no entry, or the lock's format is not the one this Stav reads. `stav fetch` reports it for the root manifest, `stav check` for the manifest of every package in the program as well, and a check also refuses a lock with an entry that nothing declares.
+The lock does not describe the manifest: a dependency has another URL than the lock records, a dependency has no entry, or the lock's format is not the one this Stav reads. A lock that is not JSON, that names a package twice, or whose entry has a hash that is not `b3:` and 64 lowercase hex digits is reported too. `stav fetch` reports it for the root manifest, `stav check` for the manifest of every package in the program as well, and a check also refuses a lock with an entry that nothing declares.
 
 <!-- file: stav.pkg -->
 

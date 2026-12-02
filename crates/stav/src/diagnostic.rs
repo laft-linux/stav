@@ -140,6 +140,15 @@ impl Diagnostics {
         self.items.iter()
     }
 
+    /// Adds `note` to every diagnostic.
+    pub(crate) fn with_note_each(mut self, note: impl Into<String>) -> Self {
+        let note = note.into();
+        for item in &mut self.items {
+            item.diagnostic.notes.push(note.clone());
+        }
+        self
+    }
+
     /// Returns the number of diagnostics.
     pub fn len(&self) -> usize {
         self.items.len()

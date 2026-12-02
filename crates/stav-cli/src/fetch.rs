@@ -245,11 +245,11 @@ impl Fetcher<'_> {
         };
         let (tree, hash) = match locked
             .as_ref()
-            .filter(|entry| self.cache.tree(hash_hex(&entry.hash)).is_dir())
+            .filter(|entry| self.cache.tree(entry.tree_hex()).is_dir())
         {
             Some(entry) => (
-                self.cache.tree(hash_hex(&entry.hash)),
-                hash_hex(&entry.hash).to_owned(),
+                self.cache.tree(entry.tree_hex()),
+                entry.tree_hex().to_owned(),
             ),
             None => {
                 let expected = locked.as_ref().map(|entry| entry.hash.as_str());
@@ -415,10 +415,6 @@ fn write_lock(path: &Path, lock: &Lock) -> Result<(), FetchError> {
     Ok(())
 }
 
-fn hash_hex(hash: &str) -> &str {
-    hash.strip_prefix("b3:").unwrap_or(hash)
-}
-
 /// Unpacks `bytes` into the cache and returns the published tree. The tree
 /// is compared with `expected` before it is published.
 fn unpack(
@@ -460,7 +456,7 @@ fn unpack(
         extract(Bounded::new(reader, limits.stream()), &tree, limits).and_then(|expanded| {
             let hash = tree_hash(&tree)?;
             if let Some(expected) = expected
-                && hash_hex(expected) != hash
+                && expected.strip_prefix("b3:").unwrap_or(expected) != hash
             {
                 return Err(FetchError::Code(
                     "E0722",
