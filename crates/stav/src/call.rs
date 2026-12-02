@@ -129,6 +129,12 @@ pub enum LookupError {
         /// The address that was looked up.
         address: String,
     },
+    /// The function has type parameters, so a handle cannot fix its
+    /// signature.
+    Generic {
+        /// The address that was looked up.
+        address: String,
+    },
 }
 
 impl fmt::Display for LookupError {
@@ -153,6 +159,10 @@ impl fmt::Display for LookupError {
             Self::ReturnsNoValue { address } => write!(
                 f,
                 "`{address}` returns a function or a part, which no value holds"
+            ),
+            Self::Generic { address } => write!(
+                f,
+                "`{address}` is generic, so a handle cannot fix its type arguments"
             ),
         }
     }
@@ -513,6 +523,11 @@ impl Program {
                 address: address.to_owned(),
             });
         };
+        if !sig.type_params.is_empty() {
+            return Err(LookupError::Generic {
+                address: address.to_owned(),
+            });
+        }
         let params: Vec<TypeId> = sig.params.iter().map(|param| param.ty).collect();
         let ret = sig.ret;
         if type_contains_opaque(checked, ret) {
@@ -584,6 +599,11 @@ impl Program {
                 address: address.to_owned(),
             });
         };
+        if !sig.type_params.is_empty() {
+            return Err(LookupError::Generic {
+                address: address.to_owned(),
+            });
+        }
         let params: Vec<(String, TypeId)> = sig
             .params
             .iter()

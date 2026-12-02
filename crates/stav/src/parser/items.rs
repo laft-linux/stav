@@ -129,11 +129,47 @@ impl Parser<'_> {
         self.start_node(NodeKind::Struct);
         self.bump();
         self.type_name_decl();
+        self.type_param_list();
         if self.at(T::LBrace) {
             let opener = self.open();
             self.sequence(opener, T::RBrace, "a field or a check", Self::struct_member);
         } else {
             self.expected("`{`");
+        }
+        self.finish_node();
+    }
+
+    /// Parses a declaration's type parameters, `<T, U>`.
+    fn type_param_list(&mut self) {
+        if !self.at(T::Lt) {
+            return;
+        }
+        self.start_node(NodeKind::TypeParamList);
+        self.bump();
+        loop {
+            if self.at(T::TypeIdent) {
+                self.bump();
+            } else {
+                self.expected("a type parameter");
+                break;
+            }
+            if self.eat(T::Comma) {
+                continue;
+            }
+            if !self.eat(T::Gt) {
+                if self.at(T::GtEq) {
+                    self.soft_error(
+                        "E0210",
+                        self.current_span(),
+                        "expected `,` or `>`".to_owned(),
+                        Some("write a space before `=`".to_owned()),
+                    );
+                    self.bump();
+                    break;
+                }
+                self.expected("`,` or `>`");
+            }
+            break;
         }
         self.finish_node();
     }
@@ -211,6 +247,7 @@ impl Parser<'_> {
         self.start_node(NodeKind::TypeDecl);
         self.bump();
         self.type_name_decl();
+        self.type_param_list();
         if !self.eat(T::Eq) {
             self.expected("`=`");
         } else if self.at_aliased_type() {
@@ -280,6 +317,7 @@ impl Parser<'_> {
         self.start_node(NodeKind::FnDecl);
         self.bump();
         self.name("a function name");
+        self.type_param_list();
         self.param_list(true);
         if self.eat(T::Arrow) {
             self.type_();

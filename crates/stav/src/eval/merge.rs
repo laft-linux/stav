@@ -746,7 +746,14 @@ impl<'c> Eval<'c> {
             let ids = self.merge.node(n).contribs.clone();
             for id in ids {
                 if let Kind::Select(variant) = self.merge.contrib(id).kind {
-                    self.merge.set_kind(id, Kind::Value(Val::Tag(*s, variant)));
+                    self.merge.set_kind(
+                        id,
+                        Kind::Value(Val::Tag(
+                            *s,
+                            self.c.types.sums[s.index()].decl.unwrap_or(*s),
+                            variant,
+                        )),
+                    );
                 }
             }
         }
@@ -1582,7 +1589,7 @@ impl<'c> Eval<'c> {
             return;
         };
         let (variant, fields, set) = match value {
-            Val::Tag(_, v) => (*v, Vec::new(), Vec::new()),
+            Val::Tag(_, _, v) => (*v, Vec::new(), Vec::new()),
             Val::Variant(v) => (v.index, v.fields.clone(), v.set.clone()),
             _ => return,
         };
@@ -2132,7 +2139,7 @@ impl<'c> Eval<'c> {
                     if let Some((Val::Struct(s), _)) = values.first()
                         && values
                             .iter()
-                            .all(|(v, _)| matches!(v, Val::Struct(o) if o.id == s.id))
+                            .all(|(v, _)| matches!(v, Val::Struct(o) if self.c.types.same_struct_decl(o.id, s.id)))
                     {
                         let id = s.id;
                         let count = s.fields.len();

@@ -62,7 +62,10 @@ impl<'p> Checker<'p> {
                 let inner = self.types.unwrap_option(exp);
                 let data_target = inner.unwrap_or(self.types.peel(exp));
                 let fits = self.types.fits(ty, exp)
-                    || inner.is_some_and(|inner| self.types.fits(ty, inner))
+                    || self.unify_for_coerce(ty, exp)
+                    || inner.is_some_and(|inner| {
+                        self.types.fits(ty, inner) || self.unify_for_coerce(ty, inner)
+                    })
                     || (data_target == TypeId::DATA && !self.types.has_code(ty));
                 if !fits {
                     if data_target == TypeId::DATA && self.types.has_code(ty) {
@@ -89,6 +92,14 @@ impl<'p> Checker<'p> {
         result
     }
 
+    /// Unifies `found` with `expected` when either contains an inference
+    /// variable, so that a generic call's arguments bind its type
+    /// parameters.
+    fn unify_for_coerce(&mut self, found: TypeId, expected: TypeId) -> bool {
+        (self.types.contains_var(found) || self.types.contains_var(expected))
+            && self.unify(found, expected)
+    }
+
     /// Reports that a value of type `found` is not accepted where
     /// `expected` is.
     pub(super) fn mismatch(
@@ -102,8 +113,8 @@ impl<'p> Checker<'p> {
             return;
         }
         let (e, f) = (
-            self.types.render_plain(expected),
-            self.types.render_plain(found),
+            self.types.render_plain(self.types.resolve(expected)),
+            self.types.render_plain(self.types.resolve(found)),
         );
         let mut diagnostic =
             Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"));
@@ -172,7 +183,7 @@ impl<'p> Checker<'p> {
             Expr::ListComp(comp) => self.list_comp(cx, comp, want),
             Expr::Map(map) => self.map_literal(cx, map, expected, want, partial),
             Expr::MapComp(comp) => self.map_comp(cx, comp, want),
-            Expr::StructLit(lit) => self.struct_lit(cx, lit, partial),
+            Expr::StructLit(lit) => self.struct_lit(cx, lit, want, partial),
             Expr::With(with) => self.with_expr(cx, with, expected, partial),
             Expr::Paren(paren) => match paren.expr() {
                 Some(inner) => {
@@ -231,6 +242,9 @@ impl<'p> Checker<'p> {
                     (self.types.peel(exp), Meaning::Plain)
                 }
                 Some(_) if want == Some(TypeId::DATA) => (TypeId::DATA, Meaning::Plain),
+                Some(exp) if matches!(self.types.get(self.types.resolve(exp)), Type::Var(_)) => {
+                    (exp, Meaning::Plain)
+                }
                 Some(exp) => {
                     if !self.types.has_error(exp) {
                         let ty = self.types.render_plain(exp);
@@ -623,7 +637,7 @@ impl<'p> Checker<'p> {
         span: Span,
         written: &str,
     ) -> (TypeId, Meaning) {
-        let (name, matches, found, broken) = {
+        let (name, matches, found, broken, generic) = {
             let global = &self.globals[g.index()];
             let GlobalKind::Fn(sig) = &global.kind else {
                 return (TypeId::ERROR, Meaning::Plain);
@@ -635,8 +649,21 @@ impl<'p> Checker<'p> {
                 super::address::fn_sig_matches(&self.types, sig, f),
                 super::address::fn_sig_text(&self.types, sig),
                 broken,
+                !sig.type_params.is_empty(),
             )
         };
+        if generic {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0445",
+                    span,
+                    format!("`{name}` is generic, so it has no single function type"),
+                )
+                .with_help("write the name of a function with no type parameters"),
+            );
+            return (TypeId::ERROR, Meaning::Plain);
+        }
         if broken {
             return (TypeId::ERROR, Meaning::Plain);
         }
@@ -875,6 +902,24 @@ impl<'p> Checker<'p> {
         g: GlobalId,
         span: Span,
     ) -> (TypeId, Meaning) {
+        let generic = match &self.globals[g.index()].kind {
+            GlobalKind::Fn(sig) if !sig.type_params.is_empty() => {
+                Some(self.globals[g.index()].name.clone())
+            }
+            _ => None,
+        };
+        if let Some(name) = generic {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0444",
+                    span,
+                    format!("`{name}` is generic, so it needs a call to fix its type arguments"),
+                )
+                .with_help("call it with arguments, or wrap the call in a lambda"),
+            );
+            return (TypeId::ERROR, Meaning::Plain);
+        }
         let global = &self.globals[g.index()];
         let ty = match &global.kind {
             GlobalKind::Fn(sig) => {
@@ -1064,6 +1109,8 @@ impl<'p> Checker<'p> {
         expected: Option<TypeId>,
         want: Option<TypeId>,
     ) -> (TypeId, Meaning) {
+        let want =
+            want.filter(|want| !matches!(self.types.get(self.types.resolve(*want)), Type::Var(_)));
         let items: Vec<Expr<'p>> = list.items().collect();
         let elem = want.and_then(|w| match self.types.get(w) {
             Type::List(t) | Type::Set(t) => Some(*t),
@@ -1283,6 +1330,8 @@ impl<'p> Checker<'p> {
         want: Option<TypeId>,
         partial: bool,
     ) -> (TypeId, Meaning) {
+        let want =
+            want.filter(|want| !matches!(self.types.get(self.types.resolve(*want)), Type::Var(_)));
         let entries: Vec<ast::MapEntry<'p>> = map.entries().collect();
         let span = map.syntax().span();
         if let Some(want) = want
@@ -1591,6 +1640,7 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         lit: ast::StructLit<'p>,
+        want: Option<TypeId>,
         partial: bool,
     ) -> (TypeId, Meaning) {
         let entries: Vec<ast::MapEntry<'p>> = lit.entries().collect();
@@ -1607,15 +1657,153 @@ impl<'p> Checker<'p> {
             }
             return (TypeId::ERROR, Meaning::Plain);
         };
-        let TypeItem::Struct(s) = item else {
-            let path = lit
-                .type_path()
-                .map_or(String::new(), |p| p.syntax().text().to_owned());
-            self.error(
-                cx.file,
-                Diagnostic::error("E0401", span, format!("`{path}` is not a struct")),
-            );
-            return (TypeId::ERROR, Meaning::Plain);
+        let s = match item {
+            TypeItem::Struct(decl) => {
+                if self.types.structs[decl.index()].params.is_empty() {
+                    decl
+                } else {
+                    if want.is_some_and(|want| self.types.has_error(want)) {
+                        for entry in &entries {
+                            if let Some(v) = entry.value() {
+                                self.expr(cx, v, Some(TypeId::ERROR));
+                            }
+                        }
+                        return (TypeId::ERROR, Meaning::Plain);
+                    }
+                    let specialized =
+                        want.and_then(|want| match self.types.get(self.types.peel(want)) {
+                            Type::Struct(s) if self.types.structs[s.index()].decl == Some(decl) => {
+                                Some(*s)
+                            }
+                            _ => None,
+                        });
+                    match specialized {
+                        Some(s) => s,
+                        None => {
+                            let name = self.types.structs[decl.index()].name.clone();
+                            self.error(
+                                cx.file,
+                                Diagnostic::error(
+                                    "E0430",
+                                    span,
+                                    format!("cannot infer the type arguments of `{name}`"),
+                                )
+                                .with_help("annotate the value with the instantiated type"),
+                            );
+                            for entry in &entries {
+                                if let Some(v) = entry.value() {
+                                    self.expr(cx, v, Some(TypeId::ERROR));
+                                }
+                            }
+                            return (TypeId::ERROR, Meaning::Plain);
+                        }
+                    }
+                }
+            }
+            TypeItem::Alias(alias) => {
+                let Some(ty) = self.resolve_alias(alias) else {
+                    let name = self.aliases[alias.index()].name.clone();
+                    self.error(
+                        cx.file,
+                        Diagnostic::error("E0410", span, format!("`{name}` refers to itself")),
+                    );
+                    for entry in &entries {
+                        if let Some(v) = entry.value() {
+                            self.expr(cx, v, Some(TypeId::ERROR));
+                        }
+                    }
+                    return (TypeId::ERROR, Meaning::Plain);
+                };
+                let peeled = self.types.peel(ty);
+                let Type::Struct(resolved) = self.types.get(peeled).clone() else {
+                    let path = lit
+                        .type_path()
+                        .map_or(String::new(), |p| p.syntax().text().to_owned());
+                    self.error(
+                        cx.file,
+                        Diagnostic::error("E0401", span, format!("`{path}` is not a struct")),
+                    );
+                    return (TypeId::ERROR, Meaning::Plain);
+                };
+                let params = self.aliases[alias.index()].params.clone();
+                if params.is_empty() {
+                    resolved
+                } else {
+                    if want.is_some_and(|want| self.types.has_error(want)) {
+                        for entry in &entries {
+                            if let Some(v) = entry.value() {
+                                self.expr(cx, v, Some(TypeId::ERROR));
+                            }
+                        }
+                        return (TypeId::ERROR, Meaning::Plain);
+                    }
+                    let Some(want) = want else {
+                        let name = self.aliases[alias.index()].name.clone();
+                        self.error(
+                            cx.file,
+                            Diagnostic::error(
+                                "E0430",
+                                span,
+                                format!("cannot infer the type arguments of `{name}`"),
+                            )
+                            .with_help("annotate the value with the instantiated type"),
+                        );
+                        for entry in &entries {
+                            if let Some(v) = entry.value() {
+                                self.expr(cx, v, Some(TypeId::ERROR));
+                            }
+                        }
+                        return (TypeId::ERROR, Meaning::Plain);
+                    };
+                    let vars: Vec<TypeId> = params.iter().map(|_| self.types.fresh_var()).collect();
+                    let structure = self.types.intern(Type::Struct(resolved));
+                    let substituted = self.substitute(structure, &params, &vars, span);
+                    if !self.unify(substituted, want) {
+                        let name = self.aliases[alias.index()].name.clone();
+                        self.error(
+                            cx.file,
+                            Diagnostic::error(
+                                "E0430",
+                                span,
+                                format!("cannot infer the type arguments of `{name}`"),
+                            )
+                            .with_help("annotate the value with the instantiated type"),
+                        );
+                        for entry in &entries {
+                            if let Some(v) = entry.value() {
+                                self.expr(cx, v, Some(TypeId::ERROR));
+                            }
+                        }
+                        return (TypeId::ERROR, Meaning::Plain);
+                    }
+                    let zonked = self.zonk(substituted, span);
+                    match self.types.get(self.types.peel(zonked)).clone() {
+                        Type::Struct(s) => s,
+                        _ => {
+                            let name = self.aliases[alias.index()].name.clone();
+                            self.error(
+                                cx.file,
+                                Diagnostic::error(
+                                    "E0430",
+                                    span,
+                                    format!("cannot instantiate `{name}` as a struct"),
+                                ),
+                            );
+                            return (TypeId::ERROR, Meaning::Plain);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let path = lit
+                    .type_path()
+                    .map_or(String::new(), |p| p.syntax().text().to_owned());
+                self.error(
+                    cx.file,
+                    Diagnostic::error("E0401", span, format!("`{path}` is not a struct")),
+                );
+                return (TypeId::ERROR, Meaning::Plain);
+            }
         };
         if !partial && self.constructs(cx, s, span) {
             return (TypeId::ERROR, Meaning::Plain);
@@ -1636,8 +1824,7 @@ impl<'p> Checker<'p> {
                 _ => None,
             },
             _ => None,
-        }
-        .map(|item| self.expand_alias(item));
+        };
         if found.is_none() {
             let name = segments.last().map_or("", |t| t.text());
             let candidates: Vec<String> = self.scopes[cx.file.index()]
@@ -1777,7 +1964,7 @@ impl<'p> Checker<'p> {
             return self.fn_name(cx, g, want, f, span, &written);
         }
         if let Some(item) = item {
-            return self.path_value(cx, item, span);
+            return self.path_value(cx, item, span, self.look_through(expected));
         }
         let base_ty = self.expr(cx, base, None);
         let name = member.text();
@@ -1870,11 +2057,30 @@ impl<'p> Checker<'p> {
     }
 
     /// Returns the value a static path names in expression position.
-    fn path_value(&mut self, cx: &mut Cx, item: PathItem, span: Span) -> (TypeId, Meaning) {
+    fn path_value(
+        &mut self,
+        cx: &mut Cx,
+        item: PathItem,
+        span: Span,
+        want: Option<TypeId>,
+    ) -> (TypeId, Meaning) {
         match item {
             PathItem::Value(g) => self.global_value(cx, g, span),
             PathItem::Host(h) => self.host_value(h),
             PathItem::Variant(s, index) => {
+                let Some(s) = self.variant_instantiation(s, want) else {
+                    let name = self.types.sums[s.index()].name.clone();
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0430",
+                            span,
+                            format!("cannot infer the type arguments of `{name}`"),
+                        )
+                        .with_help("annotate the value with the instantiated type"),
+                    );
+                    return (TypeId::ERROR, Meaning::Plain);
+                };
                 let variant = &self.types.sum(s).variants[index];
                 if variant.fields.is_some() {
                     let name = variant.name.clone();
@@ -2333,10 +2539,18 @@ impl<'p> Checker<'p> {
             cx.scope.push((name.text().to_owned(), Binding::Local(id)));
             self.fact(cx, binding.syntax(), Fact::Let(LetFact::Local(id)));
         }
-        let ty = match l.body() {
-            Some(body) => self.expr(cx, body, expected),
-            None => TypeId::ERROR,
-        };
+        let mut ty = TypeId::ERROR;
+        if let Some(body) = l.body() {
+            let returned = self.expr(cx, body, expected);
+            ty = self.units[cx.unit.index()]
+                .facts
+                .get(body.syntax().index())
+                .and_then(|fact| match fact {
+                    Fact::Expr(expr) => Some(expr.ty),
+                    _ => None,
+                })
+                .unwrap_or(returned);
+        }
         cx.scope.truncate(mark);
         (ty, Meaning::Plain)
     }

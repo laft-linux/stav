@@ -211,6 +211,11 @@ pub(crate) struct CallFact {
     /// For each parameter in declaration order, the node index of the
     /// argument expression, or `None` when the default applies.
     pub(crate) args: Vec<Option<usize>>,
+    /// The type the call produces, with its type arguments fixed.
+    pub(crate) ret: TypeId,
+    /// The type of the callee's body before it is coerced to `ret`, with
+    /// the call's type arguments fixed.
+    pub(crate) body_ret: TypeId,
 }
 
 /// The function a call calls.

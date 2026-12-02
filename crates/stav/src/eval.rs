@@ -1415,6 +1415,7 @@ impl<'c> Eval<'c> {
         self.collection(fields.len(), depth, at)?;
         Ok(Val::Struct(Rc::new(StructVal {
             id,
+            decl: self.c.types.structs[id.index()].decl.unwrap_or(id),
             fields,
             set,
             depth,
@@ -1442,13 +1443,15 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
     ) -> R<Val> {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let decl = self.c.types.sums[sum.index()].decl.unwrap_or(sum);
         let Some((fields, set)) = payload else {
-            return Ok(Val::Tag(sum, index));
+            return Ok(Val::Tag(sum, decl, index));
         };
         let depth = self.value_depth(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
         Ok(Val::Variant(Rc::new(VariantVal {
             sum,
+            decl,
             index,
             fields,
             set,

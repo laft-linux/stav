@@ -208,13 +208,16 @@ fn spaced(parent: N, previous: Part<'_>, next: Part<'_>) -> bool {
             T::Comma | T::LParen | T::RParen | T::RBracket => return false,
             T::Colon => return parent == N::StructCheck,
             T::Dot | T::QuestionDot => return ends_in_dotted_word(previous),
-            T::Gt if parent == N::TypeArgList => return false,
+            T::Gt if matches!(parent, N::TypeArgList | N::TypeParamList) => return false,
             T::LBracket | T::DotDot if parent == N::IndexExpr => return false,
             T::RBrace if parent == N::MapComp => return false,
             _ => {}
         },
         Part::Node(node) => {
-            if matches!(node.kind(), N::ArgList | N::ParamList | N::TypeArgList) {
+            if matches!(
+                node.kind(),
+                N::ArgList | N::ParamList | N::TypeArgList | N::TypeParamList
+            ) {
                 return false;
             }
         }
@@ -224,7 +227,7 @@ fn spaced(parent: N, previous: Part<'_>, next: Part<'_>) -> bool {
         Part::Token(token) => match token.kind() {
             T::LParen | T::LBracket | T::Dot | T::QuestionDot => false,
             T::DotDot => parent != N::IndexExpr,
-            T::Lt => parent != N::TypeArgList,
+            T::Lt => !matches!(parent, N::TypeArgList | N::TypeParamList),
             T::LBrace => parent != N::MapComp,
             _ => true,
         },

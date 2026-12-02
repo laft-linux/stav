@@ -126,6 +126,8 @@ pub enum NodeKind {
     NamedType,
     /// `<types>` after a type name.
     TypeArgList,
+    /// `<names>` after a declaration's name: `struct Box<T>`.
+    TypeParamList,
     /// `Fn(types) -> Type`.
     FnType,
     /// `Type where predicate && predicate`.

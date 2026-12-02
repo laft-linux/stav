@@ -982,7 +982,7 @@ impl<'c> Eval<'c> {
             let types = &self.c.types;
             let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
             match (&value, types.get(inner)) {
-                (Val::Struct(v), Type::Struct(s)) if v.id == *s => {
+                (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
                     out.push(Pending {
                         path: path.clone(),
                         contrib: template.with(Kind::Present),

@@ -1180,7 +1180,7 @@ Use a key type, for example the text of the number as a `Str`.
 
 ### E0412
 
-A struct field or a variant payload has a function type, a `Part` type or an opaque type, at any depth, or a `Data` value would hold one. Functions, parts and capabilities are not data and cannot be rendered. An opaque type is the type of a capability a host declares, which a program can only receive, never create.
+A struct field or a variant payload has a function type, a `Part` type or an opaque type, at any depth, or a `Data` value would hold one. A type argument of a generic type has one too, except inside `FnName<F>`. Functions, parts and capabilities are not data and cannot be rendered. An opaque type is the type of a capability a host declares, which a program can only receive, never create.
 
 <!-- file: e0412.stav -->
 
@@ -1201,6 +1201,28 @@ error[E0412]: a field cannot hold `Fn(Int) -> Int`
 ```
 
 Keep functions and parts in `let` bindings, and pass them to functions as parameters.
+
+<!-- file: e0412-arg.stav -->
+
+```stav
+struct Box<T> { v: T }
+
+struct Root { b: Box<Fn(Int) -> Int> }
+```
+
+<!-- run: check e0412-arg.stav -->
+
+```text
+error[E0412]: a type argument cannot be `Fn(Int) -> Int`
+  ┌─ e0412-arg.stav:3:22
+  │
+3 │ struct Root { b: Box<Fn(Int) -> Int> }
+  │                      ^^^^^^^^^^^^^^
+  │
+  = help: functions, parts and capabilities are not data
+```
+
+A type argument is a data type as well, so no instantiation can carry a function, a part or a capability into a value.
 
 ### E0413
 
@@ -1330,7 +1352,7 @@ Turn the value into a string first, for example `join(map(ports, fn(p: Int) = to
 
 ### E0430
 
-The type of an expression cannot be inferred, because nothing gives it one. This happens for an empty list `[]`, an empty map `{}`, `none` and `fail(...)` when no type is expected, and for a parameter of a lambda that has no type where no function type is expected, as in `let f = fn(x) = x`.
+The type of an expression cannot be inferred, because nothing gives it one. This happens for an empty list `[]`, an empty map `{}`, `none` and `fail(...)` when no type is expected, for a parameter of a lambda that has no type where no function type is expected, as in `let f = fn(x) = x`, and for a generic call whose type parameter nothing fixes. A generic struct literal with no expected instantiation is this error too.
 
 <!-- file: e0430.stav -->
 
@@ -1353,6 +1375,30 @@ error[E0430]: cannot infer the type of `[]`
 ```
 
 Annotate the binding, as in `let names: List<Str> = []`.
+
+<!-- file: e0430-generic.stav -->
+
+```stav
+fn make<T>() -> List<T> = []
+
+let xs = make()
+
+struct Root { a: Int = 0 }
+```
+
+<!-- run: check e0430-generic.stav -->
+
+```text
+error[E0430]: cannot infer the type parameter T of `make`
+  ┌─ e0430-generic.stav:3:10
+  │
+3 │ let xs = make()
+  │          ^^^^^^
+  │
+  = help: annotate the value or pass an argument that fixes it
+```
+
+Give the call a value whose type fixes the parameter, or annotate the binding with the instantiated type.
 
 ### E0431
 

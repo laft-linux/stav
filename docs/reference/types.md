@@ -49,7 +49,7 @@ error[E0401]: expected `A`, found `B`
   │     ^^^^^^^^^^^
 ```
 
-A type is identified by the file that declares it and its name, so a type imported from a module never unifies with a local type of the same name. Functions and types that a program declares are not generic. Only the built-in type constructors and the [builtins](/reference/builtins) are.
+A type is identified by the file that declares it and its name, so a type imported from a module never unifies with a local type of the same name. Functions and types that a program declares may take type parameters, as [generics](#generics) describes.
 
 ## Key types
 
@@ -378,7 +378,7 @@ struct Root {
 
 - An alias can be written wherever a type name can: in field, parameter, return and `let` types, in type arguments, and as `alias.Name` from an import. An alias of a struct also writes struct values, as in `Cfg { a = 1 }`, and names the root struct, so `type Root = schema.Config` makes an imported struct the root. An alias of a sum type writes its variants, as in `Verbosity.warn`, in expressions and in patterns.
 - A refinement in the aliased type belongs to the alias, and a use may add more. `Port where 1024..` must satisfy both `1..=65535` and `1024..`. The predicates of the alias are evaluated where the alias is declared.
-- An alias cannot refer to itself, directly or through other aliases ([E0410](/reference/error-codes#e0410)), and it takes no type parameters.
+- An alias cannot refer to itself, directly or through other aliases ([E0410](/reference/error-codes#e0410)). It may take type parameters, so `type Pairs<T> = List<Map<Str, T>>` is written `Pairs<Int>`.
 - The right side is an alias when it is a type, and a sum otherwise. A bare lowercase name, as in `type Loader = limine`, is a sum with one variant, and `type T = A | B` is a sum of two variants. A bare type name, as in `type Color = Red`, is an alias, so a sum with one variant whose name could be a type is written with a leading `|`, as in `type Color = | Red`. When no type has that name, the error says so:
 
 <!-- file: alias-sum.stav -->
@@ -755,6 +755,59 @@ fn positive(n: Int) -> Bool = n > 0
 ```
 
 A module's function is written as `alias.name` through an import alias in scope, as in `rules.positive`. Its canonical address is the alias of the first entry file that reaches the module, so two aliases of one module name the same function. A function that no entry file reaches has no address, and a name that two functions share is ambiguous; both are [E0445](/reference/error-codes#e0445).
+
+## Generics
+
+A `struct`, a `type` or a `fn` declaration may take type parameters. A generic function infers them at the call site. A generic struct, sum or alias is written with its arguments, and a struct literal takes them from the expected type.
+
+<!-- file: generics.stav -->
+
+```stav
+struct Box<T> { v: T }
+
+fn unbox<T>(b: Box<T>) -> T = b.v
+
+fn first<T>(xs: List<T>) -> Option<T> = if xs == [] { none } else { xs[0] }
+
+struct Root {
+  a: Int = unbox(Box { v = 1 })
+  b: Option<Str> = first(["x"])
+}
+```
+
+<!-- run: eval generics.stav -->
+
+```json
+{
+  "a": 1,
+  "b": "x"
+}
+```
+
+- A type parameter ranges over data types. A type argument cannot hold a function, a part or a capability, except inside `FnName<F>`, and a field that instantiates a generic type with one is [E0412](/reference/error-codes#e0412).
+- A generic body is checked once with its parameters abstract. A value of `T` can be bound, passed, returned, put in a collection, compared with `==` and coerced to `Data`. Reading a field of it, applying an operator or matching it is [E0401](/reference/error-codes#e0401), and using it as a set element or a map key is [E0411](/reference/error-codes#e0411).
+- Instantiated types are checked. `struct N { b: Box<N> }` is [E0410](/reference/error-codes#e0410), and a generic declaration may refer to itself only with its own parameters in order.
+- A handle from the call API cannot name a generic function, because the handle cannot fix its type arguments.
+
+<!-- file: box-fn.stav -->
+
+```stav
+struct Box<T> { v: T }
+
+struct Root { b: Box<Fn(Int) -> Int> }
+```
+
+<!-- run: check box-fn.stav -->
+
+```text
+error[E0412]: a type argument cannot be `Fn(Int) -> Int`
+  ┌─ box-fn.stav:3:22
+  │
+3 │ struct Root { b: Box<Fn(Int) -> Int> }
+  │                      ^^^^^^^^^^^^^^
+  │
+  = help: functions, parts and capabilities are not data
+```
 
 ## Refinements
 

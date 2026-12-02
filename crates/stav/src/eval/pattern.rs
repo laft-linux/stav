@@ -111,7 +111,7 @@ impl<'c> Eval<'c> {
 /// `variant`.
 fn variant_fields(value: &Val, variant: usize) -> Option<&[Val]> {
     match value {
-        Val::Tag(_, index) if *index as usize == variant => Some(&[]),
+        Val::Tag(_, _, index) if *index as usize == variant => Some(&[]),
         Val::Variant(v) if v.index as usize == variant => Some(&v.fields),
         _ => None,
     }

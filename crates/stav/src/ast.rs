@@ -403,6 +403,11 @@ impl<'a> StructDecl<'a> {
         names(self.0).next()
     }
 
+    /// Returns the type parameters.
+    pub fn type_params(self) -> Option<TypeParamList<'a>> {
+        child(self.0)
+    }
+
     /// Returns the fields in declaration order.
     pub fn fields(self) -> impl Iterator<Item = Field<'a>> {
         children(self.0)
@@ -487,6 +492,11 @@ impl<'a> TypeDecl<'a> {
         names(self.0).next()
     }
 
+    /// Returns the type parameters.
+    pub fn type_params(self) -> Option<TypeParamList<'a>> {
+        child(self.0)
+    }
+
     /// Returns the variants of a sum type in declaration order. An alias
     /// has none.
     pub fn variants(self) -> impl Iterator<Item = Variant<'a>> {
@@ -529,6 +539,11 @@ impl<'a> FnDecl<'a> {
         names(self.0).next()
     }
 
+    /// Returns the type parameters.
+    pub fn type_params(self) -> Option<TypeParamList<'a>> {
+        child(self.0)
+    }
+
     /// Returns the parameters.
     pub fn params(self) -> Option<ParamList<'a>> {
         child(self.0)
@@ -542,6 +557,18 @@ impl<'a> FnDecl<'a> {
     /// Returns the expression the function evaluates to.
     pub fn body(self) -> Option<Expr<'a>> {
         child_after(self.0, TokenKind::Eq, &[])
+    }
+}
+
+node! {
+    /// The type parameters of a declaration, such as `<T, U>`.
+    TypeParamList = TypeParamList
+}
+
+impl<'a> TypeParamList<'a> {
+    /// Returns the parameter names in order.
+    pub fn params(self) -> impl Iterator<Item = SyntaxToken<'a>> {
+        names(self.0)
     }
 }
 

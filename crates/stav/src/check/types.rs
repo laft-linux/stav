@@ -65,6 +65,14 @@ id!(
     /// A host function of a checked program.
     HostId
 );
+id!(
+    /// A type parameter of a generic declaration.
+    ParamId
+);
+id!(
+    /// A type inferred at a generic call site.
+    VarId
+);
 
 /// A type. Types are interned, so equal types have equal [`TypeId`]s.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -88,6 +96,10 @@ pub(crate) enum Type {
     Fn(Vec<TypeId>, TypeId),
     /// The name of a top-level function of type `Fn`.
     FnName(TypeId),
+    /// A type parameter of a generic declaration, abstract in its body.
+    Param(ParamId),
+    /// A type inferred at a generic call site.
+    Var(VarId),
     Struct(StructId),
     Sum(SumId),
     Symbol(SymbolId),
@@ -156,6 +168,17 @@ pub(crate) struct StructDef {
     pub(crate) fields: Vec<FieldDef>,
     pub(crate) checks: Vec<CheckDef>,
     pub(crate) doc: Option<String>,
+    /// The type parameters of the declaration, empty for a non-generic
+    /// struct and for one instantiation of a generic struct.
+    pub(crate) params: Vec<ParamId>,
+    /// The generic declaration this struct instantiates, for an
+    /// instantiation.
+    pub(crate) decl: Option<StructId>,
+    /// The type arguments of an instantiation.
+    pub(crate) args: Vec<TypeId>,
+    /// Whether the fields are filled in, which an instantiation created
+    /// before its declaration was resolved is not yet.
+    pub(crate) filled: bool,
 }
 
 impl StructDef {
@@ -194,6 +217,17 @@ pub(crate) struct SumDef {
     pub(crate) span: Span,
     pub(crate) variants: Vec<VariantDef>,
     pub(crate) doc: Option<String>,
+    /// The node index of the declaration in its file.
+    pub(crate) node: usize,
+    /// The type parameters of the declaration, empty for a non-generic sum
+    /// and for one instantiation of a generic sum.
+    pub(crate) params: Vec<ParamId>,
+    /// The generic declaration this sum instantiates, for an instantiation.
+    pub(crate) decl: Option<SumId>,
+    /// The type arguments of an instantiation.
+    pub(crate) args: Vec<TypeId>,
+    /// Whether the variants are filled in.
+    pub(crate) filled: bool,
 }
 
 impl SumDef {
@@ -206,7 +240,7 @@ impl SumDef {
 
     /// Returns whether every variant is nullary.
     pub(crate) fn is_nullary(&self) -> bool {
-        self.variants.iter().all(|v| v.fields.is_none())
+        self.filled && self.variants.iter().all(|v| v.fields.is_none())
     }
 }
 
@@ -268,6 +302,14 @@ pub(crate) struct Types {
     pub(crate) symbols: Vec<SymbolDef>,
     pub(crate) opaques: Vec<OpaqueDef>,
     pub(crate) refinements: Vec<Refinement>,
+    /// The names of the type parameters, by identifier.
+    pub(crate) params: Vec<String>,
+    /// The binding of each inference variable, or `None` while unbound.
+    pub(crate) vars: Vec<Option<TypeId>>,
+    /// The instantiations of generic structs, by declaration and arguments.
+    pub(crate) struct_specs: std::collections::BTreeMap<(StructId, Vec<TypeId>), StructId>,
+    /// The instantiations of generic sums, by declaration and arguments.
+    pub(crate) sum_specs: std::collections::BTreeMap<(SumId, Vec<TypeId>), SumId>,
 }
 
 /// An opaque type a host module declares.
@@ -301,6 +343,10 @@ impl Types {
             symbols: Vec::new(),
             opaques: Vec::new(),
             refinements: Vec::new(),
+            params: Vec::new(),
+            vars: Vec::new(),
+            struct_specs: std::collections::BTreeMap::new(),
+            sum_specs: std::collections::BTreeMap::new(),
         };
         for ty in [
             Type::Error,
@@ -398,8 +444,9 @@ impl Types {
     }
 
     /// Returns whether the two types are equal once refinements are left
-    /// out at every depth.
+    /// out at every depth and inference variables are resolved.
     pub(crate) fn same(&self, a: TypeId, b: TypeId) -> bool {
+        let (a, b) = (self.resolve(a), self.resolve(b));
         let (a, b) = (self.peel(a), self.peel(b));
         if a == b {
             return true;
@@ -415,8 +462,160 @@ impl Types {
                     && self.same(*r1, *r2)
             }
             (Type::FnName(x), Type::FnName(y)) => self.same(*x, *y),
+            (Type::Param(x), Type::Param(y)) => x == y,
+            (Type::Struct(x), Type::Struct(y)) => self.same_nominal(true, x.index(), y.index()),
+            (Type::Sum(x), Type::Sum(y)) => self.same_nominal(false, x.index(), y.index()),
             _ => false,
         }
+    }
+
+    /// Returns whether two nominal instantiations are the same declaration
+    /// with the same arguments.
+    fn same_nominal(&self, is_struct: bool, x: usize, y: usize) -> bool {
+        if x == y {
+            return true;
+        }
+        if is_struct {
+            let first = &self.structs[x];
+            let second = &self.structs[y];
+            let (Some(decl_x), Some(decl_y)) = (first.decl, second.decl) else {
+                return false;
+            };
+            if decl_x != decl_y || first.args.len() != second.args.len() {
+                return false;
+            }
+            return first
+                .args
+                .iter()
+                .zip(&second.args)
+                .all(|(a, b)| self.same(*a, *b));
+        }
+        let first = &self.sums[x];
+        let second = &self.sums[y];
+        let (Some(decl_x), Some(decl_y)) = (first.decl, second.decl) else {
+            return false;
+        };
+        if decl_x != decl_y || first.args.len() != second.args.len() {
+            return false;
+        }
+        first
+            .args
+            .iter()
+            .zip(&second.args)
+            .all(|(a, b)| self.same(*a, *b))
+    }
+
+    /// Returns the type with every inference variable at its top resolved.
+    pub(crate) fn resolve(&self, id: TypeId) -> TypeId {
+        let mut id = id;
+        let mut steps = 0;
+        while let Type::Var(var) = self.get(id) {
+            let Some(next) = self.vars[var.index()] else {
+                return id;
+            };
+            if next == id {
+                return id;
+            }
+            id = next;
+            steps += 1;
+            if steps > self.vars.len() {
+                return id;
+            }
+        }
+        id
+    }
+
+    /// Returns the name of a type parameter.
+    pub(crate) fn param_name(&self, id: ParamId) -> &str {
+        &self.params[id.index()]
+    }
+
+    /// Adds a type parameter and returns its identifier.
+    pub(crate) fn fresh_param(&mut self, name: String) -> ParamId {
+        let id = ParamId::new(self.params.len());
+        self.params.push(name);
+        id
+    }
+
+    /// Adds an inference variable and returns its type.
+    pub(crate) fn fresh_var(&mut self) -> TypeId {
+        let id = VarId::new(self.vars.len());
+        self.vars.push(None);
+        self.intern(Type::Var(id))
+    }
+
+    /// Returns whether the type holds a function, a part or a capability
+    /// outside the type arguments of an instantiation, which report their
+    /// own `E0412`.
+    pub(crate) fn has_code_outside_args(&self, id: TypeId) -> bool {
+        let mut work = vec![id];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = work.pop() {
+            let id = self.resolve(id);
+            match self.get(self.peel(id)) {
+                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => return true,
+                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
+                    work.push(*t);
+                }
+                Type::Map(k, v) => {
+                    work.push(*k);
+                    work.push(*v);
+                }
+                Type::FnName(_) => {}
+                Type::Struct(s) if self.structs[s.index()].decl.is_some() => {}
+                Type::Sum(s) if self.sums[s.index()].decl.is_some() => {}
+                Type::Struct(s) if seen.insert((true, s.index())) => {
+                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
+                }
+                Type::Sum(s) if seen.insert((false, s.index())) => {
+                    for variant in &self.sums[s.index()].variants {
+                        if let Some(fields) = &variant.fields {
+                            work.extend(fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Returns whether the type contains an inference variable.
+    pub(crate) fn contains_var(&self, id: TypeId) -> bool {
+        let mut work = vec![id];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = work.pop() {
+            let id = self.resolve(id);
+            match self.get(self.peel(id)) {
+                Type::Var(_) => return true,
+                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
+                    work.push(*t);
+                }
+                Type::Map(k, v) => {
+                    work.push(*k);
+                    work.push(*v);
+                }
+                Type::Fn(params, ret) => {
+                    work.extend(params);
+                    work.push(*ret);
+                }
+                Type::FnName(f) => work.push(*f),
+                Type::Struct(s) if seen.insert((true, s.index())) => {
+                    work.extend(&self.structs[s.index()].args);
+                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
+                }
+                Type::Sum(s) if seen.insert((false, s.index())) => {
+                    work.extend(&self.sums[s.index()].args);
+                    for variant in &self.sums[s.index()].variants {
+                        if let Some(fields) = &variant.fields {
+                            work.extend(fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Returns whether a value of type `found` is accepted where `expected`
@@ -450,14 +649,38 @@ impl Types {
     /// Returns whether the type contains a function or part type, which
     /// makes its values impossible to render.
     pub(crate) fn has_code(&self, id: TypeId) -> bool {
-        match self.get(id) {
-            Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => true,
-            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                self.has_code(*t)
+        let mut work = vec![id];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = work.pop() {
+            let id = self.resolve(id);
+            match self.get(self.peel(id)) {
+                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => return true,
+                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
+                    work.push(*t);
+                }
+                Type::Map(k, v) => {
+                    work.push(*k);
+                    work.push(*v);
+                }
+                Type::FnName(_) => {}
+                Type::Struct(s) if seen.insert((true, s.index())) => {
+                    let def = &self.structs[s.index()];
+                    work.extend(&def.args);
+                    work.extend(def.fields.iter().map(|field| field.ty));
+                }
+                Type::Sum(s) if seen.insert((false, s.index())) => {
+                    let def = &self.sums[s.index()];
+                    work.extend(&def.args);
+                    for variant in &def.variants {
+                        if let Some(fields) = &variant.fields {
+                            work.extend(fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                _ => {}
             }
-            Type::Map(k, v) => self.has_code(*k) || self.has_code(*v),
-            _ => false,
         }
+        false
     }
 
     /// Returns whether values of the type are totally ordered: `Int`,
@@ -501,6 +724,16 @@ impl Types {
         &self.structs[id.index()]
     }
 
+    /// Returns whether two struct types instantiate the same declaration,
+    /// so that their values have the same fields.
+    pub(crate) fn same_struct_decl(&self, a: StructId, b: StructId) -> bool {
+        a == b
+            || matches!(
+                (self.structs[a.index()].decl, self.structs[b.index()].decl),
+                (Some(x), Some(y)) if x == y
+            )
+    }
+
     pub(crate) fn sum(&self, id: SumId) -> &SumDef {
         &self.sums[id.index()]
     }
@@ -533,6 +766,8 @@ impl Types {
                 .opaques
                 .get(o.index())
                 .map_or_else(|| "{unknown}".to_owned(), |def| def.name.clone()),
+            Type::Param(p) => self.param_name(*p).to_owned(),
+            Type::Var(_) => "_".to_owned(),
             Type::Refined(base, _) => format!("{} where ...", self.render(*base)),
         }
     }

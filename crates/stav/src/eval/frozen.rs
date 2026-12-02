@@ -160,7 +160,7 @@ impl Frozen {
                     fields: values(&s.fields)?,
                     set: s.set.clone(),
                 },
-                Val::Tag(sum, index) => Frozen::Tag(*sum, *index),
+                Val::Tag(sum, _, index) => Frozen::Tag(*sum, *index),
                 Val::Variant(v) => Frozen::Variant {
                     sum: v.sum,
                     index: v.index,
@@ -228,7 +228,11 @@ impl Frozen {
                     let fields = to_vals(eval, fields, at)?;
                     eval.new_struct_set(*id, fields, set.clone(), at)?
                 }
-                Frozen::Tag(sum, index) => Val::Tag(*sum, *index),
+                Frozen::Tag(sum, index) => Val::Tag(
+                    *sum,
+                    eval.c.types.sums[sum.index()].decl.unwrap_or(*sum),
+                    *index,
+                ),
                 Frozen::Variant {
                     sum,
                     index,

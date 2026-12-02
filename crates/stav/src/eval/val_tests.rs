@@ -36,6 +36,7 @@ fn a_capability_is_found_anywhere_in_a_value() {
     }));
     let structure = Val::Struct(Rc::new(StructVal {
         id: StructId::new(0),
+        decl: StructId::new(0),
         fields: vec![Val::Int(1), nested],
         set: vec![true, true],
         depth: 2,
@@ -43,6 +44,7 @@ fn a_capability_is_found_anywhere_in_a_value() {
     assert!(structure.has_capability());
     let variant = Val::Variant(Rc::new(VariantVal {
         sum: SumId::new(0),
+        decl: SumId::new(0),
         index: 0,
         fields: vec![capability()],
         set: vec![true],

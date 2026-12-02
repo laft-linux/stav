@@ -39,8 +39,9 @@ pub(crate) enum Val {
     /// variants.
     Map(Rc<MapVal>),
     Struct(Rc<StructVal>),
-    /// A variant without payload.
-    Tag(SumId, u32),
+    /// A variant without payload: its sum type, its declaration and the
+    /// variant's index.
+    Tag(SumId, SumId, u32),
     /// A variant with payload.
     Variant(Rc<VariantVal>),
     Fn(Rc<FnVal>),
@@ -93,6 +94,9 @@ pub(crate) struct MapVal {
 #[derive(Debug)]
 pub(crate) struct StructVal {
     pub(crate) id: StructId,
+    /// The declaration both this value and a value of another
+    /// instantiation share.
+    pub(crate) decl: StructId,
     pub(crate) fields: Vec<Val>,
     /// Which fields were set, as opposed to taken from their declared
     /// defaults. Contributing the value contributes only the set ones.
@@ -103,6 +107,9 @@ pub(crate) struct StructVal {
 #[derive(Debug)]
 pub(crate) struct VariantVal {
     pub(crate) sum: SumId,
+    /// The declaration both this value and a value of another
+    /// instantiation share.
+    pub(crate) decl: SumId,
     pub(crate) index: u32,
     pub(crate) fields: Vec<Val>,
     /// Which payload fields were given, as opposed to defaulted.
@@ -381,10 +388,10 @@ impl Val {
                         .zip(&b.entries)
                         .all(|((k1, v1), (k2, v2))| k1.equals(k2) && v1.equals(v2))
             }
-            (Val::Struct(a), Val::Struct(b)) => a.id == b.id && all_equal(&a.fields, &b.fields),
-            (Val::Tag(s1, i1), Val::Tag(s2, i2)) => s1 == s2 && i1 == i2,
+            (Val::Struct(a), Val::Struct(b)) => a.decl == b.decl && all_equal(&a.fields, &b.fields),
+            (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => d1 == d2 && i1 == i2,
             (Val::Variant(a), Val::Variant(b)) => {
-                a.sum == b.sum && a.index == b.index && all_equal(&a.fields, &b.fields)
+                a.decl == b.decl && a.index == b.index && all_equal(&a.fields, &b.fields)
             }
             _ => false,
         })
@@ -426,9 +433,9 @@ impl Val {
             (Val::Path(a), Val::Path(b)) => (a.root, &a.rel).cmp(&(b.root, &b.rel)),
             (Val::Symbol(a), Val::Symbol(b)) => (a.ty, &a.text).cmp(&(b.ty, &b.text)),
             (Val::Ref(a), Val::Ref(b)) => (a.target, &a.label).cmp(&(b.target, &b.label)),
-            (Val::Tag(s1, i1), Val::Tag(s2, i2)) => (s1, i1).cmp(&(s2, i2)),
-            (Val::Variant(a), Val::Variant(b)) => (a.sum, a.index)
-                .cmp(&(b.sum, b.index))
+            (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => (d1, i1).cmp(&(d2, i2)),
+            (Val::Variant(a), Val::Variant(b)) => (a.decl, a.index)
+                .cmp(&(b.decl, b.index))
                 .then_with(|| order_all(&a.fields, &b.fields)),
             (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
                 order_all(&a.items, &b.items)
@@ -442,10 +449,10 @@ impl Val {
                 }
                 a.entries.len().cmp(&b.entries.len())
             }
-            (Val::Struct(a), Val::Struct(b)) => {
-                a.id.cmp(&b.id)
-                    .then_with(|| order_all(&a.fields, &b.fields))
-            }
+            (Val::Struct(a), Val::Struct(b)) => a
+                .decl
+                .cmp(&b.decl)
+                .then_with(|| order_all(&a.fields, &b.fields)),
             _ => self.rank().cmp(&other.rank()),
         })
     }
@@ -461,7 +468,7 @@ impl Val {
             Val::Int(i) => i.to_string(),
             Val::Float(f) => format!("{f:?}"),
             Val::Bool(b) => b.to_string(),
-            Val::Tag(sum, index) => types
+            Val::Tag(sum, _, index) => types
                 .sum(*sum)
                 .variants
                 .get(*index as usize)
@@ -538,7 +545,7 @@ impl Val {
                             .collect(),
                     }
                 }
-                Val::Tag(sum, _) => {
+                Val::Tag(sum, _, _) => {
                     let def = types.sum(*sum);
                     Value::Variant {
                         ty: def.name.clone(),

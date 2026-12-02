@@ -43,7 +43,7 @@ use self::host_fns::HostFns;
 use self::load::{Origin, Program, Role, file_kind};
 use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
 use self::totality::{CallGraph, Node};
-use self::types::{StructId, Types};
+use self::types::{StructId, SumId, TypeId, Types};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource, Severity};
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
@@ -654,6 +654,18 @@ struct Checker<'p> {
     /// The span of the argument of a host call whose signature the note of
     /// a diagnostic about it shows, with the note.
     signature_note: Option<(Span, String)>,
+    /// The type parameters of the declaration being resolved.
+    param_scope: Vec<(String, TypeId)>,
+    /// The generic declarations whose fields are being resolved, with their
+    /// own type arguments, for the self-reference rule.
+    decl_stack: Vec<(decls::DeclKey, Vec<TypeId>)>,
+    /// How many aliases are being resolved, whose own parameters make a
+    /// self-reference by another declaration legal.
+    alias_depth: usize,
+    /// The generic struct instantiations whose fields are not filled yet.
+    struct_pending: Vec<StructId>,
+    /// The generic sum instantiations whose variants are not filled yet.
+    sum_pending: Vec<SumId>,
 }
 
 impl<'p> Checker<'p> {
@@ -691,6 +703,11 @@ impl<'p> Checker<'p> {
             host_fns: HostFns::default(),
             nondeterministic: false,
             signature_note: None,
+            param_scope: Vec::new(),
+            decl_stack: Vec::new(),
+            alias_depth: 0,
+            struct_pending: Vec::new(),
+            sum_pending: Vec::new(),
         }
     }
 

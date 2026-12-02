@@ -584,9 +584,11 @@ impl Eval<'_> {
                 let s = *s;
                 let sum = types.sum(s);
                 match sum.variant(key) {
-                    Some((index, v)) if v.fields.is_none() => {
-                        Ok(Val::Tag(s, u32::try_from(index).unwrap_or(u32::MAX)))
-                    }
+                    Some((index, v)) if v.fields.is_none() => Ok(Val::Tag(
+                        s,
+                        types.sums[s.index()].decl.unwrap_or(s),
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                    )),
                     _ => Err(Mismatch(format!(
                         "the key `{key}` is no variant of `{}`",
                         sum.name

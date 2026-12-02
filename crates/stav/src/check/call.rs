@@ -54,15 +54,101 @@ impl<'p> Checker<'p> {
                 let GlobalKind::Fn(sig) = &self.globals[g.index()].kind else {
                     return (TypeId::ERROR, Meaning::Plain);
                 };
-                let (params, ret) = (sig.params.clone(), sig.ret);
+                let (params, ret, type_params, declared_body) = (
+                    sig.params.clone(),
+                    sig.ret,
+                    sig.type_params.clone(),
+                    sig.body_ret,
+                );
                 let name = self.globals[g.index()].name.clone();
                 if let Some(owner) = cx.owner {
                     self.calls.depend(owner, Node::Global(g), cx.file, span);
                 }
-                let slots = self.bind_args(cx, &params, &args, &name, span, receiver);
+                if type_params.is_empty() {
+                    let slots = self.bind_args(cx, &params, &args, &name, span, receiver);
+                    let body_ret = if declared_body == TypeId::ERROR {
+                        ret
+                    } else {
+                        declared_body
+                    };
+                    let fact = CallFact {
+                        callee: Callee::Global(g),
+                        args: slots,
+                        ret,
+                        body_ret,
+                    };
+                    return (ret, Meaning::Call(fact));
+                }
+                let vars: Vec<TypeId> =
+                    type_params.iter().map(|_| self.types.fresh_var()).collect();
+                let instantiated_ret = self.substitute(ret, &type_params, &vars, span);
+                if let Some(expected) = expected {
+                    self.unify(instantiated_ret, expected);
+                }
+                let instantiated: Vec<ParamDef> = params
+                    .iter()
+                    .map(|param| ParamDef {
+                        ty: self.substitute(param.ty, &type_params, &vars, span),
+                        ..param.clone()
+                    })
+                    .collect();
+                let slots = self.bind_args(cx, &instantiated, &args, &name, span, receiver);
+                let ret = self.zonk(instantiated_ret, span);
+                let body_ret = if declared_body == TypeId::ERROR {
+                    ret
+                } else {
+                    let body = self.substitute(declared_body, &type_params, &vars, span);
+                    self.zonk(body, span)
+                };
+                if let Some(owner) = cx.owner {
+                    let mut types: Vec<TypeId> =
+                        instantiated.iter().map(|param| param.ty).collect();
+                    types.push(ret);
+                    self.depend_on_type_defaults(owner, &types, cx.file, span);
+                }
+                let mut unbound = Vec::new();
+                for (param, var) in type_params.iter().zip(&vars) {
+                    let ty = self.types.resolve(*var);
+                    if matches!(self.types.get(self.types.peel(ty)), Type::Var(_)) {
+                        if self.types.contains_var(ret) {
+                            unbound.push(self.types.param_name(*param).to_owned());
+                        }
+                    } else if self.types.has_code(ty) {
+                        self.error(
+                            cx.file,
+                            Diagnostic::error(
+                                "E0412",
+                                span,
+                                format!(
+                                    "the type argument `{}` of `{name}` cannot be `{}`",
+                                    self.types.param_name(*param),
+                                    self.types.render(ty)
+                                ),
+                            )
+                            .with_help("a type argument is a data type"),
+                        );
+                    }
+                }
+                if !unbound.is_empty() {
+                    let plural = if unbound.len() == 1 { "" } else { "s" };
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0430",
+                            span,
+                            format!(
+                                "cannot infer the type parameter{plural} {} of `{name}`",
+                                unbound.join(", ")
+                            ),
+                        )
+                        .with_help("annotate the value or pass an argument that fixes it"),
+                    );
+                }
                 let fact = CallFact {
                     callee: Callee::Global(g),
                     args: slots,
+                    ret,
+                    body_ret,
                 };
                 (ret, Meaning::Call(fact))
             }
@@ -91,12 +177,15 @@ impl<'p> Checker<'p> {
                         .depend(owner, Node::SumDefaults(s), cx.file, span);
                 }
                 let slots = self.bind_args(cx, &fields, &args, &variant.name, span, None);
+                let variant_ty = self.types.intern(Type::Sum(s));
                 let fact = CallFact {
                     callee: Callee::Variant {
                         sum: s,
                         variant: index,
                     },
                     args: slots,
+                    ret: variant_ty,
+                    body_ret: variant_ty,
                 };
                 (self.types.intern(Type::Sum(s)), Meaning::Call(fact))
             }
@@ -148,6 +237,8 @@ impl<'p> Checker<'p> {
                 let fact = CallFact {
                     callee: Callee::Host(h),
                     args: slots,
+                    ret,
+                    body_ret: ret,
                 };
                 (ret, Meaning::Call(fact))
             }
@@ -156,6 +247,8 @@ impl<'p> Checker<'p> {
                 let fact = CallFact {
                     callee: Callee::Builtin(b),
                     args: positional(&args, receiver),
+                    ret: ty,
+                    body_ret: ty,
                 };
                 (ty, Meaning::Call(fact))
             }
@@ -166,9 +259,12 @@ impl<'p> Checker<'p> {
                 {
                     self.expr(cx, v, Some(TypeId::STR));
                 }
+                let symbol_ty = self.types.intern(Type::Symbol(s));
                 let fact = CallFact {
                     callee: Callee::Constructor(s),
                     args: positional(&args, None),
+                    ret: symbol_ty,
+                    body_ret: symbol_ty,
                 };
                 (self.types.intern(Type::Symbol(s)), Meaning::Call(fact))
             }
@@ -204,6 +300,8 @@ impl<'p> Checker<'p> {
                 let fact = CallFact {
                     callee: Callee::Value,
                     args: positional(&args, None),
+                    ret,
+                    body_ret: ret,
                 };
                 (ret, Meaning::Call(fact))
             }
@@ -331,6 +429,42 @@ impl<'p> Checker<'p> {
                     return (CallTarget::Error, None);
                 }
                 if !marker
+                    && cx.lookup(text).is_none()
+                    && let Some(ValueItem::Global(g)) = self.lookup_value(cx.file, text)
+                    && matches!(self.globals[g.index()].kind, GlobalKind::Fn(_))
+                {
+                    if let Some(s) = want.and_then(|w| self.types.as_sum(w))
+                        && self
+                            .types
+                            .sum(s)
+                            .variant(text)
+                            .is_some_and(|(_, v)| v.fields.is_some())
+                    {
+                        self.shadowed_variant(cx, text, token.span(), want);
+                    }
+                    if let Some(owner) = cx.owner {
+                        self.calls
+                            .depend(owner, Node::Global(g), cx.file, token.span());
+                    }
+                    let sig = match &self.globals[g.index()].kind {
+                        GlobalKind::Fn(sig) => sig,
+                        GlobalKind::Let(_) => unreachable!("checked above"),
+                    };
+                    let params: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
+                    let ty = self.types.intern(Type::Fn(params, sig.ret));
+                    let reads = cx.reads[start..].to_vec();
+                    self.fact(
+                        cx,
+                        callee.syntax(),
+                        Fact::Expr(ExprFact {
+                            ty,
+                            meaning: Meaning::Global(g),
+                            reads,
+                        }),
+                    );
+                    return (CallTarget::Global(g), None);
+                }
+                if !marker
                     && (cx.lookup(text).is_some() || self.lookup_value(cx.file, text).is_some())
                 {
                     let (ty, meaning) = self.expr_kind_name_callee(cx, token, want);
@@ -412,6 +546,30 @@ impl<'p> Checker<'p> {
             _ => None,
         };
         let target = match item {
+            Some(PathItem::Value(g))
+                if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)) =>
+            {
+                if let Some(owner) = cx.owner {
+                    self.calls.depend(owner, Node::Global(g), cx.file, span);
+                }
+                let sig = match &self.globals[g.index()].kind {
+                    GlobalKind::Fn(sig) => sig,
+                    GlobalKind::Let(_) => unreachable!("checked above"),
+                };
+                let params: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
+                let ty = self.types.intern(Type::Fn(params, sig.ret));
+                let reads = cx.reads[start..].to_vec();
+                self.fact(
+                    cx,
+                    callee.syntax(),
+                    Fact::Expr(ExprFact {
+                        ty,
+                        meaning: Meaning::Global(g),
+                        reads,
+                    }),
+                );
+                CallTarget::Global(g)
+            }
             Some(PathItem::Value(g)) => {
                 let (ty, meaning) = self.global_value(cx, g, span);
                 let reads = cx.reads[start..].to_vec();
@@ -420,10 +578,7 @@ impl<'p> Checker<'p> {
                     callee.syntax(),
                     Fact::Expr(ExprFact { ty, meaning, reads }),
                 );
-                match self.globals[g.index()].kind {
-                    GlobalKind::Fn(_) => CallTarget::Global(g),
-                    GlobalKind::Let(_) => CallTarget::Value(ty),
-                }
+                CallTarget::Value(ty)
             }
             Some(PathItem::Host(h)) => {
                 let (ty, meaning) = self.host_value(h);
@@ -435,7 +590,22 @@ impl<'p> Checker<'p> {
                 );
                 CallTarget::Host(h)
             }
-            Some(PathItem::Variant(s, index)) => CallTarget::Variant(s, index),
+            Some(PathItem::Variant(s, index)) => match self.variant_instantiation(s, want) {
+                Some(s) => CallTarget::Variant(s, index),
+                None => {
+                    let name = self.types.sums[s.index()].name.clone();
+                    self.error(
+                        cx.file,
+                        Diagnostic::error(
+                            "E0430",
+                            span,
+                            format!("cannot infer the type arguments of `{name}`"),
+                        )
+                        .with_help("annotate the value with the instantiated type"),
+                    );
+                    CallTarget::Error
+                }
+            },
             Some(PathItem::Error) => CallTarget::Error,
             Some(PathItem::Type(_) | PathItem::Module(_)) => {
                 self.error(

@@ -1159,6 +1159,13 @@ impl<'p> Checker<'p> {
         let unit = self.file_unit(id);
         let items: Vec<Item<'p>> = file.parsed.file().items().collect();
         for item in &items {
+            if let Item::Fn(decl) = item
+                && let Some(g) = self.declared_global(id, decl.name(), decl.syntax().index())
+            {
+                self.fn_body(g);
+            }
+        }
+        for item in &items {
             if let Item::Stmt(Stmt::Let(decl)) = item
                 && let Some(g) = self.declared_global(id, decl.name(), decl.syntax().index())
             {
@@ -1166,11 +1173,13 @@ impl<'p> Checker<'p> {
             }
         }
         for s in 0..self.types.structs.len() {
-            if self.types.structs[s].file != id {
+            if self.types.structs[s].file != id || self.types.structs[s].decl.is_some() {
                 continue;
             }
             let sid = StructId::new(s);
             let fields = self.types.structs[s].fields.clone();
+            let params = self.types.structs[s].params.clone();
+            let saved = self.push_params(&params);
             let mut cx = Cx::new(
                 unit,
                 id,
@@ -1203,13 +1212,16 @@ impl<'p> Checker<'p> {
                 cx.reads.clear();
             }
             self.struct_checks(&mut cx, &file.parsed.tree, sid);
+            self.pop_params(saved);
         }
         for s in 0..self.types.sums.len() {
-            if self.types.sums[s].file != id {
+            if self.types.sums[s].file != id || self.types.sums[s].decl.is_some() {
                 continue;
             }
             let sid = super::types::SumId::new(s);
             let variants = self.types.sums[s].variants.clone();
+            let params = self.types.sums[s].params.clone();
+            let saved = self.push_params(&params);
             let mut cx = Cx::new(
                 unit,
                 id,
@@ -1229,13 +1241,7 @@ impl<'p> Checker<'p> {
                     }
                 }
             }
-        }
-        for item in &items {
-            if let Item::Fn(decl) = item
-                && let Some(g) = self.declared_global(id, decl.name(), decl.syntax().index())
-            {
-                self.fn_body(g);
-            }
+            self.pop_params(saved);
         }
     }
 
@@ -1259,7 +1265,14 @@ impl<'p> Checker<'p> {
         let GlobalKind::Fn(sig) = &global.kind else {
             return;
         };
-        let (file, node, params, ret) = (global.file, global.node, sig.params.clone(), sig.ret);
+        let (file, node, params, ret, type_params) = (
+            global.file,
+            global.node,
+            sig.params.clone(),
+            sig.ret,
+            sig.type_params.clone(),
+        );
+        let saved = self.push_params(&type_params);
         let unit = self.file_unit(file);
         let owner = Some(super::totality::Node::Global(g));
         let tree = &self.program.file(file).parsed.tree;
@@ -1296,10 +1309,23 @@ impl<'p> Checker<'p> {
             .node(node)
             .and_then(ast::FnDecl::cast)
             .and_then(ast::FnDecl::body);
+        let mut body_ret = ret;
         if let Some(body) = body {
             self.expr(&mut cx, body, Some(ret));
+            body_ret = self.units[cx.unit.index()]
+                .facts
+                .get(body.syntax().index())
+                .and_then(|fact| match fact {
+                    Fact::Expr(expr) => Some(expr.ty),
+                    _ => None,
+                })
+                .unwrap_or(ret);
+        }
+        if let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind {
+            sig.body_ret = body_ret;
         }
         let Some(read) = self.end_definition(&mut cx, definition) else {
+            self.pop_params(saved);
             return;
         };
         for e in default_nodes.iter().copied().chain(body) {
@@ -1308,6 +1334,7 @@ impl<'p> Checker<'p> {
         if let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind {
             sig.unchecked = Some(read);
         }
+        self.pop_params(saved);
     }
 }
 

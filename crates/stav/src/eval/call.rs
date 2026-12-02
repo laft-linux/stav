@@ -1,12 +1,14 @@
 //! Calls of functions, variants, constructors and function values, and
 //! complete struct values with their defaults.
 
+use std::rc::Rc;
+
 use super::body::Written;
 use super::env::{Env, Slot, bind};
 use super::expr::Cx;
 use super::merge::Frame;
-use super::val::{FnVal, Val};
-use super::{Eval, R};
+use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
+use super::{Eval, R, grow};
 use crate::ast;
 use crate::check::decls::GlobalKind;
 use crate::check::model::{CallFact, Callee, Fact, Meaning};
@@ -59,7 +61,13 @@ impl<'c> Eval<'c> {
                 };
                 let file = self.c.globals[g.index()].file;
                 let (args, _) = self.arguments(cx, (file, params), &fact.args, at, None, false)?;
-                self.call_global(g, args, at)
+                let value = self.call_global(g, args, at)?;
+                let ty = if fact.body_ret == TypeId::ERROR {
+                    fact.ret
+                } else {
+                    fact.body_ret
+                };
+                Ok(self.retype(value, ty))
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -355,6 +363,114 @@ impl<'c> Eval<'c> {
     }
 
     /// Calls a top-level function with its arguments in parameter order.
+    /// Returns `value` with the struct and sum instantiations of `ty`, so
+    /// that a value a generic function built has the caller's concrete
+    /// type.
+    fn retype(&mut self, value: Val, ty: TypeId) -> Val {
+        grow(|| {
+            let ty = self.c.types.resolve(ty);
+            let inner = self
+                .c
+                .types
+                .unwrap_option(ty)
+                .unwrap_or_else(|| self.c.types.peel(ty));
+            match (value, self.c.types.get(inner).clone()) {
+                (Val::Struct(v), Type::Struct(s)) => {
+                    let decl = self.c.types.structs[s.index()].decl.unwrap_or(s);
+                    if v.decl != decl {
+                        return Val::Struct(v);
+                    }
+                    let fields: Vec<Val> = self
+                        .c
+                        .types
+                        .structure(s)
+                        .fields
+                        .iter()
+                        .zip(&v.fields)
+                        .map(|(field, item)| self.retype(item.clone(), field.ty))
+                        .collect();
+                    Val::Struct(Rc::new(StructVal {
+                        id: s,
+                        decl,
+                        fields,
+                        set: v.set.clone(),
+                        depth: v.depth,
+                    }))
+                }
+                (Val::Variant(v), Type::Sum(s)) => {
+                    let decl = self.c.types.sums[s.index()].decl.unwrap_or(s);
+                    if v.decl != decl {
+                        return Val::Variant(v);
+                    }
+                    let fields: Vec<Val> = self
+                        .c
+                        .types
+                        .sum(s)
+                        .variants
+                        .get(v.index as usize)
+                        .and_then(|variant| variant.fields.as_ref())
+                        .map(|defs| {
+                            defs.iter()
+                                .zip(&v.fields)
+                                .map(|(field, item)| self.retype(item.clone(), field.ty))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Val::Variant(Rc::new(VariantVal {
+                        sum: s,
+                        decl,
+                        index: v.index,
+                        fields,
+                        set: v.set.clone(),
+                        depth: v.depth,
+                    }))
+                }
+                (Val::Tag(sum, decl, index), Type::Sum(s)) => {
+                    let target = self.c.types.sums[s.index()].decl.unwrap_or(s);
+                    if decl != target {
+                        Val::Tag(sum, decl, index)
+                    } else {
+                        Val::Tag(s, decl, index)
+                    }
+                }
+                (Val::List(seq), Type::List(item)) => {
+                    let items = seq
+                        .items
+                        .iter()
+                        .map(|value| self.retype(value.clone(), item))
+                        .collect();
+                    Val::List(Rc::new(Seq {
+                        items,
+                        depth: seq.depth,
+                    }))
+                }
+                (Val::Set(seq), Type::Set(item)) => {
+                    let items = seq
+                        .items
+                        .iter()
+                        .map(|value| self.retype(value.clone(), item))
+                        .collect();
+                    Val::Set(Rc::new(Seq {
+                        items,
+                        depth: seq.depth,
+                    }))
+                }
+                (Val::Map(map), Type::Map(key, item)) => {
+                    let entries = map
+                        .entries
+                        .iter()
+                        .map(|(k, v)| (self.retype(k.clone(), key), self.retype(v.clone(), item)))
+                        .collect();
+                    Val::Map(Rc::new(MapVal {
+                        entries,
+                        depth: map.depth,
+                    }))
+                }
+                (value, _) => value,
+            }
+        })
+    }
+
     pub(crate) fn call_global(&mut self, g: GlobalId, args: Vec<Val>, at: SourceSpan) -> R<Val> {
         let global = &self.c.globals[g.index()];
         let GlobalKind::Fn(sig) = &global.kind else {

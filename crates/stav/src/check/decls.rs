@@ -11,9 +11,9 @@ use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{
-    AliasId, CheckDef, FieldDef, GlobalId, Number, OpaqueDef, OpaqueId, ParamDef, Predicate,
-    Refinement, RefinementId, StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId, Type,
-    TypeId, VariantDef,
+    AliasId, CheckDef, FieldDef, GlobalId, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
+    Predicate, Refinement, RefinementId, StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId,
+    Type, TypeId, VarId, VariantDef,
 };
 use super::{Checker, Cx, SelfMode, graph};
 use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
@@ -83,8 +83,17 @@ pub(crate) struct Alias<'p> {
     pub(crate) span: Span,
     /// The type as written.
     pub(crate) ty: ast::Type<'p>,
+    /// The type parameters of the declaration.
+    pub(crate) params: Vec<ParamId>,
     /// How far the type is resolved.
     pub(crate) state: AliasState,
+}
+
+/// The generic declaration whose types are being resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclKey {
+    Struct(StructId),
+    Sum(SumId),
 }
 
 /// How far the type of an alias is resolved.
@@ -134,10 +143,14 @@ pub(crate) enum GlobalKind {
 /// The signature of a top-level function.
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
+    /// The type parameters of the declaration.
+    pub(crate) type_params: Vec<ParamId>,
     /// The parameters in declaration order.
     pub(crate) params: Vec<ParamDef>,
     /// The declared return type.
     pub(crate) ret: TypeId,
+    /// The type of the body expression before it is coerced to `ret`.
+    pub(crate) body_ret: TypeId,
     /// The locals the parameters are bound to in the body.
     pub(crate) binds: Vec<LocalId>,
     /// The read of an opaque field that leaves the body and the parameter
@@ -323,6 +336,7 @@ impl<'p> Checker<'p> {
                     }
                     type_spans.insert(name.clone(), span);
                     let sid = StructId::new(self.types.structs.len());
+                    let params = self.decl_type_params(id, decl.type_params());
                     self.types.structs.push(StructDef {
                         name: name.clone(),
                         file: id,
@@ -330,6 +344,10 @@ impl<'p> Checker<'p> {
                         fields: Vec::new(),
                         checks: Vec::new(),
                         doc: ast::doc_comment(decl.syntax()),
+                        params,
+                        decl: None,
+                        args: Vec::new(),
+                        filled: false,
                     });
                     scope.types.insert(name, TypeItem::Struct(sid));
                 }
@@ -343,23 +361,31 @@ impl<'p> Checker<'p> {
                     type_spans.insert(name.clone(), span);
                     if let Some(ty) = decl.aliased() {
                         let alias = AliasId::new(self.aliases.len());
+                        let params = self.decl_type_params(id, decl.type_params());
                         self.aliases.push(Alias {
                             name: name.clone(),
                             file: id,
                             span,
                             ty,
+                            params,
                             state: AliasState::Pending,
                         });
                         scope.types.insert(name, TypeItem::Alias(alias));
                         continue;
                     }
                     let sid = SumId::new(self.types.sums.len());
+                    let params = self.decl_type_params(id, decl.type_params());
                     self.types.sums.push(SumDef {
                         name: name.clone(),
                         file: id,
                         span,
                         variants: Vec::new(),
                         doc: ast::doc_comment(decl.syntax()),
+                        node: decl.syntax().index(),
+                        params,
+                        decl: None,
+                        args: Vec::new(),
+                        filled: false,
                     });
                     scope.types.insert(name, TypeItem::Sum(sid));
                 }
@@ -383,14 +409,17 @@ impl<'p> Checker<'p> {
                     }
                     spans.insert(name.clone(), span);
                     let g = GlobalId::new(self.globals.len());
+                    let type_params = self.decl_type_params(id, decl.type_params());
                     self.globals.push(Global {
                         name: name.clone(),
                         file: id,
                         span,
                         node: decl.syntax().index(),
                         kind: GlobalKind::Fn(FnSig {
+                            type_params,
                             params: Vec::new(),
                             ret: TypeId::ERROR,
+                            body_ret: TypeId::ERROR,
                             binds: Vec::new(),
                             unchecked: None,
                         }),
@@ -565,7 +594,9 @@ impl<'p> Checker<'p> {
                         let Some(name) = decl.name() else { continue };
                         match scope.types.get(name.text()).copied() {
                             Some(TypeItem::Sum(sid)) if self.types.sum(sid).span == name.span() => {
-                                self.resolve_sum(id, sid, decl);
+                                if !self.types.sum(sid).filled {
+                                    self.resolve_sum(id, sid, decl);
+                                }
                             }
                             Some(TypeItem::Alias(alias))
                                 if self.aliases[alias.index()].span == name.span() =>
@@ -607,10 +638,145 @@ impl<'p> Checker<'p> {
                 }
             }
         }
+        self.fill_pending();
         self.check_pending_predicates();
     }
 
+    /// Adds the default expressions of every struct and sum that occurs in
+    /// `types` to the call graph, for the termination rule.
+    pub(super) fn depend_on_type_defaults(
+        &mut self,
+        owner: Node,
+        types: &[TypeId],
+        file: FileId,
+        span: Span,
+    ) {
+        let mut work: Vec<TypeId> = types.to_vec();
+        let mut seen_structs = std::collections::BTreeSet::new();
+        let mut seen_sums = std::collections::BTreeSet::new();
+        while let Some(ty) = work.pop() {
+            let ty = self.types.resolve(ty);
+            match self.types.get(self.types.peel(ty)).clone() {
+                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
+                    work.push(t);
+                }
+                Type::Map(k, v) => {
+                    work.push(k);
+                    work.push(v);
+                }
+                Type::Fn(params, ret) => {
+                    work.extend(params);
+                    work.push(ret);
+                }
+                Type::FnName(f) => work.push(f),
+                Type::Struct(s) => {
+                    let def = &self.types.structs[s.index()];
+                    let decl = def.decl.unwrap_or(s);
+                    if seen_structs.insert(decl.index()) {
+                        self.calls
+                            .depend(owner, Node::StructDefaults(decl), file, span);
+                    }
+                    work.extend(def.args.iter().copied());
+                    work.extend(def.fields.iter().map(|field| field.ty));
+                }
+                Type::Sum(s) => {
+                    let def = &self.types.sums[s.index()];
+                    let decl = def.decl.unwrap_or(s);
+                    if seen_sums.insert(decl.index()) {
+                        self.calls
+                            .depend(owner, Node::SumDefaults(decl), file, span);
+                    }
+                    work.extend(def.args.iter().copied());
+                    for variant in &def.variants {
+                        if let Some(fields) = &variant.fields {
+                            work.extend(fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Returns the instantiation of a generic sum that the expected type
+    /// names, or the declaration itself.
+    pub(super) fn variant_instantiation(&self, s: SumId, want: Option<TypeId>) -> Option<SumId> {
+        if self.types.sums[s.index()].params.is_empty() {
+            return Some(s);
+        }
+        let want = want?;
+        match self.types.get(self.types.peel(want)) {
+            Type::Sum(spec) if self.types.sums[spec.index()].decl == Some(s) => Some(*spec),
+            _ => None,
+        }
+    }
+
+    /// Creates the type parameters of a declaration, reporting duplicate
+    /// and reserved names.
+    fn decl_type_params(
+        &mut self,
+        file: FileId,
+        list: Option<ast::TypeParamList<'p>>,
+    ) -> Vec<ParamId> {
+        let mut out = Vec::new();
+        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
+        for token in list.into_iter().flat_map(ast::TypeParamList::params) {
+            let name = token.text().to_owned();
+            if let Some(&first) = seen.get(&name) {
+                self.duplicate(file, &name, token.span(), first);
+                continue;
+            }
+            if BUILTIN_TYPE_NAMES.contains(&name.as_str()) {
+                self.error(
+                    file,
+                    Diagnostic::error(
+                        "E0301",
+                        token.span(),
+                        format!("`{name}` is the name of a built-in type"),
+                    )
+                    .with_help("choose another name for the type parameter"),
+                );
+                continue;
+            }
+            seen.insert(name.clone(), token.span());
+            out.push(self.types.fresh_param(name));
+        }
+        out
+    }
+
+    /// Makes the type parameters `params` the names in scope for type
+    /// resolution, and returns the scope it replaced.
+    pub(super) fn push_params(&mut self, params: &[ParamId]) -> Vec<(String, TypeId)> {
+        let saved = std::mem::take(&mut self.param_scope);
+        self.param_scope = params
+            .iter()
+            .map(|p| {
+                (
+                    self.types.param_name(*p).to_owned(),
+                    self.types.intern(Type::Param(*p)),
+                )
+            })
+            .collect();
+        saved
+    }
+
+    pub(super) fn pop_params(&mut self, saved: Vec<(String, TypeId)>) {
+        self.param_scope = saved;
+    }
+
+    /// Returns the type arguments of a declaration's own parameters.
+    fn decl_args(&mut self, params: &[ParamId]) -> Vec<TypeId> {
+        params
+            .iter()
+            .map(|p| self.types.intern(Type::Param(*p)))
+            .collect()
+    }
+
     fn resolve_struct(&mut self, file: FileId, sid: StructId, decl: ast::StructDecl<'p>) {
+        let base = self.types.structs[sid.index()].clone();
+        let saved = self.push_params(&base.params);
+        let decl_args = self.decl_args(&base.params);
+        self.decl_stack.push((DeclKey::Struct(sid), decl_args));
         let owner = Some(Node::StructDefaults(sid));
         let mut fields: Vec<FieldDef> = Vec::new();
         let mut seen: BTreeMap<String, Span> = BTreeMap::new();
@@ -694,10 +860,13 @@ impl<'p> Checker<'p> {
             .collect();
         self.types.structs[sid.index()].fields = fields;
         self.types.structs[sid.index()].checks = checks;
+        self.types.structs[sid.index()].filled = true;
+        self.decl_stack.pop();
+        self.pop_params(saved);
     }
 
     fn check_field_type(&mut self, file: FileId, ty: TypeId, span: Span) {
-        if self.types.has_code(ty) {
+        if self.types.has_code_outside_args(ty) {
             self.error(
                 file,
                 Diagnostic::error(
@@ -713,6 +882,10 @@ impl<'p> Checker<'p> {
     }
 
     fn resolve_sum(&mut self, file: FileId, sid: SumId, decl: ast::TypeDecl<'p>) {
+        let base = self.types.sums[sid.index()].clone();
+        let saved = self.push_params(&base.params);
+        let decl_args = self.decl_args(&base.params);
+        self.decl_stack.push((DeclKey::Sum(sid), decl_args));
         let owner = Some(Node::SumDefaults(sid));
         let mut variants: Vec<VariantDef> = Vec::new();
         let mut seen: BTreeMap<String, Span> = BTreeMap::new();
@@ -759,6 +932,9 @@ impl<'p> Checker<'p> {
             });
         }
         self.types.sums[sid.index()].variants = variants;
+        self.types.sums[sid.index()].filled = true;
+        self.decl_stack.pop();
+        self.pop_params(saved);
     }
 
     /// Resolves the parameters of a function, a variant or a lambda,
@@ -817,6 +993,11 @@ impl<'p> Checker<'p> {
     }
 
     fn resolve_fn(&mut self, file: FileId, g: GlobalId, decl: ast::FnDecl<'p>) {
+        let type_params = match &self.globals[g.index()].kind {
+            GlobalKind::Fn(sig) => sig.type_params.clone(),
+            GlobalKind::Let(_) => Vec::new(),
+        };
+        let saved = self.push_params(&type_params);
         let owner = Some(Node::Global(g));
         let params = decl
             .params()
@@ -830,6 +1011,7 @@ impl<'p> Checker<'p> {
             sig.params = params;
             sig.ret = ret;
         }
+        self.pop_params(saved);
     }
 
     /// Returns the type `ty` written in `file` denotes, reporting unknown
@@ -892,6 +1074,20 @@ impl<'p> Checker<'p> {
         let item = match segments.as_slice() {
             [name] => {
                 let name = name.text();
+                if let Some((_, ty)) = self.param_scope.iter().find(|(n, _)| n == name) {
+                    let ty = *ty;
+                    if !args.is_empty() {
+                        self.error(
+                            file,
+                            Diagnostic::error(
+                                "E0444",
+                                named.syntax().span(),
+                                format!("`{name}` takes no type arguments"),
+                            ),
+                        );
+                    }
+                    return ty;
+                }
                 if BUILTIN_TYPE_NAMES.contains(&name) {
                     return self.builtin_type(file, name, &args, named.syntax().span(), owner);
                 }
@@ -931,61 +1127,561 @@ impl<'p> Checker<'p> {
             );
             return TypeId::ERROR;
         };
-        if !args.is_empty() {
+        let arity = match item {
+            TypeItem::Struct(s) => self.types.structs[s.index()].params.len(),
+            TypeItem::Sum(s) => self.types.sums[s.index()].params.len(),
+            TypeItem::Alias(a) => self.aliases[a.index()].params.len(),
+            _ => 0,
+        };
+        if args.len() != arity {
+            let message = match arity {
+                0 => format!("`{}` takes no type arguments", path.syntax().text()),
+                1 => format!("`{}` takes one type argument", path.syntax().text()),
+                n => format!("`{}` takes {n} type arguments", path.syntax().text()),
+            };
+            self.error(
+                file,
+                Diagnostic::error("E0444", named.syntax().span(), message),
+            );
+            for arg in &args {
+                self.resolve_type(file, *arg, owner);
+            }
+            return TypeId::ERROR;
+        }
+        let resolved: Vec<TypeId> = args
+            .iter()
+            .map(|arg| self.resolve_type(file, *arg, owner))
+            .collect();
+        let arg_spans: Vec<Span> = args.iter().map(|arg| arg.syntax().span()).collect();
+        match item {
+            TypeItem::Struct(s) if arity == 0 => self.types.intern(Type::Struct(s)),
+            TypeItem::Struct(s) => {
+                self.specialize_struct(s, &resolved, &arg_spans, file, span, true)
+            }
+            TypeItem::Sum(s) if arity == 0 => self.types.intern(Type::Sum(s)),
+            TypeItem::Sum(s) => self.specialize_sum(s, &resolved, &arg_spans, file, span, true),
+            TypeItem::Symbol(s) => self.types.intern(Type::Symbol(s)),
+            TypeItem::Opaque(o) => self.types.intern(Type::Opaque(o)),
+            TypeItem::Alias(alias) => {
+                let Some(base) = self.resolve_alias(alias) else {
+                    let name = self.aliases[alias.index()].name.clone();
+                    self.error(
+                        file,
+                        Diagnostic::error("E0410", span, format!("`{name}` refers to itself"))
+                            .with_help("an alias names another type, so it cannot contain itself"),
+                    );
+                    return TypeId::ERROR;
+                };
+                if let Some(owner) = owner {
+                    self.calls.depend(owner, Node::Alias(alias), file, span);
+                }
+                if arity == 0 {
+                    base
+                } else {
+                    self.check_type_args(&resolved, &arg_spans, file);
+                    let params = self.aliases[alias.index()].params.clone();
+                    self.substitute(base, &params, &resolved, span)
+                }
+            }
+        }
+    }
+
+    /// Reports `E0412` for a type argument that holds a function, a part or
+    /// a capability, except inside an `FnName`.
+    fn check_type_args(&mut self, args: &[TypeId], spans: &[Span], file: FileId) {
+        for (arg, at) in args.iter().zip(spans) {
+            if self.types.has_code_outside_args(*arg) {
+                self.error(
+                    file,
+                    Diagnostic::error(
+                        "E0412",
+                        *at,
+                        format!("a type argument cannot be `{}`", self.types.render(*arg)),
+                    )
+                    .with_help("functions, parts and capabilities are not data"),
+                );
+                return;
+            }
+        }
+    }
+
+    /// Returns the instantiation of a generic struct with `args`.
+    fn specialize_struct(
+        &mut self,
+        decl: StructId,
+        args: &[TypeId],
+        arg_spans: &[Span],
+        file: FileId,
+        span: Span,
+        check: bool,
+    ) -> TypeId {
+        if self.alias_depth == 0
+            && let Some((_, decl_args)) = self
+                .decl_stack
+                .iter()
+                .rev()
+                .find(|(key, _)| *key == DeclKey::Struct(decl))
+            && decl_args.as_slice() != args
+        {
+            let name = self.types.structs[decl.index()].name.clone();
             self.error(
                 file,
                 Diagnostic::error(
-                    "E0444",
-                    named.syntax().span(),
-                    format!("`{}` takes no type arguments", path.syntax().text()),
+                    "E0410",
+                    span,
+                    format!("`{name}` refers to itself with other type arguments"),
+                )
+                .with_help(
+                    "a generic declaration may refer to itself only with its own type parameters",
                 ),
             );
+            return TypeId::ERROR;
         }
-        self.types.intern(match item {
-            TypeItem::Struct(s) => Type::Struct(s),
-            TypeItem::Sum(s) => Type::Sum(s),
-            TypeItem::Symbol(s) => Type::Symbol(s),
-            TypeItem::Opaque(o) => Type::Opaque(o),
-            TypeItem::Alias(alias) => {
-                return match self.resolve_alias(alias) {
-                    Some(ty) => {
-                        if let Some(owner) = owner {
-                            self.calls.depend(owner, Node::Alias(alias), file, span);
-                        }
-                        ty
-                    }
-                    None => {
-                        let name = self.aliases[alias.index()].name.clone();
-                        self.error(
-                            file,
-                            Diagnostic::error("E0410", span, format!("`{name}` refers to itself"))
-                                .with_help(
-                                    "an alias names another type, so it cannot contain itself",
-                                ),
-                        );
-                        TypeId::ERROR
-                    }
-                };
+        if let Some(&id) = self.types.struct_specs.get(&(decl, args.to_vec())) {
+            return self.types.intern(Type::Struct(id));
+        }
+        if self.types.structs.len() + self.types.sums.len() > 100_000 {
+            self.error(
+                file,
+                Diagnostic::error(
+                    "E0410",
+                    span,
+                    "a generic declaration is instantiated too many times",
+                )
+                .with_help(
+                    "the declarations instantiate each other with ever larger type arguments",
+                ),
+            );
+            return TypeId::ERROR;
+        }
+        if check {
+            self.check_type_args(args, arg_spans, file);
+        }
+        let base = self.types.structs[decl.index()].clone();
+        let rendered: Vec<String> = args.iter().map(|a| self.types.render(*a)).collect();
+        let id = StructId::new(self.types.structs.len());
+        self.types.structs.push(StructDef {
+            name: format!("{}<{}>", base.name, rendered.join(", ")),
+            file: base.file,
+            span: base.span,
+            fields: Vec::new(),
+            checks: Vec::new(),
+            doc: base.doc.clone(),
+            params: Vec::new(),
+            decl: Some(decl),
+            args: args.to_vec(),
+            filled: false,
+        });
+        self.types.struct_specs.insert((decl, args.to_vec()), id);
+        self.struct_pending.push(id);
+        if base.filled {
+            self.fill_struct(id);
+        }
+        self.types.intern(Type::Struct(id))
+    }
+
+    /// Returns the instantiation of a generic sum with `args`.
+    fn specialize_sum(
+        &mut self,
+        decl: SumId,
+        args: &[TypeId],
+        arg_spans: &[Span],
+        file: FileId,
+        span: Span,
+        check: bool,
+    ) -> TypeId {
+        if self.alias_depth == 0
+            && let Some((_, decl_args)) = self
+                .decl_stack
+                .iter()
+                .rev()
+                .find(|(key, _)| *key == DeclKey::Sum(decl))
+            && decl_args.as_slice() != args
+        {
+            let name = self.types.sums[decl.index()].name.clone();
+            self.error(
+                file,
+                Diagnostic::error(
+                    "E0410",
+                    span,
+                    format!("`{name}` refers to itself with other type arguments"),
+                )
+                .with_help(
+                    "a generic declaration may refer to itself only with its own type parameters",
+                ),
+            );
+            return TypeId::ERROR;
+        }
+        if let Some(&id) = self.types.sum_specs.get(&(decl, args.to_vec())) {
+            return self.types.intern(Type::Sum(id));
+        }
+        if self.types.structs.len() + self.types.sums.len() > 100_000 {
+            self.error(
+                file,
+                Diagnostic::error(
+                    "E0410",
+                    span,
+                    "a generic declaration is instantiated too many times",
+                )
+                .with_help(
+                    "the declarations instantiate each other with ever larger type arguments",
+                ),
+            );
+            return TypeId::ERROR;
+        }
+        if check {
+            self.check_type_args(args, arg_spans, file);
+        }
+        let base = self.types.sums[decl.index()].clone();
+        let rendered: Vec<String> = args.iter().map(|a| self.types.render(*a)).collect();
+        let id = SumId::new(self.types.sums.len());
+        self.types.sums.push(SumDef {
+            name: format!("{}<{}>", base.name, rendered.join(", ")),
+            file: base.file,
+            span: base.span,
+            variants: Vec::new(),
+            doc: base.doc.clone(),
+            node: base.node,
+            params: Vec::new(),
+            decl: Some(decl),
+            args: args.to_vec(),
+            filled: false,
+        });
+        self.types.sum_specs.insert((decl, args.to_vec()), id);
+        self.sum_pending.push(id);
+        if base.filled {
+            self.fill_sum(id);
+        }
+        self.types.intern(Type::Sum(id))
+    }
+
+    /// Fills the fields of a struct instantiation from its declaration.
+    fn fill_struct(&mut self, id: StructId) {
+        if self.types.structs[id.index()].filled {
+            return;
+        }
+        let Some(decl) = self.types.structs[id.index()].decl else {
+            return;
+        };
+        if !self.types.structs[decl.index()].filled {
+            self.struct_pending.push(id);
+            return;
+        }
+        let base = self.types.structs[decl.index()].clone();
+        let args = self.types.structs[id.index()].args.clone();
+        self.decl_stack.push((DeclKey::Struct(decl), args.clone()));
+        let mut fields = Vec::with_capacity(base.fields.len());
+        for field in &base.fields {
+            let mut field = field.clone();
+            field.ty = self.substitute(field.ty, &base.params, &args, field.ty_span);
+            fields.push(field);
+        }
+        let def = &mut self.types.structs[id.index()];
+        def.fields = fields;
+        def.checks = base.checks.clone();
+        def.filled = true;
+        self.decl_stack.pop();
+    }
+
+    /// Resolves a sum declaration that a key type uses before its own item
+    /// is reached, and fills the instantiation the key names.
+    fn ensure_sum_resolved(&mut self, sid: SumId) {
+        let Some(def) = self.types.sums.get(sid.index()) else {
+            return;
+        };
+        let decl = def.decl.unwrap_or(sid);
+        if self.types.sums[decl.index()].filled {
+            if sid != decl && !self.types.sums[sid.index()].filled {
+                self.fill_sum(sid);
             }
-        })
+            return;
+        }
+        if self
+            .decl_stack
+            .iter()
+            .any(|(key, _)| *key == DeclKey::Sum(decl))
+        {
+            return;
+        }
+        let file = self.types.sums[decl.index()].file;
+        let node = self.types.sums[decl.index()].node;
+        let Some(decl_ast) = self
+            .program
+            .file(file)
+            .parsed
+            .tree
+            .node(node)
+            .and_then(ast::TypeDecl::cast)
+        else {
+            return;
+        };
+        self.resolve_sum(file, decl, decl_ast);
+        if sid != decl && !self.types.sums[sid.index()].filled {
+            self.fill_sum(sid);
+        }
+    }
+
+    /// Fills the variants of a sum instantiation from its declaration.
+    fn fill_sum(&mut self, id: SumId) {
+        if self.types.sums[id.index()].filled {
+            return;
+        }
+        let Some(decl) = self.types.sums[id.index()].decl else {
+            return;
+        };
+        if !self.types.sums[decl.index()].filled {
+            self.sum_pending.push(id);
+            return;
+        }
+        let base = self.types.sums[decl.index()].clone();
+        let args = self.types.sums[id.index()].args.clone();
+        self.decl_stack.push((DeclKey::Sum(decl), args.clone()));
+        let mut variants = Vec::with_capacity(base.variants.len());
+        for variant in &base.variants {
+            let mut variant = variant.clone();
+            if let Some(fields) = &mut variant.fields {
+                for field in fields {
+                    field.ty = self.substitute(field.ty, &base.params, &args, field.ty_span);
+                }
+            }
+            variants.push(variant);
+        }
+        let def = &mut self.types.sums[id.index()];
+        def.variants = variants;
+        def.filled = true;
+        self.decl_stack.pop();
+    }
+
+    fn fill_pending(&mut self) {
+        loop {
+            let next = self
+                .struct_pending
+                .pop()
+                .map(DeclKey::Struct)
+                .or_else(|| self.sum_pending.pop().map(DeclKey::Sum));
+            let Some(next) = next else { break };
+            match next {
+                DeclKey::Struct(id) if !self.types.structs[id.index()].filled => {
+                    self.fill_struct(id)
+                }
+                DeclKey::Sum(id) if !self.types.sums[id.index()].filled => self.fill_sum(id),
+                _ => {}
+            }
+        }
+    }
+
+    /// Unifies two types, binding inference variables, and undoes every
+    /// binding if they do not unify.
+    pub(super) fn unify(&mut self, a: TypeId, b: TypeId) -> bool {
+        let mut trail = Vec::new();
+        let ok = self.unify_in(a, b, &mut trail);
+        if !ok {
+            for (var, old) in trail.into_iter().rev() {
+                self.types.vars[var.index()] = old;
+            }
+        }
+        ok
+    }
+
+    fn unify_in(&mut self, a: TypeId, b: TypeId, trail: &mut Vec<(VarId, Option<TypeId>)>) -> bool {
+        let (a, b) = (self.types.resolve(a), self.types.resolve(b));
+        let (a, b) = (self.types.peel(a), self.types.peel(b));
+        if a == b {
+            return true;
+        }
+        if self.types.has_error(a) || self.types.has_error(b) {
+            return true;
+        }
+        match (self.types.get(a).clone(), self.types.get(b).clone()) {
+            (Type::Var(var), _) => {
+                let old = self.types.vars[var.index()];
+                self.types.vars[var.index()] = Some(b);
+                trail.push((var, old));
+                true
+            }
+            (_, Type::Var(var)) => {
+                let old = self.types.vars[var.index()];
+                self.types.vars[var.index()] = Some(a);
+                trail.push((var, old));
+                true
+            }
+            (Type::List(x), Type::List(y))
+            | (Type::Set(x), Type::Set(y))
+            | (Type::Option(x), Type::Option(y))
+            | (Type::FnName(x), Type::FnName(y)) => self.unify_in(x, y, trail),
+            (Type::Map(k1, v1), Type::Map(k2, v2)) => {
+                self.unify_in(k1, k2, trail) && self.unify_in(v1, v2, trail)
+            }
+            (Type::Fn(p1, r1), Type::Fn(p2, r2)) => {
+                p1.len() == p2.len()
+                    && p1
+                        .iter()
+                        .zip(&p2)
+                        .all(|(x, y)| self.unify_in(*x, *y, trail))
+                    && self.unify_in(r1, r2, trail)
+            }
+            (Type::Struct(x), Type::Struct(y)) => {
+                self.unify_nominal(true, x.index(), y.index(), trail)
+            }
+            (Type::Sum(x), Type::Sum(y)) => self.unify_nominal(false, x.index(), y.index(), trail),
+            (Type::Param(x), Type::Param(y)) => x == y,
+            _ => false,
+        }
+    }
+
+    /// Unifies two struct or sum types, which must instantiate the same
+    /// declaration with arguments that unify.
+    fn unify_nominal(
+        &mut self,
+        is_struct: bool,
+        x: usize,
+        y: usize,
+        trail: &mut Vec<(VarId, Option<TypeId>)>,
+    ) -> bool {
+        if x == y {
+            return true;
+        }
+        if is_struct {
+            let first = &self.types.structs[x];
+            let second = &self.types.structs[y];
+            let (Some(decl_x), Some(decl_y)) = (first.decl, second.decl) else {
+                return false;
+            };
+            if decl_x != decl_y || first.args.len() != second.args.len() {
+                return false;
+            }
+            let args_x = first.args.clone();
+            let args_y = second.args.clone();
+            return args_x
+                .iter()
+                .zip(&args_y)
+                .all(|(a, b)| self.unify_in(*a, *b, trail));
+        }
+        let first = &self.types.sums[x];
+        let second = &self.types.sums[y];
+        let (Some(decl_x), Some(decl_y)) = (first.decl, second.decl) else {
+            return false;
+        };
+        if decl_x != decl_y || first.args.len() != second.args.len() {
+            return false;
+        }
+        let args_x = first.args.clone();
+        let args_y = second.args.clone();
+        args_x
+            .iter()
+            .zip(&args_y)
+            .all(|(a, b)| self.unify_in(*a, *b, trail))
+    }
+
+    /// Returns `ty` with every inference variable resolved and every
+    /// instantiation rebuilt from its resolved arguments.
+    pub(super) fn zonk(&mut self, ty: TypeId, span: Span) -> TypeId {
+        self.substitute(ty, &[], &[], span)
+    }
+
+    /// Returns `ty` with the type parameters `params` replaced by `args`.
+    pub(super) fn substitute(
+        &mut self,
+        ty: TypeId,
+        params: &[ParamId],
+        args: &[TypeId],
+        span: Span,
+    ) -> TypeId {
+        let ty = self.types.resolve(ty);
+        match self.types.get(self.types.peel(ty)).clone() {
+            Type::Param(p) => params
+                .iter()
+                .position(|param| *param == p)
+                .and_then(|index| args.get(index).copied())
+                .map(|arg| self.types.resolve(arg))
+                .unwrap_or(ty),
+            Type::List(t) => {
+                let t = self.substitute(t, params, args, span);
+                self.types.list(t)
+            }
+            Type::Set(t) => {
+                let t = self.substitute(t, params, args, span);
+                self.types.set(t)
+            }
+            Type::Option(t) => {
+                let t = self.substitute(t, params, args, span);
+                self.types.intern(Type::Option(t))
+            }
+            Type::Map(k, v) => {
+                let k = self.substitute(k, params, args, span);
+                let v = self.substitute(v, params, args, span);
+                self.types.map(k, v)
+            }
+            Type::Fn(ps, ret) => {
+                let ps: Vec<TypeId> = ps
+                    .iter()
+                    .map(|p| self.substitute(*p, params, args, span))
+                    .collect();
+                let ret = self.substitute(ret, params, args, span);
+                self.types.intern(Type::Fn(ps, ret))
+            }
+            Type::FnName(f) => {
+                let f = self.substitute(f, params, args, span);
+                self.types.intern(Type::FnName(f))
+            }
+            Type::Refined(base, refinement) => {
+                let base = self.substitute(base, params, args, span);
+                self.types.intern(Type::Refined(base, refinement))
+            }
+            Type::Struct(s) => {
+                let def = self.types.structs[s.index()].clone();
+                if let Some(decl) = def.decl {
+                    let current = def.args.clone();
+                    let next: Vec<TypeId> = current
+                        .iter()
+                        .map(|arg| self.substitute(*arg, params, args, span))
+                        .collect();
+                    if next != current {
+                        return self.specialize_struct(decl, &next, &[], def.file, span, false);
+                    }
+                }
+                ty
+            }
+            Type::Sum(s) => {
+                let def = self.types.sums[s.index()].clone();
+                if let Some(decl) = def.decl {
+                    let current = def.args.clone();
+                    let next: Vec<TypeId> = current
+                        .iter()
+                        .map(|arg| self.substitute(*arg, params, args, span))
+                        .collect();
+                    if next != current {
+                        return self.specialize_sum(decl, &next, &[], def.file, span, false);
+                    }
+                }
+                ty
+            }
+            _ => ty,
+        }
     }
 
     /// Returns the type an alias names, resolving it on first use, or
     /// `None` while it is being resolved, when a use refers to the alias
     /// itself.
-    fn resolve_alias(&mut self, alias: AliasId) -> Option<TypeId> {
+    pub(super) fn resolve_alias(&mut self, alias: AliasId) -> Option<TypeId> {
         match self.aliases[alias.index()].state {
             AliasState::Done(ty) => return Some(ty),
             AliasState::InProgress => return None,
             AliasState::Pending => {}
         }
         self.aliases[alias.index()].state = AliasState::InProgress;
-        let Alias { file, ty, .. } = self.aliases[alias.index()].clone();
+        let Alias {
+            file, ty, params, ..
+        } = self.aliases[alias.index()].clone();
+        let saved = self.push_params(&params);
+        self.alias_depth += 1;
         let resolved = if self.unknown_variant_like(alias) {
             TypeId::ERROR
         } else {
             self.resolve_type(file, ty, Some(Node::Alias(alias)))
         };
+        self.alias_depth -= 1;
+        self.pop_params(saved);
         self.aliases[alias.index()].state = AliasState::Done(resolved);
         Some(resolved)
     }
@@ -1009,6 +1705,7 @@ impl<'p> Checker<'p> {
         if named.args().next().is_some()
             || BUILTIN_TYPE_NAMES.contains(&text)
             || UNRESERVED_TYPE_NAMES.contains(&text)
+            || self.param_scope.iter().any(|(name, _)| name == text)
             || self.lookup_type(file, text).is_some()
         {
             return false;
@@ -1071,6 +1768,7 @@ impl<'p> Checker<'p> {
                 .map(String::as_str)
                 .chain(BUILTIN_TYPE_NAMES)
                 .chain(UNRESERVED_TYPE_NAMES)
+                .chain(self.param_scope.iter().map(|(name, _)| name.as_str()))
                 .collect()
         };
         did_you_mean(name, candidates)
@@ -1129,6 +1827,9 @@ impl<'p> Checker<'p> {
             "Data" => TypeId::DATA,
             "List" => self.types.list(resolved[0]),
             "Set" => {
+                if let Type::Sum(s) = self.types.get(self.types.peel(resolved[0])).clone() {
+                    self.ensure_sum_resolved(s);
+                }
                 if !self.types.is_key(resolved[0]) {
                     self.not_key(file, resolved[0], arg_span(0), "a set element");
                     return TypeId::ERROR;
@@ -1136,6 +1837,9 @@ impl<'p> Checker<'p> {
                 self.types.set(resolved[0])
             }
             "Map" => {
+                if let Type::Sum(s) = self.types.get(self.types.peel(resolved[0])).clone() {
+                    self.ensure_sum_resolved(s);
+                }
                 if !self.types.is_map_key(resolved[0]) {
                     self.not_key(file, resolved[0], arg_span(0), "a map key");
                     return TypeId::ERROR;
@@ -1618,6 +2322,22 @@ impl<'p> Checker<'p> {
                     "declare `struct {name} {{ ... }}` in the entry file"
                 )),
             );
+        }
+        if let Some(root) = found
+            && !self.types.structs[root.index()].params.is_empty()
+        {
+            let file = self.program.entries.first().copied();
+            self.report(
+                file,
+                Diagnostic::error(
+                    "E0444",
+                    Span { start: 0, end: 0 },
+                    format!("the root struct `{name}` cannot have type parameters"),
+                )
+                .with_help("declare a root struct with no type parameters"),
+            );
+            self.root = None;
+            return;
         }
         self.root = found;
     }
