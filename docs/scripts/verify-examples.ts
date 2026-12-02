@@ -3,7 +3,8 @@
 // Markers in the Markdown sources drive the checks:
 //
 // - `<!-- file: NAME -->` writes the next code block to NAME in a scratch
-//   directory that belongs to the page.
+//   directory that belongs to the page. Its `cache` is the cache directory of
+//   every command, so an example can hold the packages a program imports.
 // - `<!-- run: ARGS -->` runs `stav ARGS` in that directory. When a code
 //   block follows directly, it must equal everything the command printed.
 //   Otherwise the command must succeed.
@@ -87,7 +88,12 @@ function events(text: string): Event[] {
 function run(args: string, cwd: string, input?: string) {
   const result = Bun.spawnSync(['sh', '-c', `"$STAV_BIN" ${args}`], {
     cwd,
-    env: { ...process.env, STAV_BIN: stav, NO_COLOR: '1' },
+    env: {
+      ...process.env,
+      STAV_BIN: stav,
+      NO_COLOR: '1',
+      XDG_CACHE_HOME: join(cwd, 'cache'),
+    },
     stdin: input === undefined ? 'ignore' : new TextEncoder().encode(input),
   })
   const stdout = result.stdout.toString()

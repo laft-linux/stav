@@ -88,6 +88,8 @@ This installs the `stav` command. Building it needs Rust 1.89 or newer.
 
 `check` and `eval` take the root struct `Root` from the entry file, and `--root` names another one. Imports and part files cannot leave the directory of the entry file unless `--root-dir` names a wider one. `--std <DIR>` serves the modules `std/<name>` from the files `<DIR>/<name>.stav`. `--message-format json` writes diagnostics as one JSON object per line.
 
+A program whose directory holds a `stav.pkg` imports the packages it declares as `pkg/<name>`, read from the files `stav fetch` locked.
+
 The exit status is 0 on success, 1 when a diagnostic is an error or `fmt --check` finds a file that would change, 2 on a usage error, and 3 when a file cannot be read or written.
 
 ## Embedding

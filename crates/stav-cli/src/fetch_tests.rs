@@ -50,7 +50,11 @@ fn tar_of(files: &[Entry<'_>]) -> Vec<u8> {
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip_with_level(bytes, flate2::Compression::default())
+}
+
+fn gzip_with_level(bytes: &[u8], level: flate2::Compression) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), level);
     encoder.write_all(bytes).expect("the archive compresses");
     encoder.finish().expect("the archive compresses")
 }
@@ -768,4 +772,251 @@ fn an_archive_of_another_kind_is_refused() {
     )
     .expect_err("the URL is not an archive");
     assert!(matches!(error, FetchError::Message(_)));
+}
+
+/// Returns the names of `count` empty files.
+fn many_names(count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("f{i}.stav")).collect()
+}
+
+/// Returns `names` as the entries of an archive.
+fn entries_of(names: &[String]) -> Vec<Entry<'_>> {
+    names.iter().map(|name| (name.as_str(), "", FILE)).collect()
+}
+
+#[test]
+#[ignore = "it unpacks 20 000 files, which takes about half a minute"]
+fn an_archive_of_30_000_empty_files_fails_the_entry_limit() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let names = many_names(30_000);
+    let bytes = archive(&entries_of(&names));
+    let error = unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None)
+        .expect_err("the entry limit is enforced");
+    assert!(
+        matches!(&error, FetchError::Message(m) if m.contains("entry limit of 20000")),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs::read_dir(cache.pkgs()).expect("packages list").count(),
+        0
+    );
+}
+
+#[test]
+fn changed_bytes_with_the_same_tree_match_the_lock() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let files = [
+        ("stav.pkg", A, FILE),
+        ("lib.stav", "fn f() -> Int = 1\n", FILE),
+    ];
+    let packed = downloads([A_URL], [archive(&files)]);
+    let repacked = downloads(
+        [A_URL],
+        [gzip_with_level(
+            &tar_of(&files),
+            flate2::Compression::fast(),
+        )],
+    );
+    assert_ne!(packed.0[A_URL], repacked.0[A_URL], "the archives differ");
+    let root = root_with(&[("a", A_URL)]);
+    let first = fetcher(&cache, &packed, &root, &BTreeMap::new(), None)
+        .fetch("a", A_URL, ROOT)
+        .expect("the archive unpacks");
+    let lock = BTreeMap::from([("a".to_owned(), first.clone())]);
+    fs::remove_dir_all(cache.tree(hash_hex(&first.hash))).expect("the tree is removed");
+    let second = fetcher(&cache, &repacked, &root, &lock, None)
+        .fetch("a", A_URL, ROOT)
+        .expect("the repacked archive has the locked tree");
+    assert_eq!(second, first);
+}
+
+#[test]
+fn an_error_at_any_entry_leaves_no_final_or_staging_directory() {
+    let files = [
+        ("stav.pkg", A, FILE),
+        ("a.stav", "a\n", FILE),
+        ("b.stav", "b\n", FILE),
+        ("c.stav", "c\n", FILE),
+        ("d/lib.stav", "d\n", FILE),
+    ];
+    let bytes = archive(&files);
+    for entries in 0..files.len() {
+        let temp = TempDir::new();
+        let cache = cache(&temp);
+        let error = unpack(&cache, A_URL, &bytes, &limits(entries, 1 << 20), None)
+            .expect_err("the entry limit stops the unpack");
+        assert!(
+            matches!(&error, FetchError::Message(m) if m.contains("entry limit")),
+            "{error:?}"
+        );
+        assert_eq!(
+            fs::read_dir(cache.pkgs()).expect("packages list").count(),
+            0
+        );
+        assert_eq!(fs::read_dir(cache.tmp()).expect("staging lists").count(), 0);
+    }
+}
+
+/// The environment variables that make
+/// `a_killed_fetch_leaves_only_a_complete_final_directory` unpack an archive
+/// instead of testing, for the parent that kills it.
+const KILL_ARCHIVE: &str = "STAV_TEST_UNPACK_ARCHIVE";
+const KILL_CACHE: &str = "STAV_TEST_UNPACK_CACHE";
+const KILL_TEST: &str = "fetch::tests::a_killed_fetch_leaves_only_a_complete_final_directory";
+
+/// Counts the regular files below `dir`.
+fn files_below(dir: &Path) -> usize {
+    fs::read_dir(dir)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("an entry").path())
+        .map(|path| if path.is_dir() { files_below(&path) } else { 1 })
+        .sum()
+}
+
+#[test]
+fn a_killed_fetch_leaves_only_a_complete_final_directory() {
+    const COUNT: usize = 1_000;
+    if let Ok(archive_path) = std::env::var(KILL_ARCHIVE) {
+        let cache = Cache::at(PathBuf::from(
+            std::env::var_os(KILL_CACHE).expect("a cache"),
+        ));
+        let _ = fs::create_dir_all(cache.pkgs());
+        let _ = fs::create_dir_all(cache.tmp());
+        let bytes = fs::read(archive_path).expect("the archive is read");
+        let _ = unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None);
+        return;
+    }
+    let temp = TempDir::new();
+    let names = many_names(COUNT);
+    let archive_path = temp.path.join("many.tar.gz");
+    fs::write(&archive_path, archive(&entries_of(&names))).expect("the archive is written");
+    let cache_dir = temp.path.join("cache");
+    let cache = Cache::at(cache_dir.clone());
+    fs::create_dir_all(cache.pkgs()).expect("the cache is writable");
+    fs::create_dir_all(cache.tmp()).expect("the cache is writable");
+    let unpacked = unpack(
+        &cache,
+        A_URL,
+        &fs::read(&archive_path).expect("the archive is read"),
+        &FetchLimits::default(),
+        None,
+    )
+    .expect("the archive unpacks");
+    fs::remove_dir_all(cache.tree(hash_hex(&unpacked.hash))).expect("the tree is removed");
+
+    for millis in [
+        20, 60, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800,
+    ] {
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args(["--exact", KILL_TEST])
+                .env(KILL_ARCHIVE, &archive_path)
+                .env(KILL_CACHE, &cache_dir)
+                .spawn()
+                .expect("the child starts");
+        std::thread::sleep(Duration::from_millis(millis));
+        child.kill().expect("the child is killed");
+        child.wait().expect("the child is gone");
+        for entry in fs::read_dir(cache.pkgs()).expect("packages list") {
+            let tree = entry.expect("a package").path();
+            assert_eq!(
+                files_below(&tree),
+                COUNT,
+                "the tree published before a kill after {millis} ms is complete"
+            );
+        }
+    }
+}
+
+/// Checks the program of `project` with the packages in `cache`. Nothing in
+/// the check can download: the `stav` crate has no network dependency, which
+/// the test `dependencies.rs` of that crate pins.
+fn check_project(project: &Path, cache: &Cache) -> Result<String, String> {
+    let packages = stav::Packages::from_lock(project, cache.pkgs()).map_err(|e| e.to_string())?;
+    let host = stav::Host::new(stav::MemoryLoader::new().with_file(
+        project.join("main.stav"),
+        "import \"pkg/a\" as a\n\nstruct Root { x: Int = a.twice(2) }\n",
+    ));
+    let mut root = stav::RootSpec::new(
+        "Root",
+        vec![project.join("main.stav")],
+        vec![stav::ImportRoot::new(project)],
+    );
+    root.packages = Some(packages);
+    let checked = stav::check(&host, &root).map_err(|d| format!("{d}"))?;
+    let value = checked
+        .eval(&stav::Limits::default())
+        .map_err(|d| format!("{d}"))?;
+    Ok(value
+        .value()
+        .render(stav::Format::Json)
+        .expect("the value renders"))
+}
+
+#[test]
+fn a_program_checks_after_the_fetch_and_not_before() {
+    let temp = TempDir::new();
+    let fetched = cache(&temp);
+    let project = temp.path.join("project");
+    fs::create_dir_all(&project).expect("the project directory is writable");
+    fs::write(
+        project.join("stav.pkg"),
+        "name = \"root\"\nversion = \"1.0.0\"\ndeps.a.url = \"https://e.com/a.tar.gz\"\n",
+    )
+    .expect("the manifest is written");
+    let files = [
+        ("stav.pkg", A, FILE),
+        ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
+    ];
+    let good = downloads([A_URL], [archive(&files)]);
+    let tampered = downloads(
+        [A_URL],
+        [archive(&[
+            ("stav.pkg", A, FILE),
+            ("lib.stav", "fn twice(n: Int) -> Int = n * 3\n", FILE),
+        ])],
+    );
+
+    let error = check_project(&project, &fetched).expect_err("nothing is fetched");
+    assert!(
+        error.contains("E0723") && error.contains("does not exist"),
+        "{error}"
+    );
+
+    let root = root_with(&[("a", A_URL)]);
+    let entry = fetcher(&fetched, &good, &root, &BTreeMap::new(), None)
+        .fetch("a", A_URL, ROOT)
+        .expect("the package resolves");
+    let lock = stav::Lock {
+        packages: BTreeMap::from([("a".to_owned(), entry.clone())]),
+    };
+    write_lock(&project.join("stav.lock"), &lock).expect("the lock is written");
+
+    let elsewhere = temp.path.join("elsewhere");
+    let error =
+        check_project(&project, &Cache::at(elsewhere.clone())).expect_err("this cache is empty");
+    assert!(
+        error.contains("E0721: `a` is locked, but it is not in the cache"),
+        "{error}"
+    );
+    assert_eq!(
+        check_project(&project, &fetched).expect("it checks"),
+        "{\n  \"x\": 4\n}\n"
+    );
+
+    fs::remove_dir_all(fetched.tree(hash_hex(&entry.hash))).expect("the tree is removed");
+    let error = fetcher(&fetched, &tampered, &root, &lock.packages, None)
+        .fetch("a", A_URL, ROOT)
+        .expect_err("the archive changed");
+    assert!(matches!(&error, FetchError::Code("E0722", _)), "{error:?}");
+    assert_eq!(
+        fs::read_dir(fetched.pkgs()).expect("packages list").count(),
+        0
+    );
+    assert_eq!(
+        fs::read_dir(fetched.tmp()).expect("staging lists").count(),
+        0
+    );
 }
