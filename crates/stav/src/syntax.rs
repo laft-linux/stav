@@ -87,6 +87,8 @@ pub enum NodeKind {
     MapComp,
     /// `Type { key = value }`.
     StructLit,
+    /// `base with { key = value }`, a record update.
+    WithExpr,
     /// `(expression)`.
     Paren,
     /// `callee(arguments)`.

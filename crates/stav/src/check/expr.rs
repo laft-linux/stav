@@ -173,6 +173,7 @@ impl<'p> Checker<'p> {
             Expr::Map(map) => self.map_literal(cx, map, expected, want, partial),
             Expr::MapComp(comp) => self.map_comp(cx, comp, want),
             Expr::StructLit(lit) => self.struct_lit(cx, lit, partial),
+            Expr::With(with) => self.with_expr(cx, with, expected, partial),
             Expr::Paren(paren) => match paren.expr() {
                 Some(inner) => {
                     cx.partial = partial;
@@ -1213,7 +1214,7 @@ impl<'p> Checker<'p> {
                 if !partial && self.constructs(cx, s, span) {
                     return (TypeId::ERROR, Meaning::Plain);
                 }
-                self.struct_entries(cx, s, &entries, span, partial);
+                self.struct_entries(cx, s, &entries, span, partial, true);
                 return (want.unwrap_or(TypeId::ERROR), Meaning::Struct(s));
             }
             Some(Type::Map(k, v)) => {
@@ -1335,6 +1336,7 @@ impl<'p> Checker<'p> {
         entries: &[ast::MapEntry<'p>],
         span: Span,
         partial: bool,
+        complete: bool,
     ) {
         let mut set: BTreeMap<String, Span> = BTreeMap::new();
         for entry in entries {
@@ -1410,7 +1412,7 @@ impl<'p> Checker<'p> {
             self.calls
                 .depend(owner, Node::StructDefaults(s), cx.file, span);
         }
-        if partial {
+        if partial || !complete {
             return;
         }
         let def = self.types.structure(s);
@@ -1446,6 +1448,50 @@ impl<'p> Checker<'p> {
         true
     }
 
+    /// Checks `base with { field = value }`: a copy of the struct `base`
+    /// whose named fields are replaced, with the same type.
+    fn with_expr(
+        &mut self,
+        cx: &mut Cx,
+        with: ast::WithExpr<'p>,
+        expected: Option<TypeId>,
+        partial: bool,
+    ) -> (TypeId, Meaning) {
+        let span = with.syntax().span();
+        let (Some(base), Some(fields)) = (with.base(), with.fields()) else {
+            return (TypeId::ERROR, Meaning::Plain);
+        };
+        let ty = self.expr(cx, base, expected);
+        let peeled = self.types.peel(ty);
+        if matches!(self.types.get(peeled), Type::Error) {
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        let Type::Struct(s) = self.types.get(peeled).clone() else {
+            let shown = self.types.render_plain(ty);
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0401",
+                    span,
+                    format!("a record update needs a struct, found `{shown}`"),
+                )
+                .with_help("write `value with { field = value }` on a struct value"),
+            );
+            for entry in fields.entries() {
+                if let Some(v) = entry.value() {
+                    self.expr(cx, v, None);
+                }
+            }
+            return (TypeId::ERROR, Meaning::Plain);
+        };
+        if !partial && self.constructs(cx, s, span) {
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        let entries: Vec<ast::MapEntry<'p>> = fields.entries().collect();
+        self.struct_entries(cx, s, &entries, span, partial, false);
+        (self.types.intern(Type::Struct(s)), Meaning::Struct(s))
+    }
+
     fn struct_lit(
         &mut self,
         cx: &mut Cx,
@@ -1479,7 +1525,7 @@ impl<'p> Checker<'p> {
         if !partial && self.constructs(cx, s, span) {
             return (TypeId::ERROR, Meaning::Plain);
         }
-        self.struct_entries(cx, s, &entries, span, partial);
+        self.struct_entries(cx, s, &entries, span, partial, true);
         (self.types.intern(Type::Struct(s)), Meaning::Struct(s))
     }
 

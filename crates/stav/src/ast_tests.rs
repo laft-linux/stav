@@ -70,6 +70,17 @@ fn sexp(expr: Option<Expr<'_>>) -> String {
                     .collect()
             )
         ),
+        Expr::With(w) => format!(
+            "(with {} {{{}}})",
+            sexp(w.base()),
+            list(
+                w.fields()
+                    .into_iter()
+                    .flat_map(|m| m.entries())
+                    .map(|e| format!("{}={}", key(e.key()), sexp(e.value())))
+                    .collect()
+            )
+        ),
         Expr::Paren(p) => sexp(p.expr()),
         Expr::Call(call) => {
             let args = call

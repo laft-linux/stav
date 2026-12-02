@@ -817,6 +817,8 @@ choice! {
         MapComp(MapComp),
         /// `Type { key = value }`.
         StructLit(StructLit),
+        /// `base with { key = value }`.
+        With(WithExpr),
         /// `(expression)`.
         Paren(Paren),
         /// `callee(arguments)`.
@@ -1173,6 +1175,27 @@ impl<'a> MapComp<'a> {
 node! {
     /// `Type { key = value }`.
     StructLit = StructLit
+}
+
+node! {
+    /// `base with { key = value }`, a copy of a struct with some fields
+    /// replaced.
+    WithExpr = WithExpr
+}
+
+impl<'a> WithExpr<'a> {
+    /// Returns the expression that is copied.
+    pub fn base(self) -> Option<Expr<'a>> {
+        child(self.0)
+    }
+
+    /// Returns the field values that replace the ones of the base.
+    ///
+    /// A base that is itself a map literal is a `Map` node too, so this is
+    /// the last `Map` child, which is always the update's own braces.
+    pub fn fields(self) -> Option<Map<'a>> {
+        children(self.0).last()
+    }
 }
 
 impl<'a> StructLit<'a> {

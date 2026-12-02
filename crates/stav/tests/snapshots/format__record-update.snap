@@ -1,0 +1,11 @@
+---
+source: crates/stav/tests/format.rs
+expression: formatted
+---
+struct Item { name: Str, tags: List<Str> = [], count: Int = 0 }
+
+struct Root {
+  a: Item = Item { name = "a" }
+  b: Item = self.a with { count = 2, tags = ["y"] }
+  c: Item = self.a with { name = "c", count = self.a.count + 1 }
+}

@@ -516,15 +516,68 @@ impl<'c> Eval<'c> {
         self.build(id, fields, at)
     }
 
+    /// Evaluates `base with { field = value }`: a copy of the struct value
+    /// with the named fields replaced, and the same type and set flags.
+    pub(crate) fn with_value(
+        &mut self,
+        cx: &Cx<'_>,
+        with: ast::WithExpr<'c>,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let (Some(base), Some(fields)) = (with.base(), with.fields()) else {
+            return Err(self.bug(cx.file, at.span, "a record update is incomplete"));
+        };
+        let base = self.expr(cx, base)?;
+        let Val::Struct(base) = base else {
+            return Err(self.bug(cx.file, at.span, "a record update has no struct"));
+        };
+        let id = base.id;
+        let mut values = base.fields.clone();
+        let mut set = base.set.clone();
+        for entry in fields.entries() {
+            let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
+                continue;
+            };
+            let name = self.key_text(cx, key)?;
+            let Some((index, _)) = self.c.types.structure(id).field(&name) else {
+                return Err(self.bug(
+                    cx.file,
+                    key.span(),
+                    "a record update names an unknown field",
+                ));
+            };
+            let ty = self.c.types.structure(id).fields[index].ty;
+            let value_at = cx.at(value.syntax().span());
+            let value = self.expr(cx, value)?;
+            self.refine(ty, &value, value_at)?;
+            values[index] = value;
+            set[index] = true;
+        }
+        let fields: Vec<Field> = values.into_iter().map(Field::Ready).collect();
+        self.build_with_set(id, fields, set, at)
+    }
+
     /// Builds a struct value from the fields a literal sets, evaluating
     /// the defaults of the others and checking them against the
     /// refinements of their fields.
     pub(crate) fn build(&mut self, id: StructId, fields: Vec<Field>, at: SourceSpan) -> R<Val> {
-        let count = fields.len();
         let set: Vec<bool> = fields
             .iter()
             .map(|f| matches!(f, Field::Ready(_)))
             .collect();
+        self.build_with_set(id, fields, set, at)
+    }
+
+    /// Builds a struct value from fields that are all set, using the given
+    /// set flags, which a record update carries from the value it copies.
+    pub(crate) fn build_with_set(
+        &mut self,
+        id: StructId,
+        fields: Vec<Field>,
+        set: Vec<bool>,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let count = fields.len();
         let index = self.caches.building.len();
         self.caches.building.push(Building { id, fields });
         let mut values = Vec::with_capacity(count);

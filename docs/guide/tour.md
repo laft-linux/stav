@@ -151,7 +151,7 @@ An empty literal such as `[]` or `{}` needs a type from its context. `let xs = [
 
 A `struct` declares named fields with types, optional defaults and optional refinements. A field without a default must be set, unless its type is an `Option`, which defaults to `none`.
 
-A struct literal names the struct and sets some fields. Fields it leaves out take their defaults. When the expected type is already known, the struct name can be left out. A field can take its value from the name of the field by writing the name alone, so `Point { x, y = 1 }` sets `x = x` and `y = 1`. That works only in a literal that names its struct.
+A struct literal names the struct and sets some fields. Fields it leaves out take their defaults. A record update copies a struct and replaces fields: `base with { x = 1 }` has the fields of `base` except where the braces set them. When the expected type is already known, the struct name can be left out. A field can take its value from the name of the field by writing the name alone, so `Point { x, y = 1 }` sets `x = x` and `y = 1`. That works only in a literal that names its struct.
 
 <!-- file: structs.stav -->
 

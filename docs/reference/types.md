@@ -89,7 +89,7 @@ error[E0411]: `Int` cannot be a map key
 
 ## Structs
 
-A struct declares named fields. Each field has a type and may have a default value and a [`block` clause](/reference/expressions#blocks).
+A struct declares named fields. Each field has a type and may have a default value and a [`block` clause](/reference/expressions#blocks). A record update copies a struct and replaces fields, as [expressions](/reference/expressions#record-update) describes.
 
 <!-- file: structs.stav -->
 

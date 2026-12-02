@@ -109,6 +109,19 @@ impl Parser<'_> {
         }
         let depth = self.depth;
         loop {
+            // A record update here would read its `{` as the body of an
+            // `if`, a `for` or a `match`, so it needs parentheses there.
+            if !no_struct && self.at(T::Ident) && self.current_text() == "with" && self.with_brace()
+            {
+                if !self.enter() {
+                    break;
+                }
+                self.start_node_at(checkpoint, NodeKind::WithExpr);
+                self.bump();
+                self.map(true);
+                self.finish_node();
+                continue;
+            }
             let kind = match self.current() {
                 T::Dot | T::QuestionDot => NodeKind::FieldExpr,
                 T::LBracket => NodeKind::IndexExpr,
@@ -141,6 +154,22 @@ impl Parser<'_> {
         }
         self.depth = depth;
         true
+    }
+
+    /// Returns whether the `with` at the current token is followed by a `{`
+    /// on the same line, which makes it the record update operator. The
+    /// lexer reads `with{...}` as one symbol word, so a space is required.
+    fn with_brace(&self) -> bool {
+        let next = self.nth_index(1);
+        let Some(token) = self.tokens.get(next) else {
+            return false;
+        };
+        if token.kind != T::LBrace {
+            return false;
+        }
+        let start = self.current_span().end;
+        let end = token.span.start;
+        !self.source.get(start..end).unwrap_or("\n").contains('\n')
     }
 
     /// Parses a primary expression and returns whether it found one.

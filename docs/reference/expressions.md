@@ -15,7 +15,7 @@ Binary operators, from the loosest to the tightest binding:
 | 5 | `+` `-` `++` | left |
 | 6 | `*` `/` `%` | left |
 
-The prefix operators `!` and `-` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]`, `[start..end]` and calls bind tightest of all.
+The prefix operators `!` and `-` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]`, `[start..end]`, calls and `with { ... }` bind tightest of all.
 
 | Operator | Operands | Result |
 |---|---|---|
@@ -32,6 +32,7 @@ The prefix operators `!` and `-` bind tighter than every binary operator, and th
 | `a ?? b` | `Option<T>` and `T` | the value inside `a`, or `b` when `a` is `none` |
 | `a[i]` | `List<T>` and `Int`, or `Map<K, V>` and `K` | the element. An index out of range or a missing key is [E0604](/reference/error-codes#e0604). Use [`get`](/reference/builtins) for an `Option` instead. |
 | `xs[i..j]` | a `List<T>` or a `Str`, with two `Int` bounds | the slice from `i` up to `j`, without `j`. Either bound may be left out, and `xs[..]` is a copy of `xs`. Bounds outside `0 <= i <= j <= len(xs)` are [E0604](/reference/error-codes#e0604). |
+| `a with { f = v }` | a struct | a copy of `a` with the fields in the braces replaced. The result has the type of `a`, and a name that is no field of it is [E0302](/reference/error-codes#e0302). |
 
 The bounds of a slice count elements for a list and Unicode scalar values for a string, as `len` does. The end is exclusive, as in `range`:
 
@@ -484,6 +485,50 @@ quotas  = {for l in [Level.debug, info, warn] -> l = len("#{l}")}
 fn web(name: Str) -> Part<Root> = part {
   server "#{name}" { replicas = default(2) }
 }
+```
+
+## Record update
+
+`value with { field = value }` copies a struct value and replaces the named fields. It replaces values and never merges them: a list field becomes exactly the list written, whatever the base held. The value must be a struct, and every name must be a field of it, with a suggestion when one is misspelt. A space separates `with` from the `{`, because the lexer otherwise reads `with{...}` as a symbol word with an option-constraint group. Inside the braces, a bare name sets the field of that name to the value of the name, as in a struct literal.
+
+<!-- file: record-update.stav -->
+
+```stav
+struct Item {
+  name: Str
+  tags: List<Str> = []
+}
+
+struct Root {
+  base: Item = Item { name = "a", tags = ["x", "z"] }
+  next: Item = self.base with { tags = ["y"], name = "b" }
+}
+```
+
+<!-- run: eval record-update.stav -->
+
+```json
+{
+  "base": {
+    "name": "a",
+    "tags": [
+      "x",
+      "z"
+    ]
+  },
+  "next": {
+    "name": "b",
+    "tags": [
+      "y"
+    ]
+  }
+}
+```
+
+It keeps state threaded through `fold` short:
+
+```stav
+let counts = fold(lines, Count {}, fn(c: Count, line: Str) = c with { count = c.count + 1 })
 ```
 
 ## Statements
