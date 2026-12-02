@@ -494,7 +494,7 @@ An unknown code is a usage error, with exit status 2.
 
 ## `stav fetch`
 
-`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The lock records every package with its version, URL and the hash of its files, so that the next fetch and every later check use exactly the same files.
+`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The dependencies that are known at any moment download eight at a time, and the first package that fails stops the fetch. The lock records every package with its version, URL and the hash of its files, so that the next fetch and every later check use exactly the same files.
 
 <!-- file: stav.pkg -->
 

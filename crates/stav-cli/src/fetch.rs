@@ -1,10 +1,12 @@
 //! The `fetch` command: resolves the manifest's dependencies, downloads and
 //! unpacks them into the cache, and writes the lock.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
@@ -20,6 +22,13 @@ const MIB: u64 = 1024 * 1024;
 const TAR_BLOCK: u64 = 512;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const BEYOND_LIMITS: &str = "the archive expands beyond its limits";
+/// The archives that download at the same time.
+const WORKERS: usize = 8;
+/// The dependent that the root manifest is named by.
+const ROOT: &str = "the root manifest";
+/// Counts the staging directories of this process, so that two of them
+/// never share a name.
+static STAGING: AtomicU64 = AtomicU64::new(0);
 
 /// The limits of one fetch.
 #[derive(Debug, Clone, Copy)]
@@ -129,8 +138,8 @@ impl From<io::Error> for FetchError {
     }
 }
 
-/// Downloads an archive.
-trait Download {
+/// Downloads an archive. A fetch calls it from several threads at once.
+trait Download: Sync {
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>, String>;
 }
 
@@ -181,45 +190,149 @@ struct Fetcher<'a> {
     limits: FetchLimits,
     update: Option<&'a str>,
     lock: &'a BTreeMap<String, LockEntry>,
-    packages: BTreeMap<String, LockEntry>,
-    dependents: BTreeMap<String, Vec<(String, String)>>,
-    expanded: u64,
     root: BTreeMap<String, String>,
+    state: Mutex<State>,
+    idle: Condvar,
 }
 
-impl Fetcher<'_> {
-    fn fetch(&mut self, name: &str, url: &str, dependent: &str) -> Result<LockEntry, FetchError> {
-        let url = self
+/// What the workers share.
+#[derive(Default)]
+struct State {
+    /// The packages resolved so far. A package is entered before its
+    /// archive downloads, with an empty version and hash, so that a
+    /// second request for its name meets it.
+    packages: BTreeMap<String, LockEntry>,
+    /// Every package that declares a name, with the URL it declares.
+    dependents: BTreeMap<String, Vec<(String, String)>>,
+    /// The expanded size of the archives that downloaded.
+    expanded: u64,
+    /// The packages that wait for a worker.
+    queue: VecDeque<Job>,
+    /// The jobs a worker is on.
+    busy: usize,
+    /// The error that stopped the workers.
+    failure: Option<FetchError>,
+}
+
+/// A package that a manifest declares, and that manifest.
+struct Job {
+    name: String,
+    url: String,
+    dependent: String,
+}
+
+impl<'a> Fetcher<'a> {
+    fn new(
+        cache: &'a Cache,
+        download: &'a dyn Download,
+        limits: FetchLimits,
+        update: Option<&'a str>,
+        lock: &'a BTreeMap<String, LockEntry>,
+        root: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            cache,
+            download,
+            limits,
+            update,
+            lock,
+            root,
+            state: Mutex::new(State::default()),
+            idle: Condvar::new(),
+        }
+    }
+
+    /// Resolves the dependencies of the root and returns the packages of
+    /// the lock. Downloads run on scoped threads, and the first error
+    /// stops every worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the first package that cannot be resolved.
+    fn run(&self) -> Result<BTreeMap<String, LockEntry>, FetchError> {
+        if self.root.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.state().queue = self
             .root
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| url.to_owned());
-        let url = url.as_str();
-        if let Some(entry) = self.packages.get(name) {
-            if entry.url == url {
-                return Ok(entry.clone());
+            .iter()
+            .map(|(name, url)| Job {
+                name: name.clone(),
+                url: url.clone(),
+                dependent: ROOT.to_owned(),
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..WORKERS {
+                scope.spawn(|| {
+                    while let Some(job) = self.take() {
+                        let _busy = Busy(self);
+                        if let Err(error) = self.resolve(job) {
+                            self.state().failure.get_or_insert(error);
+                            return;
+                        }
+                    }
+                });
             }
-            let mut names: Vec<&str> = self
-                .dependents
-                .get(name)
-                .map(|list| {
-                    list.iter()
-                        .map(|(dependent, _)| dependent.as_str())
-                        .collect()
-                })
-                .unwrap_or_default();
-            names.push(dependent);
-            names.sort_unstable();
-            names.dedup();
-            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-            return Err(FetchError::Code(
-                "E0720",
-                format!(
-                    "`{name}` has two URLs: `{}` and `{url}`, and {} depend on it",
-                    entry.url,
-                    names.join(", ")
-                ),
-            ));
+        });
+        let mut state = self.state();
+        if let Some(error) = state.failure.take() {
+            return Err(error);
+        }
+        Ok(std::mem::take(&mut state.packages))
+    }
+
+    /// The state of the workers. A worker's panic is raised again once the
+    /// threads are joined, so a poisoned lock only has to be opened.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Takes the next job. A worker that finds no job waits while another
+    /// is still resolving a package, because that package may declare more,
+    /// and stops when a failure is recorded or nothing is left to wait for.
+    fn take(&self) -> Option<Job> {
+        let mut state = self.state();
+        loop {
+            if state.failure.is_some() {
+                return None;
+            }
+            if let Some(job) = state.queue.pop_front() {
+                state.busy += 1;
+                return Some(job);
+            }
+            if state.busy == 0 {
+                return None;
+            }
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    /// Resolves one package, then queues its dependencies.
+    fn resolve(&self, job: Job) -> Result<(), FetchError> {
+        let name = job.name.as_str();
+        let url = self.root.get(name).cloned().unwrap_or(job.url);
+        let url = url.as_str();
+        {
+            let mut state = self.state();
+            match state.packages.get(name) {
+                Some(entry) if entry.url == url => return Ok(()),
+                Some(_) => return Err(conflict(&state, name, url, &job.dependent)),
+                None => {}
+            }
+            state.packages.insert(
+                job.name.clone(),
+                LockEntry {
+                    version: String::new(),
+                    url: url.to_owned(),
+                    hash: String::new(),
+                },
+            );
         }
         let forced = match self.update {
             Some("") => true,
@@ -254,8 +367,9 @@ impl Fetcher<'_> {
             None => {
                 let expected = locked.as_ref().map(|entry| entry.hash.as_str());
                 let unpacked = self.download_and_unpack(name, url, expected)?;
-                self.expanded += unpacked.expanded;
-                if self.expanded > self.limits.total {
+                let mut state = self.state();
+                state.expanded += unpacked.expanded;
+                if state.expanded > self.limits.total {
                     return Err(FetchError::Message(format!(
                         "the packages expand to more than the fetch limit of {} MiB",
                         self.limits.total / MIB
@@ -270,19 +384,26 @@ impl Fetcher<'_> {
             url: url.to_owned(),
             hash: format!("b3:{hash}"),
         });
-        self.packages.insert(name.to_owned(), entry.clone());
+        let mut state = self.state();
+        state.packages.insert(job.name.clone(), entry);
         for (dep, url) in manifest.deps {
-            self.dependents
+            state
+                .dependents
                 .entry(dep.clone())
                 .or_default()
-                .push((name.to_owned(), url.clone()));
-            self.fetch(&dep, &url, name)?;
+                .push((job.name.clone(), url.clone()));
+            state.queue.push_back(Job {
+                name: dep,
+                url,
+                dependent: job.name.clone(),
+            });
         }
-        Ok(entry)
+        self.idle.notify_all();
+        Ok(())
     }
 
     fn download_and_unpack(
-        &mut self,
+        &self,
         name: &str,
         url: &str,
         expected: Option<&str>,
@@ -312,65 +433,107 @@ impl Fetcher<'_> {
     }
 }
 
+/// The job a worker is on. Once no worker is on a job it wakes the
+/// workers that wait for one, so that they take what was queued or stop,
+/// also when the worker panicked.
+struct Busy<'a>(&'a Fetcher<'a>);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.busy -= 1;
+        if state.busy == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// The error of a package that two manifests declare at two URLs.
+fn conflict(state: &State, name: &str, url: &str, dependent: &str) -> FetchError {
+    let mut names: Vec<&str> = state
+        .dependents
+        .get(name)
+        .map(|list| {
+            list.iter()
+                .map(|(dependent, _)| dependent.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.push(dependent);
+    names.sort_unstable();
+    names.dedup();
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    FetchError::Code(
+        "E0720",
+        format!(
+            "`{name}` has two URLs: `{}` and `{url}`, and {} depend on it",
+            state.packages[name].url,
+            names.join(", ")
+        ),
+    )
+}
+
 /// Runs `fetch`.
 ///
 /// # Errors
 ///
-/// Returns an error when the manifest cannot be read, a cache directory
-/// cannot be used, or the lock cannot be written.
+/// Returns an error when the cache cannot be used.
 pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
     let limits = match args.limits() {
         Ok(limits) => limits,
         Err(error) => return report(error, emitter),
     };
-    let manifest_path = args.dir.join("stav.pkg");
-    let source =
-        fs::read_to_string(&manifest_path).map_err(|error| read_error(&manifest_path, &error))?;
-    let manifest = match stav::manifest::check(&source) {
-        Ok(manifest) => manifest,
-        Err(diagnostics) => {
-            emitter.diagnostics(&diagnostics)?;
-            return Ok(Status::Failure);
-        }
-    };
-    let lock_path = args.dir.join("stav.lock");
-    let lock = match read_lock(&lock_path) {
-        Ok(lock) => lock,
-        Err(message) => return report(FetchError::Code("E0723", message), emitter),
-    };
     let cache = match Cache::discover() {
         Ok(cache) => cache,
         Err(message) => return report(FetchError::Message(message), emitter),
     };
+    let lock_path = args.dir.join("stav.lock");
+    match fetch_into(
+        &args.dir,
+        &lock_path,
+        &cache,
+        &Http::new(),
+        limits,
+        args.update.as_deref(),
+    ) {
+        Ok(()) => Ok(Status::Success),
+        Err(error) => report(error, emitter),
+    }
+}
+
+/// Fetches the dependencies of the manifest in `dir` into `cache`, and
+/// writes their lock to `lock_path`.
+///
+/// # Errors
+///
+/// Returns an error when the manifest or the lock cannot be read, a
+/// package cannot be fetched, or the lock cannot be written.
+fn fetch_into(
+    dir: &Path,
+    lock_path: &Path,
+    cache: &Cache,
+    download: &dyn Download,
+    limits: FetchLimits,
+    update: Option<&str>,
+) -> Result<(), FetchError> {
+    let manifest_path = dir.join("stav.pkg");
+    let source =
+        fs::read_to_string(&manifest_path).map_err(|error| read_error(&manifest_path, &error))?;
+    let manifest = stav::manifest::check(&source).map_err(FetchError::Manifest)?;
+    let lock = read_lock(lock_path).map_err(|message| FetchError::Code("E0723", message))?;
     fs::create_dir_all(cache.pkgs()).map_err(|error| io_error("create", &cache.pkgs(), &error))?;
     fs::create_dir_all(cache.tmp()).map_err(|error| io_error("create", &cache.tmp(), &error))?;
     cache.clean_tmp()?;
-    let update = args.update.as_deref();
-    let http = Http::new();
-    let mut fetcher = Fetcher {
-        cache: &cache,
-        download: &http,
+    let packages = Fetcher::new(
+        cache,
+        download,
         limits,
         update,
-        lock: &lock.packages,
-        packages: BTreeMap::new(),
-        dependents: BTreeMap::new(),
-        expanded: 0,
-        root: manifest.deps,
-    };
-    let deps: Vec<(String, String)> = fetcher.root.clone().into_iter().collect();
-    for (name, url) in deps {
-        if let Err(error) = fetcher.fetch(&name, &url, "the root manifest") {
-            return report(error, emitter);
-        }
-    }
-    let lock = Lock {
-        packages: fetcher.packages,
-    };
-    if let Err(error) = write_lock(&lock_path, &lock) {
-        return report(error, emitter);
-    }
-    Ok(Status::Success)
+        &lock.packages,
+        manifest.deps,
+    )
+    .run()?;
+    write_lock(lock_path, &Lock { packages })
 }
 
 /// Reports `error` and returns the status of the command.
@@ -441,11 +604,12 @@ fn unpack(
         ));
     };
     let staging = cache.tmp().join(format!(
-        "{}-{}",
+        "{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos())
+            .map_or(0, |duration| duration.as_nanos()),
+        STAGING.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&staging)?;
     let _guard =
