@@ -122,6 +122,7 @@ The first digits of a code name the area it belongs to.
 | [E0708](#e0708) | an entry file listed twice |
 | [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
 | [E0710](#e0710) | no root struct |
+| [E0724](#e0724) | a manifest that is not data only, a bad dependency name or a bad archive URL |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -2769,6 +2770,21 @@ error[E0710]: there is no root struct `Root`
 ```
 
 Declare `struct Root { ... }`, or pass `--root Config`.
+
+### E0724
+
+A package manifest `stav.pkg` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
+
+<!-- file: e0724.stav -->
+
+```stav
+import "./other.stav" as other
+
+name = "issue-links"
+version = "0.3.0"
+```
+
+The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give it an `https://` archive URL.
 
 ## Final value and rendering
 
