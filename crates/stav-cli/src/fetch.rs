@@ -10,8 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use liblzma::read::XzDecoder;
 use liblzma::stream::Stream;
-use serde::{Deserialize, Serialize};
-use stav::{Diagnostic, Diagnostics, Span};
+use stav::{Diagnostic, Diagnostics, Lock, LockEntry, Span};
 
 use crate::cache::{Cache, lock_file};
 use crate::report::Emitter;
@@ -21,21 +20,6 @@ const MIB: u64 = 1024 * 1024;
 const TAR_BLOCK: u64 = 512;
 const TIMEOUT: Duration = Duration::from_secs(600);
 const BEYOND_LIMITS: &str = "the archive expands beyond its limits";
-
-/// The dependencies of a package in the lock.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct LockEntry {
-    version: String,
-    url: String,
-    hash: String,
-}
-
-/// The lock file, next to the manifest.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct LockFile {
-    format: u32,
-    packages: BTreeMap<String, LockEntry>,
-}
 
 /// The limits of one fetch.
 #[derive(Debug, Clone, Copy)]
@@ -380,8 +364,7 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
             return report(error, emitter);
         }
     }
-    let lock = LockFile {
-        format: 1,
+    let lock = Lock {
         packages: fetcher.packages,
     };
     if let Err(error) = write_lock(&lock_path, &lock) {
@@ -409,31 +392,17 @@ fn report(error: FetchError, emitter: &Emitter) -> io::Result<Status> {
     }
 }
 
-fn read_lock(path: &Path) -> Result<LockFile, String> {
+fn read_lock(path: &Path) -> Result<Lock, String> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(LockFile {
-                format: 1,
-                packages: BTreeMap::new(),
-            });
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Lock::new()),
         Err(error) => return Err(format!("cannot read `{}`: {error}", path.display())),
     };
-    let lock: LockFile = serde_json::from_str(&source)
-        .map_err(|error| format!("`{}` is not a lock file: {error}", path.display()))?;
-    if lock.format != 1 {
-        return Err(format!(
-            "`{}` has the lock format {}, but this Stav reads format 1",
-            path.display(),
-            lock.format
-        ));
-    }
-    Ok(lock)
+    Lock::parse(&source).map_err(|error| format!("`{}` {error}", path.display()))
 }
 
-fn write_lock(path: &Path, lock: &LockFile) -> Result<(), FetchError> {
-    let text = lock_json(lock)?;
+fn write_lock(path: &Path, lock: &Lock) -> Result<(), FetchError> {
+    let text = lock.to_json();
     let mut temporary = path.as_os_str().to_os_string();
     temporary.push(format!(".{}.tmp", std::process::id()));
     let mut file = File::create(PathBuf::from(&temporary))?;
@@ -444,26 +413,6 @@ fn write_lock(path: &Path, lock: &LockFile) -> Result<(), FetchError> {
         File::open(parent)?.sync_all()?;
     }
     Ok(())
-}
-
-/// Returns the canonical JSON of the lock: sorted keys and stable
-/// indentation.
-fn lock_json(lock: &LockFile) -> Result<String, FetchError> {
-    let mut root = serde_json::Map::new();
-    root.insert("format".to_owned(), serde_json::json!(lock.format));
-    let mut packages = serde_json::Map::new();
-    for (name, entry) in &lock.packages {
-        let mut fields = serde_json::Map::new();
-        fields.insert("hash".to_owned(), serde_json::json!(entry.hash));
-        fields.insert("url".to_owned(), serde_json::json!(entry.url));
-        fields.insert("version".to_owned(), serde_json::json!(entry.version));
-        packages.insert(name.clone(), serde_json::Value::Object(fields));
-    }
-    root.insert("packages".to_owned(), serde_json::Value::Object(packages));
-    let mut text =
-        serde_json::to_string_pretty(&serde_json::Value::Object(root)).map_err(io::Error::other)?;
-    text.push('\n');
-    Ok(text)
 }
 
 fn hash_hex(hash: &str) -> &str {

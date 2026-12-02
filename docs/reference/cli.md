@@ -525,6 +525,8 @@ version = "1.0.0"
 }
 ```
 
+`format` is the version of the lock format. A Stav that reads another number refuses the lock with `E0723`, so a newer `stav` reads the locks an older one wrote, and an older one stops at a lock it does not understand.
+
 With a lock present, `stav fetch` downloads only the packages missing from the cache, and checks each downloaded archive against the hash in the lock. A differing archive is [`E0722`](/reference/error-codes#e0722), and a manifest whose dependency URL differs from the lock is [`E0723`](/reference/error-codes#e0723). `--update` re-resolves every dependency and rewrites the lock, and `--update <NAME>` or `--update=<NAME>` does it for one:
 
 ```sh

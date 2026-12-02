@@ -66,6 +66,7 @@ mod format;
 mod host_builder;
 mod host_fn;
 mod lexer;
+pub mod lock;
 pub mod manifest;
 pub mod packages;
 mod parser;
@@ -95,6 +96,7 @@ pub use host_fn::{
     CallCx, Capability, HostError, HostFn, HostFunction, HostValue, StavTy, StavType,
 };
 pub use lexer::{Lexed, lex};
+pub use lock::{Lock, LockEntry, LockError};
 pub use manifest::Manifest;
 pub use packages::{PackageError, Packages};
 pub use parser::{MAX_DEPTH, Parsed, parse};

@@ -5,27 +5,11 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 use crate::Span;
 use crate::diagnostic::{Diagnostic, Diagnostics};
+use crate::lock::{Lock, LockEntry};
 use crate::manifest;
 use crate::{LoadError, MAX_SOURCE_LEN, RelPath};
-
-/// One package of the lock.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-struct LockEntry {
-    version: String,
-    url: String,
-    hash: String,
-}
-
-/// The lock file, next to the manifest.
-#[derive(Debug, Deserialize)]
-struct LockFile {
-    format: u32,
-    packages: BTreeMap<String, LockEntry>,
-}
 
 /// A locked package, as the files of a root may import it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,23 +126,13 @@ impl Packages {
                 });
             }
         };
-        let lock: LockFile = serde_json::from_str(&lock_text).map_err(|error| {
+        let lock = Lock::parse(&lock_text).map_err(|error| {
             lock_error(
                 &lock_path,
                 "run `stav fetch --update` to rewrite the lock",
-                format!("is not a lock file: {error}"),
+                error.to_string(),
             )
         })?;
-        if lock.format != 1 {
-            return Err(lock_error(
-                &lock_path,
-                "run `stav fetch --update` to rewrite the lock",
-                format!(
-                    "has the lock format {}, but this Stav reads format 1",
-                    lock.format
-                ),
-            ));
-        }
         let mut packages = Self {
             dir,
             cache,

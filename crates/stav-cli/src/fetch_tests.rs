@@ -168,11 +168,10 @@ const ROOT: &str = "the root manifest";
 
 #[test]
 fn the_lock_json_is_canonical() {
-    let lock = LockFile {
-        format: 1,
+    let lock = Lock {
         packages: BTreeMap::from([("a".to_owned(), entry("1.0.0", A_URL, "b3:aa"))]),
     };
-    let text = lock_json(&lock).expect("the lock serializes");
+    let text = lock.to_json();
     assert_eq!(
         text,
         "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"hash\": \"b3:aa\",\n      \"url\": \"https://e.com/a.tar.gz\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n"
@@ -185,13 +184,11 @@ fn a_lock_round_trips_and_another_format_is_refused() {
     let path = temp.path.join("stav.lock");
     assert_eq!(
         read_lock(&path).expect("a missing lock is empty"),
-        LockFile {
-            format: 1,
+        Lock {
             packages: BTreeMap::new()
         }
     );
-    let lock = LockFile {
-        format: 1,
+    let lock = Lock {
         packages: BTreeMap::from([("a".to_owned(), entry("1.0.0", A_URL, "b3:aa"))]),
     };
     write_lock(&path, &lock).expect("the lock is written");
