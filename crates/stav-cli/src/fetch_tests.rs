@@ -94,9 +94,7 @@ impl Download for MapDownload {
 }
 
 fn cache(temp: &TempDir) -> Cache {
-    let cache = Cache {
-        base: temp.path.join("cache"),
-    };
+    let cache = Cache::at(temp.path.join("cache"));
     fs::create_dir_all(cache.pkgs()).expect("the cache is writable");
     fs::create_dir_all(cache.tmp()).expect("the cache is writable");
     cache

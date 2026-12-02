@@ -714,6 +714,12 @@ pub enum HostError {
         /// The import path of the module.
         path: String,
     },
+    /// A module is registered under `pkg/`, the namespace of the packages
+    /// a root locks. The namespace is reserved as `std` is.
+    ReservedNamespace {
+        /// The import path of the module.
+        path: String,
+    },
 }
 
 impl From<&str> for HostError {
@@ -773,6 +779,10 @@ impl fmt::Display for HostError {
             Self::ModuleTwice { path } => write!(
                 f,
                 "module `{path}` is both in `host_modules` and built with `HostBuilder::module`"
+            ),
+            Self::ReservedNamespace { path } => write!(
+                f,
+                "module `{path}` is under `pkg/`, which names the locked packages of a root"
             ),
         }
     }

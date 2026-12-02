@@ -257,15 +257,25 @@ enum InputText {
 }
 
 /// Returns the path of every distinct input of the program. The first file
-/// loaded from a path stands for it.
+/// loaded from a path stands for it. With packages, the manifest and the
+/// lock are inputs too, since they decide what is checked.
 fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> BTreeMap<PathBuf, InputText> {
     let mut out = BTreeMap::new();
+    if let Some(packages) = &spec.packages {
+        for (path, text) in packages.texts() {
+            out.insert(path, InputText::Host(text));
+        }
+    }
     for (i, file) in program.files.iter().enumerate() {
         let path = match &file.origin {
             Origin::Path { root, rel } => spec
                 .import_roots
                 .get(*root)
                 .map_or_else(|| rel.to_path(), |r| r.path().join(rel.to_path())),
+            Origin::Package { name, rel } => spec
+                .packages
+                .as_ref()
+                .map_or_else(|| PathBuf::from(&file.name), |p| p.file_path(name, rel)),
             _ => PathBuf::from(&file.name),
         };
         let input = match &file.origin {

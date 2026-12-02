@@ -67,6 +67,7 @@ mod host_builder;
 mod host_fn;
 mod lexer;
 pub mod manifest;
+pub mod packages;
 mod parser;
 mod record;
 mod render;
@@ -95,6 +96,7 @@ pub use host_fn::{
 };
 pub use lexer::{Lexed, lex};
 pub use manifest::Manifest;
+pub use packages::{PackageError, Packages};
 pub use parser::{MAX_DEPTH, Parsed, parse};
 pub use record::{Call, Digest, Input, Record};
 pub use render::{Format, RenderError};

@@ -1,0 +1,11 @@
+---
+source: crates/stav-cli/tests/cli.rs
+assertion_line: 1255
+expression: "stav(&dir, &[\"eval\", \"main.stav\"], \"\")"
+---
+status: 0
+--- stdout
+{
+  "x": 4
+}
+--- stderr

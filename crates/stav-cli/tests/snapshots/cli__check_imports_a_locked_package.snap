@@ -1,0 +1,7 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: "stav(&dir, &[\"check\", \"main.stav\"], \"\")"
+---
+status: 0
+--- stdout
+--- stderr

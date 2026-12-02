@@ -93,8 +93,9 @@ impl HostBuilder {
     }
 
     /// Validates the registered host and returns it. It refuses a module
-    /// that is both a plain entry of [`HostBuilder::host_modules`] and built
-    /// with [`HostBuilder::module`]. In every built module, it then refuses
+    /// under `pkg/`, the namespace of locked packages, and a module that is
+    /// both a plain entry of [`HostBuilder::host_modules`] and built with
+    /// [`HostBuilder::module`]. In every built module, it then refuses
     /// an invalid version, a name a Stav program cannot write, a type or a
     /// Rust type that is declared twice, and then, function by function, an
     /// unwritable name, a method that no opaque type of its module receives,
@@ -121,6 +122,14 @@ impl HostBuilder {
             .find(|path| host_modules.iter().any(|m| &m.path == *path))
         {
             return Err(HostError::ModuleTwice { path: path.clone() });
+        }
+        if let Some(path) = host_modules
+            .iter()
+            .map(|module| &module.path)
+            .chain(modules.iter().map(|module| &module.path))
+            .find(|path| path.split_once('/').is_some_and(|(ns, _)| ns == "pkg"))
+        {
+            return Err(HostError::ReservedNamespace { path: path.clone() });
         }
         host_modules.extend(
             modules

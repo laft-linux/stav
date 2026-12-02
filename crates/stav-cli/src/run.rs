@@ -347,18 +347,52 @@ fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     let mut root = RootSpec::new(
         args.root.clone(),
         vec![entry],
-        vec![ImportRoot::new(import_root)],
+        vec![ImportRoot::new(&import_root)],
     );
     root.profile = args.source.profile.into();
+    if !enable_packages(&mut root, &import_root, emitter)? {
+        return Ok(None);
+    }
     check_root(&host_of(&args.source), root, emitter)
 }
 
 /// Loads and type checks a library root, or reports why it does not check.
 fn checked_library(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     let (entry, import_root) = source_of(args)?;
-    let mut root = RootSpec::library(vec![entry], vec![ImportRoot::new(import_root)]);
+    let mut root = RootSpec::library(vec![entry], vec![ImportRoot::new(&import_root)]);
     root.profile = args.profile.into();
+    if !enable_packages(&mut root, &import_root, emitter)? {
+        return Ok(None);
+    }
     check_root(&host_of(args), root, emitter)
+}
+
+/// Enables the packages of a root whose import root holds `stav.pkg`, or
+/// reports why they cannot be used.
+fn enable_packages(root: &mut RootSpec, dir: &Path, emitter: &Emitter) -> io::Result<bool> {
+    use crate::cache::{PackagesError, packages};
+    use stav::PackageError;
+    match packages(dir) {
+        Ok(packages) => {
+            root.packages = packages;
+            Ok(true)
+        }
+        Err(PackagesError::Package(PackageError::Manifest(diagnostics))) => {
+            emitter.diagnostics(&diagnostics)?;
+            Ok(false)
+        }
+        Err(PackagesError::Package(PackageError::Lock(diagnostic))) => {
+            emitter.diagnostic(&diagnostic)?;
+            Ok(false)
+        }
+        Err(PackagesError::Package(PackageError::Io { path, error })) => {
+            Err(read_error(&path, &error))
+        }
+        Err(PackagesError::Cache(message)) => {
+            let _ = writeln!(io::stderr().lock(), "error: {message}");
+            Ok(false)
+        }
+    }
 }
 
 /// Returns the entry file as the loader sees it, and the directory that

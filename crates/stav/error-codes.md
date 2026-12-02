@@ -123,6 +123,7 @@ The first digits of a code name the area it belongs to.
 | [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
 | [E0710](#e0710) | no root struct |
 | [E0720](#e0720) | two packages depend on one name with different URLs and the root manifest has no entry for it |
+| [E0721](#e0721) | a locked package that is not in the cache |
 | [E0722](#e0722) | an extracted tree does not match the lock |
 | [E0723](#e0723) | the lock does not match the manifest |
 | [E0724](#e0724) | a manifest that is not data only, a bad dependency name or a bad archive URL |
@@ -2586,7 +2587,7 @@ Compute the selected attribute without the opaque field, or move what reads the 
 
 ### E0701
 
-A file or module cannot be found or read: an imported or included file that does not exist, a `std/` module the host does not serve, or a module that is missing from a namespace of host modules.
+A file or module cannot be found or read: an imported or included file that does not exist, a `std/` module the host does not serve, a module that is missing from a namespace of host modules, or a module that an imported package does not have.
 
 <!-- file: e0701.stav -->
 
@@ -2610,7 +2611,7 @@ Fix the path, or create the file. The `stav` command serves `std/` modules only 
 
 ### E0702
 
-A path leaves its import root. Imports, part files, path literals and the text of `path(...)` are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too.
+A path leaves its import root. Imports, part files, path literals and the text of `path(...)` are resolved relative to the file that contains them, and the result must stay inside the import root. The `stav` command uses the directory of the entry file, or the one `--root-dir` names. A file that leaves the root through a symbolic link, and an entry file outside every import root, are reported too. The relative imports and part files of an imported package stay inside that package.
 
 <!-- file: e0702.stav -->
 
@@ -2672,7 +2673,7 @@ Remove one of the imports or includes in the cycle. Shared declarations belong i
 
 ### E0704
 
-An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. `std/<name>` names a standard module and `<namespace>/<module>` a host module. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths.
+An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. `std/<name>` names a standard module, `<namespace>/<module>` a host module and `pkg/<name>` or `pkg/<name>/<module>` a package that the importing file's manifest declares as a dependency. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths. A package imports a host module only when the host allows it with `Packages::allow_host_module`.
 
 <!-- file: e0704.stav -->
 
@@ -2800,6 +2801,21 @@ deps.docs.url = "https://example.com/docs-1.tar.gz"
 deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 ```
 
+### E0721
+
+A package that `stav.lock` records is not in the cache. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "root"
+version = "1.0.0"
+
+deps.a.url = "https://example.com/a.tar.gz"
+```
+
+With the lock in place and no `a` in the cache, `stav check` reports the package and names the cache directory. Run `stav fetch`, which downloads only what the cache lacks.
+
 ### E0722
 
 An archive that `stav fetch` downloaded does not have the tree hash the lock records: the files at the URL changed after the lock was written, so the lock no longer describes them.
@@ -2817,7 +2833,7 @@ With the lock in place, `stav fetch` downloads only the archives missing from th
 
 ### E0723
 
-The lock does not describe the manifest: a dependency has another URL than the lock records, or the lock's format is not the one this Stav reads. When packages are checked, the lock must also have no entry that nothing declares.
+The lock does not describe the manifest: a dependency has another URL than the lock records, a dependency has no entry, or the lock's format is not the one this Stav reads. `stav fetch` reports it for the root manifest, `stav check` for the manifest of every package in the program as well, and a check also refuses a lock with an entry that nothing declares.
 
 <!-- file: stav.pkg -->
 
@@ -2844,6 +2860,8 @@ version = "0.3.0"
 ```
 
 The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give it an `https://` archive URL.
+
+<!-- scratch -->
 
 ## Final value and rendering
 

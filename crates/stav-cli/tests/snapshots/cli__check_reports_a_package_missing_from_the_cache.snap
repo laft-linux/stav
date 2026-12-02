@@ -1,0 +1,10 @@
+---
+source: crates/stav-cli/tests/cli.rs
+assertion_line: 1270
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error[E0721]: `a` is locked, but it is not in the cache
+ = help: run `stav fetch`, which fills `<dir>/cache/stav/pkgs`

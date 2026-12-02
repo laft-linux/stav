@@ -8,6 +8,7 @@ use super::graph;
 use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
 use crate::ast::{Expr, FileKind, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::packages::Packages;
 use crate::parser::{Parsed, parse};
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxNode};
@@ -46,6 +47,8 @@ pub(crate) enum Origin {
     Path { root: usize, rel: RelPath },
     /// The module `std/<name>` served by the loader.
     Std(String),
+    /// The file `rel` of the locked package `name`.
+    Package { name: String, rel: RelPath },
     /// The host module with the given import path.
     HostModule(String),
     /// A source the host passed in directly, by its position among the
@@ -104,6 +107,7 @@ impl Program {
 
 struct Loader<'h> {
     host: &'h Host,
+    packages: Option<&'h Packages>,
     files: Vec<File>,
     keys: BTreeMap<(Origin, Role), FileId>,
     queue: Vec<FileId>,
@@ -118,6 +122,7 @@ struct Loader<'h> {
 pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic>) {
     let mut loader = Loader {
         host,
+        packages: spec.packages.as_ref(),
         files: Vec::new(),
         keys: BTreeMap::new(),
         queue: Vec::new(),
@@ -327,6 +332,16 @@ impl Loader<'_> {
             Origin::Host(index) => self
                 .host_source(role, *index)
                 .ok_or_else(|| Box::new(Diagnostic::error("E0701", span, "missing host source"))),
+            Origin::Package { name, rel } => {
+                let full = format!("pkg/{name}/{rel}");
+                let packages = self
+                    .packages
+                    .expect("the resolver gives a package origin only with packages");
+                match packages.read(name, rel) {
+                    Ok(text) => Ok((full, text)),
+                    Err(error) => Err(Box::new(load_error(&full, error))),
+                }
+            }
             Origin::Std(name) => {
                 let full = format!("std/{name}");
                 match self.host.loader.std_module(name) {
@@ -466,15 +481,20 @@ impl Loader<'_> {
             "import"
         };
         if is_relative(path) {
-            let Origin::Path { root, rel } = from else {
-                return Err(Box::new(
+            let host_source = || {
+                Box::new(
                     Diagnostic::error(
                         "E0704",
                         span,
                         format!("a host source cannot use the relative {what} path `{path}`"),
                     )
                     .with_help("use a `std/...` path or a host module path"),
-                ));
+                )
+            };
+            let (base, home) = match from {
+                Origin::Path { rel, .. } => (rel, "import root"),
+                Origin::Package { name: _, rel } => (rel, "package"),
+                _ => return Err(host_source()),
             };
             if !path.ends_with(".stav") {
                 return Err(Box::new(
@@ -486,16 +506,23 @@ impl Loader<'_> {
                     .with_help(format!("write `{path}.stav`")),
                 ));
             }
-            let parts = join_relative(rel, path)
+            let parts = join_relative(base, path)
                 .and_then(|parts| RelPath::from_parts(parts.iter().map(String::as_str)));
-            return match parts {
-                Some(rel) => Ok(Origin::Path { root: *root, rel }),
-                None => Err(Box::new(Diagnostic::error(
+            let Some(rel) = parts else {
+                return Err(Box::new(Diagnostic::error(
                     "E0702",
                     span,
-                    format!("the {what} path `{path}` leaves its import root"),
-                ))),
+                    format!("the {what} path `{path}` leaves its {home}"),
+                )));
             };
+            return Ok(match from {
+                Origin::Package { name, .. } => Origin::Package {
+                    name: name.clone(),
+                    rel,
+                },
+                Origin::Path { root, .. } => Origin::Path { root: *root, rel },
+                _ => return Err(host_source()),
+            });
         }
         let (namespace, module) = path.split_once('/').unwrap_or((path, ""));
         let valid_module = !module.is_empty()
@@ -505,24 +532,109 @@ impl Loader<'_> {
         if namespace == "std" && valid_module && role == Role::Module {
             return Ok(Origin::Std(module.to_owned()));
         }
-        let registered = namespace != "std"
+        let help = if role == Role::Part {
+            "part files are named by relative paths such as `./part.stav`"
+        } else {
+            "write a relative path such as `./lib.stav`, a `std/...` path or a host module path"
+        };
+        let unsupported = || {
+            Box::new(
+                Diagnostic::error("E0704", span, format!("unsupported {what} path `{path}`"))
+                    .with_help(help),
+            )
+        };
+        if let Origin::Std(_) = from {
+            return Err(Box::new(
+                Diagnostic::error(
+                    "E0704",
+                    span,
+                    format!("a standard module cannot use the {what} path `{path}`"),
+                )
+                .with_help("a standard module imports only other `std/...` modules"),
+            ));
+        }
+        if namespace == "pkg" && role == Role::Module {
+            return self.package(from, path, module, valid_module, span);
+        }
+        let registered = !matches!(namespace, "std" | "pkg")
             && self.host.host_modules.iter().any(|m| {
                 m.path
                     .split_once('/')
                     .is_some_and(|(ns, _)| ns == namespace)
             });
         if registered && valid_module && role == Role::Module {
+            if let Origin::Package { .. } = from
+                && !self.packages.is_some_and(|p| p.host_module_allowed(path))
+            {
+                return Err(Box::new(
+                    Diagnostic::error(
+                        "E0704",
+                        span,
+                        format!("a package cannot import the host module `{path}`"),
+                    )
+                    .with_help(format!(
+                        "the host allows it with `Packages::allow_host_module(\"{path}\")`"
+                    )),
+                ));
+            }
             return Ok(Origin::HostModule(path.to_owned()));
         }
-        let help = if role == Role::Part {
-            "part files are named by relative paths such as `./part.stav`"
-        } else {
-            "write a relative path such as `./lib.stav`, a `std/...` path or a host module path"
+        Err(unsupported())
+    }
+
+    /// Resolves `pkg/<name>` to the `lib.stav` of the package and
+    /// `pkg/<name>/<module>` to its `<module>.stav`, when the importing
+    /// package's manifest declares the dependency.
+    fn package(
+        &self,
+        from: &Origin,
+        path: &str,
+        module: &str,
+        valid: bool,
+        span: Span,
+    ) -> Result<Origin, Box<Diagnostic>> {
+        let unsupported = || {
+            Box::new(
+                Diagnostic::error("E0704", span, format!("unsupported import path `{path}`"))
+                    .with_help("write `pkg/<name>` or `pkg/<name>/<module>`, without an extension"),
+            )
         };
-        Err(Box::new(
-            Diagnostic::error("E0704", span, format!("unsupported {what} path `{path}`"))
-                .with_help(help),
-        ))
+        if !valid || module.ends_with(".stav") {
+            return Err(unsupported());
+        }
+        let Some(packages) = self.packages else {
+            return Err(unsupported());
+        };
+        let (name, rest) = module.split_once('/').unwrap_or((module, ""));
+        let importer = match from {
+            Origin::Package { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        if !packages.may_import(importer, name) {
+            let owner = if importer.is_some() {
+                "the manifest of the package that imports it"
+            } else {
+                "`stav.pkg`"
+            };
+            return Err(Box::new(
+                Diagnostic::error(
+                    "E0704",
+                    span,
+                    format!("`{path}` names a dependency that is not declared"),
+                )
+                .with_help(format!("declare `deps.{name}.url` in {owner}")),
+            ));
+        }
+        let rel = if rest.is_empty() {
+            "lib.stav".to_owned()
+        } else {
+            format!("{rest}.stav")
+        };
+        let rel = RelPath::from_parts(rel.split('/')).ok_or_else(unsupported)?;
+        Ok(Origin::Package {
+            name: name.to_owned(),
+            rel,
+        })
     }
 
     fn error(&mut self, file: FileId, diagnostic: Diagnostic) {

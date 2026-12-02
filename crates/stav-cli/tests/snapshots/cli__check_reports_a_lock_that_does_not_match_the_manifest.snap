@@ -1,0 +1,10 @@
+---
+source: crates/stav-cli/tests/cli.rs
+assertion_line: 1280
+expression: "stav(&dir, &[\"check\", \"main.stav\"], \"\")"
+---
+status: 1
+--- stdout
+--- stderr
+error[E0723]: `stav.lock` does not describe the manifest: the root manifest depends on `a` at `https://example.com/a.tar.gz`, but the lock names `https://example.com/old.tar.gz`
+ = help: run `stav fetch --update` to rewrite the lock

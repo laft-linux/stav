@@ -13,6 +13,7 @@ use liblzma::stream::Stream;
 use serde::{Deserialize, Serialize};
 use stav::{Diagnostic, Diagnostics, Span};
 
+use crate::cache::{Cache, lock_file};
 use crate::report::Emitter;
 use crate::{Status, io_error, read_error};
 
@@ -141,68 +142,6 @@ enum FetchError {
 impl From<io::Error> for FetchError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
-    }
-}
-
-/// The packages in the cache.
-struct Cache {
-    base: PathBuf,
-}
-
-impl Cache {
-    fn discover() -> Result<Self, FetchError> {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".cache"))
-            })
-            .filter(|base| base.is_absolute())
-            .ok_or_else(|| {
-                FetchError::Message(
-                    "there is no cache directory: set XDG_CACHE_HOME or HOME to an absolute path"
-                        .to_owned(),
-                )
-            })?;
-        Ok(Self {
-            base: base.join("stav"),
-        })
-    }
-
-    fn pkgs(&self) -> PathBuf {
-        self.base.join("pkgs")
-    }
-
-    fn tmp(&self) -> PathBuf {
-        self.base.join("tmp")
-    }
-
-    fn tree(&self, hash: &str) -> PathBuf {
-        self.pkgs().join(format!("b3-{hash}"))
-    }
-
-    /// Removes the staging directories whose lock no running fetch holds.
-    fn clean_tmp(&self) -> Result<(), FetchError> {
-        let Ok(entries) = fs::read_dir(self.tmp()) else {
-            return Ok(());
-        };
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Ok(file) = File::open(path.join(".lock")) else {
-                continue;
-            };
-            let Ok(_guard) = lock_file(file, true) else {
-                continue;
-            };
-            let _ = fs::remove_dir_all(&path);
-        }
-        Ok(())
     }
 }
 
@@ -417,13 +356,11 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
     };
     let cache = match Cache::discover() {
         Ok(cache) => cache,
-        Err(error) => return report(error, emitter),
+        Err(message) => return report(FetchError::Message(message), emitter),
     };
     fs::create_dir_all(cache.pkgs()).map_err(|error| io_error("create", &cache.pkgs(), &error))?;
     fs::create_dir_all(cache.tmp()).map_err(|error| io_error("create", &cache.tmp(), &error))?;
-    if let Err(error) = cache.clean_tmp() {
-        return report(error, emitter);
-    }
+    cache.clean_tmp()?;
     let update = args.update.as_deref();
     let http = Http::new();
     let mut fetcher = Fetcher {
@@ -566,7 +503,8 @@ fn unpack(
             .map_or(0, |duration| duration.as_nanos())
     ));
     fs::create_dir_all(&staging)?;
-    let _guard = lock_file(File::create(staging.join(".lock"))?, false)?;
+    let _guard =
+        lock_file(File::create(staging.join(".lock"))?, false).map_err(FetchError::from)?;
     let tree = staging.join("tree");
     fs::create_dir_all(&tree)?;
     let result =
@@ -866,21 +804,6 @@ fn sync_tree(tree: &Path) -> Result<(), FetchError> {
         }
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn lock_file(file: File, nonblocking: bool) -> Result<nix::fcntl::Flock<File>, FetchError> {
-    let arg = if nonblocking {
-        nix::fcntl::FlockArg::LockExclusiveNonblock
-    } else {
-        nix::fcntl::FlockArg::LockExclusive
-    };
-    nix::fcntl::Flock::lock(file, arg).map_err(|(_, error)| FetchError::Message(error.to_string()))
-}
-
-#[cfg(not(unix))]
-fn lock_file(file: File, _nonblocking: bool) -> Result<File, FetchError> {
-    Ok(file)
 }
 
 #[cfg(test)]

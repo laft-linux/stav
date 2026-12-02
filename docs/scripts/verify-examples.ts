@@ -8,6 +8,8 @@
 //   block follows directly, it must equal everything the command printed.
 //   Otherwise the command must succeed.
 // - `<!-- unchecked -->` skips the next code block.
+// - `<!-- scratch -->` drops every file written so far and starts an empty
+//   scratch directory.
 //
 // Every other `stav` code block is a fragment. It must parse and already be
 // in the layout that `stav fmt` gives it.
@@ -29,6 +31,7 @@ type Event =
   | { kind: 'file'; name: string; line: number }
   | { kind: 'run'; args: string; line: number }
   | { kind: 'unchecked'; line: number }
+  | { kind: 'scratch'; line: number }
   | { kind: 'fence'; lang: string; body: string; line: number; direct: boolean }
 
 function markdownFiles(dir: string): string[] {
@@ -52,11 +55,12 @@ function events(text: string): Event[] {
   let direct = true
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    const marker = line.match(/^<!--\s*(file|run|unchecked)\s*:?\s*(.*?)\s*-->$/)
+    const marker = line.match(/^<!--\s*(file|run|unchecked|scratch)\s*:?\s*(.*?)\s*-->$/)
     if (marker) {
       const [, kind, arg] = marker
       if (kind === 'file') out.push({ kind, name: arg, line: i + 1 })
       else if (kind === 'run') out.push({ kind, args: arg, line: i + 1 })
+      else if (kind === 'scratch') out.push({ kind, line: i + 1 })
       else out.push({ kind: 'unchecked', line: i + 1 })
       direct = true
       continue
@@ -105,11 +109,14 @@ const pages = only.length > 0 ? only : markdownFiles(docs).sort()
 for (const path of pages) {
   const page = relative(docs, path)
   const list = events(withIncludes(path))
-  const scratch = mkdtempSync(join(tmpdir(), 'stav-docs-'))
+  let scratch = mkdtempSync(join(tmpdir(), 'stav-docs-'))
   for (let i = 0; i < list.length; i++) {
     const event = list[i]
     const next = list[i + 1]
-    if (event.kind === 'file') {
+    if (event.kind === 'scratch') {
+      rmSync(scratch, { recursive: true, force: true })
+      scratch = mkdtempSync(join(tmpdir(), 'stav-docs-'))
+    } else if (event.kind === 'file') {
       if (next?.kind !== 'fence' || !next.direct) {
         fail(page, event.line, 'a file marker needs a code block after it')
         continue

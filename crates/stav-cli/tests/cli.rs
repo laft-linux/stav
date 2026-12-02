@@ -1220,3 +1220,62 @@ fn fetch_refuses_another_lock_format() {
         stav(&dir, &["fetch", "--message-format", "json"], "")
     );
 }
+
+const A_MANIFEST: &str = "name = \"a\"\nversion = \"1.0.0\"\n";
+const A_LOCKED: &str = "{\"format\": 1, \"packages\": {\"a\": {\"hash\": \"b3:aaaa\", \"url\": \"https://example.com/a.tar.gz\", \"version\": \"1.0.0\"}}}\n";
+
+/// A project that depends on the package `a`, with `a` in the cache unless
+/// `cached` is false.
+fn package_project(name: &str, cached: bool, lock: &str) -> PathBuf {
+    let mut files = vec![
+        (
+            "stav.pkg",
+            "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://example.com/a.tar.gz\"\n",
+        ),
+        ("stav.lock", lock),
+        (
+            "main.stav",
+            "import \"pkg/a\" as a\n\nstruct Root { x: Int = a.twice(2) }\n",
+        ),
+    ];
+    if cached {
+        files.push(("cache/stav/pkgs/b3-aaaa/stav.pkg", A_MANIFEST));
+        files.push((
+            "cache/stav/pkgs/b3-aaaa/lib.stav",
+            "fn twice(n: Int) -> Int = n * 2\n",
+        ));
+    }
+    fixture(name, &files)
+}
+
+#[test]
+fn check_imports_a_locked_package() {
+    let dir = package_project("check_imports_a_locked_package", true, A_LOCKED);
+    assert_snapshot!(stav(&dir, &["check", "main.stav"], ""));
+    assert_snapshot!(
+        "check_imports_a_locked_package_eval",
+        stav(&dir, &["eval", "main.stav"], "")
+    );
+}
+
+#[test]
+fn check_reports_a_package_missing_from_the_cache() {
+    let dir = package_project(
+        "check_reports_a_package_missing_from_the_cache",
+        false,
+        A_LOCKED,
+    );
+    let output =
+        stav(&dir, &["check", "main.stav"], "").replace(&dir.display().to_string(), "<dir>");
+    assert_snapshot!(output);
+}
+
+#[test]
+fn check_reports_a_lock_that_does_not_match_the_manifest() {
+    let dir = package_project(
+        "check_reports_a_lock_that_does_not_match_the_manifest",
+        true,
+        "{\"format\": 1, \"packages\": {\"a\": {\"hash\": \"b3:aaaa\", \"url\": \"https://example.com/old.tar.gz\", \"version\": \"1.0.0\"}}}\n",
+    );
+    assert_snapshot!(stav(&dir, &["check", "main.stav"], ""));
+}

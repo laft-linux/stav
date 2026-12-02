@@ -314,6 +314,12 @@ pub struct RootSpec {
     /// The profile the root is checked under, [`Profile::Config`] by
     /// default.
     pub profile: Profile,
+    /// The packages the root's files may import through `pkg/<name>`, read
+    /// from the lock by [`Packages::from_lock`]. `None` by default, which
+    /// makes every `pkg/` import `E0704`.
+    ///
+    /// [`Packages::from_lock`]: crate::Packages::from_lock
+    pub packages: Option<crate::Packages>,
 }
 
 impl RootSpec {
@@ -348,6 +354,7 @@ impl RootSpec {
             import_roots,
             opaque: Vec::new(),
             profile: Profile::Config,
+            packages: None,
         }
     }
 
@@ -377,6 +384,7 @@ impl RootSpec {
             import_roots,
             opaque: Vec::new(),
             profile: Profile::Config,
+            packages: None,
         }
     }
 }

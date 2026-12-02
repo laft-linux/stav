@@ -684,6 +684,12 @@ error[E0701]: there is no module `std/net`
 
 [Imports and modules](/guide/modules) describes imports in full.
 
+### Packages
+
+When the directory of the entry file holds a `stav.pkg`, `check`, `eval` and `call` read it with the `stav.lock` next to it, as [`stav fetch`](#stav-fetch) wrote it. The program and every package it imports may then import a declared dependency with `pkg/<name>`, or one module of it with `pkg/<name>/<module>`. The files come from the cache, so a program always checks against the exact packages the lock records. Without a manifest, `pkg/...` is an unsupported import path.
+
+A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0721), and a lock that does not describe the manifests is [`E0723`](/reference/error-codes#e0723). Run `stav fetch` for the first and `stav fetch --update` for the second.
+
 ## Exit status
 
 | Status | Meaning |
