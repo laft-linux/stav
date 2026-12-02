@@ -791,6 +791,7 @@ fn continues_after(kind: TokenKind) -> bool {
             | T::AndAnd
             | T::OrOr
             | T::Bang
+            | T::TryKw
             | T::InKw
             | T::ElseKw
             | T::WhereKw

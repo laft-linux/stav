@@ -588,6 +588,9 @@ struct Cx {
     partial: bool,
     /// The first read of an opaque field in the definition being checked.
     unchecked: Option<std::sync::Arc<model::Read>>,
+    /// The return type of the innermost function or lambda whose declared
+    /// return type `try` can return from.
+    return_ty: Option<TypeId>,
 }
 
 impl Cx {
@@ -602,6 +605,7 @@ impl Cx {
             limit: None,
             partial: false,
             unchecked: None,
+            return_ty: None,
         }
     }
 

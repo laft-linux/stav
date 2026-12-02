@@ -134,13 +134,20 @@ fn effective_depth(limits: Limits, remaining: Option<usize>) -> u32 {
 }
 
 /// An evaluation error that stops evaluation.
-pub(crate) struct Stop(pub(crate) Box<FileDiagnostic>);
+pub(crate) enum Stop {
+    /// Stops the evaluation with a diagnostic.
+    Stop(Box<FileDiagnostic>),
+    /// Returns a value from the enclosing function or lambda, for `try`.
+    Return(Val),
+}
 
 pub(crate) type R<T> = Result<T, Stop>;
 
 impl Stop {
     pub(crate) fn with_help(mut self, help: &str) -> Self {
-        self.0.diagnostic.help = Some(help.to_owned());
+        if let Stop::Stop(stop) = &mut self {
+            stop.diagnostic.help = Some(help.to_owned());
+        }
         self
     }
 }
@@ -790,7 +797,7 @@ impl Checked {
                     file: def.file,
                     span: def.span,
                 };
-                if let Err(Stop(stop)) = eval.check_cancelled(at) {
+                if let Err(Stop::Stop(stop)) = eval.check_cancelled(at) {
                     let mut items = eval.errors;
                     items.push(*stop);
                     return Err(Diagnostics {
@@ -814,9 +821,25 @@ impl Checked {
                 files,
                 items: sorted(eval.errors),
             }),
-            Err(Stop(stop)) => {
+            Err(Stop::Stop(stop)) => {
                 let mut items = eval.errors;
                 items.push(*stop);
+                Err(Diagnostics {
+                    files,
+                    items: sorted(items),
+                })
+            }
+            Err(Stop::Return(_)) => {
+                let def = self.types.structure(root);
+                let mut items = eval.errors;
+                items.push(FileDiagnostic {
+                    file: Some(def.file),
+                    diagnostic: Diagnostic::error(
+                        "E0600",
+                        def.span,
+                        "internal error: a `try` returned past its function",
+                    ),
+                });
                 Err(Diagnostics {
                     files,
                     items: sorted(items),
@@ -1060,7 +1083,7 @@ impl<'c> Eval<'c> {
 
     /// Returns an error for a state that the checker rules out.
     pub(crate) fn bug(&self, file: FileId, span: Span, what: &str) -> Stop {
-        Stop(Box::new(FileDiagnostic {
+        Stop::Stop(Box::new(FileDiagnostic {
             file: Some(file),
             diagnostic: Diagnostic::error("E0600", span, format!("internal error: {what}"))
                 .with_note("the checker accepted a program that cannot be evaluated"),
@@ -1078,7 +1101,7 @@ impl<'c> Eval<'c> {
                 format!("in this call of `{name}`"),
             );
         }
-        Stop(Box::new(FileDiagnostic {
+        Stop::Stop(Box::new(FileDiagnostic {
             file: Some(at.file),
             diagnostic,
         }))

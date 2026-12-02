@@ -15,7 +15,7 @@ Binary operators, from the loosest to the tightest binding:
 | 5 | `+` `-` `++` | left |
 | 6 | `*` `/` `%` | left |
 
-The prefix operators `!` and `-` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]`, `[start..end]`, calls and `with { ... }` bind tightest of all.
+The prefix operators `!`, `-` and `try` bind tighter than every binary operator, and the postfix forms `.field`, `?.field`, `[index]`, `[start..end]`, calls and `with { ... }` bind tightest of all. `try` applies to the whole postfix chain that follows it, so `try f(x)?.name` is `try (f(x)?.name)`.
 
 | Operator | Operands | Result |
 |---|---|---|
@@ -27,6 +27,7 @@ The prefix operators `!` and `-` bind tighter than every binary operator, and th
 | `&&` `\|\|` | two `Bool` | short-circuit logic |
 | `!` | `Bool` | negation |
 | unary `-` | `Int` or `Float` | negation |
+| `try e` | an `Option<T>` or a `Result<T, E>` | the value inside `ok` or the present `Option`. An `err` or `none` returns from the enclosing function ([results and errors](/reference/types#results-and-errors)). |
 | `a.f` | a struct, or an import alias | the field, or the declaration of the module |
 | `a?.f` | an `Option` of a struct | the field wrapped in an `Option`, or `none` when `a` is `none` |
 | `a ?? b` | `Option<T>` and `T` | the value inside `a`, or `b` when `a` is `none` |

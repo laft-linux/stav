@@ -119,6 +119,7 @@ fn sexp(expr: Option<Expr<'_>>) -> String {
             })),
             sexp(u.operand())
         ),
+        Expr::Try(t) => format!("(try {})", sexp(t.operand())),
         Expr::If(i) => format!(
             "(if {} {} {})",
             sexp(i.condition()),

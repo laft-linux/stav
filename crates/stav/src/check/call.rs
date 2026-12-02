@@ -173,8 +173,11 @@ impl<'p> Checker<'p> {
                     return (TypeId::ERROR, Meaning::Plain);
                 }
                 if let Some(owner) = cx.owner {
-                    self.calls
-                        .depend(owner, Node::SumDefaults(s), cx.file, span);
+                    let decl = self.types.sums[s.index()].decl.unwrap_or(s);
+                    if !self.types.sums[decl.index()].builtin {
+                        self.calls
+                            .depend(owner, Node::SumDefaults(decl), cx.file, span);
+                    }
                 }
                 let slots = self.bind_args(cx, &fields, &args, &variant.name, span, None);
                 let variant_ty = self.types.intern(Type::Sum(s));

@@ -9,7 +9,7 @@ use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
-use super::{Eval, R, grow};
+use super::{Eval, R, Stop, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
 use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, SelfRead, UnitId};
@@ -110,6 +110,77 @@ impl<'c> Eval<'c> {
                 env: cx.env.clone(),
             }))),
             Expr::Part(part) => self.part(cx, part),
+            Expr::Try(t) => self.try_value(cx, t, meaning, at),
+        }
+    }
+
+    /// Evaluates `try e`: the value inside an `ok` or a present `Option`,
+    /// or an early return of the `err` or `none`.
+    fn try_value(
+        &mut self,
+        cx: &Cx<'_>,
+        t: ast::TryExpr<'c>,
+        meaning: &Meaning,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let Meaning::Try { ret, result } = meaning else {
+            return Err(self.bug(cx.file, at.span, "a `try` has no facts"));
+        };
+        let Some(operand) = t.operand() else {
+            return Err(self.bug(cx.file, at.span, "`try` has no operand"));
+        };
+        let value = self.expr(cx, operand)?;
+        if !result {
+            return match value {
+                Val::None => Err(Stop::Return(Val::None)),
+                value => Ok(value),
+            };
+        }
+        match value {
+            Val::None => Err(Stop::Return(Val::None)),
+            Val::Variant(v) => {
+                if v.decl != self.c.types.result_sum {
+                    return Err(self.bug(
+                        cx.file,
+                        at.span,
+                        "a `try` operand is not the built-in `Result`",
+                    ));
+                }
+                let error_index = self
+                    .c
+                    .types
+                    .sum(v.sum)
+                    .variant("err")
+                    .map(|(index, _)| index)
+                    .unwrap_or(1);
+                if v.index as usize == error_index {
+                    let error = v.fields.first().cloned().unwrap_or(Val::None);
+                    let ret = self.c.types.resolve(*ret);
+                    let Type::Sum(s) = self.c.types.get(self.c.types.peel(ret)).clone() else {
+                        return Err(self.bug(
+                            cx.file,
+                            at.span,
+                            "a `try` returns into a type that is not a `Result`",
+                        ));
+                    };
+                    let index = self
+                        .c
+                        .types
+                        .sum(s)
+                        .variant("err")
+                        .map(|(index, _)| index)
+                        .unwrap_or(1);
+                    let value = self.new_variant(s, index, Some(vec![error]), at)?;
+                    Err(Stop::Return(value))
+                } else {
+                    Ok(v.fields.first().cloned().unwrap_or(Val::None))
+                }
+            }
+            _ => Err(self.bug(
+                cx.file,
+                at.span,
+                "a `try` operand is not an `Option` or a `Result`",
+            )),
         }
     }
 

@@ -117,6 +117,8 @@ pub enum NodeKind {
     Binding,
     /// `fn(params) -> Type = body`.
     Lambda,
+    /// `try expression`.
+    TryExpr,
     /// `part { body }`.
     PartExpr,
 

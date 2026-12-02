@@ -18,7 +18,7 @@ use crate::eval::val::Val;
 use crate::eval::{Eval, Limits, Stop};
 use crate::host_fn::{Capability, HostValue, StavTy, StavType};
 use crate::record::Record;
-use crate::span::SourceSpan;
+use crate::span::{SourceSpan, Span};
 use crate::value::Value;
 
 /// A checked program whose top-level bindings are evaluated, ready to be
@@ -481,9 +481,24 @@ impl Checked {
                 files: self.named_sources(),
                 items: sorted(errors),
             }),
-            Err(Stop(stop)) => {
+            Err(Stop::Stop(stop)) => {
                 let mut items = errors;
                 items.push(*stop);
+                Err(Diagnostics {
+                    files: self.named_sources(),
+                    items: sorted(items),
+                })
+            }
+            Err(Stop::Return(_)) => {
+                let mut items = errors;
+                items.push(FileDiagnostic {
+                    file: self.program.entries.first().copied(),
+                    diagnostic: Diagnostic::error(
+                        "E0600",
+                        Span { start: 0, end: 0 },
+                        "internal error: a `try` returned past its function",
+                    ),
+                });
                 Err(Diagnostics {
                     files: self.named_sources(),
                     items: sorted(items),
@@ -703,7 +718,9 @@ impl Program {
     fn stopped(&self, eval: &mut Eval<'_>, stop: Stop) -> CallError {
         let record = eval.take_record();
         let mut items = std::mem::take(&mut eval.errors);
-        items.push(*stop.0);
+        if let Stop::Stop(stop) = stop {
+            items.push(*stop);
+        }
         CallError {
             diagnostics: Diagnostics {
                 files: self.checked.named_sources(),
@@ -805,17 +822,21 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                         });
                     }
                     Err(Failure::Stopped(stop)) => {
+                        let items = match stop {
+                            Stop::Stop(stop) => vec![*stop],
+                            Stop::Return(_) => Vec::new(),
+                        };
                         return Err(CallError {
                             diagnostics: Diagnostics {
                                 files: files(),
-                                items: vec![*stop.0],
+                                items,
                             },
                             record: eval.take_record(),
                         });
                     }
                 },
             };
-            if let Err(Stop(stop)) = eval.refine(*ty, &value, at) {
+            if let Err(Stop::Stop(stop)) = eval.refine(*ty, &value, at) {
                 return Err(CallError {
                     diagnostics: Diagnostics {
                         files: files(),
@@ -842,10 +863,14 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
             Err(Failure::Stopped(stop)) => {
+                let items = match stop {
+                    Stop::Stop(stop) => vec![*stop],
+                    Stop::Return(_) => Vec::new(),
+                };
                 return Err(CallError {
                     diagnostics: Diagnostics {
                         files: files(),
-                        items: vec![*stop.0],
+                        items,
                     },
                     record: eval.take_record(),
                 });
@@ -1072,17 +1097,21 @@ impl FunctionDyn<'_> {
                         });
                     }
                     Err(Failure::Stopped(stop)) => {
+                        let items = match stop {
+                            Stop::Stop(stop) => vec![*stop],
+                            Stop::Return(_) => Vec::new(),
+                        };
                         return Err(CallError {
                             diagnostics: Diagnostics {
                                 files: files(),
-                                items: vec![*stop.0],
+                                items,
                             },
                             record: eval.take_record(),
                         });
                     }
                 },
             };
-            if let Err(Stop(stop)) = eval.refine(*ty, &value, at) {
+            if let Err(Stop::Stop(stop)) = eval.refine(*ty, &value, at) {
                 return Err(CallError {
                     diagnostics: Diagnostics {
                         files: files(),
@@ -1113,9 +1142,13 @@ impl FunctionDyn<'_> {
         let detail = match failure {
             Failure::Mismatch(detail) => detail,
             Failure::Stopped(stop) => {
+                let items = match stop {
+                    Stop::Stop(stop) => vec![*stop],
+                    Stop::Return(_) => Vec::new(),
+                };
                 return Diagnostics {
                     files: files.to_vec(),
-                    items: vec![*stop.0],
+                    items,
                 };
             }
         };

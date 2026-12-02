@@ -88,6 +88,17 @@ impl Parser<'_> {
 
     /// Parses a unary expression and returns whether it found one.
     fn unary(&mut self, no_struct: bool) -> bool {
+        if self.at(T::TryKw) {
+            if !self.enter() {
+                return false;
+            }
+            self.start_node(NodeKind::TryExpr);
+            self.bump();
+            self.unary(no_struct);
+            self.finish_node();
+            self.leave();
+            return true;
+        }
         if !matches!(self.current(), T::Bang | T::Minus) {
             return self.postfix(no_struct);
         }
@@ -650,5 +661,6 @@ fn is_expr_start(kind: T) -> bool {
                 | T::PartKw
                 | T::Bang
                 | T::Minus
+                | T::TryKw
         )
 }

@@ -30,7 +30,7 @@ pub(crate) const BUILTIN_TYPE_NAMES: [&str; 13] = [
 
 /// The built-in type names that a file may shadow, which the checker then
 /// reports as `W0301`.
-pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 1] = ["FnName"];
+pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 2] = ["FnName", "Result"];
 
 /// Whether `name` is the name of a reserved built-in type, which a file
 /// cannot declare.
@@ -386,6 +386,7 @@ impl<'p> Checker<'p> {
                         decl: None,
                         args: Vec::new(),
                         filled: false,
+                        builtin: false,
                     });
                     scope.types.insert(name, TypeItem::Sum(sid));
                 }
@@ -682,7 +683,7 @@ impl<'p> Checker<'p> {
                 Type::Sum(s) => {
                     let def = &self.types.sums[s.index()];
                     let decl = def.decl.unwrap_or(s);
-                    if seen_sums.insert(decl.index()) {
+                    if seen_sums.insert(decl.index()) && !self.types.sums[decl.index()].builtin {
                         self.calls
                             .depend(owner, Node::SumDefaults(decl), file, span);
                     }
@@ -1206,7 +1207,7 @@ impl<'p> Checker<'p> {
     }
 
     /// Returns the instantiation of a generic struct with `args`.
-    fn specialize_struct(
+    pub(super) fn specialize_struct(
         &mut self,
         decl: StructId,
         args: &[TypeId],
@@ -1281,7 +1282,7 @@ impl<'p> Checker<'p> {
     }
 
     /// Returns the instantiation of a generic sum with `args`.
-    fn specialize_sum(
+    pub(super) fn specialize_sum(
         &mut self,
         decl: SumId,
         args: &[TypeId],
@@ -1346,6 +1347,7 @@ impl<'p> Checker<'p> {
             decl: Some(decl),
             args: args.to_vec(),
             filled: false,
+            builtin: false,
         });
         self.types.sum_specs.insert((decl, args.to_vec()), id);
         self.sum_pending.push(id);
@@ -1740,13 +1742,15 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// Looks a type name up in a file and then in the prelude.
+    /// Looks a type name up in a file, then in the prelude, then in the
+    /// built-in `Result`.
     pub(super) fn lookup_type(&self, file: FileId, name: &str) -> Option<TypeItem> {
         self.scopes[file.index()]
             .types
             .get(name)
             .or_else(|| self.prelude.types.get(name))
             .copied()
+            .or_else(|| (name == "Result").then_some(TypeItem::Sum(self.types.result_sum)))
     }
 
     fn suggest_type(&self, file: FileId, segments: &[SyntaxToken<'_>]) -> Option<String> {

@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use super::Stop;
 use super::body::Written;
 use super::env::{Env, Slot, bind};
 use super::expr::Cx;
@@ -349,11 +350,13 @@ impl<'c> Eval<'c> {
             GlobalKind::Fn(sig) => match &sig.unchecked {
                 Some(read) => {
                     let mut stop = self.entered(read);
-                    stop.0.diagnostic.labels.push(Label {
-                        file: Some(at.file),
-                        span: at.span,
-                        message: format!("in this call of `{}`", global.name),
-                    });
+                    if let Stop::Stop(stop) = &mut stop {
+                        stop.diagnostic.labels.push(Label {
+                            file: Some(at.file),
+                            span: at.span,
+                            message: format!("in this call of `{}`", global.name),
+                        });
+                    }
                     Err(stop)
                 }
                 None => Ok(()),
@@ -501,7 +504,11 @@ impl<'c> Eval<'c> {
         };
         let result = self.expr(&cx, body);
         self.calls.pop();
-        let value = result?;
+        let value = match result {
+            Ok(value) => value,
+            Err(Stop::Return(value)) => value,
+            Err(stop) => return Err(stop),
+        };
         self.refine_result(sig.ret, &value, cx.at(body.syntax().span()), at)?;
         Ok(value)
     }
@@ -516,11 +523,13 @@ impl<'c> Eval<'c> {
         call: SourceSpan,
     ) -> R<()> {
         self.refine(ret, value, body).map_err(|mut stop| {
-            stop.0.diagnostic.labels.push(Label {
-                file: Some(call.file),
-                span: call.span,
-                message: "the result of this call".to_owned(),
-            });
+            if let Stop::Stop(stop) = &mut stop {
+                stop.diagnostic.labels.push(Label {
+                    file: Some(call.file),
+                    span: call.span,
+                    message: "the result of this call".to_owned(),
+                });
+            }
             stop
         })
     }
@@ -578,7 +587,11 @@ impl<'c> Eval<'c> {
                 };
                 let result = self.expr(&cx, body);
                 self.calls.pop();
-                let value = result?;
+                let value = match result {
+                    Ok(value) => value,
+                    Err(Stop::Return(value)) => value,
+                    Err(stop) => return Err(stop),
+                };
                 if let Type::Fn(_, ret) = self.c.types.get(fact.ty) {
                     self.refine_result(*ret, &value, cx.at(body.syntax().span()), at)?;
                 }

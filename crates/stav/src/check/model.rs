@@ -196,6 +196,9 @@ pub(crate) enum Meaning {
     Struct(StructId),
     /// A list or map comprehension, or a lambda, with the locals it binds.
     Binds(Vec<LocalId>),
+    /// `try e`, with the return type of the enclosing function that an
+    /// error or `none` returns from, and whether the operand is a `Result`.
+    Try { ret: TypeId, result: bool },
     /// A map comprehension whose key is an identifier, with what the
     /// identifier means.
     MapCompKey {

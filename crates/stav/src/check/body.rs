@@ -1215,7 +1215,10 @@ impl<'p> Checker<'p> {
             self.pop_params(saved);
         }
         for s in 0..self.types.sums.len() {
-            if self.types.sums[s].file != id || self.types.sums[s].decl.is_some() {
+            if self.types.sums[s].file != id
+                || self.types.sums[s].decl.is_some()
+                || self.types.sums[s].builtin
+            {
                 continue;
             }
             let sid = super::types::SumId::new(s);
@@ -1296,6 +1299,7 @@ impl<'p> Checker<'p> {
         }
         let mut cx = Cx::new(unit, file, SelfMode::Forbidden("a function body"), owner);
         cx.unchecked = defaults.unchecked.take();
+        cx.return_ty = Some(ret);
         let mut binds = Vec::new();
         for param in &params {
             let id = self.local(&cx, &param.name, param.ty, Vec::new());

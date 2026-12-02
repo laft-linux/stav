@@ -116,7 +116,7 @@ The names of structs and sum types must start with an uppercase letter ([E0205](
 These words are reserved and cannot be used as identifiers:
 
 ```text
-let fn struct type match if else for in import include as part self
+let fn struct type match try if else for in import include as part self
 true false none absent where block
 ```
 
@@ -153,7 +153,7 @@ port = 1
 
 `absent` is a keyword because it deletes a map entry instead of giving a value. Stav 0.2.0 still reads it as an identifier, so a program that used it as a name renames the name or quotes it.
 
-The names of the built-in types are not keywords, but they are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301).
+The names of the built-in types are not keywords, and most are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301). The names added later, `FnName` and `Result`, are not reserved: a declaration shadows them, with warning [W0301](/reference/error-codes#w0301).
 
 ## Symbol words
 
@@ -535,7 +535,7 @@ The meaning and precedence of the operators are described in [Expressions and st
 A line break ends a statement, a list item, a map entry, a struct field or a match arm. A comma does the same, so `a = 1, b = 2` is two statements on one line. A line break is ignored, and the expression continues on the next line, in these cases:
 
 1. Inside parentheses `( ... )` and inside an interpolation `#{ ... }`.
-2. After a token that cannot end an expression: `{ [ ( , = . ?. ?? : -> => | + - * / % ++ == != < <= >= && || !` and the keywords `in`, `else`, `where`, `import`, `include` and `as`.
+2. After a token that cannot end an expression: `{ [ ( , = . ?. ?? : -> => | + - * / % ++ == != < <= >= && || ! try` and the keywords `in`, `else`, `where`, `import`, `include` and `as`.
 3. Before a token that cannot start a statement: `. ?. ?? && || ++ else | =>`.
 
 A line that starts with `+`, `-` or `*` does not continue the previous line, so break long arithmetic after the operator instead of before it. Other text after a complete statement on the same line is [E0210](/reference/error-codes#e0210).

@@ -1,0 +1,7 @@
+---
+source: crates/stav/tests/format.rs
+expression: formatted
+---
+fn parse(s: Str) -> Result<Int, Str> = ok(len(s))
+
+struct Root { a: Result<Int, Str> = ok(try parse("x")) }

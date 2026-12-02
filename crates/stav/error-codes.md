@@ -84,6 +84,7 @@ The first digits of a code name the area it belongs to.
 | [E0443](#e0443) | a block name shared by fields |
 | [E0444](#e0444) | wrong arguments in a call or a type |
 | [E0445](#e0445) | a function name that names no function of the type, or has no address |
+| [E0446](#e0446) | `try` outside a function whose return fits |
 | [E0447](#e0447) | a `block` clause on a field of the wrong type |
 | [E0448](#e0448) | a `match` binding that looks like a misspelled variant |
 | [E0449](#e0449) | `absent` or `remove(...)` where they contribute nothing |
@@ -1827,6 +1828,32 @@ error[E0445]: `decide` is `Fn(Str) -> Bool`, not `Fn(Int) -> Bool`
 ```
 
 Name a function whose declared type is exactly `F`. A function of a module is written `alias.name` through an import alias in scope, and its canonical address is the alias of the first entry file that reaches the module. A function that no entry file reaches has no address. A module member that the module does not declare is [E0302](/reference/error-codes#e0302), reported by the module lookup before this check. When the name is written in a `Value` the host passes in, such as a dynamic call's argument, the same check reports `E0824`.
+
+### E0446
+
+`try` is used where it cannot return: outside any function or lambda, in a lambda without a declared return type, in a parameter default or a part body, on a value that is not the built-in `Result` or an `Option`, or in a function whose return type is not an `Option` or a `Result` with the same error type.
+
+<!-- file: e0446.stav -->
+
+```stav
+fn f(r: Result<Int, Str>) -> Int = try r
+
+struct Root { a: Int = 0 }
+```
+
+<!-- run: check e0446.stav -->
+
+```text
+error[E0446]: `try` on a `Result` needs the enclosing function to return a `Result`
+  ┌─ e0446.stav:1:36
+  │
+1 │ fn f(r: Result<Int, Str>) -> Int = try r
+  │                                    ^^^^^
+  │
+  = help: return `Result<_, E>` with the same error type
+```
+
+Return an `Option` for an `Option` operand, or a `Result` with the same error type for a `Result` operand. A lambda that uses `try` declares its return type, and a part body or a parameter default cannot return, so `try` belongs in the function that encloses them.
 
 ### E0447
 

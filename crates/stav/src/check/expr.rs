@@ -202,7 +202,114 @@ impl<'p> Checker<'p> {
             Expr::Let(l) => self.let_expr(cx, l, expected),
             Expr::Lambda(lambda) => self.lambda(cx, lambda, want),
             Expr::Part(part) => self.part_expr(cx, part, want),
+            Expr::Try(t) => self.try_expr(cx, t),
         }
+    }
+
+    /// Checks `try e`, which unwraps an `Option` or a `Result` and returns
+    /// the error or `none` from the enclosing function.
+    fn try_expr(&mut self, cx: &mut Cx, t: ast::TryExpr<'p>) -> (TypeId, Meaning) {
+        let Some(operand) = t.operand() else {
+            return (TypeId::ERROR, Meaning::Plain);
+        };
+        let Some(ret) = cx.return_ty else {
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0446",
+                    t.syntax().span(),
+                    "`try` is allowed only inside a function or a lambda with a declared return type",
+                )
+                .with_help("write the enclosing function, or a lambda with `-> Type`"),
+            );
+            self.expr(cx, operand, None);
+            return (TypeId::ERROR, Meaning::Plain);
+        };
+        let expected = if self.types.unwrap_option(ret).is_some() {
+            let inner = self.types.fresh_var();
+            Some(self.types.intern(Type::Option(inner)))
+        } else if let Some((_, error)) = self.types.result_parts(ret) {
+            let value = self.types.fresh_var();
+            Some(self.specialize_sum(
+                self.types.result_sum,
+                &[value, error],
+                &[],
+                cx.file,
+                t.syntax().span(),
+                false,
+            ))
+        } else {
+            None
+        };
+        let ty = self.expr(cx, operand, expected);
+        let found = self.units[cx.unit.index()]
+            .facts
+            .get(operand.syntax().index())
+            .and_then(|fact| match fact {
+                Fact::Expr(expr) => Some(expr.ty),
+                _ => None,
+            })
+            .unwrap_or(ty);
+        if self.types.has_error(found) {
+            return (TypeId::ERROR, Meaning::Plain);
+        }
+        if let Some(inner) = self.types.unwrap_option(found) {
+            if self.types.unwrap_option(ret).is_none() {
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0446",
+                        t.syntax().span(),
+                        "`try` on an `Option` needs the enclosing function to return an `Option`",
+                    )
+                    .with_help("return `Option<T>` from the enclosing function"),
+                );
+            }
+            return (inner, Meaning::Try { ret, result: false });
+        }
+        if let Some((ok, error)) = self.types.result_parts(found) {
+            let Some((_, returned)) = self.types.result_parts(ret) else {
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0446",
+                        t.syntax().span(),
+                        "`try` on a `Result` needs the enclosing function to return a `Result`",
+                    )
+                    .with_help("return `Result<_, E>` with the same error type"),
+                );
+                return (TypeId::ERROR, Meaning::Plain);
+            };
+            if !self.types.same(error, returned) {
+                self.error(
+                    cx.file,
+                    Diagnostic::error(
+                        "E0446",
+                        t.syntax().span(),
+                        format!(
+                            "`try` returns `{}`, but the enclosing function returns `{}`",
+                            self.types.render_plain(error),
+                            self.types.render_plain(returned)
+                        ),
+                    )
+                    .with_help("make the error types the same"),
+                );
+            }
+            return (ok, Meaning::Try { ret, result: true });
+        }
+        self.error(
+            cx.file,
+            Diagnostic::error(
+                "E0446",
+                t.syntax().span(),
+                format!(
+                    "`try` needs an `Option` or a `Result`, found `{}`",
+                    self.types.render_plain(ty)
+                ),
+            )
+            .with_help("wrap the value in an `Option` or return the built-in `Result`"),
+        );
+        (TypeId::ERROR, Meaning::Plain)
     }
 
     fn literal(
@@ -1553,8 +1660,9 @@ impl<'p> Checker<'p> {
             }
         }
         if let Some(owner) = cx.owner {
+            let decl = self.types.structs[s.index()].decl.unwrap_or(s);
             self.calls
-                .depend(owner, Node::StructDefaults(s), cx.file, span);
+                .depend(owner, Node::StructDefaults(decl), cx.file, span);
         }
         if partial || !complete {
             return;
@@ -2600,11 +2708,10 @@ impl<'p> Checker<'p> {
             Type::Fn(_, ret) if !self.types.has_error(*ret) => Some(*ret),
             _ => None,
         });
-        let ret = lambda
-            .return_type()
-            .map(|t| self.resolve_local_type(cx, t))
-            .or(expected_ret);
+        let declared_ret = lambda.return_type().map(|t| self.resolve_local_type(cx, t));
+        let ret = declared_ret.or(expected_ret);
         let saved = std::mem::replace(&mut cx.self_mode, SelfMode::Forbidden("a lambda"));
+        let saved_return = std::mem::replace(&mut cx.return_ty, declared_ret);
         let mark = cx.scope.len();
         let mut binds = Vec::new();
         for param in &params {
@@ -2618,6 +2725,7 @@ impl<'p> Checker<'p> {
         };
         cx.scope.truncate(mark);
         cx.self_mode = saved;
+        cx.return_ty = saved_return;
         let ret = ret.unwrap_or(body_ty);
         let ty = self
             .types
@@ -2697,7 +2805,9 @@ impl<'p> Checker<'p> {
             return (TypeId::ERROR, Meaning::Plain);
         };
         if let Some(body) = part.body() {
+            let saved = cx.return_ty.take();
             self.top_body(cx, body.statements(), s);
+            cx.return_ty = saved;
         }
         (want.unwrap_or(TypeId::ERROR), Meaning::Plain)
     }

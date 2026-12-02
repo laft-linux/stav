@@ -107,6 +107,7 @@ impl Checked {
                 .types
                 .structs
                 .iter()
+                .filter(|s| s.decl.is_none())
                 .map(|s| SchemaStruct {
                     name: s.name.clone(),
                     file: s.file,
@@ -118,6 +119,7 @@ impl Checked {
                 .types
                 .sums
                 .iter()
+                .filter(|s| s.decl.is_none() && !s.builtin)
                 .map(|s| SchemaSum {
                     name: s.name.clone(),
                     file: s.file,

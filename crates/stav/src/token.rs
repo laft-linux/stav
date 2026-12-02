@@ -122,6 +122,8 @@ pub enum TokenKind {
     TypeKw,
     /// The keyword `match`.
     MatchKw,
+    /// The keyword `try`.
+    TryKw,
     /// The keyword `if`.
     IfKw,
     /// The keyword `else`.
@@ -245,6 +247,7 @@ impl TokenKind {
             "struct" => Self::StructKw,
             "type" => Self::TypeKw,
             "match" => Self::MatchKw,
+            "try" => Self::TryKw,
             "if" => Self::IfKw,
             "else" => Self::ElseKw,
             "for" => Self::ForKw,

@@ -228,6 +228,9 @@ pub(crate) struct SumDef {
     pub(crate) args: Vec<TypeId>,
     /// Whether the variants are filled in.
     pub(crate) filled: bool,
+    /// Whether the checker synthesizes this sum, as for the built-in
+    /// `Result`.
+    pub(crate) builtin: bool,
 }
 
 impl SumDef {
@@ -310,6 +313,8 @@ pub(crate) struct Types {
     pub(crate) struct_specs: std::collections::BTreeMap<(StructId, Vec<TypeId>), StructId>,
     /// The instantiations of generic sums, by declaration and arguments.
     pub(crate) sum_specs: std::collections::BTreeMap<(SumId, Vec<TypeId>), SumId>,
+    /// The built-in `Result` sum, which no file declares.
+    pub(crate) result_sum: SumId,
 }
 
 /// An opaque type a host module declares.
@@ -347,6 +352,7 @@ impl Types {
             vars: Vec::new(),
             struct_specs: std::collections::BTreeMap::new(),
             sum_specs: std::collections::BTreeMap::new(),
+            result_sum: SumId::new(0),
         };
         for ty in [
             Type::Error,
@@ -359,6 +365,49 @@ impl Types {
         ] {
             types.intern(ty);
         }
+        let value = types.fresh_param("T".to_owned());
+        let error = types.fresh_param("E".to_owned());
+        let value_ty = types.intern(Type::Param(value));
+        let error_ty = types.intern(Type::Param(error));
+        let span = Span { start: 0, end: 0 };
+        let result = SumId::new(types.sums.len());
+        types.sums.push(SumDef {
+            name: "Result".to_owned(),
+            file: FileId::new(0),
+            span,
+            variants: vec![
+                VariantDef {
+                    name: "ok".to_owned(),
+                    fields: Some(vec![ParamDef {
+                        name: "value".to_owned(),
+                        span,
+                        ty: value_ty,
+                        ty_span: span,
+                        default: None,
+                    }]),
+                    doc: None,
+                },
+                VariantDef {
+                    name: "err".to_owned(),
+                    fields: Some(vec![ParamDef {
+                        name: "error".to_owned(),
+                        span,
+                        ty: error_ty,
+                        ty_span: span,
+                        default: None,
+                    }]),
+                    doc: None,
+                },
+            ],
+            doc: None,
+            node: 0,
+            params: vec![value, error],
+            decl: None,
+            args: Vec::new(),
+            filled: true,
+            builtin: true,
+        });
+        types.result_sum = result;
         types
     }
 
@@ -738,6 +787,23 @@ impl Types {
         &self.sums[id.index()]
     }
 
+    /// Returns the value and error types of a built-in `Result`
+    /// instantiation.
+    pub(crate) fn result_parts(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
+        match self.get(self.peel(self.resolve(ty))) {
+            Type::Sum(s) => {
+                let def = &self.sums[s.index()];
+                let decl = def.decl.unwrap_or(*s);
+                if decl == self.result_sum && def.args.len() == 2 {
+                    Some((def.args[0], def.args[1]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Returns the type as it is written in source text.
     pub(crate) fn render(&self, id: TypeId) -> String {
         match self.get(id) {
@@ -793,7 +859,11 @@ impl Types {
     pub(crate) fn origin(&self, id: TypeId) -> Option<FileId> {
         match self.get(self.peel(id)) {
             Type::Struct(s) => Some(self.structure(*s).file),
-            Type::Sum(s) => Some(self.sum(*s).file),
+            Type::Sum(s) => {
+                let def = &self.sums[s.index()];
+                let decl = def.decl.unwrap_or(*s);
+                (!self.sums[decl.index()].builtin).then_some(self.sums[decl.index()].file)
+            }
             Type::Opaque(o) => self.opaques.get(o.index()).and_then(|def| def.file),
             _ => None,
         }

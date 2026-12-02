@@ -239,7 +239,7 @@
         },
         {
           "name": "keyword.other.stav",
-          "match": "\\b(let|fn|struct|type|import|include|as|part|where|block)\\b"
+          "match": "\\b(let|fn|struct|type|import|include|as|part|where|block|try)\\b"
         },
         {
           "name": "variable.language.self.stav",
@@ -263,7 +263,7 @@
       "patterns": [
         {
           "name": "support.type.builtin.stav",
-          "match": "\\b(Bool|Int|Float|Str|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
+          "match": "\\b(Bool|Int|Float|Str|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Result|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
         },
         {
           "name": "entity.name.type.stav",

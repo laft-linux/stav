@@ -2671,7 +2671,7 @@ impl<'c> Eval<'c> {
         }
         let first = found.remove(0);
         self.errors.extend(found);
-        Err(Stop(Box::new(first)))
+        Err(Stop::Stop(Box::new(first)))
     }
 
     /// Returns which of `nodes` the attributes `targets` need: the nodes

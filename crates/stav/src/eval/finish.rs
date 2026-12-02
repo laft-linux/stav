@@ -146,7 +146,7 @@ impl<'c> Eval<'c> {
         let mut found = Vec::new();
         self.refinements(ty, value, at, Depth::Values, &mut found)?;
         match found.into_iter().next() {
-            Some(first) => Err(Stop(Box::new(first))),
+            Some(first) => Err(Stop::Stop(Box::new(first))),
             None => Ok(()),
         }
     }

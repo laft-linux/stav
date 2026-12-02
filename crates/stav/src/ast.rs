@@ -858,6 +858,8 @@ choice! {
         Binary(BinaryExpr),
         /// `!operand` or `-operand`.
         Unary(UnaryExpr),
+        /// `try operand`.
+        Try(TryExpr),
         /// `if condition { value } else { value }`.
         If(IfExpr),
         /// `match scrutinee { arms }`.
@@ -1454,6 +1456,18 @@ impl<'a> UnaryExpr<'a> {
         }
     }
 
+    /// Returns the operand.
+    pub fn operand(self) -> Option<Expr<'a>> {
+        child(self.0)
+    }
+}
+
+node! {
+    /// `try operand`.
+    TryExpr = TryExpr
+}
+
+impl<'a> TryExpr<'a> {
     /// Returns the operand.
     pub fn operand(self) -> Option<Expr<'a>> {
         child(self.0)

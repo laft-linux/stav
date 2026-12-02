@@ -20,6 +20,7 @@ Every Stav expression has a type, and the whole program is type checked before a
 | `Part<S>` | a fragment of a body of the struct `S` | see [parts](/guide/structuring) |
 | `Fn(A, B) -> R` | functions | see [function types](#function-types) |
 | `FnName<F>` | the name of a top-level function of type `F` | see [function names](#function-names) |
+| `Result<T, E>` | `ok(value: T)` or `err(error: E)` | see [results and errors](#results-and-errors) |
 
 Every `struct` and `type` declared in scope is a type as well, and so is every [symbol type](#symbol-types) the host program registers.
 
@@ -808,6 +809,44 @@ error[E0412]: a type argument cannot be `Fn(Int) -> Int`
   │
   = help: functions, parts and capabilities are not data
 ```
+
+## Results and errors
+
+`Result<T, E>` is the built-in sum type with the variants `ok(value: T)` and `err(error: E)`. A file that declares its own `Result` uses its own declaration, with warning [W0301](/reference/error-codes#w0301), and a sum type with its own `ok` or `err` variant keeps it, because variants resolve by the expected type.
+
+`try e` unwraps an `ok` value or a present `Option`, and returns the `err` or `none` from the enclosing function. The enclosing function returns an `Option` for an `Option` operand, or a `Result` with the same error type for a `Result` operand. A lambda that uses `try` declares its return type, and a parameter default or a part body cannot return, so `try` belongs in the function around them.
+
+<!-- file: results.stav -->
+
+```stav
+fn parse(s: Str) -> Result<Int, Str> = if s == "" { err("empty") } else { ok(len(s)) }
+
+fn size(s: Str) -> Result<Int, Str> = ok((try parse(s)) + 1)
+
+struct Root {
+  a: Result<Int, Str> = size("abc")
+  b: Result<Int, Str> = size("")
+}
+```
+
+<!-- run: eval results.stav -->
+
+```json
+{
+  "a": {
+    "ok": {
+      "value": 4
+    }
+  },
+  "b": {
+    "err": {
+      "error": "empty"
+    }
+  }
+}
+```
+
+`try f(x)?.name` applies to the whole postfix chain, so it is `try (f(x)?.name)`. Write `(try f(x)).name` to read the field of the unwrapped value.
 
 ## Refinements
 
