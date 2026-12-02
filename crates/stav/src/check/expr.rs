@@ -400,11 +400,12 @@ impl<'p> Checker<'p> {
                     ),
                 )
                 .with_help("declare the path in a file of the program and pass it to the package"),
-                _ => Diagnostic::error(
+                Origin::Std(_) | Origin::HostModule(_) | Origin::Host(_) => Diagnostic::error(
                     "E0702",
                     span,
                     format!("the path `{text}` in `{}` has no import root", file.name),
                 ),
+                Origin::Path { .. } => unreachable!("a file with an import root is not an error"),
             };
             self.error(cx.file, diagnostic);
             return Meaning::Plain;

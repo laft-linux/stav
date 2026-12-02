@@ -614,12 +614,15 @@ fn a_cached_package_without_a_manifest_is_e0721() {
     let PackageError::Lock(diagnostic) = error else {
         panic!()
     };
-    assert!(
-        diagnostic
-            .help
-            .as_deref()
-            .is_some_and(|help| help.contains("remove")),
-        "{diagnostic:?}"
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some(
+            format!(
+                "remove `{}` and run `stav fetch`",
+                fixture.cache.join(tree(A_HASH)).display()
+            )
+            .as_str()
+        )
     );
 }
 

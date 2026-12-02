@@ -24,8 +24,6 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 const BEYOND_LIMITS: &str = "the archive expands beyond its limits";
 /// The archives that download at the same time.
 const WORKERS: usize = 8;
-/// The dependent that the root manifest is named by.
-const ROOT: &str = "the root manifest";
 /// Counts the staging directories of this process, so that two of them
 /// never share a name.
 static STAGING: AtomicU64 = AtomicU64::new(0);
@@ -122,8 +120,9 @@ impl FetchArgs {
 /// Why a fetch stopped.
 #[derive(Debug)]
 enum FetchError {
-    /// A code and its message, about the dependencies or the lock.
-    Code(&'static str, String),
+    /// A code, its message and its help, about the dependencies or the
+    /// lock.
+    Code(&'static str, String, Option<String>),
     /// The diagnostics of a package manifest that does not check.
     Manifest(Diagnostics),
     /// A message about the network, an archive or the cache.
@@ -210,15 +209,17 @@ struct State {
     queue: VecDeque<Job>,
     /// The jobs a worker is on.
     busy: usize,
+    /// The first package that two manifests declare at two URLs, with the
+    /// URL that lost.
+    conflict: Option<(String, String)>,
     /// The error that stopped the workers.
     failure: Option<FetchError>,
 }
 
-/// A package that a manifest declares, and that manifest.
+/// A package that a manifest declares.
 struct Job {
     name: String,
     url: String,
-    dependent: String,
 }
 
 impl<'a> Fetcher<'a> {
@@ -259,7 +260,6 @@ impl<'a> Fetcher<'a> {
             .map(|(name, url)| Job {
                 name: name.clone(),
                 url: url.clone(),
-                dependent: ROOT.to_owned(),
             })
             .collect();
         std::thread::scope(|scope| {
@@ -276,6 +276,9 @@ impl<'a> Fetcher<'a> {
             }
         });
         let mut state = self.state();
+        if let Some((name, url)) = state.conflict.take() {
+            return Err(conflict(&state, &name, &url));
+        }
         if let Some(error) = state.failure.take() {
             return Err(error);
         }
@@ -320,9 +323,15 @@ impl<'a> Fetcher<'a> {
         let url = url.as_str();
         {
             let mut state = self.state();
-            match state.packages.get(name) {
-                Some(entry) if entry.url == url => return Ok(()),
-                Some(_) => return Err(conflict(&state, name, url, &job.dependent)),
+            let taken = state.packages.get(name).map(|entry| entry.url.as_str());
+            match taken {
+                Some(taken) if taken == url => return Ok(()),
+                Some(_) => {
+                    state
+                        .conflict
+                        .get_or_insert((job.name.clone(), url.to_owned()));
+                    return Ok(());
+                }
                 None => {}
             }
             state.packages.insert(
@@ -351,21 +360,32 @@ impl<'a> Fetcher<'a> {
                             "the lock names `{}` for `{name}`, but the manifest declares `{url}`",
                             entry.url
                         ),
+                        None,
                     ));
                 }
                 None => None,
             }
         };
-        let (tree, hash) = match locked
+        let cached = locked
             .as_ref()
-            .filter(|entry| self.cache.tree(entry.tree_hex()).is_dir())
+            .filter(|entry| self.cache.tree(entry.tree_hex()).is_dir());
+        if let Some(entry) = cached
+            && !self.cache.tree(entry.tree_hex()).join("stav.pkg").is_file()
         {
+            let tree = self.cache.tree(entry.tree_hex());
+            return Err(FetchError::Code(
+                "E0721",
+                format!("`{name}` is locked, but its tree in the cache has no manifest"),
+                Some(format!("remove `{}` and run `stav fetch`", tree.display())),
+            ));
+        }
+        let (tree, hash) = match cached {
             Some(entry) => (
                 self.cache.tree(entry.tree_hex()),
                 entry.tree_hex().to_owned(),
             ),
             None => {
-                let expected = locked.as_ref().map(|entry| entry.hash.as_str());
+                let expected = locked.as_ref().map(LockEntry::tree_hex);
                 let unpacked = self.download_and_unpack(name, url, expected)?;
                 let mut state = self.state();
                 state.expanded += unpacked.expanded;
@@ -392,11 +412,7 @@ impl<'a> Fetcher<'a> {
                 .entry(dep.clone())
                 .or_default()
                 .push((job.name.clone(), url.clone()));
-            state.queue.push_back(Job {
-                name: dep,
-                url,
-                dependent: job.name.clone(),
-            });
+            state.queue.push_back(Job { name: dep, url });
         }
         self.idle.notify_all();
         Ok(())
@@ -448,8 +464,11 @@ impl Drop for Busy<'_> {
     }
 }
 
-/// The error of a package that two manifests declare at two URLs.
-fn conflict(state: &State, name: &str, url: &str, dependent: &str) -> FetchError {
+/// The error of a package that two manifests declare at two URLs: the two
+/// URLs in alphabetical order, and every package that declares it.
+fn conflict(state: &State, name: &str, url: &str) -> FetchError {
+    let mut urls = [state.packages[name].url.as_str(), url];
+    urls.sort_unstable();
     let mut names: Vec<&str> = state
         .dependents
         .get(name)
@@ -459,17 +478,18 @@ fn conflict(state: &State, name: &str, url: &str, dependent: &str) -> FetchError
                 .collect()
         })
         .unwrap_or_default();
-    names.push(dependent);
     names.sort_unstable();
     names.dedup();
     let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     FetchError::Code(
         "E0720",
         format!(
-            "`{name}` has two URLs: `{}` and `{url}`, and {} depend on it",
-            state.packages[name].url,
+            "`{name}` has two URLs: `{}` and `{}`, and {} depend on it",
+            urls[0],
+            urls[1],
             names.join(", ")
         ),
+        None,
     )
 }
 
@@ -477,7 +497,9 @@ fn conflict(state: &State, name: &str, url: &str, dependent: &str) -> FetchError
 ///
 /// # Errors
 ///
-/// Returns an error when the cache cannot be used.
+/// Returns an error when the manifest cannot be read, a cache directory
+/// cannot be used, the lock cannot be written, or a diagnostic cannot be
+/// reported.
 pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
     let limits = match args.limits() {
         Ok(limits) => limits,
@@ -487,10 +509,8 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
         Ok(cache) => cache,
         Err(message) => return report(FetchError::Message(message), emitter),
     };
-    let lock_path = args.dir.join("stav.lock");
     match fetch_into(
         &args.dir,
-        &lock_path,
         &cache,
         &Http::new(),
         limits,
@@ -502,7 +522,7 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
 }
 
 /// Fetches the dependencies of the manifest in `dir` into `cache`, and
-/// writes their lock to `lock_path`.
+/// writes their lock to the `stav.lock` next to it.
 ///
 /// # Errors
 ///
@@ -510,7 +530,6 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
 /// package cannot be fetched, or the lock cannot be written.
 fn fetch_into(
     dir: &Path,
-    lock_path: &Path,
     cache: &Cache,
     download: &dyn Download,
     limits: FetchLimits,
@@ -520,7 +539,8 @@ fn fetch_into(
     let source =
         fs::read_to_string(&manifest_path).map_err(|error| read_error(&manifest_path, &error))?;
     let manifest = stav::manifest::check(&source).map_err(FetchError::Manifest)?;
-    let lock = read_lock(lock_path).map_err(|message| FetchError::Code("E0723", message))?;
+    let lock_path = dir.join("stav.lock");
+    let lock = read_lock(&lock_path).map_err(|message| FetchError::Code("E0723", message, None))?;
     fs::create_dir_all(cache.pkgs()).map_err(|error| io_error("create", &cache.pkgs(), &error))?;
     fs::create_dir_all(cache.tmp()).map_err(|error| io_error("create", &cache.tmp(), &error))?;
     cache.clean_tmp()?;
@@ -533,14 +553,19 @@ fn fetch_into(
         manifest.deps,
     )
     .run()?;
-    write_lock(lock_path, &Lock { packages })
+    write_lock(&lock_path, &Lock { packages })
 }
 
 /// Reports `error` and returns the status of the command.
 fn report(error: FetchError, emitter: &Emitter) -> io::Result<Status> {
     match error {
-        FetchError::Code(code, message) => {
-            emitter.diagnostic(&Diagnostic::error(code, Span { start: 0, end: 0 }, message))?;
+        FetchError::Code(code, message, help) => {
+            let diagnostic = Diagnostic::error(code, Span { start: 0, end: 0 }, message);
+            let diagnostic = match help {
+                Some(help) => diagnostic.with_help(help),
+                None => diagnostic,
+            };
+            emitter.diagnostic(&diagnostic)?;
             Ok(Status::Failure)
         }
         FetchError::Manifest(diagnostics) => {
@@ -579,7 +604,8 @@ fn write_lock(path: &Path, lock: &Lock) -> Result<(), FetchError> {
 }
 
 /// Unpacks `bytes` into the cache and returns the published tree. The tree
-/// is compared with `expected` before it is published.
+/// is compared with `expected`, the tree hash a lock names without its
+/// `b3:`, before it is published.
 fn unpack(
     cache: &Cache,
     url: &str,
@@ -620,13 +646,14 @@ fn unpack(
         extract(Bounded::new(reader, limits.stream()), &tree, limits).and_then(|expanded| {
             let hash = tree_hash(&tree)?;
             if let Some(expected) = expected
-                && expected.strip_prefix("b3:").unwrap_or(expected) != hash
+                && expected != hash
             {
                 return Err(FetchError::Code(
                     "E0722",
                     format!(
-                        "the archive has the tree hash `b3:{hash}`, but the lock has `{expected}`"
+                        "the archive has the tree hash `b3:{hash}`, but the lock has `b3:{expected}`"
                     ),
+                    None,
                 ));
             }
             Ok(Unpacked { hash, expanded })

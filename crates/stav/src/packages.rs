@@ -84,13 +84,17 @@ impl Packages {
     /// URL, has an entry, the root manifest's entries settle the URLs of
     /// the dependencies of every package, and the lock has no entry that
     /// no manifest declares. Otherwise the result is `E0723`. Every locked
-    /// package must be in the cache, otherwise it is `E0721`.
+    /// package must be in the cache with a `stav.pkg` in its tree,
+    /// otherwise it is `E0721`. The manifest of every cached package is
+    /// checked, and its diagnostics keep their codes with a note that
+    /// names the package and its tree.
     ///
     /// # Errors
     ///
     /// Returns a [`PackageError`] when the manifest does not check, the
     /// lock does not describe the manifests, a locked package is missing
-    /// from the cache, or a file cannot be read.
+    /// from the cache or has no manifest, the manifest of a package does
+    /// not check, or a file cannot be read.
     ///
     /// # Examples
     ///

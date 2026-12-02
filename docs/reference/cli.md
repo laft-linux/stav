@@ -535,11 +535,11 @@ stav fetch --update markdown    # one dependency of the package in .
 stav fetch --update markdown ../app   # one dependency of the package in ../app
 ```
 
-When two packages depend on one name with different URLs, the root manifest's own entry for the name decides. Without one, the fetch stops with [`E0720`](/reference/error-codes#e0720), which names both packages.
+When two packages depend on one name with different URLs, the root manifest's own entry for the name decides. Without one, the fetch stops with [`E0720`](/reference/error-codes#e0720), which names every package that declares the name.
 
 The cache is `$XDG_CACHE_HOME/stav`, or `~/.cache/stav` when that variable is unset. A package is stored once per content hash under `pkgs/`, and a fetch that was interrupted leaves at most a staging directory under `tmp/`, which the next fetch removes.
 
-An archive is untrusted data, so the fetch limits how much it reads: 64 MiB per archive, 256 MiB of files per package, 20 000 entries per package, paths of at most 32 components and 1024 bytes, 128 MiB of memory for an `xz` archive, and 1 GiB of files for the whole fetch. `--max-archive`, `--max-expanded`, `--max-entries`, `--max-path-components`, `--max-path-bytes`, `--max-total` and `--max-xz` raise them for one run. Links, device files and paths that leave the archive's directory are refused.
+An archive is untrusted data, so the fetch limits how much it reads: 64 MiB per archive, 256 MiB of files per package, 20 000 entries per package, paths of at most 32 components and 1024 bytes, 128 MiB of memory for an `xz` archive, and 1 GiB of files for the whole fetch. The last limit is checked as each archive is unpacked, so the archives still downloading can exceed it. `--max-archive`, `--max-expanded`, `--max-entries`, `--max-path-components`, `--max-path-bytes`, `--max-total` and `--max-xz` raise them for one run. Links, device files and paths that leave the archive's directory are refused.
 
 A dependency that cannot be downloaded or unpacked, and a lock of another format, stop the command with status 1 and leave the lock unchanged.
 

@@ -2788,7 +2788,7 @@ version = "1.0.0"
 deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 ```
 
-The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names both packages. Add the name to the root manifest with the URL it should use:
+The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names every package that declares it. Add the name to the root manifest with the URL it should use:
 
 <!-- file: stav.pkg -->
 
@@ -2814,7 +2814,7 @@ version = "1.0.0"
 deps.a.url = "https://example.com/a.tar.gz"
 ```
 
-With the lock in place and no `a` in the cache, `stav check` reports the package and names the cache directory. Run `stav fetch`, which downloads only what the cache lacks. When the directory of a package has no manifest, remove that directory as the help says, then run `stav fetch`.
+With the lock in place and no `a` in the cache, `stav check` and `stav fetch` report the package and name the cache directory. Run `stav fetch`, which downloads only what the cache lacks. When the directory of a package has no manifest, remove that directory as the help says, then run `stav fetch`.
 
 ### E0722
 

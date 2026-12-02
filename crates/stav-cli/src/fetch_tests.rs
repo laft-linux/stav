@@ -538,10 +538,10 @@ fn a_tree_that_differs_from_the_lock_is_not_published() {
         A_URL,
         &bytes,
         &FetchLimits::default(),
-        Some("b3:dededededededededededededededededededededededededededededededede"),
+        Some("dededededededededededededededededededededededededededededededede"),
     )
     .expect_err("the tree hash differs");
-    assert!(matches!(error, FetchError::Code("E0722", _)));
+    assert!(matches!(error, FetchError::Code("E0722", _, _)));
     assert_eq!(
         fs::read_dir(cache.pkgs()).expect("packages list").count(),
         0
@@ -647,12 +647,92 @@ fn two_transitive_urls_are_e0720() {
     let error = fetcher(&cache, &download, &root, &lock, None)
         .run()
         .expect_err("the two URLs conflict");
-    let FetchError::Code("E0720", message) = &error else {
+    let FetchError::Code("E0720", message, _) = &error else {
         panic!("the code is E0720: {error:?}");
     };
-    assert!(message.contains("`a`, `b` depend on it"), "{message}");
-    assert!(message.contains("https://e.com/a-c.tar.gz"), "{message}");
-    assert!(message.contains("https://e.com/b-c.tar.gz"), "{message}");
+    assert_eq!(
+        *message,
+        "`c` has two URLs: `https://e.com/a-c.tar.gz` and `https://e.com/b-c.tar.gz`, and `a`, `b` depend on it"
+    );
+}
+
+/// Downloads from a map, and sleeps before one URL.
+struct Sleeping<'a>(&'a str, MapDownload);
+
+impl Download for Sleeping<'_> {
+    fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
+        if url == self.0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        self.1.download(url, limit)
+    }
+}
+
+#[test]
+fn e0720_names_every_dependent_however_the_downloads_interleave() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let a_c = "https://e.com/a-c.tar.gz";
+    let d_c = "https://e.com/d-c.tar.gz";
+    let declares = |name: &str, url: &str| {
+        archive(&[(
+            "stav.pkg",
+            &format!("name = \"{name}\"\nversion = \"1.0.0\"\ndeps.c.url = \"{url}\"\n"),
+            FILE,
+        )])
+    };
+    let download = Sleeping(
+        B_URL,
+        downloads(
+            [A_URL, B_URL, "https://e.com/d.tar.gz", a_c, d_c],
+            [
+                declares("a", a_c),
+                declares("b", a_c),
+                declares("d", d_c),
+                archive(&[("stav.pkg", A, FILE)]),
+                archive(&[("stav.pkg", A, FILE)]),
+            ],
+        ),
+    );
+    let root = root_with(&[("a", A_URL), ("b", B_URL), ("d", "https://e.com/d.tar.gz")]);
+    let error = fetcher(&cache, &download, &root, &BTreeMap::new(), None)
+        .run()
+        .expect_err("the two URLs conflict");
+    let FetchError::Code("E0720", message, _) = &error else {
+        panic!("the code is E0720: {error:?}");
+    };
+    assert_eq!(
+        message,
+        "`c` has two URLs: `https://e.com/a-c.tar.gz` and `https://e.com/d-c.tar.gz`, and `a`, `b`, `d` depend on it"
+    );
+}
+
+#[test]
+fn a_cached_tree_without_a_manifest_is_e0721() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let root = root_with(&[("a", A_URL)]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let packages = fetcher(&cache, &download, &root, &BTreeMap::new(), None)
+        .run()
+        .expect("the package resolves");
+    let tree = cache.tree(packages["a"].tree_hex());
+    fs::remove_file(tree.join("stav.pkg")).expect("the manifest is removed");
+    let error = fetcher(&cache, &download, &root, &packages, None)
+        .run()
+        .expect_err("the tree has no manifest");
+    let FetchError::Code("E0721", message, help) = &error else {
+        panic!("the code is E0721: {error:?}");
+    };
+    assert_eq!(
+        message,
+        "`a` is locked, but its tree in the cache has no manifest"
+    );
+    assert_eq!(
+        help.as_deref(),
+        Some(format!("remove `{}` and run `stav fetch`", tree.display()).as_str())
+    );
+    assert!(!tree.join("stav.pkg").exists(), "nothing is written");
 }
 
 #[test]
@@ -673,7 +753,7 @@ fn a_locked_hash_that_differs_is_e0722() {
         .run()
         .expect_err("the tree hash differs");
     assert!(
-        matches!(&error, FetchError::Code("E0722", m) if m.contains("b3:dededededededededededededededededededededededededededededededede")),
+        matches!(&error, FetchError::Code("E0722", m, _) if m.contains("b3:dededededededededededededededededededededededededededededededede")),
         "{error:?}"
     );
 }
@@ -697,7 +777,7 @@ fn a_changed_url_without_update_is_e0723() {
         .run()
         .expect_err("the lock is stale");
     assert!(
-        matches!(&error, FetchError::Code("E0723", m) if m.contains("old.tar.gz")),
+        matches!(&error, FetchError::Code("E0723", m, _) if m.contains("old.tar.gz")),
         "{error:?}"
     );
 }
@@ -1054,15 +1134,8 @@ fn a_bad_root_manifest_is_reported_without_a_fetch() {
     fs::write(project.join("stav.pkg"), "name = \"root\"\n").expect("the manifest is written");
     let cache = cache(&temp);
     let download = MapDownload(BTreeMap::new());
-    let error = fetch_into(
-        &project,
-        &project.join("stav.lock"),
-        &cache,
-        &download,
-        FetchLimits::default(),
-        None,
-    )
-    .expect_err("the root manifest does not check");
+    let error = fetch_into(&project, &cache, &download, FetchLimits::default(), None)
+        .expect_err("the root manifest does not check");
     assert!(matches!(error, FetchError::Manifest(_)), "{error:?}");
     assert!(!project.join("stav.lock").exists());
 }
@@ -1194,15 +1267,8 @@ fn a_program_checks_after_the_fetch_and_not_before() {
     );
 
     let lock_path = project.join("stav.lock");
-    fetch_into(
-        &project,
-        &lock_path,
-        &fetched,
-        &good,
-        FetchLimits::default(),
-        None,
-    )
-    .expect("the package is fetched");
+    fetch_into(&project, &fetched, &good, FetchLimits::default(), None)
+        .expect("the package is fetched");
     let lock = read_lock(&lock_path).expect("the lock is written");
     let entry = lock.packages["a"].clone();
     assert!(entry.version == "1.2.3" && entry.hash.starts_with("b3:"));
@@ -1223,26 +1289,15 @@ fn a_program_checks_after_the_fetch_and_not_before() {
         "{\n  \"x\": 4\n}\n"
     );
     let empty = MapDownload(BTreeMap::new());
-    fetch_into(
-        &project,
-        &lock_path,
-        &fetched,
-        &empty,
-        FetchLimits::default(),
-        None,
-    )
-    .expect("a second fetch needs no download");
+    fetch_into(&project, &fetched, &empty, FetchLimits::default(), None)
+        .expect("a second fetch needs no download");
     fs::remove_dir_all(fetched.tree(entry.tree_hex())).expect("the tree is removed");
-    let error = fetch_into(
-        &project,
-        &lock_path,
-        &fetched,
-        &tampered,
-        FetchLimits::default(),
-        None,
-    )
-    .expect_err("the archive changed");
-    assert!(matches!(&error, FetchError::Code("E0722", _)), "{error:?}");
+    let error = fetch_into(&project, &fetched, &tampered, FetchLimits::default(), None)
+        .expect_err("the archive changed");
+    assert!(
+        matches!(&error, FetchError::Code("E0722", _, _)),
+        "{error:?}"
+    );
     assert_eq!(
         fs::read_dir(fetched.pkgs()).expect("packages list").count(),
         0

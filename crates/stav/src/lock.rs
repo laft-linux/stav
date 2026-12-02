@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{MapAccess, Visitor as serde_Visitor};
+use serde::de::{MapAccess, Visitor};
 
 /// A package of the lock: what a fetch resolved for one dependency name.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -24,32 +24,27 @@ impl LockEntry {
     ///
     /// # Panics
     ///
-    /// Panics when the hash was not read by [`Lock::parse`] and is not
-    /// `b3:` and 64 lowercase hex digits.
+    /// Panics when the hash is not `b3:` and 64 lowercase hex digits,
+    /// which never happens for a lock that [`Lock::parse`] read.
     pub fn tree_hex(&self) -> &str {
-        let hex = self
-            .hash
-            .strip_prefix("b3:")
-            .expect("a tree hash starts with `b3:`");
-        assert!(
-            is_tree_hex(hex),
-            "a tree hash is `b3:` and 64 lowercase hex digits"
-        );
-        hex
+        tree_hex(&self.hash).expect("a hash of a lock entry is a tree hash")
     }
 }
 
-/// Returns whether `hex` is 64 lowercase hex digits.
-fn is_tree_hex(hex: &str) -> bool {
-    hex.len() == 64
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+/// Returns the 64 lowercase hex digits of a `b3:` tree hash, or [`None`]
+/// when `hash` is not one.
+fn tree_hex(hash: &str) -> Option<&str> {
+    hash.strip_prefix("b3:").filter(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
 }
 
 /// The lock of a root: every package of the program, by dependency name.
-/// Only [`Lock::parse`] builds one, so a lock always has the format this
-/// Stav reads.
+/// [`Lock::parse`] checks every entry, and a host that fills `packages`
+/// itself keeps every hash `b3:` and 64 lowercase hex digits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     /// Every package, sorted by name.
@@ -72,7 +67,7 @@ where
 {
     struct Entries;
 
-    impl<'de> serde_Visitor<'de> for Entries {
+    impl<'de> Visitor<'de> for Entries {
         type Value = Vec<(String, LockEntry)>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -156,7 +151,7 @@ impl Lock {
         }
         let mut packages = BTreeMap::new();
         for (name, entry) in file.packages {
-            if !entry.hash.starts_with("b3:") || !is_tree_hex(&entry.hash[3..]) {
+            if tree_hex(&entry.hash).is_none() {
                 return Err(LockError::BadHash(name));
             }
             if packages.insert(name.clone(), entry).is_some() {
