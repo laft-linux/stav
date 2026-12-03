@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use liblzma::read::XzDecoder;
 use liblzma::stream::Stream;
+use stav::manifest::Dep;
 use stav::{Diagnostic, Diagnostics, Lock, LockEntry, Span};
 
 use crate::cache::{Cache, lock_file};
@@ -186,12 +187,15 @@ struct Unpacked {
 
 /// The fetcher.
 struct Fetcher<'a> {
+    /// The directory of the root manifest. A dependency by path is
+    /// relative to it.
+    dir: &'a Path,
     cache: &'a Cache,
     download: &'a dyn Download,
     limits: FetchLimits,
     update: Option<&'a str>,
     lock: &'a BTreeMap<String, LockEntry>,
-    root: BTreeMap<String, String>,
+    root: BTreeMap<String, Dep>,
     state: Mutex<State>,
     idle: Condvar,
 }
@@ -203,7 +207,8 @@ struct State {
     /// archive downloads, with an empty version and hash, so that a
     /// second request for its name meets it.
     packages: BTreeMap<String, LockEntry>,
-    /// Every package that declares a name, with the URL it declares.
+    /// Every package that declares a name, with the URL or the path it
+    /// declares it with.
     dependents: BTreeMap<String, Vec<(String, String)>>,
     /// The expanded size of the archives that downloaded.
     expanded: u64,
@@ -211,9 +216,9 @@ struct State {
     queue: VecDeque<Job>,
     /// The jobs a worker is on.
     busy: usize,
-    /// The first package that two manifests declare at two URLs, with the
+    /// The first name that two manifests declare at two URLs, with the
     /// URL that lost. Its message is built once the workers stopped.
-    conflict: Option<(String, String)>,
+    conflict: Option<(String, Dep)>,
     /// The error that stopped the workers.
     failure: Option<FetchError>,
 }
@@ -221,19 +226,21 @@ struct State {
 /// A package that a manifest declares.
 struct Job {
     name: String,
-    url: String,
+    dep: Dep,
 }
 
 impl<'a> Fetcher<'a> {
     fn new(
+        dir: &'a Path,
         cache: &'a Cache,
         download: &'a dyn Download,
         limits: FetchLimits,
         update: Option<&'a str>,
         lock: &'a BTreeMap<String, LockEntry>,
-        root: BTreeMap<String, String>,
+        root: BTreeMap<String, Dep>,
     ) -> Self {
         Self {
+            dir,
             cache,
             download,
             limits,
@@ -253,7 +260,8 @@ impl<'a> Fetcher<'a> {
     ///
     /// Returns the error of the first package that cannot be resolved, or
     /// `E0720` when two manifests declare one name at two URLs, once every
-    /// package was fetched. A failure comes first, since it stops the
+    /// package was fetched. A name by path is declared by the root only,
+    /// which settles it, so it is never in conflict. A failure comes first, since it stops the
     /// workers before every package that declares the name is known.
     fn run(&self) -> Result<BTreeMap<String, LockEntry>, FetchError> {
         if self.root.is_empty() {
@@ -262,9 +270,9 @@ impl<'a> Fetcher<'a> {
         self.state().queue = self
             .root
             .iter()
-            .map(|(name, url)| Job {
+            .map(|(name, dep)| Job {
                 name: name.clone(),
-                url: url.clone(),
+                dep: dep.clone(),
             })
             .collect();
         std::thread::scope(|scope| {
@@ -324,55 +332,85 @@ impl<'a> Fetcher<'a> {
     /// Resolves one package, then queues its dependencies.
     fn resolve(&self, job: Job) -> Result<(), FetchError> {
         let name = job.name.as_str();
-        let url = self.root.get(name).cloned().unwrap_or(job.url);
-        let url = url.as_str();
+        let dep = self.root.get(name).unwrap_or(&job.dep);
         {
             let mut state = self.state();
-            let taken = state.packages.get(name).map(|entry| entry.url.as_str());
-            match taken {
-                Some(taken) if taken == url => return Ok(()),
+            match state.packages.get(name) {
+                Some(taken) if source(taken) == source_of(dep) => return Ok(()),
                 Some(_) => {
                     state
                         .conflict
-                        .get_or_insert((job.name.clone(), url.to_owned()));
+                        .get_or_insert((job.name.clone(), dep.clone()));
                     return Ok(());
                 }
                 None => {}
             }
-            state.packages.insert(
-                job.name.clone(),
-                LockEntry {
-                    version: String::new(),
-                    url: url.to_owned(),
-                    hash: String::new(),
-                },
-            );
+            state.packages.insert(job.name.clone(), provisional(dep));
         }
         let forced = match self.update {
             Some("") => true,
             Some(one) => one == name,
             None => false,
         };
-        let locked = self
-            .lock
-            .get(name)
-            .filter(|entry| entry.url == url)
-            .cloned();
+        let same = match (self.lock.get(name), dep) {
+            (Some(LockEntry::Url { url, .. }), Dep::Url(declared)) => url == declared,
+            (Some(LockEntry::Path { path, .. }), Dep::Path(declared)) => path == declared,
+            _ => false,
+        };
         if !forced
             && let Some(entry) = self.lock.get(name)
-            && entry.url != url
+            && !same
         {
             return Err(FetchError::Code(
                 "E0723",
                 format!(
-                    "the lock names `{}` for `{name}`, but the manifest declares `{url}`",
-                    entry.url
+                    "the lock names `{}` for `{name}`, but the manifest declares `{}`",
+                    source(entry),
+                    source_of(dep)
                 ),
                 None,
             ));
         }
+        let (manifest, entry) = match dep {
+            Dep::Url(url) => self.by_url(name, url, forced)?,
+            Dep::Path(path) => Self::by_path(self.dir, name, path)?,
+        };
+        let mut state = self.state();
+        state.packages.insert(job.name.clone(), entry);
+        for (dep, declared) in manifest.deps {
+            state
+                .dependents
+                .entry(dep.clone())
+                .or_default()
+                .push((job.name.clone(), source_of(&declared)));
+            state.queue.push_back(Job {
+                name: dep,
+                dep: declared,
+            });
+        }
+        self.idle.notify_all();
+        Ok(())
+    }
+
+    /// Downloads the package `name` from `url`, or reuses its tree in the
+    /// cache, and returns its manifest and its entry.
+    fn by_url(
+        &self,
+        name: &str,
+        url: &str,
+        forced: bool,
+    ) -> Result<(stav::Manifest, LockEntry), FetchError> {
+        let locked = self
+            .lock
+            .get(name)
+            .filter(|entry| entry.url() == Some(url))
+            .cloned();
         let cached = locked.as_ref().and_then(|entry| {
-            let tree = self.cache.tree(entry.tree_hex());
+            let tree = self.cache.tree(
+                entry
+                    .tree_hex()
+                    .expect("a downloaded package of a lock has a tree hash"),
+            );
             tree.is_dir().then_some((entry.clone(), tree))
         });
         if let Some((_, tree)) = &cached
@@ -390,9 +428,15 @@ impl<'a> Fetcher<'a> {
             (locked, cached)
         };
         let (tree, hash) = match cached {
-            Some((entry, tree)) => (tree, entry.tree_hex().to_owned()),
+            Some((entry, tree)) => (
+                tree,
+                entry
+                    .tree_hex()
+                    .expect("a downloaded package of a lock has a tree hash")
+                    .to_owned(),
+            ),
             None => {
-                let expected = locked.as_ref().map(LockEntry::tree_hex);
+                let expected = locked.as_ref().and_then(LockEntry::tree_hex);
                 let unpacked = self.download_and_unpack(name, url, expected)?;
                 let mut state = self.state();
                 state.expanded += unpacked.expanded;
@@ -405,24 +449,32 @@ impl<'a> Fetcher<'a> {
                 (self.cache.tree(&unpacked.hash), unpacked.hash)
             }
         };
-        let manifest = self.manifest(name, &tree)?;
-        let entry = locked.unwrap_or_else(|| LockEntry {
+        let manifest = Self::manifest(name, &tree)?;
+        let entry = locked.unwrap_or_else(|| LockEntry::Url {
             version: manifest.version.clone(),
             url: url.to_owned(),
             hash: format!("b3:{hash}"),
         });
-        let mut state = self.state();
-        state.packages.insert(job.name.clone(), entry);
-        for (dep, url) in manifest.deps {
-            state
-                .dependents
-                .entry(dep.clone())
-                .or_default()
-                .push((job.name.clone(), url.clone()));
-            state.queue.push_back(Job { name: dep, url });
-        }
-        self.idle.notify_all();
-        Ok(())
+        Ok((manifest, entry))
+    }
+
+    /// Reads the package `name` from the directory `path`, relative to
+    /// `dir`, and returns its manifest and its entry. Nothing is
+    /// downloaded and nothing is cached: the package is read live.
+    fn by_path(
+        dir: &Path,
+        name: &str,
+        path: &str,
+    ) -> Result<(stav::Manifest, LockEntry), FetchError> {
+        let tree = dir.join(path);
+        let manifest = Self::manifest(name, &tree)?;
+        Ok((
+            manifest.clone(),
+            LockEntry::Path {
+                version: manifest.version,
+                path: path.to_owned(),
+            },
+        ))
     }
 
     fn download_and_unpack(
@@ -444,7 +496,9 @@ impl<'a> Fetcher<'a> {
         unpack(self.cache, url, &bytes, &self.limits, expected)
     }
 
-    fn manifest(&self, name: &str, tree: &Path) -> Result<stav::Manifest, FetchError> {
+    /// Reads and checks the manifest of the package `name` in `tree`. A
+    /// package may not declare a dependency by path, which is `E0726`.
+    fn manifest(name: &str, tree: &Path) -> Result<stav::Manifest, FetchError> {
         let path = tree.join("stav.pkg");
         let source = fs::read_to_string(&path).map_err(|error| {
             FetchError::Message(format!(
@@ -452,7 +506,7 @@ impl<'a> Fetcher<'a> {
                 path.display()
             ))
         })?;
-        stav::manifest::check(&source).map_err(FetchError::Manifest)
+        stav::manifest::check_package(&source).map_err(FetchError::Manifest)
     }
 }
 
@@ -471,10 +525,47 @@ impl Drop for Busy<'_> {
     }
 }
 
+/// Returns the provisional entry of a package that is being resolved: the
+/// declaration it is known by, before its version is read.
+fn provisional(dep: &Dep) -> LockEntry {
+    match dep {
+        Dep::Url(url) => LockEntry::Url {
+            version: String::new(),
+            url: url.clone(),
+            hash: String::new(),
+        },
+        Dep::Path(path) => LockEntry::Path {
+            version: String::new(),
+            path: path.clone(),
+        },
+    }
+}
+
+/// Returns the URL or the path a dependency is declared with.
+fn source_of(dep: &Dep) -> String {
+    dep.url()
+        .or(dep.path())
+        .expect("a dependency has a URL or a path")
+        .to_owned()
+}
+
+/// Returns the URL or the path a lock entry names.
+fn source(entry: &LockEntry) -> String {
+    entry
+        .url()
+        .or(entry.path())
+        .expect("a lock entry has a URL or a path")
+        .to_owned()
+}
+
 /// The error of a package that two manifests declare at two URLs: the two
-/// URLs in alphabetical order, and every package that declares it.
-fn conflict(state: &State, name: &str, url: &str) -> FetchError {
-    let mut urls = [state.packages[name].url.as_str(), url];
+/// URLs in alphabetical order, and every package that declares it. A name
+/// by path is declared by the root only, which settles it.
+fn conflict(state: &State, name: &str, dep: &Dep) -> FetchError {
+    let (LockEntry::Url { url: taken, .. }, Dep::Url(lost)) = (&state.packages[name], dep) else {
+        unreachable!("a name that two packages declare is declared by URL")
+    };
+    let mut urls = [taken.as_str(), lost.as_str()];
     urls.sort_unstable();
     let mut names: Vec<&str> = state
         .dependents
@@ -552,6 +643,7 @@ fn fetch_into(
     fs::create_dir_all(cache.tmp()).map_err(|error| io_error("create", &cache.tmp(), &error))?;
     cache.clean_tmp()?;
     let packages = Fetcher::new(
+        dir,
         cache,
         download,
         limits,
@@ -652,7 +744,7 @@ fn unpack(
     let result =
         extract(Bounded::new(reader, limits.stream()), &tree, limits).and_then(|expanded| {
             let root = package_root(&tree)?;
-            let hash = tree_hash(&root)?;
+            let hash = stav::tree_hash(&root)?;
             if let Some(expected) = expected
                 && expected != hash
             {
@@ -885,77 +977,6 @@ fn relative(path: &Path, limits: &FetchLimits) -> Result<Option<String>, FetchEr
         )));
     }
     Ok((!relative.is_empty()).then_some(relative))
-}
-
-/// Returns the tree hash: BLAKE3 of the canonical listing of the tree. Each
-/// line gives the entry's kind, whether it is executable, and the length
-/// of its path, so that no two trees share a listing.
-fn tree_hash(tree: &Path) -> Result<String, FetchError> {
-    let mut entries = Vec::new();
-    walk(tree, tree, &mut entries)?;
-    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    let mut listing = String::new();
-    for (_, line) in entries {
-        listing.push_str(&line);
-    }
-    Ok(blake3::hash(listing.as_bytes()).to_hex().to_string())
-}
-
-fn walk(root: &Path, directory: &Path, out: &mut Vec<(String, String)>) -> Result<(), FetchError> {
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| FetchError::Message("a tree entry leaves its root".to_owned()))?;
-        let relative = relative
-            .components()
-            .map(|component| {
-                component
-                    .as_os_str()
-                    .to_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| FetchError::Message("a tree entry is not UTF-8".to_owned()))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .join("/");
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            out.push((
-                relative.clone(),
-                format!("d {}:{relative}\n", relative.len()),
-            ));
-            walk(root, &path, out)?;
-        } else if metadata.is_file() {
-            let hash = blake3::hash(&fs::read(&path)?).to_hex().to_string();
-            out.push((
-                relative.clone(),
-                format!(
-                    "f {} {}:{relative} {hash}\n",
-                    if executable(&metadata) { "x" } else { "-" },
-                    relative.len()
-                ),
-            ));
-        } else {
-            return Err(FetchError::Message(format!(
-                "the package contains `{relative}`, which is not a file or a directory"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn executable(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        false
-    }
 }
 
 /// Fsyncs every file and directory of the tree, so that a published entry

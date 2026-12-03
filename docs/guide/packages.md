@@ -118,6 +118,101 @@ Commit `stav.lock` with the program. Every check of the program then uses the sa
 
 Two packages may depend on one name at different URLs. The program's manifest settles it: add the name to the program's `stav.pkg` with the URL to use, and `stav fetch` gives that package to both. Without an entry, it is [`E0720`](/reference/error-codes#e0720).
 
+## A package on this machine
+
+<!-- scratch -->
+
+While a package is being written, keep it in a directory next to the program and declare it by `path` instead of `url`. The path is relative to the directory of the manifest, or absolute:
+
+`stav.pkg` in the program's directory:
+
+<!-- file: stav.pkg -->
+
+```stav
+name    = "app"
+version = "1.0.0"
+
+deps.greet.path = "vendor/greet"
+```
+
+The package is an ordinary package directory. `vendor/greet/stav.pkg`:
+
+<!-- file: vendor/greet/stav.pkg -->
+
+```stav
+name    = "greet"
+version = "1.0.0"
+```
+
+`vendor/greet/lib.stav`:
+
+<!-- file: vendor/greet/lib.stav -->
+
+```stav
+## The greeting for `name`.
+fn hello(name: Str) -> Str = "hello, #{name}"
+```
+
+`vendor/greet/shout.stav`:
+
+<!-- file: vendor/greet/shout.stav -->
+
+```stav
+import "./lib.stav" as greet
+
+## The greeting of `lib.stav`, shouted.
+fn hello(name: Str) -> Str = "#{greet.hello(name)}!"
+```
+
+`main.stav` is the program of the page:
+
+<!-- file: main.stav -->
+
+```stav
+import "pkg/greet" as greet
+import "pkg/greet/shout" as shout
+
+struct Root {
+  plain: Str = greet.hello("world")
+  loud:  Str = shout.hello("world")
+}
+```
+
+`stav fetch` reads the manifest of the package, downloads nothing for it and copies nothing into the cache. It records the path in `stav.lock`, with the version it found and no hash:
+
+<!-- run: fetch -->
+
+The lock it wrote, with the path exactly as the manifest declares it:
+
+<!-- file: stav.lock -->
+
+```json
+{
+  "format": 1,
+  "packages": {
+    "greet": {
+      "path": "vendor/greet",
+      "version": "1.0.0"
+    }
+  }
+}
+```
+
+The program imports it like any package, and an edit in `vendor/greet` is seen by the next check without a fetch:
+
+<!-- run: eval main.stav -->
+
+```json
+{
+  "plain": "hello, world",
+  "loud": "hello, world!"
+}
+```
+
+A dependency is declared with a `url` or with a `path`, never both and never neither, which is [`E0724`](/reference/error-codes#e0724). Only the program's own manifest may use `path`: a package that declares one is [`E0726`](/reference/error-codes#e0726), in `stav fetch` and in every check, because a downloaded package must not name a directory of the machine that checks it. The packages a local package declares are fetched like any other. The program's manifest settles the name of a local package too, so two packages may declare it and the program adds it once, by path.
+
+The lock is committed with the program like any lock. On a machine where the directory does not exist, a check fails and says that it cannot read the directory, so a path is for a package that every user of the program has, or for one that is not published yet.
+
 ## Publishing a package
 
 Pack the package directory as a `.tar.gz` or `.tar.xz` archive and serve it over `https://`. The package root is the directory that holds `stav.pkg`, and the archive may hold that directory or its contents:

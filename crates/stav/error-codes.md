@@ -126,8 +126,9 @@ The first digits of a code name the area it belongs to.
 | [E0721](#e0721) | a locked package that is not in the cache, or whose tree in the cache has no manifest |
 | [E0722](#e0722) | an extracted tree does not match the lock |
 | [E0723](#e0723) | the lock does not match the manifest |
-| [E0724](#e0724) | a manifest that is not data only, a bad dependency name or a bad archive URL |
+| [E0724](#e0724) | a manifest that is not data only, a bad dependency name, a dependency without exactly one of `url` and `path`, or a bad archive URL |
 | [E0725](#e0725) | an archive without a package root |
+| [E0726](#e0726) | a package that declares a dependency by path |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -2849,7 +2850,7 @@ Here the lock still names the previous URL of `a`. Change the URL back, or run `
 
 ### E0724
 
-A package manifest `stav.pkg` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
+A package manifest `stav.pkg` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a dependency without exactly one of `url` and `path`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
 
 <!-- file: e0724.stav -->
 
@@ -2860,7 +2861,17 @@ name = "issue-links"
 version = "0.3.0"
 ```
 
-The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give it an `https://` archive URL.
+The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give each one either an `https://` archive URL or the path of a directory on the same machine, never both. A dependency with both is reported at its name:
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "site"
+version = "1.0.0"
+
+deps.docs.url = "https://github.com/someone/docs/archive/v0.4.0.tar.gz"
+deps.docs.path = "../docs"
+```
 
 ### E0725
 
@@ -2876,6 +2887,30 @@ deps.docs.url = "https://github.com/someone/docs/archive/v0.4.0.tar.gz"
 ```
 
 Pack the directory that holds `stav.pkg`, as `tar -czf docs-0.4.0.tar.gz docs`, or its contents, as `tar -C docs -czf docs-0.4.0.tar.gz .`. Both give the same package, since the hash covers the package root and not the archive.
+
+### E0726
+
+A package declares a dependency by `path`. Only the manifest of the program may do that: a package that was downloaded, or one read from a directory, may not name a directory of the machine that checks it. `stav fetch` reports it for the manifest of a package it reads, and every check reports it again for the manifest of a package in the cache, so that a lock alone cannot bring one in.
+
+<!-- file: cache/stav/pkgs/b3-be5f6ff8bbf209d5e62849c28c59c7a2346cf4dc2499b03bb4c28b078360e3bb/stav.pkg -->
+
+```stav
+name = "kit"
+version = "0.3.0"
+
+deps.docs.path = "../docs"
+```
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "site"
+version = "1.0.0"
+
+deps.kit.url = "https://example.com/kit.tar.gz"
+```
+
+With `kit` in the cache and in the lock, `stav check` reports `kit` and names `docs`, whether the program imports `kit` or not. Give `docs` a `url` in the manifest of `kit`, or declare `docs` by `path` in the `stav.pkg` of the program, which every package then uses.
 
 <!-- scratch -->
 

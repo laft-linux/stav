@@ -8,25 +8,31 @@ use std::path::{Path, PathBuf};
 use crate::Span;
 use crate::diagnostic::{Diagnostic, Diagnostics};
 use crate::lock::{Lock, LockEntry};
-use crate::manifest;
-use crate::{LoadError, MAX_SOURCE_LEN, RelPath};
+use crate::manifest::{self, Dep};
+use crate::{LoadError, MAX_SOURCE_LEN, RelPath, tree_hash};
 
 /// A locked package, as the files of a root may import it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Locked {
-    /// The directory of the package's files in the cache.
+    /// The directory of the package's files: its tree in the cache, or
+    /// the directory of a package by path.
     tree: PathBuf,
     /// The dependencies the package's own files may import, by name.
     deps: BTreeSet<String>,
     /// The text of the package's manifest, which decides what its files
     /// may import.
     manifest_text: String,
+    /// The hash of the tree at the time of the check, for a package by
+    /// path, whose files are read live and may change. [`None`] for a
+    /// package in the cache, whose hash names its tree.
+    hash: Option<String>,
 }
 
 /// Why the packages of a root cannot be used.
 #[derive(Debug)]
 pub enum PackageError {
-    /// A manifest does not check.
+    /// A manifest does not check, or a package declares a dependency by
+    /// path, which only the root manifest may (`E0726`).
     Manifest(Diagnostics),
     /// The lock does not describe the manifests, or a locked package is
     /// missing from the cache or has no manifest in its tree. The
@@ -68,8 +74,9 @@ pub struct Packages {
     dir: PathBuf,
     cache: PathBuf,
     packages: BTreeMap<String, Locked>,
-    /// The dependencies the root's own files may import.
-    root: BTreeMap<String, String>,
+    /// The dependencies the root's own files may import, and the ones the
+    /// root manifest settles for every package.
+    root: BTreeMap<String, Dep>,
     /// The host modules a package may import.
     allowed: Vec<String>,
     manifest_text: String,
@@ -82,20 +89,23 @@ impl Packages {
     /// directory of the Stav cache.
     ///
     /// The lock must describe the manifests: every dependency, with its
-    /// URL, has an entry, the root manifest's entries settle the URLs of
+    /// URL or its path, has an entry, the root manifest's entries settle
     /// the dependencies of every package, and the lock has no entry that
     /// no manifest declares. Otherwise the result is `E0723`. Every locked
-    /// package must be in the cache with a `stav.pkg` in its tree,
-    /// otherwise it is `E0721`. The manifest of every cached package is
-    /// checked, and its diagnostics keep their codes with a note that
-    /// names the package and its tree.
+    /// package that was downloaded must be in the cache with a `stav.pkg`
+    /// in its tree, otherwise it is `E0721`. A package by path is read
+    /// from the directory its path names, relative to `dir`, and its tree
+    /// is hashed now; the version of its entry is not compared. The
+    /// manifest of every package is checked, and its diagnostics keep
+    /// their codes with a note that names the package and its tree.
     ///
     /// # Errors
     ///
     /// Returns a [`PackageError`] when the manifest does not check, the
     /// lock does not describe the manifests, a locked package is missing
-    /// from the cache or has no manifest, the manifest of a package does
-    /// not check, or a file cannot be read.
+    /// from the cache or has no manifest, a package by path cannot be
+    /// read or hashed, the manifest of a package does not check or
+    /// declares a dependency by path, or a file cannot be read.
     ///
     /// # Examples
     ///
@@ -171,18 +181,21 @@ impl Packages {
         self.packages.len()
     }
 
-    /// The manifest, the lock and the manifest of every package, which
-    /// decide what is checked.
+    /// The manifest, the lock, the manifest of every package and the hash
+    /// of the tree of every package by path, which decide what is checked.
+    /// The hash stands under the directory of its package, which is never
+    /// a file.
     pub(crate) fn texts(&self) -> Vec<(PathBuf, String)> {
         let mut out = vec![
             (self.dir.join("stav.pkg"), self.manifest_text.clone()),
             (self.dir.join("stav.lock"), self.lock_text.clone()),
         ];
-        out.extend(
-            self.packages
-                .values()
-                .map(|package| (package.tree.join("stav.pkg"), package.manifest_text.clone())),
-        );
+        for package in self.packages.values() {
+            out.push((package.tree.join("stav.pkg"), package.manifest_text.clone()));
+            if let Some(hash) = &package.hash {
+                out.push((package.tree.clone(), format!("b3:{hash}")));
+            }
+        }
         out
     }
 
@@ -206,7 +219,8 @@ impl Packages {
         self.allowed.iter().any(|allowed| allowed == path)
     }
 
-    /// The path a file of a package is known by, inside the cache.
+    /// The path a file of a package is known by: inside the cache, or
+    /// inside the directory of a package by path.
     pub(crate) fn file_path(&self, name: &str, rel: &RelPath) -> PathBuf {
         self.packages
             .get(name)
@@ -251,12 +265,12 @@ impl Packages {
     ) -> Result<(), PackageError> {
         let lock_path = self.dir.join("stav.lock");
         let rewrite = "run `stav fetch --update` to rewrite the lock";
-        let mut queue: Vec<(String, String, String)> = root
+        let mut queue: Vec<(String, Dep, String)> = root
             .deps
             .iter()
-            .map(|(name, url)| (name.clone(), url.clone(), "the root manifest".to_owned()))
+            .map(|(name, dep)| (name.clone(), dep.clone(), "the root manifest".to_owned()))
             .collect();
-        while let Some((name, url, dependent)) = queue.pop() {
+        while let Some((name, dep, dependent)) = queue.pop() {
             let Some(entry) = lock.get(&name) else {
                 return Err(lock_error(
                     &lock_path,
@@ -266,60 +280,98 @@ impl Packages {
                     ),
                 ));
             };
-            if entry.url != url {
+            let same = match (entry, &dep) {
+                (LockEntry::Url { url, .. }, Dep::Url(declared)) => url == declared,
+                (LockEntry::Path { path, .. }, Dep::Path(declared)) => path == declared,
+                _ => false,
+            };
+            if !same {
                 return Err(lock_error(
                     &lock_path,
                     rewrite,
                     format!(
-                        "does not describe the manifest: {dependent} depends on `{name}` at `{url}`, but the lock names `{}`",
-                        entry.url
+                        "does not describe the manifest: {dependent} depends on `{name}` at `{}`, but the lock names `{}`",
+                        dep.url()
+                            .or(dep.path())
+                            .expect("a dependency has a URL or a path"),
+                        entry
+                            .url()
+                            .or(entry.path())
+                            .expect("a lock entry has a URL or a path")
                     ),
                 ));
             }
             if self.packages.contains_key(&name) {
                 continue;
             }
-            let tree = self.cache.join(format!("b3-{}", entry.tree_hex()));
-            if !tree.is_dir() {
-                return Err(PackageError::Lock(Box::new(
-                    Diagnostic::error(
-                        "E0721",
-                        Span { start: 0, end: 0 },
-                        format!("`{name}` is locked, but it is not in the cache"),
-                    )
-                    .with_help(format!(
-                        "run `stav fetch`, which fills `{}`",
-                        self.cache.display()
-                    )),
-                )));
-            }
-            let source = match read_text(&tree.join("stav.pkg")) {
-                Ok(source) => source,
-                Err(PackageError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(PackageError::Lock(Box::new(
-                        Diagnostic::error(
-                            "E0721",
-                            Span { start: 0, end: 0 },
-                            format!(
-                                "`{name}` is locked, but its tree in the cache has no manifest"
-                            ),
+            let (tree, source, hash) = match entry {
+                LockEntry::Url { .. } => {
+                    let tree = self.cache.join(format!(
+                        "b3-{}",
+                        entry.tree_hex().expect(
+                            "a lock that parse read gives a downloaded package a tree hash"
                         )
-                        .with_help(format!("remove `{}` and run `stav fetch`", tree.display())),
-                    )));
+                    ));
+                    if !tree.is_dir() {
+                        return Err(PackageError::Lock(Box::new(
+                            Diagnostic::error(
+                                "E0721",
+                                Span { start: 0, end: 0 },
+                                format!("`{name}` is locked, but it is not in the cache"),
+                            )
+                            .with_help(format!(
+                                "run `stav fetch`, which fills `{}`",
+                                self.cache.display()
+                            )),
+                        )));
+                    }
+                    let source = match read_text(&tree.join("stav.pkg")) {
+                        Ok(source) => source,
+                        Err(PackageError::Io { error, .. })
+                            if error.kind() == io::ErrorKind::NotFound =>
+                        {
+                            return Err(PackageError::Lock(Box::new(
+                                Diagnostic::error(
+                                    "E0721",
+                                    Span { start: 0, end: 0 },
+                                    format!(
+                                        "`{name}` is locked, but its tree in the cache has no manifest"
+                                    ),
+                                )
+                                .with_help(format!(
+                                    "remove `{}` and run `stav fetch`",
+                                    tree.display()
+                                )),
+                            )));
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    (tree, source, None)
                 }
-                Err(error) => return Err(error),
+                LockEntry::Path { path, .. } => {
+                    let directory = self.dir.join(path);
+                    let tree = fs::canonicalize(&directory).map_err(|error| PackageError::Io {
+                        path: directory.clone(),
+                        error,
+                    })?;
+                    let source = read_text(&tree.join("stav.pkg"))?;
+                    let hash = tree_hash(&tree).map_err(|error| PackageError::Io {
+                        path: tree.clone(),
+                        error,
+                    })?;
+                    (tree, source, Some(hash))
+                }
             };
-            let package = manifest::check(&source).map_err(|diagnostics| {
+            let package = manifest::check_package(&source).map_err(|diagnostics| {
                 PackageError::Manifest(diagnostics.with_note_each(format!(
                     "the manifest of the locked package `{name}`, in `{}`",
                     tree.display()
                 )))
             })?;
-            queue.extend(package.deps.iter().map(|(dep, url)| {
-                let url = root.deps.get(dep).unwrap_or(url);
+            queue.extend(package.deps.iter().map(|(dep, declared)| {
                 (
                     dep.clone(),
-                    url.clone(),
+                    root.deps.get(dep).unwrap_or(declared).clone(),
                     format!("the manifest of `{name}`"),
                 )
             }));
@@ -329,6 +381,7 @@ impl Packages {
                     tree,
                     deps: package.deps.keys().cloned().collect(),
                     manifest_text: source,
+                    hash,
                 },
             );
         }

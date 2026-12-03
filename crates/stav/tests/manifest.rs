@@ -13,7 +13,7 @@ fn a_manifest_is_checked_and_read() {
     assert_eq!(manifest.name, "issue-links");
     assert_eq!(manifest.version, "0.3.0");
     assert_eq!(
-        manifest.deps.get("markdown").map(String::as_str),
+        manifest.deps.get("markdown").and_then(manifest::Dep::url),
         Some("https://example.com/stav-markdown.tar.gz")
     );
 }
@@ -30,7 +30,7 @@ fn a_map_literal_manifest_is_read() {
     let source = "name = \"issue-links\"\nversion = \"0.3.0\"\n\ndeps = { markdown = { url = \"https://example.com/stav-markdown.tar.xz\" } }\n";
     let manifest = manifest::check(source).expect("the manifest checks");
     assert_eq!(
-        manifest.deps.get("markdown").map(String::as_str),
+        manifest.deps.get("markdown").and_then(manifest::Dep::url),
         Some("https://example.com/stav-markdown.tar.xz")
     );
 }
@@ -114,10 +114,73 @@ fn a_missing_version_is_e0801() {
 }
 
 #[test]
-fn a_missing_url_is_e0801() {
-    let errors = manifest::check("name = \"x\"\nversion = \"1.0.0\"\n\ndeps.a = {}\n")
-        .expect_err("the URL is required");
-    assert_eq!(codes(&errors), ["E0801"], "{errors}");
+fn a_dependency_by_path_is_read() {
+    let source = "name = \"site\"\nversion = \"1.0.0\"\n\ndeps.greet.path = \"../greet\"\n";
+    let manifest = manifest::check(source).expect("the manifest checks");
+    assert_eq!(
+        manifest.deps.get("greet"),
+        Some(&manifest::Dep::Path("../greet".to_owned()))
+    );
+    assert_eq!(manifest.deps["greet"].path(), Some("../greet"));
+    assert_eq!(manifest.deps["greet"].url(), None);
+    assert_eq!(
+        manifest::check(
+            "name = \"x\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://e.com/a.tar.gz\"\n"
+        )
+        .expect("the manifest checks")
+        .deps["a"]
+            .url(),
+        Some("https://e.com/a.tar.gz")
+    );
+}
+
+#[test]
+fn a_dependency_without_a_url_or_a_path_is_e0724() {
+    for declaration in ["deps.a = {}", "deps.a.url = \"\"", "deps.a.path = \"\""] {
+        let source = format!("name = \"x\"\nversion = \"1.0.0\"\n\n{declaration}\n");
+        let errors = manifest::check(&source).expect_err("neither is set");
+        assert_eq!(codes(&errors), ["E0724"], "{declaration}: {errors}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.diagnostic.message.contains("`a`")),
+            "{errors}"
+        );
+    }
+}
+
+#[test]
+fn a_dependency_with_a_url_and_a_path_is_e0724() {
+    let errors = manifest::check(
+        "name = \"x\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://e.com/a.tar.gz\"\ndeps.a.path = \"../a\"\n",
+    )
+    .expect_err("both are set");
+    assert_eq!(codes(&errors), ["E0724"], "{errors}");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.diagnostic.message.contains("`a`")),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_path_dependency_in_a_package_is_e0726() {
+    let source = "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.path = \"../b\"\n";
+    let errors = manifest::check_package(source).expect_err("a package names no path");
+    assert_eq!(codes(&errors), ["E0726"], "{errors}");
+    let error = &errors.iter().next().expect("one error").diagnostic;
+    assert!(
+        error.message.contains("`a` depends on `b` by path"),
+        "{errors}"
+    );
+    assert!(error.help.is_some(), "{errors}");
+    assert_eq!(&source[error.span.range()], "b");
+    manifest::check(source).expect("the root manifest may declare a path");
+    manifest::check_package(
+        "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.url = \"https://e.com/b.tar.gz\"\n",
+    )
+    .expect("a package may declare a URL");
 }
 
 #[test]
@@ -177,7 +240,10 @@ fn a_fragment_and_a_query_keep_the_archive_url() {
     for url in ["https://e.com/a.tar.gz#v1", "https://e.com/a.tar.xz?raw=1"] {
         let source = format!("name = \"x\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"{url}\"\n");
         let manifest = manifest::check(&source).expect("the archive URL is valid");
-        assert_eq!(manifest.deps.get("a").map(String::as_str), Some(url));
+        assert_eq!(
+            manifest.deps.get("a").and_then(manifest::Dep::url),
+            Some(url)
+        );
     }
 }
 

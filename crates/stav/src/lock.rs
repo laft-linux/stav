@@ -4,30 +4,64 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{Error, MapAccess, Visitor};
 
 /// A package of the lock: what a fetch resolved for one dependency name.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LockEntry {
-    /// The version the package's manifest names.
-    pub version: String,
-    /// The archive the package came from.
-    pub url: String,
-    /// The `b3:` tree hash of the package's files.
-    pub hash: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockEntry {
+    /// A package downloaded from `url`, identified by the `b3:` tree hash
+    /// of its files in the cache.
+    Url {
+        /// The version the package's manifest names.
+        version: String,
+        /// The archive the package came from.
+        url: String,
+        /// The `b3:` tree hash of the package's files.
+        hash: String,
+    },
+    /// A package by path, which the root manifest declares and a check
+    /// reads live from the directory `path`. It is not locked by hash.
+    Path {
+        /// The version the package's manifest named at the last fetch.
+        version: String,
+        /// The path the root manifest declares, relative to it or absolute.
+        path: String,
+    },
 }
 
 impl LockEntry {
+    /// Returns the version the package's manifest names.
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Url { version, .. } | Self::Path { version, .. } => version,
+        }
+    }
+
+    /// Returns the URL, when the package was downloaded.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Url { url, .. } => Some(url),
+            Self::Path { .. } => None,
+        }
+    }
+
+    /// Returns the path, when the package is read from its directory.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Url { .. } => None,
+            Self::Path { path, .. } => Some(path),
+        }
+    }
+
     /// Returns the hash without its `b3:` prefix, which names the tree of
-    /// the package in the cache.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the hash is not `b3:` and 64 lowercase hex digits,
-    /// which never happens for a lock that [`Lock::parse`] read.
-    pub fn tree_hex(&self) -> &str {
-        tree_hex(&self.hash).expect("a hash of a lock entry is a tree hash")
+    /// the package in the cache, when the package was downloaded and its
+    /// hash is `b3:` and 64 lowercase hex digits, as it is for every lock
+    /// that [`Lock::parse`] read.
+    pub fn tree_hex(&self) -> Option<&str> {
+        match self {
+            Self::Url { hash, .. } => tree_hex(hash),
+            Self::Path { .. } => None,
+        }
     }
 }
 
@@ -40,6 +74,47 @@ fn tree_hex(hash: &str) -> Option<&str> {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     })
+}
+
+/// The JSON of one entry, read before it is known whether the package was
+/// downloaded or named by path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryFile {
+    version: String,
+    /// The URL, when the package was downloaded.
+    url: Option<String>,
+    /// The path, when the package is read from its directory.
+    path: Option<String>,
+    /// The tree hash, when the package was downloaded.
+    hash: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for LockEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let file = EntryFile::deserialize(deserializer)?;
+        match (file.url, file.path, file.hash) {
+            (Some(url), None, Some(hash)) => Ok(Self::Url {
+                version: file.version,
+                url,
+                hash,
+            }),
+            (None, Some(path), None) => Ok(Self::Path {
+                version: file.version,
+                path,
+            }),
+            (Some(_), Some(_), _) => {
+                Err(D::Error::custom("a package has both a `url` and a `path`"))
+            }
+            (None, None, _) => Err(D::Error::custom(
+                "a package has neither a `url` nor a `path`",
+            )),
+            (Some(_), None, None) => Err(D::Error::custom("a package with a `url` has no `hash`")),
+            (None, Some(_), Some(_)) => {
+                Err(D::Error::custom("a package with a `path` has a `hash`"))
+            }
+        }
+    }
 }
 
 /// The lock of a root: every package of the program, by dependency name.
@@ -151,7 +226,7 @@ impl Lock {
         }
         let mut packages = BTreeMap::new();
         for (name, entry) in file.packages {
-            if tree_hex(&entry.hash).is_none() {
+            if matches!(&entry, LockEntry::Url { hash, .. } if tree_hex(hash).is_none()) {
                 return Err(LockError::BadHash(name));
             }
             if packages.insert(name.clone(), entry).is_some() {
@@ -167,14 +242,17 @@ impl Lock {
     pub fn to_json(&self) -> String {
         let mut packages = serde_json::Map::new();
         for (name, entry) in &self.packages {
-            packages.insert(
-                name.clone(),
-                serde_json::json!({
-                    "hash": entry.hash,
-                    "url": entry.url,
-                    "version": entry.version,
+            let json = match entry {
+                LockEntry::Url { version, url, hash } => serde_json::json!({
+                    "hash": hash,
+                    "url": url,
+                    "version": version,
                 }),
-            );
+                LockEntry::Path { version, path } => {
+                    serde_json::json!({ "path": path, "version": version })
+                }
+            };
+            packages.insert(name.clone(), json);
         }
         let mut text = serde_json::to_string_pretty(&serde_json::json!({
             "format": Self::FORMAT,

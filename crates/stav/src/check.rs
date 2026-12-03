@@ -169,7 +169,10 @@ impl Checked {
     /// A file inside an import root is named by the import root joined with
     /// its relative path, a standard module by `std/<name>`, a host module
     /// by its import path such as `ns/target`, and a prelude file or
-    /// implicit part by the name the host gave it.
+    /// implicit part by the name the host gave it. With packages, the
+    /// manifest, the lock and the manifest of every package are inputs
+    /// too, and so is the directory of a package by path, which stands for
+    /// the `b3:` hash of its tree at the time of the check.
     ///
     /// A host module stands for more than its source: the host may change
     /// the version or the signature of a function without touching the

@@ -494,7 +494,7 @@ An unknown code is a usage error, with exit status 2.
 
 ## `stav fetch`
 
-`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The dependencies that are known at any moment download eight at a time, and the first package that fails stops the fetch. The lock records every package with its version, URL and the hash of its files, so that the next fetch and every later check use exactly the same files.
+`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The dependencies that are known at any moment download eight at a time, and the first package that fails stops the fetch. The lock records every package with its version and either its URL and the hash of its files, or its path, so that the next fetch and every later check use exactly the same files.
 
 <!-- file: stav.pkg -->
 
@@ -504,6 +504,8 @@ version = "0.3.0"
 
 deps.markdown.url = "https://github.com/someone/stav-markdown/archive/v0.4.0.tar.gz"
 ```
+
+A dependency may name a directory of the same machine instead of an archive, with `path` rather than `url`. The path is relative to the directory of the manifest, or absolute. Only the manifest of the program may declare one: in the manifest of a package it is [`E0726`](/reference/error-codes#e0726). Nothing is downloaded for it and nothing is cached. `stav fetch` reads its manifest, records the path and the version it found in `stav.lock`, and fetches the packages it declares by `url` as usual. Every check then reads its files from the directory, so an edit is seen by the next `stav check` without a fetch. The check hashes the directory each time, and a check fails when the directory holds a link or a file it cannot read.
 
 `stav fetch` prints nothing and writes `stav.lock`. A program without dependencies gets an empty lock:
 
@@ -525,7 +527,7 @@ version = "1.0.0"
 }
 ```
 
-`format` is the version of the lock format. A Stav that reads another number refuses the lock with `E0723`, and so does one that finds a hash that is not `b3:` and 64 lowercase hex digits or a package named twice, so a newer `stav` reads the locks an older one wrote, and an older one stops at a lock it does not understand.
+`format` is the version of the lock format. A Stav that reads another number refuses the lock with `E0723`, and so does one that finds a hash that is not `b3:` and 64 lowercase hex digits or a package named twice, so a newer `stav` reads the locks an older one wrote, and an older one stops at a lock it does not understand. The format stays 1 for an entry with a `path`: an older `stav` refuses such a lock as not a lock, since the entry has a field it does not know.
 
 With a lock present, `stav fetch` downloads only the packages missing from the cache, and checks each downloaded archive against the hash in the lock. A differing archive is [`E0722`](/reference/error-codes#e0722), and a manifest whose dependency URL differs from the lock is [`E0723`](/reference/error-codes#e0723). `--update` re-resolves every dependency and rewrites the lock, and `--update <NAME>` or `--update=<NAME>` does it for one:
 

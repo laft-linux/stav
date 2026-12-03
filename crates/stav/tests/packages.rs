@@ -63,6 +63,35 @@ impl Fixture {
         self
     }
 
+    /// Writes `text` as the manifest of the root.
+    fn manifest_text(self, text: &str) -> Self {
+        fs::write(self.project().join("stav.pkg"), text).expect("the manifest is written");
+        self
+    }
+
+    /// Writes `text` as the lock.
+    fn lock_text(self, text: &str) -> Self {
+        fs::write(self.project().join("stav.lock"), text).expect("the lock is written");
+        self
+    }
+
+    /// Writes the package `name` into the directory `name` beside the
+    /// project, reached from the project as `../name`, with its manifest
+    /// `deps` as `(name, url)` and its `files`.
+    fn local(self, name: &str, deps: &[(&str, &str)], files: &[(&str, &str)]) -> Self {
+        let tree = self.dir.join(name);
+        let mut manifest = format!("name = \"{name}\"\nversion = \"1.0.0\"\n");
+        for (dep, url) in deps {
+            manifest.push_str(&format!("deps.{dep}.url = \"{url}\"\n"));
+        }
+        for (path, text) in [("stav.pkg", manifest.as_str())].iter().chain(files.iter()) {
+            let target = tree.join(path);
+            fs::create_dir_all(target.parent().expect("a parent")).expect("the tree is writable");
+            fs::write(target, text).expect("the file is written");
+        }
+        self
+    }
+
     /// Writes the lock with `entries` as `(name, version, url, hash)`.
     fn lock(self, entries: &[(&str, &str, &str, &str)]) -> Self {
         self.lock_raw(entries, 1)
@@ -920,6 +949,202 @@ fn the_inputs_list_the_manifest_the_lock_and_the_package_files() {
     assert!(
         paths.contains(&fixture.cache.join(tree(A_HASH)).join("stav.pkg")),
         "{paths:?}"
+    );
+}
+
+const PATH_LOCK: &str = "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"path\": \"../a\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n";
+
+#[test]
+fn a_path_dependency_is_read_from_its_directory() {
+    let fixture = Fixture::new("path_import")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock_text(PATH_LOCK)
+        .local("a", &[], &[("lib.stav", twice())])
+        .file("main.stav", USES_TWICE);
+    let checked = fixture
+        .run(stav::Profile::Config)
+        .expect("the program checks");
+    assert_eq!(
+        json(
+            &checked
+                .eval(&Limits::default())
+                .expect("the program evaluates")
+        ),
+        "{\n  \"x\": 4\n}\n"
+    );
+}
+
+#[test]
+fn the_version_of_a_path_entry_is_not_compared() {
+    let fixture = Fixture::new("path_version")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock_text(&PATH_LOCK.replace("\"1.0.0\"", "\"0.0.1\""))
+        .local("a", &[], &[("lib.stav", twice())])
+        .file("main.stav", USES_TWICE);
+    fixture
+        .run(stav::Profile::Config)
+        .expect("the version of the entry is the one at the last fetch");
+}
+
+#[test]
+fn a_path_dependency_whose_lock_entry_is_a_url_is_e0723() {
+    let by_path = Fixture::new("path_lock_url")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock(&[("a", "1.0.0", A_URL, A_HASH)])
+        .local("a", &[], &[("lib.stav", twice())]);
+    let text = by_path
+        .packages()
+        .expect_err("the lock names a URL")
+        .to_string();
+    assert!(
+        text.contains(
+            "the root manifest depends on `a` at `../a`, but the lock names `https://e.com/a.tar.gz`"
+        ),
+        "{text}"
+    );
+
+    let by_url = Fixture::new("url_lock_path")
+        .manifest(&[("a", A_URL)])
+        .lock_text(PATH_LOCK)
+        .package("a", A_HASH, &[], &[("lib.stav", twice())]);
+    let text = by_url
+        .packages()
+        .expect_err("the lock names a path")
+        .to_string();
+    assert!(
+        text.contains(
+            "the root manifest depends on `a` at `https://e.com/a.tar.gz`, but the lock names `../a`"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_path_dependency_inside_a_package_is_e0726() {
+    let by_path = Fixture::new("path_in_path")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock_text(PATH_LOCK)
+        .local(
+            "a",
+            &[],
+            &[(
+                "stav.pkg",
+                "name = \"a\"\nversion = \"1.0.0\"\ndeps.b.path = \"../b\"\n",
+            )],
+        );
+    let text = by_path
+        .packages()
+        .expect_err("a package names no path")
+        .to_string();
+    assert!(
+        text.contains("E0726") && text.contains("`a` depends on `b` by path"),
+        "{text}"
+    );
+
+    let downloaded = Fixture::new("path_in_url")
+        .manifest(&[("a", A_URL)])
+        .lock(&[("a", "1.0.0", A_URL, A_HASH), ("b", "1.0.0", B_URL, B_HASH)])
+        .package(
+            "a",
+            A_HASH,
+            &[],
+            &[(
+                "stav.pkg",
+                "name = \"a\"\nversion = \"1.0.0\"\ndeps.b.path = \"../b\"\n",
+            )],
+        )
+        .package("b", B_HASH, &[], &[("lib.stav", twice())]);
+    let text = downloaded
+        .packages()
+        .expect_err("a downloaded package names no path")
+        .to_string();
+    assert!(
+        text.contains("E0726") && text.contains("`a` depends on `b` by path"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_path_dependency_without_a_manifest_is_reported() {
+    let fixture = Fixture::new("path_missing")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock_text(PATH_LOCK);
+    let error = fixture
+        .packages()
+        .expect_err("the directory does not exist");
+    assert!(
+        matches!(&error, PackageError::Io { path, .. } if path.ends_with("a")),
+        "{error}"
+    );
+    assert!(error.to_string().starts_with("cannot read `"), "{error}");
+}
+
+#[test]
+fn the_root_manifest_settles_a_path_against_a_url() {
+    let lock = "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"path\": \"../a\",\n      \"version\": \"1.0.0\"\n    },\n    \"z\": {\n      \"hash\": \"b3:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"url\": \"https://e.com/b.tar.gz\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n";
+    let fixture = Fixture::new("path_wins")
+        .manifest_text(
+            "name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\ndeps.z.url = \"https://e.com/b.tar.gz\"\n",
+        )
+        .lock_text(lock)
+        .local("a", &[], &[("lib.stav", twice())])
+        .package(
+            "z",
+            B_HASH,
+            &[("a", A_URL)],
+            &[(
+                "lib.stav",
+                "import \"pkg/a\" as a\n\nfn six() -> Int = a.twice(3)\n",
+            )],
+        )
+        .file(
+            "main.stav",
+            "import \"pkg/z\" as z\n\nstruct Root { x: Int = z.six() }\n",
+        );
+    assert_eq!(
+        json(
+            &fixture
+                .run(stav::Profile::Config)
+                .expect("the program checks")
+                .eval(&Limits::default())
+                .expect("the program evaluates")
+        ),
+        "{\n  \"x\": 6\n}\n"
+    );
+}
+
+#[test]
+fn the_tree_of_a_path_dependency_is_an_input() {
+    let fixture = Fixture::new("path_inputs")
+        .manifest_text("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n")
+        .lock_text(PATH_LOCK)
+        .local("a", &[], &[("lib.stav", twice())])
+        .file("main.stav", USES_TWICE);
+    let tree = fs::canonicalize(fixture.dir.join("a")).expect("the directory exists");
+    let inputs = || {
+        fixture
+            .run(stav::Profile::Config)
+            .expect("the program checks")
+            .inputs()
+            .map(|(path, text)| (path.to_path_buf(), text.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let hash = format!("b3:{}", stav::tree_hash(&tree).expect("the tree is hashed"));
+    assert!(
+        inputs().contains(&(tree.clone(), hash.clone())),
+        "the hash of the tree is an input under its directory"
+    );
+    fs::write(tree.join("other.stav"), "y = 2\n").expect("the file is written");
+    let after = inputs();
+    assert!(
+        !after.contains(&(tree.clone(), hash)),
+        "an edit changes the input"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|(path, text)| path == &tree && text.starts_with("b3:")),
+        "{after:?}"
     );
 }
 

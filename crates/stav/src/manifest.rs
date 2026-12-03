@@ -16,7 +16,8 @@ use crate::{FileId, HostBuilder, ImportRoot, Limits, MemoryLoader, RootSpec, Sou
 /// struct.
 pub const SCHEMA: &str = r#"
 struct Dep {
-  url: Str
+  url: Str = ""
+  path: Str = ""
 }
 
 struct Package {
@@ -26,6 +27,35 @@ struct Package {
 }
 "#;
 
+/// How a manifest declares a dependency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dep {
+    /// The `https://` URL of a `.tar.gz` or `.tar.xz` archive.
+    Url(String),
+    /// The directory of a package on the same machine, relative to the
+    /// directory of the manifest or absolute. Only the root manifest may
+    /// declare one, see [`check_package`].
+    Path(String),
+}
+
+impl Dep {
+    /// Returns the URL, when the dependency is declared with one.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Url(url) => Some(url),
+            Self::Path(_) => None,
+        }
+    }
+
+    /// Returns the path, when the dependency is declared with one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Url(_) => None,
+            Self::Path(path) => Some(path),
+        }
+    }
+}
+
 /// The data of a manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -34,16 +64,18 @@ pub struct Manifest {
     /// The version, as written.
     pub version: String,
     /// The dependencies, by their names in `pkg/<name>`.
-    pub deps: BTreeMap<String, String>,
+    pub deps: BTreeMap<String, Dep>,
 }
 
-/// Checks `source` as a manifest and returns its data.
+/// Checks `source` as the manifest of a root, which may declare a
+/// dependency by `url` or by `path`, and returns its data.
 ///
 /// # Errors
 ///
 /// Returns `E0724` for a construct other than an attribute statement with
-/// literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, and a
-/// dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` URL. The
+/// literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a
+/// dependency without exactly one of `url` and `path`, and a dependency
+/// URL that is not an `https://` `.tar.gz` or `.tar.xz` URL. The
 /// schema check reports `E0801` for a missing field and `E0803` for a package
 /// name outside the pattern. A manifest is checked like a configuration root,
 /// so every other code of a configuration root can appear too. A broken
@@ -57,6 +89,23 @@ pub struct Manifest {
 /// assert_eq!(manifest.name, "issue-links");
 /// ```
 pub fn check(source: &str) -> Result<Manifest, Diagnostics> {
+    check_source(source, false)
+}
+
+/// Checks `source` as the manifest of a package, downloaded or local, and
+/// returns its data. A package may not declare a dependency by `path`,
+/// since a downloaded package must not name a directory of the machine
+/// that checks it.
+///
+/// # Errors
+///
+/// Returns what [`check`] returns, and `E0726` for a dependency declared
+/// with a `path`.
+pub fn check_package(source: &str) -> Result<Manifest, Diagnostics> {
+    check_source(source, true)
+}
+
+fn check_source(source: &str, package: bool) -> Result<Manifest, Diagnostics> {
     let parsed = crate::parse(source);
     let files = vec![NamedSource {
         name: "stav.pkg".to_owned(),
@@ -161,23 +210,65 @@ pub fn check(source: &str) -> Result<Manifest, Diagnostics> {
         let Value::Struct { fields, .. } = dep else {
             return Err(internal(source, "a dependency is not a `Dep`"));
         };
-        let Some(Value::Str(url)) = fields
-            .iter()
-            .find(|(field, _)| field == "url")
-            .map(|(_, value)| value)
-        else {
-            return Err(internal(source, "a dependency has no `url`"));
+        let string = |field: &str| match fields.iter().find(|(name, _)| name == field) {
+            Some((_, Value::Str(text))) => Ok(text.as_str()),
+            Some(_) => Err(internal(
+                source,
+                &format!("the `{field}` of a dependency is not a string"),
+            )),
+            None => Err(internal(source, &format!("a dependency has no `{field}`"))),
         };
-        if !valid_url(url) {
-            errors.push(entry(
-                string_spans.get(url).copied().unwrap_or_else(|| whole(source)),
-                &format!(
-                    "`{key}` has a URL that is not an `https://` `.tar.gz` or `.tar.xz` URL: `{url}`"
-                ),
-            ));
-            continue;
-        }
-        deps.insert(key.clone(), url.clone());
+        let url = string("url")?;
+        let path = string("path")?;
+        let at = || key_span.unwrap_or_else(|| whole(source));
+        let dep = match (url.is_empty(), path.is_empty()) {
+            (true, true) => {
+                errors.push(entry(
+                    at(),
+                    &format!("`{key}` has neither a `url` nor a `path`: give exactly one"),
+                ));
+                continue;
+            }
+            (false, false) => {
+                errors.push(entry(
+                    at(),
+                    &format!("`{key}` has both a `url` and a `path`: give exactly one"),
+                ));
+                continue;
+            }
+            (false, true) => {
+                if !valid_url(url) {
+                    errors.push(entry(
+                        string_spans.get(url).copied().unwrap_or_else(|| whole(source)),
+                        &format!(
+                            "`{key}` has a URL that is not an `https://` `.tar.gz` or `.tar.xz` URL: `{url}`"
+                        ),
+                    ));
+                    continue;
+                }
+                Dep::Url(url.to_owned())
+            }
+            (true, false) => {
+                if package {
+                    errors.push(FileDiagnostic {
+                        file: Some(FileId::new(0)),
+                        diagnostic: Diagnostic::error(
+                            "E0726",
+                            at(),
+                            format!(
+                                "`{name}` depends on `{key}` by path, which only the root manifest may"
+                            ),
+                        )
+                        .with_help(format!(
+                            "declare `{key}` in the root manifest with its `path`, or give it a `url` here"
+                        )),
+                    });
+                    continue;
+                }
+                Dep::Path(path.to_owned())
+            }
+        };
+        deps.insert(key.clone(), dep);
     }
     if !errors.is_empty() {
         return Err(Diagnostics {

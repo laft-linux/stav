@@ -127,6 +127,7 @@ fn read_error(path: &Path, error: &io::Error) -> io::Error {
 fn io_error(verb: &str, path: &Path, error: &io::Error) -> io::Error {
     let reason = match error.kind() {
         io::ErrorKind::NotFound => "no such file or directory".to_owned(),
+        io::ErrorKind::Other => error.to_string(),
         kind => kind.to_string(),
     };
     io::Error::new(

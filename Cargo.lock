@@ -874,6 +874,7 @@ dependencies = [
 name = "stav"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "criterion",
  "insta",
  "proptest",
@@ -890,7 +891,6 @@ dependencies = [
 name = "stav-cli"
 version = "0.2.0"
 dependencies = [
- "blake3",
  "clap",
  "codespan-reporting",
  "flate2",

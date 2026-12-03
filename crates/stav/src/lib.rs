@@ -9,7 +9,9 @@
 //! Evaluation always terminates, reads nothing except the files the host
 //! serves, and gives the same value for the same inputs. The whole program
 //! is type checked before any of it is evaluated. The crate performs no
-//! I/O of its own.
+//! I/O of its own. Reading the packages of a root and hashing the tree
+//! of a package by path are the two places where the crate reads files
+//! itself.
 //!
 //! # Embedding
 //!
@@ -75,6 +77,7 @@ mod render;
 mod span;
 mod syntax;
 mod token;
+mod tree;
 mod value;
 
 pub use call::{
@@ -105,6 +108,7 @@ pub use render::{Format, RenderError};
 pub use span::{SourceSpan, Span};
 pub use syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};
 pub use token::{Token, TokenKind};
+pub use tree::tree_hash;
 pub use value::{AttrPath, AttrPathError, Value};
 
 /// Compiles the Rust examples of the repository's README as doctests.
