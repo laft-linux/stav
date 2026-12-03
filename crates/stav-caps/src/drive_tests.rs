@@ -73,6 +73,62 @@ fn a_request_is_sent_and_its_response_reaches_the_continuation() {
     assert_eq!(requests.len(), 1);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_passes_a_directory_and_drives_the_exchange_it_starts() {
+    use stav::{Arg, Capability};
+
+    use crate::fs::Dir;
+    use crate::test_tree::Tree;
+
+    let tree = Tree::new("drive-capability");
+    tree.write("notes.md", "the notes");
+    let server = Server::new(&["HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ntoc"]);
+    let source = format!(
+        "import \"caps/fs\" as fs\n\
+         import \"caps/http\" as http\n\n\
+         fn refresh(dir: fs.Dir, name: Str) -> http.Reply<Str, Str> =\n\
+           let text = dir.read(name)\n\
+           in http.Reply.fetch(\n\
+             requests = [http.Request {{ id = \"toc\", url = \"{}/toc\" }}],\n\
+             state = text,\n\
+             next = merge)\n\n\
+         fn merge(text: Str, rs: List<http.Response>) -> http.Reply<Str, Str> = match rs[0] {{\n\
+           ok(body = body, ..) => http.Reply.done(\"#{{text}}|#{{body}}\"),\n\
+           r => http.Reply.done(text),\n\
+         }}\n",
+        server.origin
+    );
+    let loader = MemoryLoader::new().with_file("app/lib.stav", &source);
+    let mut builder = HostBuilder::new(loader);
+    crate::http::register(&mut builder);
+    crate::fs::register(&mut builder);
+    let host: Host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let dir = Capability::new(Dir::open(tree.path()).expect("the tree opens"));
+    let executor = Executor::new()
+        .allow_origin(&server.origin)
+        .expect("the origin is valid");
+    let value = drive(
+        &program,
+        "refresh",
+        vec![
+            Arg::from(dir),
+            Arg::Value(Value::Str("notes.md".to_owned())),
+        ],
+        &executor,
+        &CallOptions::default(),
+    );
+    let requests = server.finish();
+    let value = value.expect("the exchange runs");
+    assert_eq!(value, Value::Str("the notes|toc".to_owned()));
+    assert_eq!(requests.len(), 1);
+}
+
 #[test]
 fn an_exchange_that_keeps_fetching_stops_at_the_round_limit() {
     let program = program(

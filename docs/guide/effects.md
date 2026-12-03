@@ -194,6 +194,63 @@ A canned response is the canonical JSON of a variant: an object with one entry, 
 
 A round that does not answer the requests of its `fetch`, with the same ids in the same order, is an error with exit status 3, and so is a fixture that holds more rounds than the exchange takes. A canned response that does not fit the `Response` type of the continuation is [`E0824`](/reference/error-codes#e0824) from the call, with exit status 1, because the command cannot check it without that type. The command sends nothing: `Request.url` names an origin that no client of the command ever reaches.
 
+## In a host
+
+A host uses both ways at once. It hands the program a `fs.Dir` for the local files, and it runs the exchange the program starts. The program reads the file through the capability, inside the call, because a capability is not data and never enters the state of an exchange; the text it read becomes that state:
+
+```stav
+import "caps/fs" as fs
+import "caps/http" as http
+
+fn refresh(dir: fs.Dir, name: Str) -> http.Reply<Str, Str> =
+  let text = dir.read(name)
+  in http.Reply.fetch(
+    requests = [http.Request { id = "toc", url = "https://example.org/toc" }],
+    state = text,
+    next = merge,
+  )
+
+fn merge(text: Str, rs: List<http.Response>) -> http.Reply<Str, Str> = match rs[0] {
+  ok(body = body, ..) => http.Reply.done("#{text}|#{body}")
+  r                   => http.Reply.done(text)
+}
+```
+
+The host registers both modules, opens the directory, allows the origin the program may reach, and calls `drive` with the capability and the name:
+
+```rust
+use stav::{
+    Arg, CallOptions, Capability, HostBuilder, ImportRoot, Limits, MemoryLoader, Program,
+    RootSpec, check,
+};
+use stav_caps::drive;
+use stav_caps::fs::{self, Dir};
+use stav_caps::http::{self, Executor};
+
+let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+let mut builder = HostBuilder::new(loader);
+fs::register(&mut builder);
+http::register(&mut builder);
+let host = builder.build()?;
+let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+let checked = check(&host, &root).map_err(|d| d.to_string())?;
+let program: Program = checked
+    .prepare(&Limits::default())
+    .map_err(|d| d.to_string())?;
+
+let dir = Capability::new(Dir::open("./files")?);
+let executor = Executor::new().allow_origin("https://example.org")?;
+let value = drive(
+    &program,
+    "refresh",
+    vec![Arg::from(dir), Arg::Value(stav::Value::Str("index.md".to_owned()))],
+    &executor,
+    &CallOptions::default(),
+)?;
+```
+
+What `drive` returns is the `result` of the `done` that ends the exchange, so the host has one value and no loop of its own. `caps/http` sits behind the `http` feature of `stav-caps`, so a host that does not use it builds no HTTP client, and `caps/fs` is Linux only, because it resolves a name beneath its directory with `openat2`. The crate's tests run the same program against a local server, with both modules registered, in `crates/stav-caps/src/drive_tests.rs`.
+
 ## What a host does
 
 A host registers `caps/http`, sets what it allows, and runs the same loop with `stav_caps::drive`, which is given a `Client` inside an `Executor`:
