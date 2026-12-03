@@ -4,6 +4,7 @@
 //! hand: the types of earlier arguments decide what later arguments are
 //! checked against.
 
+use super::model::ReadKind;
 use super::types::{Type, TypeId};
 use super::{Checker, Cx};
 use crate::ast::{self, Expr};
@@ -92,9 +93,12 @@ pub(crate) enum Builtin {
     Min,
     Max,
     Abs,
+    ParseJson,
+    ParseToml,
+    ToJson,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 50] = [
+const BUILTINS: [(&str, Builtin, usize); 53] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
     ("exact", Builtin::Exact, 1),
@@ -145,6 +149,9 @@ const BUILTINS: [(&str, Builtin, usize); 50] = [
     ("min", Builtin::Min, 2),
     ("max", Builtin::Max, 2),
     ("abs", Builtin::Abs, 1),
+    ("parseJson", Builtin::ParseJson, 1),
+    ("parseToml", Builtin::ParseToml, 1),
+    ("toJson", Builtin::ToJson, 1),
 ];
 
 /// Returns the built-in function with the given name.
@@ -590,7 +597,90 @@ impl<'p> Checker<'p> {
                 arg(self, cx, 0, Some(TypeId::INT));
                 TypeId::INT
             }
+            Builtin::ParseJson | Builtin::ParseToml => {
+                arg(self, cx, 0, s);
+                self.parse_result(cx, b, expected, span)
+            }
+            Builtin::ToJson => {
+                arg(self, cx, 0, Some(TypeId::DATA));
+                TypeId::STR
+            }
         }
+    }
+
+    /// Types a call of `parseJson` or `parseToml`, whose expected type
+    /// fixes the type the document is checked against, and returns its
+    /// `Result`.
+    fn parse_result(
+        &mut self,
+        cx: &mut Cx,
+        b: Builtin,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> TypeId {
+        let name = format!("`{}`", b.name());
+        if expected.is_some_and(|e| self.types.has_error(e)) {
+            return TypeId::ERROR;
+        }
+        let parts = expected
+            .and_then(|e| self.types.result_parts(self.types.resolve(e)))
+            .filter(|(_, error)| self.types.fits(TypeId::STR, *error));
+        let Some((parsed, _)) = parts else {
+            let found = expected.map_or_else(String::new, |e| {
+                format!(", found `{}`", self.types.render_plain(e))
+            });
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0430",
+                    span,
+                    format!("{name} gives a `Result<T, Str>`, and nothing says what `T` is{found}"),
+                )
+                .with_help(format!(
+                    "annotate it, for example `let issue: Result<Issue, Str> = {}(text)`",
+                    b.name()
+                )),
+            );
+            return TypeId::ERROR;
+        };
+        if self.types.has_code(parsed) {
+            let ty = self.types.render(parsed);
+            self.error(
+                cx.file,
+                Diagnostic::error("E0412", span, format!("{name} cannot give a `{ty}`"))
+                    .with_help("a parsed type holds no function, part or capability"),
+            );
+            return TypeId::ERROR;
+        }
+        if self.types.has_param(parsed) {
+            let ty = self.types.render_plain(parsed);
+            self.error(
+                cx.file,
+                Diagnostic::error(
+                    "E0430",
+                    span,
+                    format!("{name} cannot give a `{ty}` that holds a type parameter"),
+                )
+                .with_help("a document is checked against a type that is known where it is parsed"),
+            );
+            return TypeId::ERROR;
+        }
+        if let Some(field) = self.held(parsed) {
+            let name = self.types.render_plain(parsed);
+            self.read(cx, span, field, ReadKind::Construction(name));
+            return TypeId::ERROR;
+        }
+        if let Some(owner) = cx.owner {
+            self.depend_on_type_defaults(owner, &[parsed], cx.file, span);
+        }
+        self.specialize_sum(
+            self.types.result_sum,
+            &[parsed, TypeId::STR],
+            &[],
+            cx.file,
+            span,
+            false,
+        )
     }
 
     fn builtin_mismatch(&mut self, cx: &Cx, span: Span, name: &str, found: TypeId, what: &str) {

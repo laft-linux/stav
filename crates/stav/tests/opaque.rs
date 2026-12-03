@@ -459,6 +459,28 @@ fn self_cycles_outside_the_selection_are_not_reported() {
 }
 
 #[test]
+fn parsing_a_document_into_a_type_with_an_opaque_field_is_a_read() {
+    let main = format!(
+        "fn mk() -> Str = let r: Result<System, Str> = parseJson(\"{{}}\") in \"https://example.org/core\"\n{}",
+        entry("", "repo core { url = mk() }")
+    );
+    let checked = Root::new(main).first();
+    let result = select(&checked, &["system.repos"]);
+    let (diagnostics, first) = error(result);
+    insta::assert_snapshot!("opaque_parse", diagnostics.to_string());
+    assert_eq!(first.diagnostic.code, "E0619", "{diagnostics}");
+    assert!(
+        first.diagnostic.message.contains("`System.package`"),
+        "{diagnostics}"
+    );
+    assert_eq!(
+        text(&checked, first.file, first.diagnostic.span),
+        "parseJson(\"{}\")",
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn building_a_value_that_holds_an_opaque_field_is_a_read() {
     let mk = "fn mk() -> System = System { repos = { core = { url = \"https://example.org/core\" } } }\n";
     for (i, main) in [

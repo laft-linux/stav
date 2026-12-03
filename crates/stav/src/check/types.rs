@@ -667,6 +667,44 @@ impl Types {
         false
     }
 
+    /// Returns whether the type holds a type parameter, directly or in a
+    /// generic type's arguments.
+    pub(crate) fn has_param(&self, id: TypeId) -> bool {
+        let mut work = vec![id];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = work.pop() {
+            match self.get(self.peel(self.resolve(id))) {
+                Type::Param(_) => return true,
+                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
+                    work.push(*t);
+                }
+                Type::Map(k, v) => {
+                    work.push(*k);
+                    work.push(*v);
+                }
+                Type::Fn(params, ret) => {
+                    work.extend(params);
+                    work.push(*ret);
+                }
+                Type::FnName(f) => work.push(*f),
+                Type::Struct(s) if seen.insert((true, s.index())) => {
+                    work.extend(&self.structs[s.index()].args);
+                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
+                }
+                Type::Sum(s) if seen.insert((false, s.index())) => {
+                    work.extend(&self.sums[s.index()].args);
+                    for variant in &self.sums[s.index()].variants {
+                        if let Some(fields) = &variant.fields {
+                            work.extend(fields.iter().map(|field| field.ty));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Returns whether a value of type `found` is accepted where `expected`
     /// is, without coercions. A type that contains an error is compatible
     /// with everything.

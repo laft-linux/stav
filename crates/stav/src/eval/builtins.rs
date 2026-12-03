@@ -6,6 +6,7 @@ use super::expr::{Cx, map_get};
 use super::val::Val;
 use super::{Eval, R};
 use crate::check::builtins::{Builtin, whole_match_regex};
+use crate::check::types::{Type, TypeId};
 use crate::diagnostic::Diagnostic;
 use crate::span::SourceSpan;
 
@@ -19,6 +20,7 @@ impl<'c> Eval<'c> {
         b: Builtin,
         args: &[Option<usize>],
         at: SourceSpan,
+        ret: TypeId,
     ) -> R<Val> {
         let mut values = Vec::with_capacity(args.len());
         let mut spans = Vec::with_capacity(args.len());
@@ -39,6 +41,16 @@ impl<'c> Eval<'c> {
             | Builtin::MapValues
             | Builtin::FilterMap
             | Builtin::SortBy => self.higher_order(b, values, at),
+            Builtin::ParseJson | Builtin::ParseToml => {
+                let Type::Sum(result) = self.c.types.get(self.c.types.peel(ret)).clone() else {
+                    return Err(self.bug(cx.file, at.span, "a parse does not give a `Result`"));
+                };
+                let Some((parsed, _)) = self.c.types.result_parts(ret) else {
+                    return Err(self.bug(cx.file, at.span, "a parse has no type to give"));
+                };
+                let parsed = self.c.types.resolve(parsed);
+                self.parse(b, values, result, parsed, at)
+            }
             _ => self.first_order(b, values, &spans, at),
         }
     }
@@ -128,6 +140,15 @@ impl<'c> Eval<'c> {
         let (a, b0, c0) = (arg(0), arg(1), arg(2));
         match b {
             Builtin::Default | Builtin::Force | Builtin::Exact | Builtin::Remove => Ok(a),
+            Builtin::ParseJson | Builtin::ParseToml => {
+                Err(self.bug(at.file, at.span, "a parse reached the first-order builtins"))
+            }
+            Builtin::ToJson => {
+                let value = a.to_value(&self.c.types, &self.c.import_roots);
+                let json = value.to_canonical_json();
+                value.drop_deep();
+                self.new_str(json, at)
+            }
             Builtin::Fail => {
                 let message = a.text(&self.c.types);
                 Err(self.fail(at, "E0608", format!("evaluation failed: {message}")))

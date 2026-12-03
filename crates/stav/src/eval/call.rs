@@ -79,7 +79,7 @@ impl<'c> Eval<'c> {
                 let payload = self.arguments(cx, (file, params), &fact.args, at, parts, true)?;
                 self.new_variant_set(sum, variant, Some(payload), at)
             }
-            Callee::Builtin(b) => self.builtin(cx, b, &fact.args, at),
+            Callee::Builtin(b) => self.builtin(cx, b, &fact.args, at, fact.ret),
             Callee::Host(h) => {
                 let params = self.c.host_fns.function(h).params.clone();
                 if fact.args.len() != params.len() {

@@ -24,6 +24,7 @@ pub(crate) mod frozen;
 pub(crate) mod input;
 mod merge;
 mod opaque;
+mod parse;
 mod pattern;
 pub(crate) mod val;
 
@@ -1250,18 +1251,29 @@ impl<'c> Eval<'c> {
     }
 
     /// Counts `bytes` towards the size of the values built.
-    fn allocate(&mut self, bytes: u64, at: SourceSpan) -> R<()> {
+    pub(crate) fn allocate(&mut self, bytes: u64, at: SourceSpan) -> R<()> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.limits.value_bytes {
-            return Err(self.too_large(
-                at,
-                format!(
-                    "evaluation builds more than {} bytes of values",
-                    self.limits.value_bytes
-                ),
-            ));
+            return Err(self.size_limit(at));
         }
         self.charge(bytes / 64, at)
+    }
+
+    /// Returns the failure of values that do not fit under the size limit.
+    pub(crate) fn size_limit(&self, at: SourceSpan) -> Stop {
+        self.too_large(
+            at,
+            format!(
+                "evaluation builds more than {} bytes of values",
+                self.limits.value_bytes
+            ),
+        )
+    }
+
+    /// Returns the number of bytes of values that still fit under the size
+    /// limit.
+    pub(crate) fn value_budget(&self) -> u64 {
+        self.limits.value_bytes.saturating_sub(self.bytes)
     }
 
     /// Checks a collection's length and depth against the limits, without
@@ -1278,17 +1290,23 @@ impl<'c> Eval<'c> {
             ));
         }
         if depth > self.depth {
-            return Err(self.stop(
-                at,
-                Diagnostic::error(
-                    "E0617",
-                    at.span,
-                    format!("a value nests more than {} levels deep", self.depth),
-                )
-                .with_help("make the value shallower, or raise the depth limit"),
-            ));
+            return Err(self.depth_stop(at));
         }
         Ok(())
+    }
+
+    /// Returns the failure of a value that nests deeper than the depth
+    /// limit.
+    pub(crate) fn depth_stop(&self, at: SourceSpan) -> Stop {
+        self.stop(
+            at,
+            Diagnostic::error(
+                "E0617",
+                at.span,
+                format!("a value nests more than {} levels deep", self.depth),
+            )
+            .with_help("make the value shallower, or raise the depth limit"),
+        )
     }
 
     /// Checks a string's length against the limit, without charging it.

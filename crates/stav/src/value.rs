@@ -224,34 +224,7 @@ impl Value {
     /// value.drop_deep();
     /// ```
     pub fn drop_deep(self) {
-        let mut work = Vec::new();
-        queue_value(self, &mut work);
-        while let Some(value) = work.pop() {
-            match value {
-                Value::List(items) | Value::Set(items) => {
-                    for item in items {
-                        queue_value(item, &mut work);
-                    }
-                }
-                Value::Map(entries)
-                | Value::Struct {
-                    fields: entries, ..
-                } => {
-                    for (_, item) in entries {
-                        queue_value(item, &mut work);
-                    }
-                }
-                Value::Variant {
-                    fields: Some(fields),
-                    ..
-                } => {
-                    for (_, item) in fields {
-                        queue_value(item, &mut work);
-                    }
-                }
-                _ => {}
-            }
-        }
+        drop_all([self]);
     }
 
     /// Returns a short description of the value for diagnostics, cut off
@@ -264,6 +237,41 @@ impl Value {
             return format!("{cut}...");
         }
         text
+    }
+}
+
+/// Drops the values without recursing through the thread's stack, as
+/// [`Value::drop_deep`] does for one.
+pub(crate) fn drop_all(values: impl IntoIterator<Item = Value>) {
+    let mut work = Vec::new();
+    for value in values {
+        queue_value(value, &mut work);
+    }
+    while let Some(value) = work.pop() {
+        match value {
+            Value::List(items) | Value::Set(items) => {
+                for item in items {
+                    queue_value(item, &mut work);
+                }
+            }
+            Value::Map(entries)
+            | Value::Struct {
+                fields: entries, ..
+            } => {
+                for (_, item) in entries {
+                    queue_value(item, &mut work);
+                }
+            }
+            Value::Variant {
+                fields: Some(fields),
+                ..
+            } => {
+                for (_, item) in fields {
+                    queue_value(item, &mut work);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 # Builtins
 
-Stav has 47 built-in functions. They are in scope in every file without an import, and they are the only generic functions in the language: the types of their earlier arguments decide what the later ones are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
+Stav has 50 built-in functions. They are in scope in every file without an import, and they are the only generic functions in the language: the types of their earlier arguments decide what the later ones are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
 
 ## Calling builtins
 
@@ -145,6 +145,78 @@ results:
     - warn
     - "1e-7"
 ```
+
+## JSON and TOML
+
+| Signature | Description |
+|---|---|
+| `parseJson<T>(s: Str) -> Result<T, Str>` | Parses `s` as a JSON document into a `T`, or gives `err` with the reason. |
+| `parseToml<T>(s: Str) -> Result<T, Str>` | Parses `s` as a TOML document into a `T`, or gives `err` with the reason. |
+| `toJson(x: Data) -> Str` | The canonical JSON text of `x`. |
+
+`T` is not written in the call. It is the type that the position expects, so the result needs a declared type, which a field type or a `let` gives: `let issue: Result<Issue, Str> = parseJson(text)`. Where nothing is expected, the type cannot be inferred ([`E0430`](/reference/error-codes#e0430)). `T` holds no function, part or capability ([`E0412`](/reference/error-codes#e0412)), and no type parameter, because a document is checked against a type that is known where it is parsed ([`E0430`](/reference/error-codes#e0430)). Inside a function, `try` takes the value of an `ok` and returns the `err` to the caller, as for any other `Result`.
+
+An object becomes a struct value, a map or a variant, an array a list or a set, a string a `Str`, a number an `Int` when it is written without a fraction or an exponent and is in range, else a `Float`, and `null` a `none`. An object read into a struct gives every field its value. A field that the object leaves out takes its declared default, and an object key that is not a field of the struct does not fit. An object names a field by its declared name, so the output of `toJson` for a struct with an `as` key or a hidden field does not read back into it. Every field of a variant's payload has to be in the object. A sum type is written the way JSON output writes it: a variant without payload as its name, and a variant with payload as an object with that one entry.
+
+<!-- file: documents.stav -->
+
+```stav
+struct Display { width: Int, height: Int = 24 }
+struct Issue { number: Int, title: Str, labels: List<Str>, state: IssueState = open }
+type IssueState = open | closed
+type Shape = circle(r: Int) | point
+
+fn render() -> Str = let shape: Shape = circle(2) in toJson(shape)
+
+struct Root {
+  issue: Result<Issue, Str> = parseJson(r#"{"number": 7, "title": "a bug", "labels": ["cli"], "state": "closed"}"#)
+  shape: Result<Shape, Str> = parseJson(r#"{"circle": {"r": 2}}"#)
+  wrong: Result<Issue, Str> = parseJson(r#"{"number": "seven", "title": "a bug", "labels": []}"#)
+  broken: Result<Issue, Str> = parseJson(r#"{"number": 7"#)
+  settings: Result<Display, Str> = parseToml(r"""
+    width = 80
+    """)
+  text: Str = render()
+}
+```
+
+<!-- run: eval -o yaml documents.stav -->
+
+```yaml
+issue:
+  ok:
+    value:
+      number: 7
+      title: a bug
+      labels:
+        - cli
+      state: closed
+shape:
+  ok:
+    value:
+      circle:
+        r: 2
+wrong:
+  err:
+    error: "at `number`, expected `Int`, found a `Str`"
+broken:
+  err:
+    error: "expected `,` or `}` at line 1 column 13"
+settings:
+  ok:
+    value:
+      width: 80
+      height: 24
+text: "{\"circle\":{\"r\":2}}"
+```
+
+The error names the first value that does not fit, by its path in the document. An integer out of the range of `Int` and a float that is not finite are errors of the same kind. A document that is not valid JSON gives an error that says what was expected and where, and one that is not valid TOML gives an error that starts with `invalid TOML:`. All are `err` values, so a program can handle them. A value that fails a refinement of `T` stops the evaluation with [`E0803`](/reference/error-codes#e0803), as any other value does. The TOML reader refuses to nest more than 80 levels, of inline arrays or of table headers, which is not valid TOML for it.
+
+Parsing counts toward the [limits](/reference/totality#limits) like any other evaluation. A JSON document deeper than the depth limit is [`E0617`](/reference/error-codes#e0617). The bytes of its values count toward the size limit as they are read, and each value of a document is a step. A TOML document counts as 512 bytes of values per byte of text, because the TOML reader builds a tree of its own first, so with the default size limit a document of about 1 MiB still parses. A JSON object with one key twice takes the last value. TOML has no value for a datetime, so a document with one gives `err`.
+
+A struct field with an opaque field is built by the parse, so the parse [reads the opaque field](/guide/self#defaults-in-constructed-values) when the struct holds one.
+
+`toJson` writes canonical JSON as defined by RFC 8785: object keys in sorting order, no whitespace, one line and no final line feed. Integers are written exactly, also beyond the range a double holds without loss. It is the text that `stav eval --canonical` prints, without the line feed the command ends it with. A `none` is `null`, a variant without payload is its name and a variant with payload is an object with that one entry. `Data` accepts every type that has a JSON form: a struct, a map, a list, a set, a sum, an `Option`, a `Path`, a symbol, a `FnName`, a `Ref`, a scalar or `Data` itself.
 
 ## Strings
 
