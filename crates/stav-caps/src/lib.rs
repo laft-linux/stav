@@ -15,11 +15,18 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+#[cfg(feature = "http")]
+pub mod drive;
 pub mod env;
 #[cfg(target_os = "linux")]
 pub mod fs;
 #[cfg(feature = "http")]
 pub mod http;
 
+#[cfg(feature = "http")]
+pub use drive::{DriveError, drive, resume};
+
+#[cfg(all(test, feature = "http"))]
+mod test_http;
 #[cfg(all(test, target_os = "linux"))]
 mod test_tree;

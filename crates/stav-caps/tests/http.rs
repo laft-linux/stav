@@ -123,3 +123,44 @@ fn a_response_field_carries_its_data() {
         "ok 201 made"
     );
 }
+
+#[test]
+fn a_continuation_that_names_no_function_fails_the_check() {
+    let loader = MemoryLoader::new().with_file(
+        "app/lib.stav",
+        "import \"caps/http\" as http\n\n         fn start() -> http.Reply<Int, Str> = http.Reply.fetch(requests = [], state = 0, next = missing)\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    http::register(&mut builder);
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let diagnostics = check(&host, &root).expect_err("`missing` is not a function");
+    let first = diagnostics.iter().next().expect("one diagnostic");
+    assert_eq!(first.diagnostic.code, "E0445", "{diagnostics}");
+}
+
+#[test]
+fn a_continuation_of_another_type_fails_the_check() {
+    let loader = MemoryLoader::new().with_file(
+        "app/lib.stav",
+        "import \"caps/http\" as http\n\n         fn start() -> http.Reply<Int, Str> = http.Reply.fetch(requests = [], state = 0, next = later)\n\n         fn later(s: Int, rs: List<Str>) -> http.Reply<Int, Str> = http.Reply.done(\"ok\")\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    http::register(&mut builder);
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let diagnostics = check(&host, &root).expect_err("`later` takes the wrong list");
+    let first = diagnostics.iter().next().expect("one diagnostic");
+    assert_eq!(first.diagnostic.code, "E0445", "{diagnostics}");
+}
+
+#[test]
+fn a_host_builds_a_budget_with_a_struct_literal() {
+    let budget = stav_caps::http::Budget {
+        rounds: 3,
+        ..stav_caps::http::Budget::default()
+    };
+    assert_eq!(budget.rounds, 3);
+    let executor = stav_caps::http::Executor::new().budget(budget);
+    assert!(format!("{executor:?}").contains("rounds"));
+}

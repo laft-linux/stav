@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use stav::{HostBuilder, HostValue, StavTy, StavType, Value};
@@ -39,6 +39,12 @@ pub const DEFAULT_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The number of redirects followed unless the host sets another number.
 pub const DEFAULT_REDIRECTS: u8 = 5;
+
+/// The start of the error of a response whose body was larger than the limit
+/// of the request. A host that sets the limit itself, as an exchange with a
+/// budget does, matches this to know that the limit, and not the server, is
+/// why the body is missing.
+pub const TOO_LARGE: &str = "the response body is larger than the limit of";
 
 /// The time one request may take unless the host sets another one.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -156,6 +162,15 @@ impl Response {
         Self::Unknown {
             id: id.into(),
             error: error.into(),
+        }
+    }
+
+    /// Returns the error of a response that is not `ok`, and `None` for one
+    /// that is.
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Self::Ok { .. } => None,
+            Self::Failed { error, .. } | Self::Unknown { error, .. } => Some(error),
         }
     }
 
@@ -365,18 +380,51 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// What a client sends to prove who the host is at one origin.
+///
+/// A program cannot see a credential and cannot set the header it becomes:
+/// the client owns `Authorization`, so a program that writes it is refused.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum Credential {
+    /// `Authorization: Bearer <token>`.
+    Bearer(String),
+}
+
+impl Credential {
+    /// Returns a bearer token.
+    pub fn bearer(token: impl Into<String>) -> Self {
+        Self::Bearer(token.into())
+    }
+
+    /// Returns the value of the header the credential becomes.
+    fn value(&self) -> String {
+        match self {
+            Self::Bearer(token) => format!("Bearer {token}"),
+        }
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Credential(<hidden>)")
+    }
+}
+
 /// A synchronous HTTP client for the origins the host allows.
 ///
 /// Every request is checked before it is sent: its method and headers, its
 /// URL, and its origin against the allow-list. A redirect is followed only
 /// when the origin of its target is allowed too, and the client sends no
 /// cookie and never attaches a header the program may not set.
+#[derive(Clone)]
 pub struct Client {
     origins: std::collections::BTreeSet<Origin>,
+    credentials: BTreeMap<Origin, Credential>,
     limit: u64,
     redirects: u8,
     timeout: Duration,
-    agent: OnceLock<ureq::Agent>,
+    agent: Arc<OnceLock<ureq::Agent>>,
 }
 
 impl Client {
@@ -385,10 +433,11 @@ impl Client {
     pub fn new() -> Self {
         Self {
             origins: std::collections::BTreeSet::new(),
+            credentials: BTreeMap::new(),
             limit: DEFAULT_LIMIT,
             redirects: DEFAULT_REDIRECTS,
             timeout: DEFAULT_TIMEOUT,
-            agent: OnceLock::new(),
+            agent: Arc::new(OnceLock::new()),
         }
     }
 
@@ -406,6 +455,26 @@ impl Client {
         Ok(self)
     }
 
+    /// Registers `credential` for the origin `origin`.
+    ///
+    /// The client sends it only to a request whose origin is exactly that
+    /// one, never across a redirect to another origin, and never to a plain
+    /// HTTP origin, which a credential is refused for.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `origin` is not an origin, or is not HTTPS.
+    pub fn credential(mut self, origin: &str, credential: Credential) -> Result<Self, Refused> {
+        let origin = Origin::parse(origin)?;
+        if origin.scheme != "https" {
+            return Err(Refused(format!(
+                "`{origin}` is not HTTPS, so it gets no credential"
+            )));
+        }
+        self.credentials.insert(origin, credential);
+        Ok(self)
+    }
+
     /// Sets the number of bytes of a response body kept for a program.
     pub fn limit(mut self, bytes: u64) -> Self {
         self.limit = bytes;
@@ -419,6 +488,9 @@ impl Client {
     }
 
     /// Sets the time one request may take.
+    ///
+    /// Set it before the first request: the client builds its agent once,
+    /// and a later change applies to a clone that has not sent yet.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -430,13 +502,22 @@ impl Client {
     /// and a missing answer are all [`Response`] values, so that a program
     /// decides what a failure means.
     pub fn send(&self, request: &Request) -> Response {
+        self.send_with_limit(request, self.limit)
+    }
+
+    /// Sends `request` and keeps at most `limit` bytes of the response body.
+    ///
+    /// A host that keeps a total of its own sets the limit per request, so
+    /// that no body is buffered beyond what is left of the total. A body
+    /// larger than the limit is reported with an error that starts with
+    /// [`TOO_LARGE`].
+    pub fn send_with_limit(&self, request: &Request, limit: u64) -> Response {
         let id = request.id.clone();
-        let response = match self.hop(request) {
+        let response = match self.hop(request, limit) {
             Ok(response) => response,
             Err(Stop::Refused(error)) => Response::failed(id.clone(), error),
-            Err(Stop::Lost(error) | Stop::Unreadable(error)) if request.is_idempotent() => {
-                Response::failed(id.clone(), error)
-            }
+            // The server may have the request, whatever its method, so only
+            // `Refused` proves that nothing happened.
             Err(Stop::Lost(error) | Stop::Unreadable(error)) => {
                 Response::unknown(id.clone(), error)
             }
@@ -444,8 +525,9 @@ impl Client {
         with_id(response, id)
     }
 
-    /// Sends the request, following the redirects it may follow.
-    fn hop(&self, request: &Request) -> Result<Response, Stop> {
+    /// Sends the request, following the redirects it may follow, and keeps
+    /// at most `limit` bytes of a response body.
+    fn hop(&self, request: &Request, limit: u64) -> Result<Response, Stop> {
         let method = Method::from_bytes(request.method.as_bytes())
             .map_err(|_| Stop::Refused(format!("`{}` is not a method", request.method)))?;
         if method == Method::TRACE || method == Method::CONNECT {
@@ -476,7 +558,10 @@ impl Client {
                 return Err(after_sent(Stop::Refused(error), sent));
             }
             sent = true;
-            let response = self.send_once(&method, &url, &headers, &body)?;
+            let hop_headers = self
+                .hop_headers(&origin, &headers)
+                .map_err(|stop| after_sent(stop, sent))?;
+            let response = self.send_once(&method, &url, &hop_headers, &body, limit)?;
             let Some(location) = redirect(&response) else {
                 return Ok(response);
             };
@@ -505,12 +590,32 @@ impl Client {
         }
     }
 
+    /// Returns the headers of a request to `origin`: the program's, and the
+    /// credential of that origin when it has one and the origin is HTTPS.
+    fn hop_headers(&self, origin: &Origin, headers: &HeaderMap) -> Result<HeaderMap, Stop> {
+        let mut hop = headers.clone();
+        if origin.scheme != "https" {
+            return Ok(hop);
+        }
+        if let Some(credential) = self.credentials.get(origin) {
+            let value = ureq::http::HeaderValue::from_str(&credential.value()).map_err(|_| {
+                Stop::Refused(format!(
+                    "the credential of `{origin}` is not a header value"
+                ))
+            })?;
+            hop.insert("authorization", value);
+        }
+        Ok(hop)
+    }
+
+    /// Sends exactly one request, without following a redirect.
     fn send_once(
         &self,
         method: &Method,
         url: &str,
         headers: &HeaderMap,
         body: &str,
+        limit: u64,
     ) -> Result<Response, Stop> {
         let mut request = HttpRequest::builder()
             .method(method.clone())
@@ -530,13 +635,12 @@ impl Client {
         }
         let bytes = response_body
             .with_config()
-            .limit(self.limit)
+            .limit(limit)
             .read_to_vec()
             .map_err(|error| match error {
-                ureq::Error::BodyExceedsLimit(_) => Stop::Unreadable(format!(
-                    "the response body is larger than the limit of {} bytes",
-                    self.limit
-                )),
+                ureq::Error::BodyExceedsLimit(_) => {
+                    Stop::Unreadable(format!("{TOO_LARGE} {limit} bytes"))
+                }
                 error => transport(error),
             })?;
         let body = String::from_utf8(bytes)
@@ -574,7 +678,146 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Registers the `caps/http` module: the two types, and no capability.
+/// What one exchange may spend, in rounds, requests and bytes.
+///
+/// `drive` stops the exchange with an error naming the limit when a reply
+/// would cross one of them, before it sends a request of that round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Budget {
+    /// The number of `fetch` replies the exchange may run.
+    pub rounds: u64,
+    /// The number of requests the whole exchange may send.
+    pub requests: u64,
+    /// The number of requests one round may hold.
+    pub requests_per_round: u64,
+    /// The bytes of request bodies the whole exchange may send.
+    pub request_bytes: u64,
+    /// The bytes of response bodies kept for the program.
+    pub response_bytes: u64,
+    /// The requests of one round that run at once. A value of 0 runs one,
+    /// and one above 64 runs 64.
+    pub concurrent: u64,
+    /// The wall time of the whole exchange.
+    pub time: Duration,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            rounds: 16,
+            requests: 256,
+            requests_per_round: 64,
+            request_bytes: 4 * 1024 * 1024,
+            response_bytes: 16 * 1024 * 1024,
+            concurrent: 4,
+            time: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Chooses whether a request is sent: the client of an exchange, and what
+/// the exchange may spend.
+///
+/// An executor holds the origins the client may reach, the credentials it
+/// attaches, a confirmation hook that sees every request before it is sent,
+/// and the [`Budget`] of one exchange. [`drive`](crate::drive::drive) runs a
+/// program with it.
+pub struct Executor {
+    client: Client,
+    confirm: Option<Confirm>,
+    budget: Budget,
+}
+
+/// The hook that sees every request before it is sent, and says whether it
+/// may be.
+type Confirm = Box<dyn Fn(&Request) -> bool + Send + Sync>;
+
+impl Executor {
+    /// Returns an executor that reaches no origin, confirms every request
+    /// and spends a default [`Budget`].
+    pub fn new() -> Self {
+        Self {
+            client: Client::new(),
+            confirm: None,
+            budget: Budget::default(),
+        }
+    }
+
+    /// Allows the origin `origin`, as [`Client::allow_origin`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `origin` is not an origin.
+    pub fn allow_origin(mut self, origin: &str) -> Result<Self, Refused> {
+        self.client = self.client.clone().allow_origin(origin)?;
+        Ok(self)
+    }
+
+    /// Registers `credential` for the origin `origin`, as
+    /// [`Client::credential`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `origin` is not an HTTPS origin.
+    pub fn credential(mut self, origin: &str, credential: Credential) -> Result<Self, Refused> {
+        self.client = self.client.clone().credential(origin, credential)?;
+        Ok(self)
+    }
+
+    /// Sets the hook that sees every request before it is sent. A request it
+    /// refuses is reported as failed, with `the host did not confirm the
+    /// request`, and is not sent.
+    pub fn confirm<F>(mut self, confirm: F) -> Self
+    where
+        F: Fn(&Request) -> bool + Send + Sync + 'static,
+    {
+        self.confirm = Some(Box::new(confirm));
+        self
+    }
+
+    /// Sets the budget of one exchange.
+    pub fn budget(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Returns the client of the exchange.
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Returns the budget of the exchange.
+    pub(crate) fn limits(&self) -> &Budget {
+        &self.budget
+    }
+
+    /// Returns whether the host lets `request` be sent.
+    pub(crate) fn confirmed(&self, request: &Request) -> bool {
+        match &self.confirm {
+            Some(confirm) => confirm(request),
+            None => true,
+        }
+    }
+}
+
+impl Default for Executor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Executor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Executor")
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The program of `caps/http`: the type of a reply and its continuations.
+const REPLY: &str = "type Reply<S, T> =\n  | done(result: T)\n  | fetch(requests: List<Request>, state: S, next: FnName<Fn(S, List<Response>) -> Reply<S, T>>)\n";
+
+/// Registers the `caps/http` module: the three types, and no capability.
 ///
 /// The network is data, so the module declares what a request and a response
 /// are and nothing that could send one. A host sends a request with a
@@ -582,11 +825,13 @@ impl fmt::Debug for Client {
 pub fn register(host: &mut HostBuilder) {
     host.module("caps/http")
         .version("1.0.0")
+        .source(REPLY)
         .ty::<Request>()
         .ty::<Response>();
 }
 
 /// Why a request stopped before it produced a response.
+#[derive(Debug)]
 enum Stop {
     /// Refused before anything was sent.
     Refused(String),

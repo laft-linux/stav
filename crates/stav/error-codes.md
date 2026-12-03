@@ -137,6 +137,7 @@ The first digits of a code name the area it belongs to.
 | [E0806](#e0806) | a value that fails a `check` of its struct |
 | [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
+| [E0825](#e0825) | a persisted continuation that no longer names a function of the expected type |
 | [W0101](#w0101) | a doc comment that documents nothing |
 | [W0301](#w0301) | a declaration that shadows a built-in type name |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
@@ -3100,6 +3101,14 @@ A dynamic call passed a value that does not fit the parameter's declared type, o
 The `stav` command registers no host functions. `stav call` reports this code when an argument does not fit, and so does a program that a host calls through the call API.
 
 Pass a value of the declared type, or change the function's parameter type.
+
+### E0825
+
+A host resumed an exchange from a continuation it persisted, and the function the continuation names is no longer a function of the expected type: it is gone, it takes another number of parameters, or its second parameter is not `List<Response>`. An exchange persists the state and the name of the step function, because a step function is data and not a closure, and it resolves the name again when it resumes, so a program that changed between the two runs stops here rather than running the continuation with mismatched state.
+
+The code belongs to no source file: the host reports it, as `stav fetch` reports its own lock errors, because the failure is a name from an earlier run of the program.
+
+Resume from a continuation of the current program, or start the exchange again from its entry function.
 
 ## Warnings
 

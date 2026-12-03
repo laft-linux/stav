@@ -249,3 +249,23 @@ fn a_program_holds_the_capability_only_as_a_parameter() {
         first.diagnostic.message
     );
 }
+
+#[test]
+fn a_reply_holding_a_capability_does_not_check() {
+    let loader = MemoryLoader::new().with_file(
+        "app/main.stav",
+        "import \"caps/fs\" as fs\nimport \"caps/http\" as http\n\nstruct Root { r: http.Reply<fs.Dir, Int> }\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    caps_fs::register(&mut builder);
+    stav_caps::http::register(&mut builder);
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let diagnostics = check(&host, &root).expect_err("a reply holds no capability");
+    let first = diagnostics.iter().next().expect("one diagnostic");
+    assert_eq!(first.diagnostic.code, "E0412", "{diagnostics}");
+}
