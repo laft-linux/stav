@@ -543,7 +543,7 @@ The cache is `$XDG_CACHE_HOME/stav`, or `~/.cache/stav` when that variable is un
 
 An archive is untrusted data, so the fetch limits how much it reads: 64 MiB per archive, 256 MiB of files per package, 20 000 entries per package, paths of at most 32 components and 1024 bytes, 128 MiB of memory for an `xz` archive, and 1 GiB of files for the whole fetch. The last limit is checked as each archive is unpacked, so the archives still downloading can exceed it. `--max-archive`, `--max-expanded`, `--max-entries`, `--max-path-components`, `--max-path-bytes`, `--max-total` and `--max-xz` raise them for one run. Links, device files and paths that leave the archive's directory are refused.
 
-A dependency that cannot be downloaded or unpacked, an archive without a package root ([`E0725`](/reference/error-codes#e0725)), and a lock of another format stop the command with status 1 and leave the lock unchanged.
+A dependency that cannot be downloaded or unpacked, an archive without a package root ([`E0725`](/reference/error-codes#e0725)), and a lock of another format stop the command with status 1 and leave the lock unchanged. A download that fails and a directory that a path dependency names and cannot be read stop it too: they are I/O errors without a code, as a file that the command cannot read is.
 
 ## Selecting a program
 

@@ -107,14 +107,15 @@ struct Root {
 }
 ```
 
-[`stav check`](/reference/cli#stav-check), `stav eval` and `stav call` find the manifest in the import root, which is the directory of the entry file unless `--root-dir` names a wider one. They read the lock and check the program against the packages in the cache, so a program always checks against exactly the files the lock records:
+[`stav check`](/reference/cli#stav-check), `stav eval` and `stav call` find the manifest in the import root, which is the directory of the entry file unless `--root-dir` names a wider one. They read the lock and check the program against the packages in the cache. [`stav fetch`](/reference/cli#stav-fetch) is what verifies a package: it checks each downloaded archive against the hash of the lock. A check trusts the cache and reads the files the cache holds under that hash:
 
 - No `stav.lock` next to the manifest is [`E0723`](/reference/error-codes#e0723). Run `stav fetch`.
 - A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0721). Run `stav fetch`, which downloads only what the cache lacks.
+- A file edited in the cache is not noticed: a check trusts the cache, and `stav fetch` leaves a tree that the cache already holds. To check a tree against the lock again, remove it from `cache/stav/pkgs/` and run `stav fetch`, which downloads it again and refuses a differing archive with [`E0722`](/reference/error-codes#e0722).
 - A dependency whose URL in `stav.pkg` differs from the lock is [`E0723`](/reference/error-codes#e0723), after the URL was changed. Run `stav fetch --update`, or `stav fetch --update greet` for one package, to download the new archive and rewrite the lock.
 - An archive whose files differ from the locked hash is [`E0722`](/reference/error-codes#e0722). The fetch stops and leaves the lock as it was.
 
-Commit `stav.lock` with the program. Every check of the program then uses the same files, on every machine.
+Commit `stav.lock` with the program. Every check of the program then reads the same trees from the cache, on every machine, as long as the cache holds what the lock names.
 
 Two packages may depend on one name at different URLs. The program's manifest settles it: add the name to the program's `stav.pkg` with the URL to use, and `stav fetch` gives that package to both. Without an entry, it is [`E0720`](/reference/error-codes#e0720).
 
