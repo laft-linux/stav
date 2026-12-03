@@ -6,6 +6,7 @@
 //! or evaluating anything else.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::ast::{self, Expr, Item, Key, LiteralKind, Stmt};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
@@ -89,26 +90,27 @@ pub struct Manifest {
 /// assert_eq!(manifest.name, "issue-links");
 /// ```
 pub fn check(source: &str) -> Result<Manifest, Diagnostics> {
-    check_source(source, false)
+    check_source("stav.pkg", source, false)
 }
 
-/// Checks `source` as the manifest of a package, downloaded or local, and
-/// returns its data. A package may not declare a dependency by `path`,
-/// since a downloaded package must not name a directory of the machine
-/// that checks it.
+/// Checks `source` as the manifest of a package at `path`, downloaded or
+/// local, and returns its data. Every diagnostic names `path`, so that a
+/// package's error is not read as one of the program's own manifest. A
+/// package may not declare a dependency by `path`, since a downloaded
+/// package must not name a directory of the machine that checks it.
 ///
 /// # Errors
 ///
 /// Returns what [`check`] returns, and `E0726` for a dependency declared
 /// with a `path`.
-pub fn check_package(source: &str) -> Result<Manifest, Diagnostics> {
-    check_source(source, true)
+pub fn check_package(path: &str, source: &str) -> Result<Manifest, Diagnostics> {
+    check_source(path, source, true)
 }
 
-fn check_source(source: &str, package: bool) -> Result<Manifest, Diagnostics> {
+fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Diagnostics> {
     let parsed = crate::parse(source);
     let files = vec![NamedSource {
-        name: "stav.pkg".to_owned(),
+        name: path.to_owned(),
         text: source.to_owned(),
     }];
     let mut errors = Vec::new();
@@ -160,24 +162,29 @@ fn check_source(source: &str, package: bool) -> Result<Manifest, Diagnostics> {
             items: parse_errors,
         });
     }
-    let loader = MemoryLoader::new().with_file("stav.pkg", source);
+    let loader = MemoryLoader::new().with_file(path, source);
     let mut builder = HostBuilder::new(loader);
     builder
         .prelude
         .push(Source::new("manifest/schema.stav", SCHEMA));
-    let host = builder
-        .build()
-        .map_err(|error| internal(source, &format!("the manifest schema is invalid: {error}")))?;
+    let host = builder.build().map_err(|error| {
+        internal(
+            path,
+            source,
+            &format!("the manifest schema is invalid: {error}"),
+        )
+    })?;
+    let directory = Path::new(path).parent().unwrap_or(Path::new(""));
     let root = RootSpec::new(
         "Package",
-        vec!["stav.pkg".into()],
-        vec![ImportRoot::new("")],
+        vec![path.into()],
+        vec![ImportRoot::new(directory)],
     );
     let checked = crate::check(&host, &root)?;
     let evaluated = checked.eval(&Limits::default())?;
     let value = evaluated.value();
     let Value::Struct { fields, .. } = value else {
-        return Err(internal(source, "the manifest root is not a struct"));
+        return Err(internal(path, source, "the manifest root is not a struct"));
     };
     let field = |name: &str| {
         fields
@@ -186,14 +193,14 @@ fn check_source(source: &str, package: bool) -> Result<Manifest, Diagnostics> {
             .map(|(_, value)| value)
     };
     let Some(Value::Str(name)) = field("name") else {
-        return Err(internal(source, "the manifest has no `name`"));
+        return Err(internal(path, source, "the manifest has no `name`"));
     };
     let Some(Value::Str(version)) = field("version") else {
-        return Err(internal(source, "the manifest has no `version`"));
+        return Err(internal(path, source, "the manifest has no `version`"));
     };
     let entries = match field("deps") {
         Some(Value::Map(entries)) => entries,
-        _ => return Err(internal(source, "the manifest has no `deps`")),
+        _ => return Err(internal(path, source, "the manifest has no `deps`")),
     };
     let (key_spans, string_spans) = spans(&parsed);
     let mut deps = BTreeMap::new();
@@ -208,15 +215,20 @@ fn check_source(source: &str, package: bool) -> Result<Manifest, Diagnostics> {
             continue;
         }
         let Value::Struct { fields, .. } = dep else {
-            return Err(internal(source, "a dependency is not a `Dep`"));
+            return Err(internal(path, source, "a dependency is not a `Dep`"));
         };
         let string = |field: &str| match fields.iter().find(|(name, _)| name == field) {
             Some((_, Value::Str(text))) => Ok(text.as_str()),
             Some(_) => Err(internal(
+                path,
                 source,
                 &format!("the `{field}` of a dependency is not a string"),
             )),
-            None => Err(internal(source, &format!("a dependency has no `{field}`"))),
+            None => Err(internal(
+                path,
+                source,
+                &format!("a dependency has no `{field}`"),
+            )),
         };
         let url = string("url")?;
         let path = string("path")?;
@@ -442,10 +454,10 @@ fn entry(span: Span, message: &str) -> FileDiagnostic {
     }
 }
 
-fn internal(source: &str, message: &str) -> Diagnostics {
+fn internal(path: &str, source: &str, message: &str) -> Diagnostics {
     Diagnostics {
         files: vec![NamedSource {
-            name: "stav.pkg".to_owned(),
+            name: path.to_owned(),
             text: source.to_owned(),
         }],
         items: vec![FileDiagnostic {

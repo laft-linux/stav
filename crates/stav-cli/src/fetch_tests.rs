@@ -409,6 +409,11 @@ fn a_path_dependency_inside_a_package_is_e0726() {
         .run()
         .expect_err("a downloaded package names no path");
     assert!(e0726(&error), "{error:?}");
+    let header = header_of(&error);
+    assert!(
+        header.contains("/pkgs/b3-") && header.ends_with("/stav.pkg:3:6"),
+        "{header}"
+    );
 
     let temp = TempDir::new();
     let cache = new_cache(&temp);
@@ -419,6 +424,46 @@ fn a_path_dependency_inside_a_package_is_e0726() {
         .run()
         .expect_err("a package by path names no path");
     assert!(e0726(&error), "{error:?}");
+    assert_eq!(
+        header_of(&error),
+        format!("--> {}:3:6", temp.path.join("a").join("stav.pkg").display()),
+        "{error:?}"
+    );
+}
+
+/// Returns the location line of the first diagnostic of the manifest
+/// error `error`, without its indentation.
+fn header_of(error: &FetchError) -> String {
+    let FetchError::Manifest(diagnostics) = error else {
+        panic!("not a manifest error: {error:?}")
+    };
+    let text = diagnostics.to_string();
+    text.lines()
+        .find(|line| line.contains("-->"))
+        .unwrap_or_else(|| panic!("no location line:\n{text}"))
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn a_path_dependency_without_a_directory_names_the_directory() {
+    let temp = TempDir::new();
+    let cache = new_cache(&temp);
+    let root = manifest("name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"a\"\n");
+    let download = MapDownload(BTreeMap::new());
+    let error = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
+        .run()
+        .expect_err("the directory does not exist");
+    let FetchError::Message(message) = &error else {
+        panic!("not a message: {error:?}")
+    };
+    assert_eq!(
+        message,
+        &format!(
+            "`a`: cannot read `{}`: no such file or directory",
+            temp.path.join("a").display()
+        )
+    );
 }
 
 #[test]

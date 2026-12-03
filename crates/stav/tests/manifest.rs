@@ -167,7 +167,8 @@ fn a_dependency_with_a_url_and_a_path_is_e0724() {
 #[test]
 fn a_path_dependency_in_a_package_is_e0726() {
     let source = "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.path = \"../b\"\n";
-    let errors = manifest::check_package(source).expect_err("a package names no path");
+    let errors =
+        manifest::check_package("vendor/a/stav.pkg", source).expect_err("a package names no path");
     assert_eq!(codes(&errors), ["E0726"], "{errors}");
     let error = &errors.iter().next().expect("one error").diagnostic;
     assert!(
@@ -176,8 +177,15 @@ fn a_path_dependency_in_a_package_is_e0726() {
     );
     assert!(error.help.is_some(), "{errors}");
     assert_eq!(&source[error.span.range()], "b");
+    let item = errors.iter().next().expect("one item");
+    let file = item.file.expect("the error has a file");
+    assert_eq!(
+        errors.files().find(|(id, _)| *id == file),
+        Some((file, "vendor/a/stav.pkg"))
+    );
     manifest::check(source).expect("the root manifest may declare a path");
     manifest::check_package(
+        "vendor/a/stav.pkg",
         "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.url = \"https://e.com/b.tar.gz\"\n",
     )
     .expect("a package may declare a URL");

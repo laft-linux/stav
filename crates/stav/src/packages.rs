@@ -362,12 +362,14 @@ impl Packages {
                     (tree, source, Some(hash))
                 }
             };
-            let package = manifest::check_package(&source).map_err(|diagnostics| {
-                PackageError::Manifest(diagnostics.with_note_each(format!(
-                    "the manifest of the locked package `{name}`, in `{}`",
-                    tree.display()
-                )))
-            })?;
+            let manifest_path = tree.join("stav.pkg");
+            let package = manifest::check_package(&manifest_path.display().to_string(), &source)
+                .map_err(|diagnostics| {
+                    PackageError::Manifest(diagnostics.with_note_each(format!(
+                        "the manifest of the locked package `{name}`, in `{}`",
+                        tree.display()
+                    )))
+                })?;
             queue.extend(package.deps.iter().map(|(dep, declared)| {
                 (
                     dep.clone(),

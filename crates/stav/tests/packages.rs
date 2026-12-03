@@ -1040,6 +1040,11 @@ fn a_path_dependency_inside_a_package_is_e0726() {
         text.contains("E0726") && text.contains("`a` depends on `b` by path"),
         "{text}"
     );
+    let manifest = by_path.dir.join("a").join("stav.pkg");
+    assert!(
+        text.contains(&format!("--> {}:3:6", manifest.display())),
+        "{text}"
+    );
 
     let downloaded = Fixture::new("path_in_url")
         .manifest(&[("a", A_URL)])
@@ -1060,6 +1065,11 @@ fn a_path_dependency_inside_a_package_is_e0726() {
         .to_string();
     assert!(
         text.contains("E0726") && text.contains("`a` depends on `b` by path"),
+        "{text}"
+    );
+    let tree = downloaded.cache.join(tree(A_HASH));
+    assert!(
+        text.contains(&format!("--> {}:3:6", tree.join("stav.pkg").display())),
         "{text}"
     );
 }

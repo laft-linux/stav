@@ -449,7 +449,7 @@ impl<'a> Fetcher<'a> {
                 (self.cache.tree(&unpacked.hash), unpacked.hash)
             }
         };
-        let manifest = Self::manifest(name, &tree)?;
+        let manifest = Self::manifest(name, &tree, &tree)?;
         let entry = locked.unwrap_or_else(|| LockEntry::Url {
             version: manifest.version.clone(),
             url: url.to_owned(),
@@ -467,7 +467,9 @@ impl<'a> Fetcher<'a> {
         path: &str,
     ) -> Result<(stav::Manifest, LockEntry), FetchError> {
         let tree = dir.join(path);
-        let manifest = Self::manifest(name, &tree)?;
+        let shown = tree.strip_prefix(".").unwrap_or(&tree);
+        fs::metadata(&tree).map_err(|error| Self::io(name, shown, &error))?;
+        let manifest = Self::manifest(name, &tree, shown)?;
         Ok((
             manifest.clone(),
             LockEntry::Path {
@@ -496,17 +498,21 @@ impl<'a> Fetcher<'a> {
         unpack(self.cache, url, &bytes, &self.limits, expected)
     }
 
-    /// Reads and checks the manifest of the package `name` in `tree`. A
-    /// package may not declare a dependency by path, which is `E0726`.
-    fn manifest(name: &str, tree: &Path) -> Result<stav::Manifest, FetchError> {
+    /// Reads and checks the manifest of the package `name` in `tree`, and
+    /// names it `shown` in every diagnostic. A package may not declare a
+    /// dependency by path, which is `E0726`.
+    fn manifest(name: &str, tree: &Path, shown: &Path) -> Result<stav::Manifest, FetchError> {
         let path = tree.join("stav.pkg");
-        let source = fs::read_to_string(&path).map_err(|error| {
-            FetchError::Message(format!(
-                "`{name}`: cannot read `{}`: {error}",
-                path.display()
-            ))
-        })?;
-        stav::manifest::check_package(&source).map_err(FetchError::Manifest)
+        let shown = shown.join("stav.pkg");
+        let source = fs::read_to_string(&path).map_err(|error| Self::io(name, &shown, &error))?;
+        stav::manifest::check_package(&shown.display().to_string(), &source)
+            .map_err(FetchError::Manifest)
+    }
+
+    /// Returns the error of a file or directory of the package `name` that
+    /// cannot be used, in the words of every other read error.
+    fn io(name: &str, path: &Path, error: &io::Error) -> FetchError {
+        FetchError::Message(format!("`{name}`: {}", read_error(path, error)))
     }
 }
 
