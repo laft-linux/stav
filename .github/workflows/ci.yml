@@ -57,3 +57,17 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build
         run: bun run build
+
+  bench:
+    name: Performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
+      - name: Assert the recipe benchmark stays within its budget
+        run: cargo run --release --example recipes -- --assert

@@ -108,7 +108,7 @@ The documentation site lives in `docs/`. It is built with VitePress and bun. CI 
 - Use property tests (`proptest`) for invariants over many inputs: formatting is idempotent, parsing the formatted text gives the same tree, merge results do not depend on hash order, and evaluation is deterministic. Fix seeds when a failure is found and keep the regression file.
 - Snapshot tests use `insta`. Review every snapshot change on purpose with `cargo insta review` or by reading the diff. Never accept snapshots blindly.
 - Fuzz targets live in `fuzz/` (cargo-fuzz, nightly) and are not part of the workspace or the gates. The lexer, parser, checker and evaluator each have one, and none may panic or hang on any input. When you change one of them, run its fuzz target for at least five minutes before committing.
-- Benchmarks are not tests and do not run in the gates.
+- Benchmarks are not tests and do not run in the gates. The one timed check in CI is the recipe budget, a job of its own that runs `cargo run --release --example recipes -- --assert` and fails when checking and evaluating 2 000 recipes takes longer than 1.5 s or more than 300 MB resident.
 
 ## Validation gates
 
