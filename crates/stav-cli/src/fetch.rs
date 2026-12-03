@@ -695,8 +695,8 @@ fn unpack(
 }
 
 /// Returns the package root of an unpacked tree: its top level when that
-/// holds the manifest, otherwise its single top-level directory, which is
-/// what an archive of one directory holds.
+/// holds the manifest, otherwise its single top-level directory when that
+/// holds the manifest, which is what an archive of one directory holds.
 fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
     if tree.join("stav.pkg").is_file() {
         return Ok(tree.to_path_buf());
@@ -706,6 +706,7 @@ fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
     if let Some(entry) = &only
         && entries.next().is_none()
         && entry.file_type()?.is_dir()
+        && entry.path().join("stav.pkg").is_file()
     {
         return Ok(entry.path());
     }

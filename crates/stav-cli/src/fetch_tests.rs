@@ -1018,21 +1018,42 @@ fn a_cycle_terminates() {
 }
 
 #[test]
-fn a_wrapper_directory_without_a_manifest_is_an_error() {
-    let temp = TempDir::new();
-    let cache = cache(&temp);
-    let root = root_with(&[("a", A_URL)]);
-    let download = downloads(
-        [A_URL],
-        [archive(&[("greet-1.0.0/lib.stav", "x = 1\n", FILE)])],
-    );
-    let error = fetcher(&cache, &download, &root, &BTreeMap::new(), None)
-        .run()
+fn a_tree_without_a_manifest_is_not_published() {
+    let flat = vec![("lib.stav", "x = 1\n", FILE)];
+    let wrapped = vec![("greet-1.0.0/lib.stav", "x = 1\n", FILE)];
+    let manifest_in_a_directory = vec![("greet-1.0.0/pkg/stav.pkg", "", FILE)];
+    let files_below_the_root = vec![("greet-1.0.0/data/lib.stav", "x = 1\n", FILE)];
+    for files in [
+        &flat,
+        &wrapped,
+        &manifest_in_a_directory,
+        &files_below_the_root,
+    ] {
+        let temp = TempDir::new();
+        let cache = cache(&temp);
+        let error = unpack(
+            &cache,
+            A_URL,
+            &archive(files),
+            &FetchLimits::default(),
+            None,
+        )
         .expect_err("the manifest is missing");
-    assert!(
-        matches!(&error, FetchError::Message(m) if m.contains("cannot read")),
-        "{error:?}"
-    );
+        assert!(
+            matches!(&error, FetchError::Code("E0725", _, _)),
+            "{error:?}"
+        );
+        assert_eq!(
+            fs::read_dir(cache.pkgs()).expect("packages list").count(),
+            0,
+            "nothing is published"
+        );
+        assert_eq!(
+            fs::read_dir(cache.tmp()).expect("staging lists").count(),
+            0,
+            "no staging directory is left"
+        );
+    }
 }
 
 #[test]
@@ -1360,9 +1381,11 @@ fn a_killed_fetch_leaves_only_a_complete_final_directory() {
         return;
     }
     let temp = TempDir::new();
-    let names = within(&many_names(COUNT));
+    let names = within(&many_names(COUNT - 1));
     let archive_path = temp.path.join("many.tar.gz");
-    fs::write(&archive_path, archive(&entries_of(&names))).expect("the archive is written");
+    let mut entries = entries_of(&names);
+    entries.push(("pkg/stav.pkg", "name = \"a\"\nversion = \"1.0.0\"\n", FILE));
+    fs::write(&archive_path, archive(&entries)).expect("the archive is written");
     let cache_dir = temp.path.join("cache");
     let cache = Cache::at(cache_dir.clone());
     fs::create_dir_all(cache.pkgs()).expect("the cache is writable");

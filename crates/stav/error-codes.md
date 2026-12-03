@@ -2864,7 +2864,7 @@ The manifest checker reports the `import` at its span and reads nothing else. Ke
 
 ### E0725
 
-An archive that `stav fetch` downloaded has no package root. The package root is the directory that holds `stav.pkg`: the top level of the archive, or its single top-level directory when the top level holds no `stav.pkg`. An archive of a repository, such as the `archive/<tag>.tar.gz` of GitHub, holds the repository in one directory, which is the package root. An archive whose top level holds no `stav.pkg` and is not a single directory has no package root, and the fetch stops before it publishes anything. A single directory without `stav.pkg` is a package root whose manifest is missing, and the fetch reports that it cannot read it.
+An archive that `stav fetch` downloaded has no package root. The package root is the directory that holds `stav.pkg`: the top level of the archive, or its single top-level directory when the top level holds no `stav.pkg`. An archive of a repository, such as the `archive/<tag>.tar.gz` of GitHub, holds the repository in one directory, which is the package root. An archive whose top level holds no `stav.pkg` and is not a single directory that holds it has no package root, so a manifest in a directory below the top level is not found either. The fetch stops before it publishes anything.
 
 <!-- file: stav.pkg -->
 
