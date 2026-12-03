@@ -9,7 +9,8 @@
 //!
 //! [`clock`] and [`mod@env`] are portable. [`fs`] is Linux only: it resolves
 //! a name beneath its directory with `openat2`, which the kernel applies to
-//! the whole path.
+//! the whole path. `http` is behind the `http` feature, so a host that does
+//! not use it builds no HTTP client.
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +18,8 @@ pub mod clock;
 pub mod env;
 #[cfg(target_os = "linux")]
 pub mod fs;
+#[cfg(feature = "http")]
+pub mod http;
 
 #[cfg(all(test, target_os = "linux"))]
 mod test_tree;

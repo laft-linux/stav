@@ -894,6 +894,7 @@ dependencies = [
  "blake3",
  "rustix",
  "stav",
+ "ureq",
 ]
 
 [[package]]

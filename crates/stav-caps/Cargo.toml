@@ -13,7 +13,12 @@ version.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+http = ["dep:ureq"]
+
 [dependencies]
 blake3.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 stav.workspace = true
+ureq = { workspace = true, optional = true }
