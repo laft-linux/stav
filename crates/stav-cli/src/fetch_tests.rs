@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 use super::*;
 
@@ -1351,12 +1352,18 @@ fn a_bad_root_manifest_is_reported_without_a_fetch() {
     assert!(!project.join("stav.lock").exists());
 }
 
-/// The environment variables that make
-/// `a_killed_fetch_leaves_only_a_complete_final_directory` unpack an archive
-/// instead of testing, for the parent that kills it.
+/// The archive that the child of
+/// `a_fetch_killed_while_unpacking_leaves_only_a_complete_final_directory`
+/// unpacks instead of testing.
 const KILL_ARCHIVE: &str = "STAV_TEST_UNPACK_ARCHIVE";
+/// The cache that the child of
+/// `a_fetch_killed_while_unpacking_leaves_only_a_complete_final_directory`
+/// unpacks into.
 const KILL_CACHE: &str = "STAV_TEST_UNPACK_CACHE";
-const KILL_TEST: &str = "fetch::tests::a_killed_fetch_leaves_only_a_complete_final_directory";
+/// The test that runs as the child of the test of the same name, which is
+/// also its parent.
+const KILL_TEST: &str =
+    "fetch::tests::a_fetch_killed_while_unpacking_leaves_only_a_complete_final_directory";
 
 /// Counts the regular files below `dir`.
 fn files_below(dir: &Path) -> usize {
@@ -1367,9 +1374,62 @@ fn files_below(dir: &Path) -> usize {
         .sum()
 }
 
+/// Counts the files below `dir`. A directory that vanishes while it is
+/// counted, as the staging directory of a killed fetch does, counts as
+/// empty.
+fn staged_files(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .map(|entry| match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if path.is_dir() {
+                    staged_files(&path)
+                } else {
+                    1
+                }
+            }
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Waits until the trees that the fetches stage under `tmp` hold `count`
+/// files together, or until `child` exits. When `child` staged fewer files
+/// than that before the deadline, it is killed and the test fails.
+fn wait_for_staged_files(child: &mut std::process::Child, tmp: &Path, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let staged: usize = fs::read_dir(tmp)
+            .map(|entries| {
+                entries
+                    .map(|entry| match entry {
+                        Ok(entry) => staged_files(&entry.path().join("tree")),
+                        Err(_) => 0,
+                    })
+                    .sum()
+            })
+            .unwrap_or(0);
+        if staged >= count {
+            return;
+        }
+        if child.try_wait().expect("the child is asked").is_some() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child never staged {count} files");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
-fn a_killed_fetch_leaves_only_a_complete_final_directory() {
-    const COUNT: usize = 1_000;
+fn a_fetch_killed_while_unpacking_leaves_only_a_complete_final_directory() {
+    const COUNT: usize = 2_000;
     if let Ok(archive_path) = std::env::var(KILL_ARCHIVE) {
         let cache = Cache::at(PathBuf::from(
             std::env::var_os(KILL_CACHE).expect("a cache"),
@@ -1377,51 +1437,71 @@ fn a_killed_fetch_leaves_only_a_complete_final_directory() {
         let _ = fs::create_dir_all(cache.pkgs());
         let _ = fs::create_dir_all(cache.tmp());
         let bytes = fs::read(archive_path).expect("the archive is read");
-        let _ = unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None);
+        unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None).expect("the archive unpacks");
         return;
     }
     let temp = TempDir::new();
     let names = within(&many_names(COUNT - 1));
-    let archive_path = temp.path.join("many.tar.gz");
     let mut entries = entries_of(&names);
     entries.push(("pkg/stav.pkg", "name = \"a\"\nversion = \"1.0.0\"\n", FILE));
+    let archive_path = temp.path.join("many.tar.gz");
     fs::write(&archive_path, archive(&entries)).expect("the archive is written");
     let cache_dir = temp.path.join("cache");
     let cache = Cache::at(cache_dir.clone());
     fs::create_dir_all(cache.pkgs()).expect("the cache is writable");
     fs::create_dir_all(cache.tmp()).expect("the cache is writable");
-    let unpacked = unpack(
-        &cache,
-        A_URL,
-        &fs::read(&archive_path).expect("the archive is read"),
-        &FetchLimits::default(),
-        None,
-    )
-    .expect("the archive unpacks");
-    fs::remove_dir_all(cache.tree(&unpacked.hash)).expect("the tree is removed");
+    let spawn = || {
+        std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", KILL_TEST])
+            .env(KILL_ARCHIVE, &archive_path)
+            .env(KILL_CACHE, &cache_dir)
+            .spawn()
+            .expect("the child starts")
+    };
 
-    for millis in [
-        20, 60, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800,
-    ] {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("the test binary"))
-                .args(["--exact", KILL_TEST])
-                .env(KILL_ARCHIVE, &archive_path)
-                .env(KILL_CACHE, &cache_dir)
-                .spawn()
-                .expect("the child starts");
-        std::thread::sleep(Duration::from_millis(millis));
-        child.kill().expect("the child is killed");
+    let halfway = [1, COUNT / 4, COUNT / 2];
+    let late = [COUNT * 3 / 4, COUNT];
+    for (at, must_be_alive) in halfway
+        .iter()
+        .map(|at| (at, true))
+        .chain(late.iter().map(|at| (at, false)))
+    {
+        let mut child = spawn();
+        wait_for_staged_files(&mut child, &cache.tmp(), *at);
+        let alive = child.try_wait().expect("the child is asked").is_none();
+        if must_be_alive {
+            assert!(alive, "the child unpacks until {at} files are staged");
+        }
+        if alive {
+            child.kill().expect("the child is killed");
+        }
         child.wait().expect("the child is gone");
         for entry in fs::read_dir(cache.pkgs()).expect("packages list") {
             let tree = entry.expect("a package").path();
             assert_eq!(
                 files_below(&tree),
                 COUNT,
-                "the tree published before a kill after {millis} ms is complete"
+                "the tree published before a kill at {at} staged files is complete"
             );
         }
+        let left: Vec<_> = fs::read_dir(cache.tmp())
+            .expect("staging lists")
+            .map(|entry| entry.expect("a staging directory").path())
+            .collect();
+        for staging in left {
+            fs::remove_dir_all(&staging).expect("the killed child's staging directory goes");
+        }
     }
+
+    let status = spawn().wait().expect("a child that is not killed runs");
+    assert!(status.success());
+    let packages: Vec<_> = fs::read_dir(cache.pkgs())
+        .expect("packages list")
+        .map(|entry| entry.expect("a package").path())
+        .collect();
+    assert_eq!(packages.len(), 1, "the tree is published once");
+    assert_eq!(files_below(&packages[0]), COUNT);
+    assert_eq!(fs::read_dir(cache.tmp()).expect("staging lists").count(), 0);
 }
 
 /// Checks the program of `project` with the packages in `cache`. Nothing in
