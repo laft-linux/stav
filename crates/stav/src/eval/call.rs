@@ -221,7 +221,12 @@ impl<'c> Eval<'c> {
         }
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             callable.call(
-                &CallCx::new(self.deadline, self.cancel.clone(), Some(&self.record)),
+                &CallCx::new(
+                    self.deadline,
+                    self.cancel.clone(),
+                    Some(&self.record),
+                    self.limits.string_bytes,
+                ),
                 args,
             )
         }));

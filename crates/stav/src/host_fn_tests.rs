@@ -17,8 +17,17 @@ fn int(i: i64) -> HostValue {
     data(Value::Int(i))
 }
 
+#[test]
+fn a_detached_context_has_no_call() {
+    let cx = CallCx::detached(7);
+    assert_eq!(cx.string_limit(), 7);
+    assert!(!cx.cancelled());
+    assert_eq!(cx.deadline(), None);
+    cx.record_input("a", crate::Digest::new([1; 32]));
+}
+
 fn cx() -> CallCx<'static> {
-    CallCx::new(None, None, None)
+    CallCx::detached(crate::Limits::default().string_bytes)
 }
 
 fn call<F: HostFunction<M>, M>(

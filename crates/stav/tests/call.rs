@@ -1492,6 +1492,33 @@ fn a_handle_over_a_capability_result_is_refused() {
 }
 
 #[test]
+fn a_host_function_sees_the_string_limit_of_the_call() {
+    let loader = MemoryLoader::new().with_file(
+        "app/lib.stav",
+        "import \"ns/rules\" as rules\n\nfn limit() -> Int = rules.limit()\n",
+    );
+    let mut builder = HostBuilder::new(loader);
+    builder.module("ns/rules").function(
+        "limit",
+        HostFn::new(|cx: &stav::CallCx| Ok(cx.string_limit() as i64)),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let limit = program
+        .function::<(), i64>("limit")
+        .expect("`limit` takes nothing");
+    let mut limits = Limits::default();
+    limits.string_bytes = 8;
+    let mut options = CallOptions::default();
+    options.limits = limits;
+    assert_eq!(limit.call(&options, ()).expect("the limit is read"), 8);
+}
+
+#[test]
 fn a_dynamic_handle_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<stav::FunctionDyn<'static>>();

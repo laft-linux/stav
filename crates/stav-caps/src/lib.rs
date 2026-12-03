@@ -1,0 +1,22 @@
+//! The standard host modules of Stav.
+//!
+//! A host declares the capabilities a program may use. The ones every host
+//! needs, and would otherwise have to write again, live here: a directory a
+//! program can read, a clock, and the environment. A host registers a module
+//! with its `register` function, makes the capability with the reach it
+//! decides, and passes it to a call. A program cannot make a capability, so
+//! a method of one of these modules runs only over what the host built.
+//!
+//! [`clock`] and [`mod@env`] are portable. [`fs`] is Linux only: it resolves
+//! a name beneath its directory with `openat2`, which the kernel applies to
+//! the whole path.
+
+#![forbid(unsafe_code)]
+
+pub mod clock;
+pub mod env;
+#[cfg(target_os = "linux")]
+pub mod fs;
+
+#[cfg(all(test, target_os = "linux"))]
+mod test_tree;

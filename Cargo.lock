@@ -888,6 +888,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stav-caps"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "rustix",
+ "stav",
+]
+
+[[package]]
 name = "stav-cli"
 version = "0.2.0"
 dependencies = [

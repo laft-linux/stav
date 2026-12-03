@@ -804,6 +804,7 @@ pub struct CallCx<'a> {
     deadline: Option<std::time::Instant>,
     cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     record: Option<&'a Recorder>,
+    string_bytes: u64,
 }
 
 impl<'a> CallCx<'a> {
@@ -812,12 +813,29 @@ impl<'a> CallCx<'a> {
         deadline: Option<std::time::Instant>,
         cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         record: Option<&'a Recorder>,
+        string_bytes: u64,
     ) -> Self {
         Self {
             deadline,
             cancelled,
             record,
+            string_bytes,
         }
+    }
+
+    /// Returns the context of a call that no evaluator makes: no deadline,
+    /// no cancellation and no record, with `string_bytes` as the limit of
+    /// one string. A test of a host function uses it to call the function
+    /// outside an evaluation.
+    pub fn detached(string_bytes: u64) -> CallCx<'static> {
+        CallCx::new(None, None, None, string_bytes)
+    }
+
+    /// Returns the limit in bytes of one string value of the call, which
+    /// the evaluator reports as `E0612`. A host function that reads a
+    /// string from outside the program refuses one that is larger.
+    pub fn string_limit(&self) -> u64 {
+        self.string_bytes
     }
 
     /// Returns whether the host cancelled the call. A host function that
