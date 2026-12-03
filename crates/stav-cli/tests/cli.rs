@@ -2,9 +2,12 @@
 //! compares its exit status and output with snapshots.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+mod support;
+
+use support::{fixture, stav};
 
 use insta::assert_snapshot;
 
@@ -43,53 +46,6 @@ struct Root {
 let cuont = 1
 mode = strcit
 ";
-
-/// Creates an empty directory named after the test and writes `files`
-/// into it.
-fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("cli")
-        .join(name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("the fixture directory can be removed");
-    }
-    fs::create_dir_all(&dir).expect("the fixture directory can be created");
-    for (path, text) in files {
-        let path = dir.join(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("the fixture directory can be created");
-        }
-        fs::write(path, text).expect("the fixture file can be written");
-    }
-    dir
-}
-
-/// Runs `stav` with `args` in `dir`, feeding `stdin`, and returns its exit
-/// status, standard output and standard error.
-fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
-        .args(args)
-        .current_dir(dir)
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env_remove("NO_COLOR")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the stav binary starts");
-    if let Some(mut input) = child.stdin.take() {
-        input
-            .write_all(stdin.as_bytes())
-            .expect("the standard input of stav can be written");
-    }
-    let output = child.wait_with_output().expect("stav finishes");
-    format!(
-        "status: {}\n--- stdout\n{}--- stderr\n{}",
-        output.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    )
-}
 
 fn run(name: &str, files: &[(&str, &str)], args: &[&str]) -> String {
     stav(&fixture(name, files), args, "")

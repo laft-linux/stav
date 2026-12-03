@@ -8,6 +8,7 @@ stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
 stav call [OPTIONS] <ENTRY> <FUNCTION>
 stav why [OPTIONS] <ENTRY> <PATH>
+stav repl [OPTIONS]
 stav explain <CODE>
 stav fetch [OPTIONS] [DIR]
 ```
@@ -315,6 +316,56 @@ An argument for a sum type is its JSON form: a string for a variant without payl
 A result that the format cannot express, such as a list printed as TOML, is reported as an `error:` line on standard error and the command exits with status 1. `--fuel` and `--memory` apply to each evaluation, so preparing the top-level bindings and the call each get the full budget, and `--wall-time` bounds the call and not the preparation.
 
 `stav call` has no host, so it registers no host function and no capability. A program that imports a host module fails the check at that import, as it does under `stav eval`. A program that talks to the network returns a `Reply` value instead, and `--fixture` runs the exchange it describes: the [requests as data](/guide/effects) page has an example. Without `--fixture` the reply is printed as it is, like any other value.
+
+## `stav repl`
+
+`stav repl` reads one construct per line and keeps a session of the declarations it accepted. A line that starts with `struct`, `type`, `fn`, `import` or `let` is a declaration, and it joins the session when it checks. Every other line is an expression, which is checked and evaluated with the session in scope, and its value is printed. A line whose first character is `#` is a comment and is skipped. A line that does not check is reported and changes nothing.
+
+```text
+$ stav repl
+stav repl, one construct per line, :help lists the commands
+stav> struct Point { x: Int, y: Int }
+stav> let origin = Point { x = 0, y = 0 }
+{
+  "x": 0,
+  "y": 0
+}
+stav> fn scale(p: Point, n: Int) -> Point = p with { x = p.x * n, y = p.y * n }
+stav> scale(origin, 3)
+{
+  "x": 0,
+  "y": 0
+}
+stav> :quit
+```
+
+The session is the file `repl.stav` under the root directory, and every other file is read from disk, so `import` works as it does for `stav check`, standard modules come from `--std`, and the `stav.pkg` of the root directory enables its packages. A file of the name `repl.stav` in that directory is not read while the session runs, and an `import` of it gives the session. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
+
+| Command | Meaning |
+|---|---|
+| `:help` | Prints the commands. |
+| `:load <FILE>` | Adds the text of a file to the session, read under the root directory. |
+| `:quit` | Ends the session, as the end of the input does. |
+| `:reset` | Forgets every declaration. |
+| `:show` | Prints the session. |
+
+| Option | Meaning |
+|---|---|
+| `-o json`, `--output json` | Prints pretty JSON. This is the default. |
+| `-o toml`, `-o yaml` | Prints the other formats, as `stav eval` does. |
+| `--fuel <STEPS>` | Sets the number of evaluation steps each line gets. |
+| `--memory <BYTES>` | Sets the total size in bytes of the values each line builds. |
+| `--profile <NAME>` | The profile the session is checked under. The default is `script`, which allows recursion between named functions. |
+| `--root-dir <DIR>` | The directory that imports and includes cannot leave. The default is the current directory. |
+| `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
+
+An expression is checked and evaluated as a top-level binding of the session plus a struct whose one field reads it, so its type is inferred as it is in a file. The field has type `Data`, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later line uses it. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
+
+The session is a configuration root with one field, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or declare it again. One line holds one construct, so a definition that spans lines needs a file and `:load`.
+
+With a terminal on standard input the command writes a banner and a `stav> ` prompt. With standard input from a pipe or a file it writes neither, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error.
+
+The exit status is 0 when every line succeeded and 1 when any line was reported, including a `:load` of a file that cannot be read. It is 3 when the root directory cannot be read, which ends the command. `stav repl` has no host, so it has no host function and no capability, and a program that needs one uses the request model instead: see [requests as data](/guide/effects).
 
 ## `stav why`
 

@@ -1,0 +1,452 @@
+//! Runs `stav repl` with a script on standard input and compares its
+//! transcript with snapshots.
+
+mod support;
+
+use insta::assert_snapshot;
+
+use support::{fixture, stav};
+
+/// Runs `stav repl` with `args` and `script` in a directory named after
+/// the test.
+fn run(name: &str, files: &[(&str, &str)], args: &[&str], script: &str) -> String {
+    let dir = fixture(name, files);
+    let mut argv = vec!["repl"];
+    argv.extend_from_slice(args);
+    stav(&dir, &argv, script)
+}
+
+#[test]
+fn repl_prints_the_value_of_an_expression() {
+    assert_snapshot!(
+        run("repl_prints_the_value_of_an_expression", &[], &[], "1 + 2\n"),
+        @r#"
+    status: 0
+    --- stdout
+    3
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_keeps_a_declaration_for_later_lines() {
+    assert_snapshot!(
+        run(
+            "repl_keeps_a_declaration_for_later_lines",
+            &[],
+            &[],
+            "fn double(n: Int) -> Int = n * 2\ndouble(21)\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    42
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_echoes_a_let_and_keeps_its_binding() {
+    assert_snapshot!(
+        run(
+            "repl_echoes_a_let_and_keeps_its_binding",
+            &[],
+            &[],
+            "let n = 1\nn + 1\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    1
+    2
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_prints_a_struct_as_data() {
+    assert_snapshot!(
+        run(
+            "repl_prints_a_struct_as_data",
+            &[],
+            &[],
+            "struct Point { x: Int, y: Int }\nPoint { x = 1, y = 2 }\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    {
+      "x": 1,
+      "y": 2
+    }
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_a_declaration_that_does_not_check_and_keeps_the_session() {
+    assert_snapshot!(
+        run(
+            "repl_reports_a_declaration_that_does_not_check_and_keeps_the_session",
+            &[],
+            &[],
+            "struct P { x: Int }\nstruct P { y: Int }\nP { x = 1 }\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    {
+      "x": 1
+    }
+    --- stderr
+    error[E0306]: `P` is declared more than once
+      ┌─ ./repl.stav:2:8
+      │
+    1 │ struct P { x: Int }
+      │        - first declared here
+    2 │ struct P { y: Int }
+      │        ^
+      │
+      = help: rename or remove one of the declarations
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_an_expression_that_does_not_check() {
+    assert_snapshot!(
+        run(
+            "repl_reports_an_expression_that_does_not_check",
+            &[],
+            &[],
+            "1 + \"x\"\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+      ┌─ ./repl.stav:1:16
+      │
+    1 │ let __repl = 1 + "x"
+      │                ^
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_a_value_with_no_data_form() {
+    assert_snapshot!(
+        run(
+            "repl_reports_a_value_with_no_data_form",
+            &[],
+            &[],
+            "let f = fn(n: Int) -> Int = n\nf\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0412]: a `Data` value cannot hold `Fn(Int) -> Int`
+      ┌─ ./repl.stav:3:30
+      │
+    3 │ struct Repl { result: Data = __repl }
+      │                              ^^^^^^
+      │
+      = help: functions, parts and capabilities are not data
+    "#
+    );
+}
+
+#[test]
+fn repl_reads_imports_from_the_root_directory() {
+    assert_snapshot!(
+        run(
+            "repl_reads_imports_from_the_root_directory",
+            &[("lib.stav", "fn twice(n: Int) -> Int = n * 2\n")],
+            &[],
+            "import \"./lib.stav\" as lib\nlib.twice(4)\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    8
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_allows_recursion() {
+    assert_snapshot!(
+        run(
+            "repl_allows_recursion",
+            &[],
+            &[],
+            "fn count(n: Int) -> Int = if n == 0 { 0 } else { count(n - 1) }\ncount(3)\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    0
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_applies_the_step_limit_of_each_line() {
+    assert_snapshot!(
+        run(
+            "repl_applies_the_step_limit_of_each_line",
+            &[],
+            &["--fuel", "100"],
+            "fold(range(0, 1000), 0, fn(acc: Int, n: Int) -> Int = acc + n)\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0611]: evaluation needs more than 100 steps
+      ┌─ ./repl.stav:1:19
+      │
+    1 │ let __repl = fold(range(0, 1000), 0, fn(acc: Int, n: Int) -> Int = acc + n)
+      │                   ^^^^^^^^^^^^^^
+      │
+      = help: make the computation smaller, or raise the step limit
+    "#
+    );
+}
+
+#[test]
+fn repl_lists_its_commands() {
+    assert_snapshot!(
+        run(
+            "repl_lists_its_commands",
+            &[],
+            &[],
+            ":help\n:quit\n1 + 1\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+      <declaration>  struct, type, fn, import or let, kept for later lines
+      <expression>   checked and evaluated, and its value printed
+      # comment      a line whose first character is `#` is skipped
+      :help          this list
+      :load <path>   adds the text of a file to the session, under the root directory
+      :quit          ends the session, as the end of the input does
+      :reset         forgets every declaration
+      :show          prints the session
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_shows_and_resets_the_session() {
+    assert_snapshot!(
+        run(
+            "repl_shows_and_resets_the_session",
+            &[],
+            &[],
+            "let n = 7\n:show\n:reset\nn\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    7
+    let n = 7
+    --- stderr
+    error[E0302]: unknown name `n`
+      ┌─ ./repl.stav:1:14
+      │
+    1 │ let __repl = n
+      │              ^
+    "#
+    );
+}
+
+#[test]
+fn repl_loads_a_file_into_the_session() {
+    assert_snapshot!(
+        run(
+            "repl_loads_a_file_into_the_session",
+            &[("lib.stav", "fn triple(n: Int) -> Int = n * 3\n")],
+            &[],
+            ":load lib.stav\ntriple(2)\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    6
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_an_unknown_command() {
+    assert_snapshot!(
+        run("repl_reports_an_unknown_command", &[], &[], ":nope\n:quit\n"),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: `:nope` is not a command, and `:help` lists the commands
+    "#
+    );
+}
+
+#[test]
+fn repl_with_no_input_prints_nothing() {
+    assert_snapshot!(
+        run("repl_with_no_input_prints_nothing", &[], &[], ""),
+        @r#"
+    status: 0
+    --- stdout
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_refuses_to_declare_its_own_struct() {
+    assert_snapshot!(
+        run(
+            "repl_refuses_to_declare_its_own_struct",
+            &[],
+            &[],
+            "struct Repl { a: Int }\n1\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    1
+    --- stderr
+    error[E0306]: `Repl` is declared more than once
+      ┌─ ./repl.stav:3:8
+      │
+    1 │ struct Repl { a: Int }
+      │        ---- first declared here
+    2 │ let __repl = 0
+    3 │ struct Repl { result: Data = __repl }
+      │        ^^^^
+      │
+      = help: rename or remove one of the declarations
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_a_file_it_cannot_load() {
+    assert_snapshot!(
+        run(
+            "repl_reports_a_file_it_cannot_load",
+            &[],
+            &[],
+            ":load missing.stav\n:quit\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: cannot read `missing.stav`: no such file or directory
+    "#
+    );
+}
+
+#[test]
+fn repl_skips_a_comment_line() {
+    assert_snapshot!(
+        run(
+            "repl_skips_a_comment_line",
+            &[],
+            &[],
+            "# a comment\n1 + 1\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    2
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn repl_refuses_a_compact_declaration_of_its_own_struct() {
+    assert_snapshot!(
+        run(
+            "repl_refuses_a_compact_declaration_of_its_own_struct",
+            &[],
+            &[],
+            "struct Repl{}\n1\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    1
+    --- stderr
+    error[E0306]: `Repl` is declared more than once
+      ┌─ ./repl.stav:3:8
+      │
+    1 │ struct Repl{}
+      │        ---- first declared here
+    2 │ let __repl = 0
+    3 │ struct Repl { result: Data = __repl }
+      │        ^^^^
+      │
+      = help: rename or remove one of the declarations
+    "#
+    );
+}
+
+#[test]
+fn repl_refuses_an_include() {
+    assert_snapshot!(
+        run(
+            "repl_refuses_an_include",
+            &[("part.stav", "width = 80\n")],
+            &[],
+            "include \"./part.stav\"\n1\n",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    1
+    --- stderr
+    error: an `include` adds attributes to a root, and a session has no root; declare the value instead
+    "#
+    );
+}
+
+#[test]
+fn repl_reports_a_warning_once() {
+    assert_snapshot!(
+        run(
+            "repl_reports_a_warning_once",
+            &[],
+            &[],
+            "struct FnName { x: Int }\nlet a = 1\na\n",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    1
+    1
+    --- stderr
+    warning[W0301]: `FnName` is also the name of a built-in type
+      ┌─ ./repl.stav:1:8
+      │
+    1 │ struct FnName { x: Int }
+      │        ^^^^^^
+      │
+      = help: the declaration shadows the built-in type in this file
+    "#
+    );
+}

@@ -290,7 +290,7 @@ pub(crate) fn report_lookup(error: &LookupError, arguments: usize) -> io::Result
 }
 
 /// Returns the output format of a value.
-fn format_of(output: Output) -> Format {
+pub(crate) fn format_of(output: Output) -> Format {
     match output {
         Output::Json => Format::Json,
         Output::Toml => Format::Toml,
@@ -371,7 +371,11 @@ fn checked_library(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Ch
 
 /// Enables the packages of a root whose import root holds `stav.pkg`, or
 /// reports why they cannot be used.
-fn enable_packages(root: &mut RootSpec, dir: &Path, emitter: &Emitter) -> io::Result<bool> {
+pub(crate) fn enable_packages(
+    root: &mut RootSpec,
+    dir: &Path,
+    emitter: &Emitter,
+) -> io::Result<bool> {
     use crate::cache::{PackagesError, packages};
     use stav::PackageError;
     match packages(dir) {

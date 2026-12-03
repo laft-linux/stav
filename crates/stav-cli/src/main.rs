@@ -13,6 +13,7 @@ mod exchange;
 mod fetch;
 mod fmt;
 mod loader;
+mod repl;
 mod report;
 mod run;
 
@@ -62,6 +63,9 @@ enum Command {
     Why(run::WhyArgs),
     /// Resolves the manifest's dependencies and writes `stav.lock`.
     Fetch(fetch::FetchArgs),
+    /// Reads declarations and expressions one line at a time and prints
+    /// the value of each expression.
+    Repl(repl::ReplArgs),
     /// Prints the explanation of a diagnostic code, with an example and
     /// its fix.
     Explain {
@@ -88,6 +92,7 @@ fn main() -> ExitCode {
         Command::Eval(args) => run::eval(args, &emitter),
         Command::Call(args) => run::call(args, &emitter),
         Command::Why(args) => run::why(args, &emitter),
+        Command::Repl(args) => repl::run(args, &emitter),
         Command::Fetch(args) => fetch::run(args, &emitter),
         Command::Explain { code } => return explain(code),
     };
