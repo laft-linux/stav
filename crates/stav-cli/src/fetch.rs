@@ -175,11 +175,13 @@ impl Download for Http {
     }
 }
 
-/// An unpacked package, before it is looked up in the cache.
+/// An unpacked package, before it is published.
 #[derive(Debug)]
 struct Unpacked {
     hash: String,
     expanded: u64,
+    /// The package root inside the staging directory.
+    root: PathBuf,
 }
 
 /// The fetcher.
@@ -210,7 +212,7 @@ struct State {
     /// The jobs a worker is on.
     busy: usize,
     /// The first package that two manifests declare at two URLs, with the
-    /// URL that lost.
+    /// URL that lost. Its message is built once the workers stopped.
     conflict: Option<(String, String)>,
     /// The error that stopped the workers.
     failure: Option<FetchError>,
@@ -249,7 +251,10 @@ impl<'a> Fetcher<'a> {
     ///
     /// # Errors
     ///
-    /// Returns the error of the first package that cannot be resolved.
+    /// Returns the error of the first package that cannot be resolved, or
+    /// `E0720` when two manifests declare one name at two URLs, once every
+    /// package was fetched. A failure comes first, since it stops the
+    /// workers before every package that declares the name is known.
     fn run(&self) -> Result<BTreeMap<String, LockEntry>, FetchError> {
         if self.root.is_empty() {
             return Ok(BTreeMap::new());
@@ -276,11 +281,11 @@ impl<'a> Fetcher<'a> {
             }
         });
         let mut state = self.state();
-        if let Some((name, url)) = state.conflict.take() {
-            return Err(conflict(&state, &name, &url));
-        }
         if let Some(error) = state.failure.take() {
             return Err(error);
+        }
+        if let Some((name, url)) = state.conflict.take() {
+            return Err(conflict(&state, &name, &url));
         }
         Ok(std::mem::take(&mut state.packages))
     }
@@ -348,42 +353,44 @@ impl<'a> Fetcher<'a> {
             Some(one) => one == name,
             None => false,
         };
-        let locked = if forced {
-            None
-        } else {
-            match self.lock.get(name) {
-                Some(entry) if entry.url == url => Some(entry.clone()),
-                Some(entry) => {
-                    return Err(FetchError::Code(
-                        "E0723",
-                        format!(
-                            "the lock names `{}` for `{name}`, but the manifest declares `{url}`",
-                            entry.url
-                        ),
-                        None,
-                    ));
-                }
-                None => None,
-            }
-        };
-        let cached = locked
-            .as_ref()
-            .filter(|entry| self.cache.tree(entry.tree_hex()).is_dir());
-        if let Some(entry) = cached
-            && !self.cache.tree(entry.tree_hex()).join("stav.pkg").is_file()
+        let locked = self
+            .lock
+            .get(name)
+            .filter(|entry| entry.url == url)
+            .cloned();
+        if !forced
+            && let Some(entry) = self.lock.get(name)
+            && entry.url != url
         {
+            return Err(FetchError::Code(
+                "E0723",
+                format!(
+                    "the lock names `{}` for `{name}`, but the manifest declares `{url}`",
+                    entry.url
+                ),
+                None,
+            ));
+        }
+        let cached = locked.as_ref().and_then(|entry| {
             let tree = self.cache.tree(entry.tree_hex());
+            tree.is_dir().then_some((entry.clone(), tree))
+        });
+        if let Some((_, tree)) = &cached
+            && !tree.join("stav.pkg").is_file()
+        {
             return Err(FetchError::Code(
                 "E0721",
                 format!("`{name}` is locked, but its tree in the cache has no manifest"),
                 Some(format!("remove `{}` and run `stav fetch`", tree.display())),
             ));
         }
+        let (locked, cached) = if forced {
+            (None, None)
+        } else {
+            (locked, cached)
+        };
         let (tree, hash) = match cached {
-            Some(entry) => (
-                self.cache.tree(entry.tree_hex()),
-                entry.tree_hex().to_owned(),
-            ),
+            Some((entry, tree)) => (tree, entry.tree_hex().to_owned()),
             None => {
                 let expected = locked.as_ref().map(LockEntry::tree_hex);
                 let unpacked = self.download_and_unpack(name, url, expected)?;
@@ -477,7 +484,7 @@ fn conflict(state: &State, name: &str, url: &str) -> FetchError {
                 .map(|(dependent, _)| dependent.as_str())
                 .collect()
         })
-        .unwrap_or_default();
+        .expect("a job was queued by the package that declares its name");
     names.sort_unstable();
     names.dedup();
     let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
@@ -644,7 +651,8 @@ fn unpack(
     fs::create_dir_all(&tree)?;
     let result =
         extract(Bounded::new(reader, limits.stream()), &tree, limits).and_then(|expanded| {
-            let hash = tree_hash(&tree)?;
+            let root = package_root(&tree)?;
+            let hash = tree_hash(&root)?;
             if let Some(expected) = expected
                 && expected != hash
             {
@@ -656,14 +664,14 @@ fn unpack(
                     None,
                 ));
             }
-            Ok(Unpacked { hash, expanded })
+            Ok(Unpacked { hash, expanded, root })
         });
     match result {
         Ok(unpacked) => {
             let target = cache.tree(&unpacked.hash);
             fs::create_dir_all(cache.pkgs())?;
-            sync_tree(&tree)?;
-            match fs::rename(&tree, &target) {
+            sync_tree(&unpacked.root)?;
+            match fs::rename(&unpacked.root, &target) {
                 Ok(()) => {
                     if let Some(parent) = target.parent() {
                         File::open(parent)?.sync_all()?;
@@ -684,6 +692,28 @@ fn unpack(
             Err(error)
         }
     }
+}
+
+/// Returns the package root of an unpacked tree: its top level when that
+/// holds the manifest, otherwise its single top-level directory, which is
+/// what an archive of one directory holds.
+fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
+    if tree.join("stav.pkg").is_file() {
+        return Ok(tree.to_path_buf());
+    }
+    let mut entries = fs::read_dir(tree)?;
+    let only = entries.next().transpose()?;
+    if let Some(entry) = &only
+        && entries.next().is_none()
+        && entry.file_type()?.is_dir()
+    {
+        return Ok(entry.path());
+    }
+    Err(FetchError::Code(
+        "E0725",
+        "the archive has no package root".to_owned(),
+        Some("pack the directory that holds `stav.pkg`, or the files of that directory".to_owned()),
+    ))
 }
 
 /// A reader that fails once more than `limit` bytes were read, so that no
@@ -738,6 +768,10 @@ fn extract<R: Read>(reader: R, tree: &Path, limits: &FetchLimits) -> Result<u64,
     let mut count = 0usize;
     let mut expanded = 0u64;
     for entry in archive.entries().map_err(refuse)? {
+        let entry = entry.map_err(refuse)?;
+        if entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         count += 1;
         if count > limits.entries {
             return Err(FetchError::Message(format!(
@@ -745,7 +779,6 @@ fn extract<R: Read>(reader: R, tree: &Path, limits: &FetchLimits) -> Result<u64,
                 limits.entries
             )));
         }
-        let entry = entry.map_err(refuse)?;
         let path = entry.path().map_err(refuse)?.into_owned();
         let relative = relative(&path, limits)?;
         let size = entry.size();

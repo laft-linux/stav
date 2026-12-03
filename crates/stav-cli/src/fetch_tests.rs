@@ -308,6 +308,150 @@ fn an_xz_package_is_unpacked() {
 }
 
 #[test]
+fn a_wrapper_directory_becomes_the_package_root() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let files = [
+        ("stav.pkg", A, FILE),
+        ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
+    ];
+    let flat = unpack(
+        &cache,
+        A_URL,
+        &archive(&files),
+        &FetchLimits::default(),
+        None,
+    )
+    .expect("the archive unpacks");
+    let files = [
+        ("greet-1.0.0/stav.pkg", A, FILE),
+        (
+            "greet-1.0.0/lib.stav",
+            "fn twice(n: Int) -> Int = n * 2\n",
+            FILE,
+        ),
+    ];
+    let wrapped = archive(&files);
+    let other = unpack(
+        &cache,
+        A_URL,
+        &wrapped,
+        &FetchLimits::default(),
+        Some(flat.hash.as_str()),
+    )
+    .expect("the wrapped archive unpacks to the locked tree");
+    assert_eq!(other.hash, flat.hash);
+    let tree = tree_of(&cache, &other);
+    assert!(tree.join("stav.pkg").is_file());
+    assert_eq!(
+        fs::read_dir(&tree).expect("the tree lists").count(),
+        2,
+        "the wrapper directory is gone"
+    );
+    assert_eq!(
+        fs::read_dir(cache.tmp())
+            .expect("the staging directory lists")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn an_archive_without_a_package_root_is_e0725() {
+    for files in [
+        vec![
+            ("one/lib.stav", "x = 1\n", FILE),
+            ("two/lib.stav", "x = 2\n", FILE),
+        ],
+        vec![("lib.stav", "x = 1\n", FILE), ("data.txt", "", FILE)],
+    ] {
+        let temp = TempDir::new();
+        let cache = cache(&temp);
+        let error = unpack(
+            &cache,
+            A_URL,
+            &archive(&files),
+            &FetchLimits::default(),
+            None,
+        )
+        .expect_err("the archive has no package root");
+        assert!(
+            matches!(&error, FetchError::Code("E0725", _, _)),
+            "{error:?}"
+        );
+        assert_eq!(
+            fs::read_dir(cache.pkgs()).expect("packages list").count(),
+            0
+        );
+        assert_eq!(
+            fs::read_dir(cache.tmp())
+                .expect("the staging directory lists")
+                .count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn a_pax_global_header_is_skipped() {
+    let temp = TempDir::new();
+    let cache = cache(&temp);
+    let files = [
+        ("stav.pkg", A, FILE),
+        ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
+    ];
+    let flat = unpack(
+        &cache,
+        A_URL,
+        &archive(&files),
+        &FetchLimits::default(),
+        None,
+    )
+    .expect("the archive unpacks");
+    let global = "52 comment=0123456789abcdef0123456789abcdef01234567\n";
+    assert_eq!(global.len(), 52);
+    for name in ["pax_global_header", "/tmp/GlobalHead.1"] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(global.len() as u64);
+        header.set_entry_type(tar::EntryType::new(b'g'));
+        let mut raw = [0u8; 100];
+        raw[..name.len()].copy_from_slice(name.as_bytes());
+        header.as_old_mut().name = raw;
+        header.set_cksum();
+        let mut builder = tar::Builder::new(Vec::new());
+        builder
+            .append(&header, global.as_bytes())
+            .expect("the record goes in the archive");
+        for (path, content, mode) in [
+            ("greet-1.0.0/stav.pkg", A, FILE),
+            (
+                "greet-1.0.0/lib.stav",
+                "fn twice(n: Int) -> Int = n * 2\n",
+                FILE,
+            ),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, content.as_bytes())
+                .expect("the file goes in the archive");
+        }
+        let bytes = gzip(&builder.into_inner().expect("the archive ends"));
+        let unpacked = unpack(
+            &cache,
+            A_URL,
+            &bytes,
+            &FetchLimits::default(),
+            Some(flat.hash.as_str()),
+        )
+        .expect("the global header is not an entry");
+        assert_eq!(unpacked.hash, flat.hash, "{name}");
+    }
+}
+
+#[test]
 fn the_same_tree_has_the_same_hash() {
     let temp = TempDir::new();
     let cache = cache(&temp);
@@ -451,7 +595,7 @@ fn the_executable_bit_changes_the_hash() {
     let plain = unpack(
         &cache,
         A_URL,
-        &archive(&[("run.stav", "x = 1\n", FILE)]),
+        &archive(&[("stav.pkg", A, FILE), ("run.stav", "x = 1\n", FILE)]),
         &FetchLimits::default(),
         None,
     )
@@ -459,7 +603,7 @@ fn the_executable_bit_changes_the_hash() {
     let executable = unpack(
         &cache,
         A_URL,
-        &archive(&[("run.stav", "x = 1\n", EXECUTABLE)]),
+        &archive(&[("stav.pkg", A, FILE), ("run.stav", "x = 1\n", EXECUTABLE)]),
         &FetchLimits::default(),
         None,
     )
@@ -656,24 +800,49 @@ fn two_transitive_urls_are_e0720() {
     );
 }
 
-/// Downloads from a map, and sleeps before one URL.
-struct Sleeping<'a>(&'a str, MapDownload);
+/// Downloads from a map. One URL waits until one of two others was asked
+/// for, so that they are met in that order.
+struct After<'a>(&'a str, [&'a str; 2], Mutex<bool>, Condvar, MapDownload);
 
-impl Download for Sleeping<'_> {
+impl Download for After<'_> {
     fn download(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         if url == self.0 {
-            std::thread::sleep(Duration::from_millis(300));
+            let asked = self
+                .2
+                .lock()
+                .expect("the flag belongs to no panicking thread");
+            let (asked, _) = self
+                .3
+                .wait_timeout_while(asked, Duration::from_secs(10), |asked| !*asked)
+                .expect("the flag belongs to no panicking thread");
+            if !*asked {
+                return Err(format!(
+                    "`{url}` waited for an archive that was never asked for"
+                ));
+            }
         }
-        self.1.download(url, limit)
+        if self.1.contains(&url) {
+            *self
+                .2
+                .lock()
+                .expect("the flag belongs to no panicking thread") = true;
+            self.3.notify_all();
+        }
+        self.4.download(url, limit)
     }
 }
+
+/// The URLs of the archives of
+/// `e0720_names_every_dependent_however_the_downloads_interleave`: `a` and
+/// `b` declare `c` at the first, `d` at the second.
+const A_C: &str = "https://e.com/a-c.tar.gz";
+const D_C: &str = "https://e.com/d-c.tar.gz";
 
 #[test]
 fn e0720_names_every_dependent_however_the_downloads_interleave() {
     let temp = TempDir::new();
     let cache = cache(&temp);
-    let a_c = "https://e.com/a-c.tar.gz";
-    let d_c = "https://e.com/d-c.tar.gz";
+    let (a_c, d_c) = (A_C, D_C);
     let declares = |name: &str, url: &str| {
         archive(&[(
             "stav.pkg",
@@ -681,8 +850,15 @@ fn e0720_names_every_dependent_however_the_downloads_interleave() {
             FILE,
         )])
     };
-    let download = Sleeping(
+    // The archive of `b` waits until an archive of `c` is asked for,
+    // which happens once `a` or `d` declared `c`. A fetch that
+    // reported the conflict where it is met, before `b` was read, would
+    // leave `b` out most of the time.
+    let download = After(
         B_URL,
+        [A_C, D_C],
+        Mutex::new(false),
+        Condvar::new(),
         downloads(
             [A_URL, B_URL, "https://e.com/d.tar.gz", a_c, d_c],
             [
@@ -718,12 +894,17 @@ fn a_cached_tree_without_a_manifest_is_e0721() {
         .expect("the package resolves");
     let tree = cache.tree(packages["a"].tree_hex());
     fs::remove_file(tree.join("stav.pkg")).expect("the manifest is removed");
-    let error = fetcher(&cache, &download, &root, &packages, None)
-        .run()
-        .expect_err("the tree has no manifest");
-    let FetchError::Code("E0721", message, help) = &error else {
-        panic!("the code is E0721: {error:?}");
-    };
+    let mut seen = None;
+    for update in [None, Some("a"), Some("")] {
+        let error = fetcher(&cache, &download, &root, &packages, update)
+            .run()
+            .expect_err("the tree has no manifest");
+        let FetchError::Code("E0721", message, help) = &error else {
+            panic!("the code is E0721: {error:?}");
+        };
+        seen = Some((message.clone(), help.clone()));
+    }
+    let (message, help) = &seen.expect("the loop runs");
     assert_eq!(
         message,
         "`a` is locked, but its tree in the cache has no manifest"
@@ -837,11 +1018,14 @@ fn a_cycle_terminates() {
 }
 
 #[test]
-fn a_package_without_a_manifest_is_an_error() {
+fn a_wrapper_directory_without_a_manifest_is_an_error() {
     let temp = TempDir::new();
     let cache = cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("lib.stav", "x = 1\n", FILE)])]);
+    let download = downloads(
+        [A_URL],
+        [archive(&[("greet-1.0.0/lib.stav", "x = 1\n", FILE)])],
+    );
     let error = fetcher(&cache, &download, &root, &BTreeMap::new(), None)
         .run()
         .expect_err("the manifest is missing");
@@ -936,12 +1120,18 @@ fn entries_of(names: &[String]) -> Vec<Entry<'_>> {
     names.iter().map(|name| (name.as_str(), "", FILE)).collect()
 }
 
+/// Returns `names` below one directory, so that the archive's root is
+/// that directory.
+fn within(names: &[String]) -> Vec<String> {
+    names.iter().map(|name| format!("pkg/{name}")).collect()
+}
+
 #[test]
 #[ignore = "it unpacks 20 000 files, which takes about half a minute"]
 fn an_archive_of_30_000_empty_files_fails_the_entry_limit() {
     let temp = TempDir::new();
     let cache = cache(&temp);
-    let names = many_names(30_000);
+    let names = within(&many_names(30_000));
     let bytes = archive(&entries_of(&names));
     let error = unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None)
         .expect_err("the entry limit is enforced");
@@ -1170,7 +1360,7 @@ fn a_killed_fetch_leaves_only_a_complete_final_directory() {
         return;
     }
     let temp = TempDir::new();
-    let names = many_names(COUNT);
+    let names = within(&many_names(COUNT));
     let archive_path = temp.path.join("many.tar.gz");
     fs::write(&archive_path, archive(&entries_of(&names))).expect("the archive is written");
     let cache_dir = temp.path.join("cache");

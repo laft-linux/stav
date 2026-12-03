@@ -123,10 +123,11 @@ The first digits of a code name the area it belongs to.
 | [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
 | [E0710](#e0710) | no root struct |
 | [E0720](#e0720) | two packages depend on one name with different URLs and the root manifest has no entry for it |
-| [E0721](#e0721) | a locked package that is not in the cache |
+| [E0721](#e0721) | a locked package that is not in the cache, or whose tree in the cache has no manifest |
 | [E0722](#e0722) | an extracted tree does not match the lock |
 | [E0723](#e0723) | the lock does not match the manifest |
 | [E0724](#e0724) | a manifest that is not data only, a bad dependency name or a bad archive URL |
+| [E0725](#e0725) | an archive without a package root |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -2788,7 +2789,7 @@ version = "1.0.0"
 deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 ```
 
-The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names every package that declares it. Add the name to the root manifest with the URL it should use:
+The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names every package that declares it, once every package was fetched. Add the name to the root manifest with the URL it should use:
 
 <!-- file: stav.pkg -->
 
@@ -2860,6 +2861,21 @@ version = "0.3.0"
 ```
 
 The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give it an `https://` archive URL.
+
+### E0725
+
+An archive that `stav fetch` downloaded has no package root. The package root is the directory that holds `stav.pkg`: the top level of the archive, or its single top-level directory when the top level holds no `stav.pkg`. An archive of a repository, such as the `archive/<tag>.tar.gz` of GitHub, holds the repository in one directory, which is the package root. An archive whose top level holds no `stav.pkg` and is not a single directory has no package root, and the fetch stops before it publishes anything. A single directory without `stav.pkg` is a package root whose manifest is missing, and the fetch reports that it cannot read it.
+
+<!-- file: stav.pkg -->
+
+```stav
+name = "site"
+version = "1.0.0"
+
+deps.docs.url = "https://github.com/someone/docs/archive/v0.4.0.tar.gz"
+```
+
+Pack the directory that holds `stav.pkg`, as `tar -czf docs-0.4.0.tar.gz docs`, or its contents, as `tar -C docs -czf docs-0.4.0.tar.gz .`. Both give the same package, since the hash covers the package root and not the archive.
 
 <!-- scratch -->
 

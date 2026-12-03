@@ -29,7 +29,8 @@ pub enum PackageError {
     /// A manifest does not check.
     Manifest(Diagnostics),
     /// The lock does not describe the manifests, or a locked package is
-    /// missing from the cache. The diagnostic belongs to no file.
+    /// missing from the cache or has no manifest in its tree. The
+    /// diagnostic belongs to no file.
     Lock(Box<Diagnostic>),
     /// The manifest, the lock or a file of a package cannot be read.
     Io {
