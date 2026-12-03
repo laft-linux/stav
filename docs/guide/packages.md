@@ -224,7 +224,7 @@ tar -czf greet-1.0.0.tar.gz greet          # greet as the single top-level direc
 
 Both give the same package, because it is identified by the hash of its files. An archive whose top level has no `stav.pkg` and is not a single directory that holds it has no package root and is [`E0725`](/reference/error-codes#e0725).
 
-A tag archive of a GitHub repository works as it is. When the package is the repository itself, with `stav.pkg` at its root, a repository `somebody/greet` tagged `v1.0.0` serves it at `https://github.com/somebody/greet/archive/refs/tags/v1.0.0.tar.gz`: GitHub packs the repository into one directory, `greet-1.0.0/`, which becomes the package root.
+A tag archive of a GitHub repository works as it is. When the package is the repository itself, with `stav.pkg` at its root, GitHub packs the repository into one directory, which becomes the package root. The package of this page is published this way, as `laft-linux/greet` tagged `v1.0.0`: `https://github.com/laft-linux/greet/archive/refs/tags/v1.0.0.tar.gz` holds the files under `greet-1.0.0/`, and locks to the hash of the lock above.
 
 The URL of the archive ends in `.tar.gz` or `.tar.xz`. The archive holds regular files and directories only: links, device files and paths that leave the archive are refused. It is at most 64 MiB, and expands to at most 256 MiB in 20 000 entries.
 
