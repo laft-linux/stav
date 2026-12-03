@@ -89,6 +89,14 @@ fn a_fifo_is_refused_without_waiting() {
 }
 
 #[test]
+fn a_device_file_is_refused() {
+    let dir = Dir::open("/dev").expect("the device directory opens");
+    let cx = CallCx::detached(Limits::default().string_bytes);
+    let error = dir.read(&cx, "null").expect_err("a device is not a file");
+    assert!(error.to_string().contains("regular file"), "{error}");
+}
+
+#[test]
 fn a_file_larger_than_one_string_is_refused_before_it_is_read() {
     let tree = Tree::new("large");
     tree.write("large.md", "x".repeat(100));

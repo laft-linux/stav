@@ -1295,3 +1295,649 @@ fn check_reports_a_lock_that_does_not_match_the_manifest() {
     );
     assert_snapshot!(stav(&dir, &["check", "main.stav"], ""));
 }
+
+/// The types of a request and its answer, and an exchange: a
+/// program that creates a gist, then posts its link as an issue comment.
+const SHARE: &str = r##"struct Request {
+  id:              Str
+  method:          Str = "GET"
+  url:             Str
+  headers:         Map<Str, Str> = {}
+  body:            Str = ""
+  idempotency_key: Option<Str>
+}
+
+type Response =
+  | ok(id: Str, status: Int, headers: Map<Str, Str>, body: Str)
+  | failed(id: Str, error: Str)
+  | unknown(id: Str, error: Str)
+
+type Reply<S, T> =
+  | done(result: T)
+  | fetch(requests: List<Request>, state: S, next: FnName<Fn(S, List<Response>) -> Reply<S, T>>)
+
+type Share = creating(path: Str) | commenting(url: Str)
+
+struct Gist { html_url: Str }
+
+fn gist_url(body: Str) -> Str =
+  let gist: Result<Gist, Str> = parseJson(body)
+  in match gist {
+    ok(value = g) => g.html_url
+    err(..)       => ""
+  }
+
+fn share(path: Str, text: Str) -> Reply<Share, List<Str>> =
+  Reply.fetch(
+    requests = [
+      Request {
+        id     = "gist",
+        method = "POST",
+        url    = "https://api.github.com/gists",
+        body   = toJson({ files = { "#{path}" = { content = text } } }),
+      },
+    ],
+    state = creating(path),
+    next = created,
+  )
+
+fn created(s: Share, rs: List<Response>) -> Reply<Share, List<Str>> = match rs[0] {
+  ok(status = 201, body, ..) => comment(gist_url(body))
+  unknown(error, ..) => Reply.done(["the gist may exist (#{error}); check before retrying"])
+  r => Reply.done(["not shared: #{describe(r)}"])
+}
+
+fn comment(url: Str) -> Reply<Share, List<Str>> =
+  Reply.fetch(
+    requests = [
+      Request {
+        id              = "comment",
+        method          = "POST",
+        idempotency_key = "share-#{url}",
+        url             = "https://api.github.com/repos/laft-linux/laft/issues/42/comments",
+        body            = toJson({ body = "Shared: #{url}" }),
+      },
+    ],
+    state = commenting(url),
+    next = commented,
+  )
+
+fn commented(s: Share, rs: List<Response>) -> Reply<Share, List<Str>> = match s {
+  commenting(url) => match rs[0] {
+    ok(status = 201, ..) => Reply.done(["shared #{url}"])
+    r                    => Reply.done(["the comment failed: #{describe(r)}"])
+  }
+  creating(..)    => Reply.done(["the exchange lost its place"])
+}
+
+fn describe(r: Response) -> Str = match r {
+  ok(status, ..)     => "the server answered #{status}"
+  failed(error, ..)  => error
+  unknown(error, ..) => error
+}
+"##;
+
+/// The two rounds a successful `share` exchange takes.
+const SHARE_ROUNDS: &str = r#"[
+  [
+    {
+      "ok": {
+        "id": "gist",
+        "status": 201,
+        "headers": {},
+        "body": "{\"html_url\": \"https://gist.example/abc\"}"
+      }
+    }
+  ],
+  [
+    {
+      "ok": {
+        "id": "comment",
+        "status": 201,
+        "headers": {},
+        "body": "{}"
+      }
+    }
+  ]
+]
+"#;
+
+/// The arguments of `share`.
+const SHARE_ARGS: &str = r#"["notes.md", "the text"]"#;
+
+/// A directory holding the `share` program, its arguments and `rounds`,
+/// the fixture it is driven with.
+fn share(name: &str, rounds: &str) -> PathBuf {
+    fixture(
+        name,
+        &[
+            ("lib.stav", SHARE),
+            ("args.json", SHARE_ARGS),
+            ("rounds.json", rounds),
+        ],
+    )
+}
+
+#[test]
+fn call_drives_a_fixture_through_a_fetch_reply() {
+    let dir = share("call_drives_a_fixture_through_a_fetch_reply", SHARE_ROUNDS);
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 0
+    --- stdout
+    [
+      "shared https://gist.example/abc"
+    ]
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn call_without_a_fixture_prints_the_reply() {
+    let dir = share("call_without_a_fixture_prints_the_reply", SHARE_ROUNDS);
+    assert_snapshot!(
+        stav(&dir, &["call", "lib.stav", "share", "--args", "args.json"], ""),
+        @r#"
+    status: 0
+    --- stdout
+    {
+      "fetch": {
+        "requests": [
+          {
+            "id": "gist",
+            "method": "POST",
+            "url": "https://api.github.com/gists",
+            "headers": {},
+            "body": "{\"files\":{\"notes.md\":{\"content\":\"the text\"}}}",
+            "idempotency_key": null
+          }
+        ],
+        "state": {
+          "creating": {
+            "path": "notes.md"
+          }
+        },
+        "next": "created"
+      }
+    }
+    --- stderr
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_round_with_another_id() {
+    let rounds = SHARE_ROUNDS.replace("\"comment\"", "\"reply\"");
+    let dir = share("call_reports_a_fixture_round_with_another_id", &rounds);
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: response `reply` of round 2, and request `comment` of the program
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_with_no_round_left() {
+    let dir = share(
+        "call_reports_a_fixture_with_no_round_left",
+        "[[{\"ok\": {\"id\": \"gist\", \"status\": 201, \"headers\": {}, \"body\": \"{}\"}}]]",
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: the fixture has 1 round, and the program asked for round 2
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_with_a_round_left_over() {
+    let rounds = SHARE_ROUNDS.replace("]\n]", "],\n  []\n]");
+    let dir = share("call_reports_a_fixture_with_a_round_left_over", &rounds);
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: the fixture has 1 round left, and the program is done
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_round_of_the_wrong_length() {
+    let dir = share("call_reports_a_fixture_round_of_the_wrong_length", "[[]]");
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: round 1 of the fixture has 0 responses, and the program asked for 1 request
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_for_a_function_that_does_not_fetch() {
+    let dir = fixture(
+        "call_reports_a_fixture_for_a_function_that_does_not_fetch",
+        &[("lib.stav", LIBRARY), ("rounds.json", "[]")],
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "level",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: the function returned `info`, which is not a `Reply` to drive with a fixture
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_continuation_that_names_no_function() {
+    let program = SHARE.replace("next = created", "next = missing");
+    let dir = fixture(
+        "call_reports_a_continuation_that_names_no_function",
+        &[
+            ("lib.stav", &program),
+            ("args.json", SHARE_ARGS),
+            ("rounds.json", SHARE_ROUNDS),
+        ],
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0445]: `missing` names no top-level function of type `Fn(Share, List<Response>) -> Reply<Share, List<Str>>`
+       ┌─ lib.stav:41:12
+       │
+    41 │     next = missing,
+       │            ^^^^^^^
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_that_is_not_an_array() {
+    let dir = share("call_reports_a_fixture_that_is_not_an_array", "{}");
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: it is not a JSON array
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_round_that_is_not_an_array() {
+    let dir = share("call_reports_a_fixture_round_that_is_not_an_array", "[1]");
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: round 1 is not a JSON array
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_response_that_is_not_a_variant() {
+    let dir = share(
+        "call_reports_a_fixture_response_that_is_not_a_variant",
+        "[[\"x\"]]",
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: response 1 of round 1 cannot be read: it is not an object with one entry, the variant name and its fields
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_response_whose_fields_are_not_an_object() {
+    let dir = share(
+        "call_reports_a_fixture_response_whose_fields_are_not_an_object",
+        "[[{\"ok\": 1}]]",
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: response 1 of round 1 cannot be read: the fields of `ok` are not an object
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_response_with_two_variants() {
+    let dir = share(
+        "call_reports_a_fixture_response_with_two_variants",
+        "[[{\"ok\": {}, \"failed\": {}}]]",
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: response 1 of round 1 cannot be read: it holds more than one variant
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_with_an_integer_beyond_int() {
+    let dir = share(
+        "call_reports_a_fixture_with_an_integer_beyond_int",
+        "[[{\"ok\": {\"id\": \"gist\", \"status\": 9223372036854775808}}]]",
+    );
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: response 1 of round 1 cannot be read: the integer `9223372036854775808` is beyond the range of `Int`
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_round_with_one_id_twice() {
+    let program = r##"struct Request { id: Str, url: Str }
+type Reply<S, T> =
+  | done(result: T)
+  | fetch(requests: List<Request>, state: S, next: FnName<Fn(S, List<Int>) -> Reply<S, T>>)
+type State = | waiting
+fn start() -> Reply<State, List<Int>> =
+  Reply.fetch(
+    requests = [
+      Request { id = "a", url = "https://example.org/1" },
+      Request { id = "a", url = "https://example.org/2" },
+    ],
+    state = waiting,
+    next = step,
+  )
+fn step(s: State, rs: List<Int>) -> Reply<State, List<Int>> = done([])
+"##;
+    let dir = fixture(
+        "call_reports_a_round_with_one_id_twice",
+        &[("lib.stav", program), ("rounds.json", "[]")],
+    );
+    assert_snapshot!(
+        stav(&dir, &["call", "lib.stav", "start", "--fixture", "rounds.json"], ""),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: `a` names two requests of one round
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_reply_without_a_result() {
+    let dir = fixture(
+        "call_reports_a_reply_without_a_result",
+        &[
+            (
+                "lib.stav",
+                "type Reply<S, T> = | done(x: T) | fetch(state: S, next: FnName<Fn(S, List<Int>) -> Reply<S, T>>)\nfn start() -> Reply<Int, Int> = done(1)\n",
+            ),
+            ("rounds.json", "[]"),
+        ],
+    );
+    assert_snapshot!(
+        stav(&dir, &["call", "lib.stav", "start", "--fixture", "rounds.json"], ""),
+        @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: `done` of the reply has no `result`
+    "#
+    );
+}
+
+#[test]
+fn call_reports_a_fixture_that_is_not_json() {
+    let dir = share("call_reports_a_fixture_that_is_not_json", "not json");
+    assert_snapshot!(
+        stav(
+            &dir,
+            &[
+                "call",
+                "lib.stav",
+                "share",
+                "--args",
+                "args.json",
+                "--fixture",
+                "rounds.json",
+            ],
+            "",
+        ),
+        @r#"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read the fixture from `rounds.json`: it is not JSON: expected ident at line 1 column 2
+    "#
+    );
+}
+
+#[test]
+fn call_prints_the_bytes_that_eval_canonical_prints() {
+    let dir = fixture(
+        "call_prints_the_bytes_that_eval_canonical_prints",
+        &[("app.stav", CANONICAL)],
+    );
+    let eval = stav(&dir, &["eval", "--canonical", "app.stav"], "");
+    let call = stav(&dir, &["call", "app.stav", "json"], "");
+    let line = eval
+        .strip_prefix("status: 0\n--- stdout\n")
+        .and_then(|rest| rest.split("\n--- stderr\n").next())
+        .expect("the evaluation succeeds");
+    assert_eq!(
+        call,
+        format!(
+            "status: 0\n--- stdout\n{}\n--- stderr\n",
+            serde_json::to_string(line).expect("the line is a JSON string")
+        )
+    );
+}
+
+/// A program whose root value has every shape a value can take, and a
+/// function that renders it as `toJson` does.
+const CANONICAL: &str = r##"type Shape = | circle(r: Int) | point
+
+struct Root {
+  a: Int            = 1
+  b: Str            = "x\n"
+  c: List<Float>    = [1.0, 1e300, -0.5]
+  d: Option<Int>    = none
+  e: Map<Str, Float> = { k = 1.5 }
+  f: Shape          = circle(r = 2)
+  g: Set<Str>       = ["b", "a"]
+  h: Data           = { nested = [true, none] }
+}
+
+fn json() -> Str = toJson(Root {})
+"##;

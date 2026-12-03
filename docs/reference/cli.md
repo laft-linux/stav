@@ -248,6 +248,7 @@ error[E0804]: cannot render `port` as TOML: TOML needs a table at the top
 | `--fuel <STEPS>` | Sets the number of evaluation steps after which the call stops. The default is 10000000. |
 | `--memory <BYTES>` | Sets the total size in bytes of the values the call builds. The default is 536870912. |
 | `--wall-time <MILLIS>` | Stops the call after this many milliseconds. Without it the call has no deadline. |
+| `--fixture <FILE>` | Drives a `fetch` exchange with canned responses instead of a server. The file holds an array of rounds, each an array of responses, one per request, written as the canonical JSON of a variant with its fields. The command follows each `fetch` reply to the continuation it names, and prints the result of `done`. |
 | `--profile <NAME>` | As for `check`: the profile the root is checked under. |
 
 <!-- file: call.stav -->
@@ -309,11 +310,11 @@ The result is printed with the same formats as `stav eval`, so `-o toml` and `-o
 team = "core"
 ```
 
-A value for a sum type is its JSON form: a string for a variant without payload. A variant with payload has no form here yet and fails with [`E0824`](/reference/error-codes#e0824).
+An argument for a sum type is its JSON form: a string for a variant without payload. A variant with payload has no form in an arguments file yet and fails with [`E0824`](/reference/error-codes#e0824). A canned response of `--fixture` does have one, an object with a single entry naming the variant and holding its fields, because it is the canonical JSON that `toJson` writes for a variant.
 
 A result that the format cannot express, such as a list printed as TOML, is reported as an `error:` line on standard error and the command exits with status 1. `--fuel` and `--memory` apply to each evaluation, so preparing the top-level bindings and the call each get the full budget, and `--wall-time` bounds the call and not the preparation.
 
-`stav call` has no host, so it registers no host function and no capability. A program that imports a host module fails the check at that import, as it does under `stav eval`.
+`stav call` has no host, so it registers no host function and no capability. A program that imports a host module fails the check at that import, as it does under `stav eval`. A program that talks to the network returns a `Reply` value instead, and `--fixture` runs the exchange it describes: the [requests as data](/guide/effects) page has an example. Without `--fixture` the reply is printed as it is, like any other value.
 
 ## `stav why`
 
@@ -701,7 +702,7 @@ A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0
 | 0 | Success. Warnings do not change the status. |
 | 1 | A diagnostic is an error, `fmt --check` found a file that would change, or `fetch` could not resolve, download or verify a dependency. |
 | 2 | The command line is wrong, for example an unknown option or value. |
-| 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file or an arguments file that is not a JSON array. |
+| 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file, an arguments file that is not a JSON array, or a fixture that does not answer the requests of an exchange. |
 
 <!-- run: eval missing.stav -->
 

@@ -65,6 +65,7 @@ export default defineConfig({
             { text: 'Packages', link: '/guide/packages' },
             { text: 'Embedding in Rust', link: '/guide/embedding' },
             { text: 'Two-phase hosts', link: '/guide/two-phase-hosts' },
+            { text: 'Requests as data', link: '/guide/effects' },
           ],
         },
         {

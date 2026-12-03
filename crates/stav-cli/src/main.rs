@@ -1,13 +1,15 @@
 //! The `stav` command: formats, type checks and evaluates Stav programs.
 //!
-//! The exit status is 0 on success, 1 when a diagnostic is an error or
-//! `fmt --check` finds a file that would change, 2 on a usage error and 3
-//! when a file or a stream cannot be read or written outside of
-//! diagnostics.
+//! The exit status is 0 on success, 1 when a diagnostic is an error, or
+//! when `fmt --check` finds a file that would change, 2 on a usage error and
+//! 3 when a file or a stream cannot be read or written outside of
+//! diagnostics, which includes an arguments or fixture file the command
+//! cannot use.
 
 #![forbid(unsafe_code)]
 
 mod cache;
+mod exchange;
 mod fetch;
 mod fmt;
 mod loader;

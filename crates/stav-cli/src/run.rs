@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 
 use stav::{
     Arg, AttrPath, CallOptions, Checked, Diagnostic, Diagnostics, Evaluated, FileDiagnostic,
-    Format, Host, ImportRoot, Limits, LookupError, Param, RootSpec, Signature, Span, Value,
+    Format, Host, ImportRoot, Limits, LookupError, RootSpec, Span, Value,
 };
 
+use crate::exchange;
 use crate::loader::DiskLoader;
 use crate::report::Emitter;
 use crate::{Status, read_error};
@@ -183,6 +184,12 @@ pub(crate) struct CallArgs {
     /// The number of milliseconds after which the call stops.
     #[arg(long, value_name = "MILLIS")]
     pub(crate) wall_time: Option<u64>,
+    /// A JSON file holding the canned responses of a `fetch` exchange: an
+    /// array of rounds, each an array of responses, one per request, written
+    /// as the canonical JSON of a variant with its fields. The replies the
+    /// call returns are followed until a `done`, and its result is printed.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) fixture: Option<PathBuf>,
 }
 
 /// Type checks a library root, calls a function of it with the arguments
@@ -190,8 +197,9 @@ pub(crate) struct CallArgs {
 ///
 /// # Errors
 ///
-/// Returns an error when the entry file or the arguments cannot be read, a
-/// diagnostic cannot be written, or standard output cannot be written.
+/// Returns an error when the entry file, the arguments or the fixture cannot
+/// be read, a diagnostic cannot be written, or standard output cannot be
+/// written.
 pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
     let Some(checked) = checked_library(&args.source, emitter)? else {
         return Ok(Status::Failure);
@@ -223,29 +231,23 @@ pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
             return Ok(Status::Failure);
         }
     };
-    let mut expect = Signature::new();
-    for _ in &values {
-        expect = expect.param(Param::Dynamic);
-    }
-    let function = match program.function_dyn(&args.function, &expect) {
-        Ok(function) => function,
-        Err(error) => {
-            report_lookup(&error, values.len())?;
-            return Ok(Status::Failure);
-        }
-    };
+    let arguments = values.into_iter().map(Arg::Value).collect();
+    let mut fixture = exchange::Fixture::read(args.fixture.as_deref())?;
     let mut opts = CallOptions::default();
     opts.limits = limits;
     opts.deadline = args
         .wall_time
         .map(|millis| Instant::now() + Duration::from_millis(millis));
-    let arguments = values.into_iter().map(Arg::Value).collect();
-    let value = match function.call(&opts, arguments) {
-        Ok(value) => value,
-        Err(diagnostics) => {
-            emitter.diagnostics(&diagnostics)?;
-            return Ok(Status::Failure);
-        }
+    let value = match exchange::run(
+        &program,
+        &args.function,
+        arguments,
+        &opts,
+        fixture.as_mut(),
+        emitter,
+    )? {
+        exchange::Step::Done(value) => value,
+        exchange::Step::Failed => return Ok(Status::Failure),
     };
     let format = format_of(args.output);
     match value.render(format) {
@@ -267,7 +269,7 @@ pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
 /// Writes why a function could not be looked up. The expected signature of
 /// a call has one dynamic parameter per argument, so a mismatch can only be
 /// the number of arguments.
-fn report_lookup(error: &LookupError, arguments: usize) -> io::Result<()> {
+pub(crate) fn report_lookup(error: &LookupError, arguments: usize) -> io::Result<()> {
     let stderr = io::stderr();
     let mut stderr = stderr.lock();
     match error {
@@ -554,7 +556,7 @@ fn invalid_arguments(name: &str, reason: &str) -> io::Error {
 /// a number is an `Int` when it fits one, a `Float` when it does not fit an
 /// `Int` but is not an integer, and a reason otherwise, and an object is a
 /// map.
-fn value_of(json: &serde_json::Value, path: &mut Vec<String>) -> Result<Value, String> {
+pub(crate) fn value_of(json: &serde_json::Value, path: &mut Vec<String>) -> Result<Value, String> {
     match json {
         serde_json::Value::Null => Ok(Value::None),
         serde_json::Value::Bool(value) => Ok(Value::Bool(*value)),
