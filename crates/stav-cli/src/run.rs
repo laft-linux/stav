@@ -12,9 +12,9 @@ use stav::{
 };
 
 use crate::exchange;
-use crate::loader::DiskLoader;
 use crate::report::Emitter;
 use crate::{Status, read_error};
+use stav_caps::DiskLoader;
 
 /// The profile a root is checked under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

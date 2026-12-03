@@ -13,11 +13,11 @@ use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath};
 /// every symbolic link resolved, lies inside the real path of its import
 /// root. An import root with an empty path is the current directory.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DiskLoader {
+pub struct DiskLoader {
     /// The directory that serves `std/<name>` from `<name>.stav`, under
     /// the same confinement as an import root. Without it there are no
     /// standard modules.
-    pub(crate) std_dir: Option<PathBuf>,
+    pub std_dir: Option<PathBuf>,
 }
 
 impl Loader for DiskLoader {
@@ -66,3 +66,7 @@ fn load_error(error: io::Error) -> LoadError {
         kind => LoadError::Other(kind.to_string()),
     }
 }
+
+#[cfg(test)]
+#[path = "loader_tests.rs"]
+mod tests;

@@ -10,7 +10,9 @@
 //! [`clock`] and [`mod@env`] are portable. [`fs`] is Linux only: it resolves
 //! a name beneath its directory with `openat2`, which the kernel applies to
 //! the whole path. `http` is behind the `http` feature, so a host that does
-//! not use it builds no HTTP client.
+//! not use it builds no HTTP client. The crate also has [`DiskLoader`], the
+//! loader that reads source files from disk without leaving their import
+//! roots.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +24,10 @@ pub mod env;
 pub mod fs;
 #[cfg(feature = "http")]
 pub mod http;
+pub mod loader;
+
+#[doc(inline)]
+pub use loader::DiskLoader;
 
 #[cfg(feature = "http")]
 pub use drive::{DriveError, drive, resume};

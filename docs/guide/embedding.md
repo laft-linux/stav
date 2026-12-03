@@ -266,46 +266,21 @@ let ours = errors.with_items(errors.iter().map(|item| match item.diagnostic.code
 
 ## Reading files from disk
 
-`MemoryLoader` suits tests and programs that embed their sources. To read from disk, implement `Loader`. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.
+`MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.
 
-The library normalizes paths and refuses paths that leave their import root before it asks the loader. A loader that reads from disk should also resolve symbolic links and refuse files whose real path leaves the root:
+The library normalizes paths and refuses paths that leave their import root before it asks the loader. `DiskLoader` also resolves symbolic links and refuses files whose real path leaves the root, files that are not regular files, files larger than `MAX_SOURCE_LEN`, and text that is not UTF-8:
 
 ```rust
-use std::borrow::Cow;
-use std::fs;
 use std::path::PathBuf;
 
-use stav::{Host, ImportRoot, Limits, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec};
-
-/// Reads source files from disk and serves no standard modules.
-struct DiskLoader;
-
-impl Loader for DiskLoader {
-    fn std_module(&self, _name: &str) -> Option<Cow<'static, str>> {
-        None
-    }
-
-    fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
-        let base = fs::canonicalize(root.path()).map_err(|e| LoadError::Other(e.to_string()))?;
-        let path = fs::canonicalize(base.join(rel.to_path())).map_err(|_| LoadError::NotFound)?;
-        if !path.starts_with(&base) {
-            return Err(LoadError::OutsideRoot);
-        }
-        let metadata = fs::metadata(&path).map_err(|e| LoadError::Other(e.to_string()))?;
-        if !metadata.is_file() {
-            return Err(LoadError::NotAFile);
-        }
-        if metadata.len() > MAX_SOURCE_LEN as u64 {
-            return Err(LoadError::TooLarge);
-        }
-        fs::read_to_string(&path).map_err(|e| LoadError::Other(e.to_string()))
-    }
-}
+use stav::{Host, ImportRoot, Limits, RootSpec};
+use stav_caps::DiskLoader;
 
 fn main() {
     let dir = PathBuf::from("config");
     let root = RootSpec::new("Root", vec![dir.join("main.stav")], vec![ImportRoot::new(&dir)]);
-    let result = stav::check(&Host::new(DiskLoader), &root)
+    let host = Host::new(DiskLoader::default());
+    let result = stav::check(&host, &root)
         .and_then(|checked| checked.eval(&Limits::default()));
     match result {
         Ok(evaluated) => println!("{}", evaluated.to_canonical_json()),

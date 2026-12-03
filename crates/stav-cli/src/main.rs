@@ -12,7 +12,6 @@ mod cache;
 mod exchange;
 mod fetch;
 mod fmt;
-mod loader;
 mod repl;
 mod report;
 mod run;

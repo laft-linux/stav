@@ -94,7 +94,7 @@ The exit status is 0 on success, 1 when a diagnostic is an error or `fmt --check
 
 ## Embedding
 
-The `stav` crate is the whole language as a library. It performs no I/O of its own: a `Host` hands it source files through a `Loader`, and can add a prelude, standard modules, domain types and validation. `MemoryLoader` serves files from memory, and a host that reads from disk implements `Loader` itself.
+The `stav` crate is the whole language as a library. It performs no I/O of its own: a `Host` hands it source files through a `Loader`, and can add a prelude, standard modules, domain types and validation. `MemoryLoader` serves files from memory, `stav_caps::DiskLoader` reads them from disk, and a host with other sources implements `Loader` itself.
 
 Add `stav` to your dependencies, and `serde` with the `derive` feature to convert values into your own types:
 

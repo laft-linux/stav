@@ -365,7 +365,7 @@ impl Session {
         let loader = SessionLoader {
             dir: self.dir.clone(),
             source,
-            disk: crate::loader::DiskLoader {
+            disk: stav_caps::DiskLoader {
                 std_dir: self.std_dir.clone(),
             },
         };
@@ -472,7 +472,7 @@ struct SessionLoader {
     /// The text of the session.
     source: String,
     /// The loader of every other file.
-    disk: crate::loader::DiskLoader,
+    disk: stav_caps::DiskLoader,
 }
 
 impl Loader for SessionLoader {
