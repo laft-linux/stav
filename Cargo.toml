@@ -6,6 +6,7 @@ members = [
   "crates/stav-caps",
   "crates/stav-cli",
   "crates/stav-lsp",
+  "docs/doctests",
 ]
 
 [workspace.package]

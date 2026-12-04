@@ -917,6 +917,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stav-doctests"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "stav",
+ "stav-caps",
+]
+
+[[package]]
 name = "stav-lsp"
 version = "0.2.0"
 dependencies = [

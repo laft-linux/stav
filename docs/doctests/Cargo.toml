@@ -1,0 +1,13 @@
+[package]
+name = "stav-doctests"
+description = "Compiles the Rust examples of the Stav guide as doctests"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+stav.workspace = true
+stav-caps = { workspace = true, features = ["http"] }

@@ -165,11 +165,23 @@ The value is what any output shows. A field declared with a key, as `content_typ
 A host that runs the same program many times, such as an editor calling a plugin for every keystroke, evaluates the top-level bindings once and calls functions afterwards. The types in these examples are the host's own:
 
 ```rust
+# use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+# type Settings = String;
+# type Buffer = String;
+# type Edit = String;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = "fn update(settings: Str, buffer: Str) -> List<Str> = [settings ++ buffer]\n";
+# let host = Host::new(MemoryLoader::new().with_file("plugin/main.stav", source));
+# let root = RootSpec::library(vec!["plugin/main.stav".into()], vec![ImportRoot::new("plugin")]);
+# let (settings, buffer) = ("tab".to_owned(), "text".to_owned());
 use stav::{CallOptions, Limits};
 
 let program = stav::check(&host, &root)?.prepare(&Limits::default())?;
 let update = program.function::<(Settings, Buffer), Vec<Edit>>("update")?;
 let edits = update.call(&CallOptions::default(), (settings, buffer))?;
+# assert_eq!(edits, ["tabtext"]);
+# Ok(())
+# }
 ```
 
 `prepare` evaluates every top-level `let` once, under the given limits, and reports an error there rather than in a later call. `Program` is immutable and `Send + Sync`, so one program serves many threads. Each call is independent: a call that reads a top-level value copies it and is charged for the copy, so the same call is charged the same whatever ran before it and on whichever thread. The address is a top-level function of an entry file, or `alias.name` through an import alias of an entry file. A handle whose signature differs from the declared one fails at the lookup, with both signatures.
@@ -177,6 +189,16 @@ let edits = update.call(&CallOptions::default(), (settings, buffer))?;
 When the host has no Rust type for a parameter, as an editor has none for the settings a plugin declares, use a dynamic handle. The host states the contract it expects with a `Signature` and passes each argument as a `Value`:
 
 ```rust
+# use stav::{CallOptions, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Value};
+# type Buffer = String;
+# type Edit = String;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = "fn update(width: Int, buffer: Str) -> List<Str> = [buffer]\n";
+# let host = Host::new(MemoryLoader::new().with_file("plugin/main.stav", source));
+# let root = RootSpec::library(vec!["plugin/main.stav".into()], vec![ImportRoot::new("plugin")]);
+# let program = stav::check(&host, &root)?.prepare(&Limits::default())?;
+# let settings = Value::Int(80);
+# let buffer = Value::Str("text".to_owned());
 use stav::{Arg, Param, Signature};
 
 let expect = Signature::new()
@@ -186,6 +208,9 @@ let expect = Signature::new()
 let update = program.function_dyn("update", &expect)?;
 // `settings` and `buffer` are `Value`s that the host built.
 let edits = update.call(&CallOptions::default(), vec![Arg::Value(settings), Arg::Value(buffer)])?;
+# assert_eq!(edits, Value::List(vec![Value::Str("text".to_owned())]));
+# Ok(())
+# }
 ```
 
 A `Param::Dynamic` parameter accepts whatever the function declares, and `Param::of` names a type exactly. The lookup checks the arity, every typed parameter and the result, so a plugin whose signature changed fails when the host loads it rather than on the first call. Each argument is checked against its parameter's type before evaluation starts, and a value that does not fit is `E0824`, naming the parameter and the first path where it differs. A capability travels as `Arg::Capability`, and only a parameter typed `Param::capability::<T>()` takes one.
@@ -197,6 +222,13 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 Some parameters have no data form, such as the directory a plugin may read. The host declares an **opaque type** for the authority and registers its methods. A closure receives the capability as `Capability<T>`, which reads through `&T` and never `&mut T`:
 
 ```rust
+# use stav::{ImportRoot, MemoryLoader, RootSpec};
+# struct Dir(String);
+# fn read_text(dir: &Dir, name: &str) -> Result<String, stav::HostError> {
+#     Ok(format!("{}/{name}", dir.0))
+# }
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let loader = MemoryLoader::new();
 use stav::{Capability, HostBuilder, HostFn};
 
 let mut builder = HostBuilder::new(loader);
@@ -205,6 +237,9 @@ builder.module("app/fs").opaque::<Dir>("Dir").method(
     HostFn::new(|dir: Capability<Dir>, name: String| read_text(&dir, &name)),
 );
 let host = builder.build()?;
+# let _ = host;
+# Ok(())
+# }
 ```
 
 The Stav side takes the opaque type as a parameter and calls its methods:
@@ -218,8 +253,28 @@ fn load(dir: fs.Dir, name: Str) -> Str = dir.read(name)
 A typed handle takes `Capability<Dir>` in its tuple, and the host decides the reach when it builds the capability. Attenuation is a narrower capability returned by a method. A dynamic handle uses `Param::capability::<Dir>()` and passes `Arg::Capability`.
 
 ```rust
+# use stav::{CallOptions, Capability, HostBuilder, HostFn, Limits};
+# use stav::{ImportRoot, MemoryLoader, RootSpec};
+# struct Dir(String);
+# fn read_text(dir: &Dir, name: &str) -> Result<String, stav::HostError> {
+#     Ok(format!("{}/{name}", dir.0))
+# }
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = "import \"app/fs\" as fs\n\nfn load(dir: fs.Dir, name: Str) -> Str = dir.read(name)\n";
+# let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
+# builder.module("app/fs").opaque::<Dir>("Dir").method(
+#     "read",
+#     HostFn::new(|dir: Capability<Dir>, name: String| read_text(&dir, &name)),
+# );
+# let host = builder.build()?;
+# let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+# let program = stav::check(&host, &root)?.prepare(&Limits::default())?;
+# let dir = Dir("site".to_owned());
 let load = program.function::<(Capability<Dir>, String), String>("load")?;
 let text = load.call(&CallOptions::default(), (Capability::new(dir), "index.md".to_string()))?;
+# assert_eq!(text, "site/index.md");
+# Ok(())
+# }
 ```
 
 A capability is not data. It cannot be a struct field, a sum payload, a `Data` value or a comparison, and it never reaches a rendered value. It can be a parameter, a result, a `let` binding, a list element and a lambda capture, so it never outlives the call that received it. A host function may return one, and a binding that holds one is evaluated per call rather than frozen.
@@ -238,6 +293,11 @@ error[E0803]: value violates a refinement
 Warnings do not stop a program. `Checked::warnings` returns them after a successful check. Evaluation can still fail after that, and its errors come without the warnings. `Checked::diagnostics` builds one `Diagnostics` from any list of diagnostics of the program, so a host can report every warning together with the errors of evaluation or of its own validation:
 
 ```rust
+# use stav::{Diagnostics, Host, ImportRoot, Limits, MemoryLoader, RootSpec};
+# fn main() -> Result<(), Diagnostics> {
+# let source = "struct Root { port: Int = 8080 }\n";
+# let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+# let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
 let checked = stav::check(&host, &root)?;
 let evaluated = match checked.eval(&Limits::default()) {
     Ok(evaluated) => evaluated,
@@ -246,6 +306,9 @@ let evaluated = match checked.eval(&Limits::default()) {
         return Err(checked.diagnostics(all));
     }
 };
+# assert!(evaluated.render(stav::Format::Json)?.contains("8080"));
+# Ok(())
+# }
 ```
 
 A host can report problems of its own the same way. `Diagnostic::error` and `Diagnostic::warning` take any code, and `with_label`, `with_note` and `with_help` add the rest. A `FileDiagnostic` pairs a diagnostic with the file its span points into, as given by `Checked::files`, `Diagnostics::files` or the `file` of a `SourceSpan`. `Checked::diagnostics`, `Evaluated::diagnostics` and `Diagnostics::with_items` turn such lists into `Diagnostics` that render exactly like those of Stav.
@@ -253,6 +316,10 @@ A host can report problems of its own the same way. `Diagnostic::error` and `Dia
 `Diagnostics::with_items` also replaces diagnostics of Stav. A host that wants its own code and wording for an import that leaves its import root, [`E0702`](../reference/error-codes#e0702), maps the errors of a failed check:
 
 ```rust
+# use stav::{Diagnostic, FileDiagnostic, Host, ImportRoot, MemoryLoader, RootSpec};
+# let source = "import \"../outside.stav\" as outside\nstruct Root { n: Int = 1 }\n";
+# let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+# let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
 let errors = stav::check(&host, &root).unwrap_err();
 let ours = errors.with_items(errors.iter().map(|item| match item.diagnostic.code {
     "E0702" => FileDiagnostic {
@@ -262,7 +329,10 @@ let ours = errors.with_items(errors.iter().map(|item| match item.diagnostic.code
     },
     _ => item.clone(),
 }));
-``` [Diagnostics](../reference/diagnostics) describes the parts of a diagnostic, and [Error codes](../reference/error-codes) lists every code.
+# assert!(ours.to_string().contains("error[H0002]: imports stay inside the project"));
+```
+
+[Diagnostics](../reference/diagnostics) describes the parts of a diagnostic, and [Error codes](../reference/error-codes) lists every code.
 
 ## For a tool: a program with errors
 
@@ -326,7 +396,7 @@ fn main() {
 
 The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
 
-```rust
+```rust,no_run
 use std::process::ExitCode;
 
 use stav::{
@@ -453,12 +523,24 @@ A few details are worth knowing:
 - **Host values.** A top-level `let` of a host module with a type annotation, such as `let arch: Arch = x86_64`, is an input of the program. The program is checked once against the annotation, and `Checked::eval_with` takes a `HostValues` that supplies a different `Value` for it in each evaluation. Where an evaluation supplies none, the value written in the module is used. A host that builds for several targets checks once and evaluates once per target. A value has the shape of the annotated type. A struct may leave out a field with a default or an `Option` type, which then takes its default or `none` as in a struct literal, and a field without either is required. Values for a host module that the program does not import are ignored, so one set of values serves every program. A value that names no such `let` of an imported module, or does not fit its type, is [`E0614`](../reference/error-codes#e0614), and one that violates a refinement is [`E0803`](../reference/error-codes#e0803). The values are inputs of the evaluation like the source files, so a cache must key on them too.
 
 ```rust
+# use stav::{Format, Host, HostModule, HostValues, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let main = "import \"build/target\" as target\nstruct Root { arch: Arch = target.arch }\n";
+# let mut host = Host::new(MemoryLoader::new().with_file("image/main.stav", main));
+# host.prelude.push(Source::new("prelude/arch.stav", "type Arch = x86_64 | aarch64\n"));
+# host.host_modules.push(HostModule {
+#     path: "build/target".to_owned(),
+#     source: "let arch: Arch = x86_64\n".to_owned(),
+# });
+# let root = RootSpec::new("Root", vec!["image/main.stav".into()], vec![ImportRoot::new("image")]);
 let checked = stav::check(&host, &root)?;
 for arch in ["x86_64", "aarch64"] {
     let values = HostValues::new().with("build/target", "arch", Value::Str(arch.to_owned()));
     let evaluated = checked.eval_with(&Limits::default(), &values)?;
     print!("{}", evaluated.render(Format::Json)?);
 }
+# Ok(())
+# }
 ```
 - **Host validation.** Rules that relate several fields, or that need outside knowledge such as a package index, belong to the host. `Evaluated::spans` returns where each attribute was written, down to the entry of a struct or map literal, the element of a list, and the call and the arguments of a variant with payload, at any depth. The paths are those of `Value::at`, so `spans` of `ready.check.cmd.0` is the first element of the list written as the `cmd` argument of `check(...)`. A part of a value that no literal wrote, such as a payload field left to its default, returns the spans of the closest part around it that was written. `Evaluated::priority` says whether the winning value was set with `force(...)`, `default(...)`, a plain assignment or only the declared default, for rules that treat a forced value differently. `Evaluated::diagnostics` wraps the host's own diagnostics so that they render exactly like those of Stav. Choose codes that cannot be confused with the `E` and `W` codes of the language.
 - **Two phases.** A host that must evaluate part of a root before it can type the rest marks fields opaque and evaluates selected attributes, as [Two-phase hosts](./two-phase-hosts) describes.

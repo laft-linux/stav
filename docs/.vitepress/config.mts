@@ -4,6 +4,19 @@ import { birch, stavLanguage, tar } from './syntax'
 
 const repo = 'https://github.com/laft-linux/stav'
 
+/**
+ * Drops the lines of a Rust example that rustdoc hides: those that start
+ * with `# ` or are a lone `#`. They give the doctests their context, and
+ * `##` at the start of a line stands for a shown `#`.
+ */
+function hideRustLines(code: string): string {
+  return code
+    .split('\n')
+    .filter((line) => !/^\s*#(\s|$)/.test(line))
+    .map((line) => line.replace(/^(\s*)##/, '$1#'))
+    .join('\n')
+}
+
 export default defineConfig({
   title: 'Stav',
   description:
@@ -31,6 +44,16 @@ export default defineConfig({
   markdown: {
     languages: [stavLanguage],
     theme: { light: birch, dark: tar },
+    config: (md) => {
+      md.core.ruler.push('rust_hidden_lines', (state) => {
+        for (const token of state.tokens) {
+          if (token.type === 'fence' && /^rust\b/.test(token.info)) {
+            token.info = 'rust'
+            token.content = hideRustLines(token.content)
+          }
+        }
+      })
+    },
   },
 
   themeConfig: {

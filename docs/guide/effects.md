@@ -218,7 +218,9 @@ fn merge(text: Str, rs: List<http.Response>) -> http.Reply<Str, Str> = match rs[
 
 The host registers both modules, opens the directory, allows the origin the program may reach, and calls `drive` with the capability and the name:
 
-```rust
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = "";
 use stav::{
     Arg, CallOptions, Capability, HostBuilder, ImportRoot, Limits, MemoryLoader, Program,
     RootSpec, check,
@@ -247,6 +249,9 @@ let value = drive(
     &executor,
     &CallOptions::default(),
 )?;
+# let _ = value;
+# Ok(())
+# }
 ```
 
 What `drive` returns is the `result` of the `done` that ends the exchange, so the host has one value and no loop of its own. `caps/http` sits behind the `http` feature of `stav-caps`, so a host that does not use it builds no HTTP client, and `caps/fs` is Linux only, because it resolves a name beneath its directory with `openat2`. The crate's tests run the same program against a local server, with both modules registered, in `crates/stav-caps/src/drive_tests.rs`.

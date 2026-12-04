@@ -38,6 +38,27 @@ Building a value counts as a read because no value with an unknown field ever ex
 `Checked::eval_selected` evaluates the attributes at the given paths and what they need. Each path names a field at every step, through structs and `Option`s of structs. A map entry or a list element cannot be selected, and a path that names something else is [E0805](/reference/error-codes#e0805).
 
 ```rust
+# use stav::{FieldName, Host, ImportRoot, MemoryLoader, RootSpec};
+# #[derive(serde::Deserialize)]
+# struct Repo {
+#     url: String,
+# }
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = r#"
+# struct Repo { url: Str }
+# struct System {
+#   repos: Map<Str, Repo> = {} block repo
+#   package: Map<Str, Bool> = {}
+# }
+# struct Root { system: System = {} }
+# system {
+#   package.mesa.x11 = false
+#   repo core { url = "https://example.org/core" }
+# }
+# "#;
+# let host = Host::new(MemoryLoader::new().with_file("config/main.stav", source));
+# let mut root = RootSpec::new("Root", vec!["config/main.stav".into()], vec![ImportRoot::new("config")]);
+# root.opaque = vec![FieldName::new("System", "package")];
 use std::collections::BTreeMap;
 
 use stav::{AttrPath, HostValues, Limits};
@@ -49,6 +70,9 @@ let found = checked.eval_selected(
     &[AttrPath::new(["system", "repos"])],
 )?;
 let repos: BTreeMap<String, Repo> = found.get(&AttrPath::new(["system", "repos"]))?;
+# assert_eq!(repos["core"].url, "https://example.org/core");
+# Ok(())
+# }
 ```
 
 Statements stay eager. Every statement of the root runs, in order, and so does every declared default that reads no `self` and may fill a field, because they decide which contributions exist. The merge decides winners, shapes and the presence of every `Option` for the whole root. Only then does evaluation restrict itself to the attributes that the selected ones need: through their contents, and through the `self` reads of the contributions that may supply them. It reports `self` cycles among those attributes only, evaluates only their deferred contributions, checks the required fields of the structs among them, and checks refinements on the selected values. A deferred contribution that nothing selected needs is never evaluated, so its errors are not reported. References are checked only when the root path is selected, so a selected `Ref` that names no block is returned as written.
