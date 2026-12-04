@@ -69,9 +69,7 @@ pub(crate) fn check_interface(args: &SourceArgs, emitter: &Emitter) -> io::Resul
     if !text.starts_with("#! interface ") {
         return Ok(None);
     }
-    let loader = DiskLoader {
-        std_dir: args.std.clone(),
-    };
+    let loader = DiskLoader { std_dir: None };
     match Host::from_interface(&args.entry.display().to_string(), &text, loader) {
         Ok(_) => Ok(Some(Status::Success)),
         Err(errors) => {
@@ -172,9 +170,7 @@ pub(crate) fn checked(
             return Ok(None);
         }
     };
-    let loader = DiskLoader {
-        std_dir: args.std.clone(),
-    };
+    let loader = DiskLoader { std_dir: None };
     let origin = loaded.origin.display().to_string();
     let (host, mut root) = match Host::from_interface(&origin, &loaded.text, loader) {
         Ok(read) => read,

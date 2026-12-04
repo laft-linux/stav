@@ -26,7 +26,7 @@ host = "editor"
 
 It applies to every `.stav` file in its directory and below. The search for it goes up from the file's directory and stops at the first `stav.host`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host`.
 
-When an entry includes or imports other files, only the interface of the entry counts.
+When an entry includes or imports other files, only the interface of the entry counts. A part file that names no interface is checked through the entry that includes it.
 
 ## Where an interface comes from
 
@@ -103,7 +103,7 @@ The file has a header and sections:
 - **Prelude.** What follows the header, up to the first `#! module`, is the prelude: declarations in scope in every file.
 - **Modules.** Each `#! module <path>` starts the source of one module, a host module such as `editor/ui` or a standard module such as `std/strings`.
 
-A module section holds declarations, and two forms that only an interface may hold. A **host function** is a `fn` without `=` and a body, whose parameters are only types, such as `fn width(Str) -> Int`. An **opaque type** is declared with `opaque <Name>`, and its methods are host functions named by the type, a dot and the method, such as `fn Buffer.line(Int) -> Option<Str>`. Anywhere else, both forms are [E0728](/reference/error-codes#e0728).
+A module section holds declarations, and two forms that only an interface may hold. A **host function** is a `fn` without `=` and a body, whose parameters are only types, such as `fn width(Str) -> Int`. An **opaque type** is declared with `opaque <Name>`, and its methods are host functions named by the type, a dot and the method, such as `fn Buffer.line(Int) -> Option<Str>`. Anywhere else, both forms are [E0728](/reference/error-codes#e0728). As in the application, a function whose signature names a type of a module that the file does not import cannot be called. The standard modules are those of the interface alone, so `--std` does not apply.
 
 `stav check host.stav` checks an interface itself and reports its errors in full, and so does the editor.
 

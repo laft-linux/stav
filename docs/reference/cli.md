@@ -113,7 +113,7 @@ The formatter works on the lossless syntax tree, so it never changes what a prog
 
 `stav check <ENTRY>` loads the entry file and everything it imports and includes, and type checks the whole program without evaluating it. It reports every error it finds and the warnings of the program. It exits with status 0 when there are no errors, warnings or not.
 
-When the entry names a [host interface](/guide/host-interfaces), with a `#! host` directive or a `stav.host` file, the program is checked against the interface, which sets the root struct, the profile and the standard modules, so `--root` and `--profile` do not apply. A copy of an interface that a URL names is revalidated first when it is an hour old. When an entry is itself an interface, whose first line is `#! interface`, `stav check` checks it and reports its errors.
+When the entry names a [host interface](/guide/host-interfaces), with a `#! host` directive or a `stav.host` file, the program is checked against the interface, which sets the root struct, the profile and the standard modules, so `--root`, `--profile` and `--std` do not apply. A copy of an interface that a URL names is revalidated first when it is an hour old. When an entry is itself an interface, whose first line is `#! interface`, `stav check` checks it and reports its errors.
 
 | Option | Meaning |
 |---|---|
@@ -626,7 +626,7 @@ A document that declares a struct named `Root` is checked as the entry of a conf
 | `--profile script` | Checks every document under the `script` profile, which allows recursion. The default is `config`. |
 | `--offline` | Never downloads a host interface that a URL names, and uses only the copies that are cached. A document whose interface has no copy gets `E0727`. |
 
-A document that names a [host interface](/guide/host-interfaces) is checked against it, as `stav check` checks it, and is not evaluated. A part file that names the interface is checked through the entry that includes it, when it has errors on its own. Go to definition opens the interface file. A copy of an interface that a URL names is used as it is, and revalidated in the background when it is an hour old, so a check never waits for the network. Before the first download of a URL, the server asks through the editor, once per URL in a session. Until the copy arrives, and when the download is declined, the document shows a note instead of its diagnostics. A failed download is tried again at most once a minute. A document that is itself an interface shows its own errors.
+A document that names a [host interface](/guide/host-interfaces) is checked against it, as `stav check` checks it, and is not evaluated. A part file is checked through an entry that includes it and names the interface, when the part names the same interface and has errors on its own, or when it names none. Go to definition opens the interface file. A copy of an interface that a URL names is used as it is, and revalidated in the background when it is an hour old, so a check never waits for the network. Before the first download of a URL, the server asks through the editor, once per URL in a session. Until the copy arrives, and when the download is declined, the document shows a note instead of its diagnostics. A failed download is tried again at most once a minute. A document that is itself an interface shows its own errors.
 
 The server exits with status 0 when the editor shut it down before telling it to exit, and with status 1 otherwise, as the protocol asks.
 

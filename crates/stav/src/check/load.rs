@@ -114,6 +114,10 @@ struct Loader<'h> {
     queue: Vec<FileId>,
     /// Import and include edges with the span of the referencing node.
     edges: Vec<Vec<(usize, Span)>>,
+    /// The signature imports, as the file, the index of its import and the
+    /// module named. Each links to its module once loading ends, if the
+    /// program loads that module through an import of its own.
+    signature_imports: Vec<(FileId, usize, Origin)>,
     diagnostics: Vec<FileDiagnostic>,
 }
 
@@ -128,6 +132,7 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
         keys: BTreeMap::new(),
         queue: Vec::new(),
         edges: Vec::new(),
+        signature_imports: Vec::new(),
         diagnostics: Vec::new(),
     };
     let prelude = (0..host.prelude.len())
@@ -177,6 +182,10 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
     }
     while let Some(file) = loader.queue.pop() {
         loader.scan(file, &spec.import_roots);
+    }
+    for (file, index, origin) in std::mem::take(&mut loader.signature_imports) {
+        loader.files[file.index()].imports[index].target =
+            loader.keys.get(&(origin, Role::Module)).copied();
     }
     loader.report_cycles();
     let program = Program {
@@ -430,12 +439,16 @@ impl Loader<'_> {
             };
             let signature_only = used.as_ref().is_some_and(|used| !used.contains(&alias));
             let target = path.and_then(|(path, path_span)| {
+                if signature_only {
+                    let from = self.files[file.index()].origin.clone();
+                    match self.resolve(&from, &path, Role::Module, path_span) {
+                        Ok(origin) => self.signature_imports.push((file, links.len(), origin)),
+                        Err(diagnostic) => self.error(file, *diagnostic),
+                    }
+                    return None;
+                }
                 self.follow(file, &path, path_span, Role::Module, roots)
-                    .inspect(|&target| {
-                        if !signature_only {
-                            self.edges[file.index()].push((target.index(), span));
-                        }
-                    })
+                    .inspect(|&target| self.edges[file.index()].push((target.index(), span)))
             });
             links.push(ImportLink {
                 alias,
@@ -458,8 +471,8 @@ impl Loader<'_> {
     /// Returns the names that a module section of an interface writes
     /// outside its imports and host function signatures, or `None` for
     /// any other file. An import whose alias is not among them is a
-    /// signature import, which names the types of signatures and adds no
-    /// edge to the import graph.
+    /// signature import, which names the types of signatures, adds no edge
+    /// to the import graph and loads nothing.
     fn names_outside_signatures(&self, file: FileId) -> Option<BTreeSet<String>> {
         let f = &self.files[file.index()];
         if !self.host.registry.interface || !matches!(f.origin, Origin::HostModule(_)) {

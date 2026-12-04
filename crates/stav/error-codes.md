@@ -2941,7 +2941,7 @@ A declaration that only a host interface may hold stands in an ordinary file: a 
 fn width(text: Str) -> Int = 0
 ```
 
-Give the function parameter names and a body, as above. The same code is reported inside an interface for a host function whose parameters have names, one with type parameters, and a method of a type that the module does not declare with `opaque`.
+Give the function parameter names and a body, as above. The same code is reported inside an interface for a host function whose parameters have names, one with type parameters, one that takes or returns an opaque type inside another type, such as `List<Buffer>`, and a method of a type that the module does not declare with `opaque`.
 
 ### E0729
 

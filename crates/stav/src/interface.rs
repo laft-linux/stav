@@ -210,7 +210,8 @@ impl Host {
     /// Reads the interface `text` and returns a host and a root that check
     /// files as the application that wrote it checks them. `name` is the
     /// name of the interface file in diagnostics, and `loader` reads every
-    /// file that the interface does not hold.
+    /// file that the interface does not hold. The standard modules are
+    /// those of the interface alone: the loader's are not used.
     ///
     /// The root has the root struct, the profile and the opaque fields of
     /// the interface, and no entries or import roots, which the caller adds.
@@ -221,7 +222,8 @@ impl Host {
     ///
     /// Returns `E0727` diagnostics in the interface file when the text is no
     /// interface of a format this crate reads, when a directive is unknown
-    /// or misplaced, and when a section has an error of its own. A note
+    /// or misplaced, when the root struct or an opaque field of the header
+    /// is not declared, and when a section has an error of its own. A note
     /// gives the code of each such error, and another says so when a newer
     /// version of Stav wrote the interface.
     ///
@@ -275,11 +277,9 @@ impl Host {
                 probe: Some(probe_text),
             },
         );
-        let mut probe_root = RootSpec::library(
-            vec![PathBuf::from(PROBE_ROOT).join("probe.stav")],
-            vec![ImportRoot::new(PROBE_ROOT)],
-        );
-        probe_root.profile = interface.profile;
+        let mut probe_root = interface.root();
+        probe_root.entries = vec![PathBuf::from(PROBE_ROOT).join("probe.stav")];
+        probe_root.import_roots = vec![ImportRoot::new(PROBE_ROOT)];
         if let Err(errors) = crate::check(&probe, &probe_root) {
             let mut sections: BTreeSet<String> =
                 interface.modules.iter().map(|m| m.path.clone()).collect();
@@ -759,10 +759,7 @@ struct InterfaceLoader {
 
 impl Loader for InterfaceLoader {
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
-        match self.std.get(name) {
-            Some(text) => Some(Cow::Owned(text.clone())),
-            None => self.inner.std_module(name),
-        }
+        self.std.get(name).map(|text| Cow::Owned(text.clone()))
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {

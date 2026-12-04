@@ -151,6 +151,7 @@ fn writing_an_interface_twice_gives_the_same_bytes() {
 fn a_file_checks_against_an_interface_as_against_the_host() {
     let text = interface();
     let source = "import \"editor/ui\" as ui\n\
+                  import \"editor/events\" as events\n\
                   tab_width = ui.width(\"ab\") + ui.tab\n\
                   key = ctrl-s\n\
                   let first: Option<Str> = ui.current().line(0)\n\
@@ -218,15 +219,29 @@ fn modules_whose_signatures_name_each_other_form_no_cycle() {
     let text = "#! interface 1 stav 0.1.0\n#! library\n\n\
                 #! module app/a\nimport \"app/b\" as b\nstruct A { n: Int = 1 }\nfn toB(A) -> b.B\n\n\
                 #! module app/b\nimport \"app/a\" as a\nstruct B { n: Int = 1 }\nfn toA(B) -> a.A\n";
-    let loader = MemoryLoader::new().with_file(
-        "etc/lib.stav",
-        "import \"app/a\" as a\nlet n: Int = a.toB(a.A {}).n\n",
-    );
+    let both = "import \"app/a\" as a\nimport \"app/b\" as b\nlet n: Int = a.toB(a.A {}).n\n";
+    let checked = check_library(text, both);
+    assert!(checked.is_ok(), "{}", checked.err().unwrap());
+}
+
+#[test]
+fn a_function_that_names_a_type_of_a_module_not_imported_is_left_out() {
+    let text = "#! interface 1 stav 0.1.0\n#! library\n\n\
+                #! module app/a\nimport \"app/b\" as b\nstruct A { n: Int = 1 }\nfn toB(A) -> b.B\nfn n() -> Int\n\n\
+                #! module app/b\nstruct B { n: Int = 1 }\n";
+    let only = "import \"app/a\" as a\nlet n: Int = a.n()\nlet m: Int = a.toB(a.A {}).n\n";
+    let errors = check_library(text, only).expect_err("`toB` is left out");
+    assert_eq!(codes(&errors), ["E0302"], "{errors}");
+    assert!(errors.to_string().contains("toB"), "{errors}");
+}
+
+/// Checks `source` as the library entry `etc/lib.stav` against `text`.
+fn check_library(text: &str, source: &str) -> Result<stav::Checked, Diagnostics> {
+    let loader = MemoryLoader::new().with_file("etc/lib.stav", source);
     let (host, mut root) = Host::from_interface("app.stav", text, loader).expect("valid");
     root.entries.push("etc/lib.stav".into());
     root.import_roots.push(ImportRoot::new("etc"));
-    let checked = check(&host, &root);
-    assert!(checked.is_ok(), "{}", checked.err().unwrap());
+    check(&host, &root)
 }
 
 #[test]
@@ -510,4 +525,77 @@ fn an_uppercase_alias_used_outside_signatures_counts_for_cycles() {
             .any(|item| item.diagnostic.notes[0] == "the error is `E0703`"),
         "{errors}"
     );
+}
+
+#[test]
+fn a_missing_root_struct_or_opaque_field_is_refused() {
+    let missing = "#! interface 1 stav 0.1.0\n#! root Missing\n\nstruct Config { a: Int = 1 }\n";
+    let errors = interface_errors(missing);
+    assert_eq!(codes(&errors), ["E0727"], "{errors}");
+    assert!(errors.to_string().contains("Missing"), "{errors}");
+    let field = "#! interface 1 stav 0.1.0\n#! root Config\n#! opaque Config.nope\n\n\
+                 struct Config { a: Int = 1 }\n";
+    let errors = interface_errors(field);
+    assert_eq!(codes(&errors), ["E0727"], "{errors}");
+    assert!(errors.to_string().contains("nope"), "{errors}");
+}
+
+#[test]
+fn the_loader_serves_no_std_module_that_the_interface_lacks() {
+    let text = "#! interface 1 stav 0.1.0\n#! library\n";
+    let loader = MemoryLoader::new()
+        .with_std("extra", "let n: Int = 1\n")
+        .with_file(
+            "etc/lib.stav",
+            "import \"std/extra\" as extra\nlet n: Int = extra.n\n",
+        );
+    let (host, mut root) = Host::from_interface("app.stav", text, loader).expect("valid");
+    root.entries.push("etc/lib.stav".into());
+    root.import_roots.push(ImportRoot::new("etc"));
+    let errors = check(&host, &root).expect_err("no such std module");
+    assert_eq!(codes(&errors), ["E0701"], "{errors}");
+}
+
+#[test]
+fn a_host_function_may_not_share_a_name_with_a_declaration_of_its_section() {
+    let text = "#! interface 1 stav 0.1.0\n#! library\n\n\
+                #! module app/a\nimport \"std/x\" as x\nfn f(n: Int) -> Int = n\nlet g: Int = 1\n\
+                fn f(Int) -> Int\nfn g() -> Int\nfn x() -> Int\n\n#! module std/x\n";
+    let errors = interface_errors(text);
+    assert_eq!(codes(&errors), ["E0727", "E0727", "E0727"], "{errors}");
+    assert!(
+        errors
+            .iter()
+            .all(|item| item.diagnostic.notes[0] == "the error is `E0306`"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn an_opaque_type_inside_another_type_is_refused() {
+    let text = "#! interface 1 stav 0.1.0\n#! library\n\n\
+                #! module app/a\nopaque Buf\nfn all() -> List<Buf>\nfn Buf.peers(Buf) -> Option<Buf>\n";
+    let errors = interface_errors(text);
+    assert_eq!(codes(&errors), ["E0727", "E0727"], "{errors}");
+    assert!(
+        errors
+            .iter()
+            .all(|item| item.diagnostic.notes[0] == "the error is `E0728`"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_function_left_out_by_the_host_is_left_out_by_its_interface() {
+    let source = "import \"editor/ui\" as ui\nlet event: Str = ui.last().name\n";
+    let loader = MemoryLoader::new().with_file("etc/editor.stav", source);
+    let mut host = editor();
+    host.loader = Box::new(loader);
+    let mut root = config_root();
+    root.entries.push("etc/editor.stav".into());
+    root.import_roots.push(ImportRoot::new("etc"));
+    let by_host = check(&host, &root).expect_err("`last` names an unimported type");
+    let by_interface = check_against(&interface(), source).expect_err("the same");
+    assert_eq!(codes(&by_host), ["E0302"]);
+    assert_eq!(by_interface.to_string(), by_host.to_string());
 }

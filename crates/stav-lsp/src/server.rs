@@ -614,6 +614,9 @@ impl Server {
             return analysis;
         }
         let found = self.includer(path, |candidate, source| {
+            if let Ok(Some(named)) = interface::find(candidate, source) {
+                return self.hosted_part(candidate, text, path, &named);
+            }
             declares_root(source).then(|| self.root_analysis(candidate, text, path, true))
         });
         if let Some(found) = found {
@@ -699,6 +702,20 @@ impl Server {
             }
         });
         found.filter(|f| !f.blocked).unwrap_or(analysis)
+    }
+
+    /// Checks `document`, a part file that names no interface, through the
+    /// entry `entry`, which names `named`. The interface is read as it is
+    /// stored, without a download.
+    fn hosted_part(
+        &self,
+        entry: &Path,
+        text: &str,
+        document: &Path,
+        named: &Named,
+    ) -> Option<Analysis> {
+        let loaded = self.store.as_ref()?.read(&named.reference).ok()?;
+        Some(self.hosted_root(entry, text, document, named, &loaded)).filter(|a| !a.blocked)
     }
 
     /// Checks the root of the interface `loaded`, which `named` names, with

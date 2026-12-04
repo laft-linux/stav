@@ -577,7 +577,7 @@ The interface holds the header of the root, the prelude, and a section for every
 
 The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
 
-`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, and returns the `E0727` errors of an interface that cannot be used. Its host functions have no body, so evaluating a call of one fails.
+`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, though not for standard modules, which come from the interface alone. It returns the `E0727` errors of an interface that cannot be used, including a root struct or an opaque field that the interface does not declare. Its host functions have no body, so evaluating a call of one fails.
 
 ## The API documentation
 

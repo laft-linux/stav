@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::Checker;
-use super::decls::TypeItem;
+use super::decls::{TypeItem, ValueItem};
 use super::host_fns::HostFn;
 use super::load::FileId;
 use super::types::{OpaqueDef, OpaqueId, Type, TypeId};
@@ -150,8 +150,38 @@ impl Checker<'_> {
         })
     }
 
+    /// Returns where the function, `let` or import alias `name` of `file`
+    /// is declared, if the file declares one.
+    fn value_span(&self, file: FileId, name: &str) -> Option<Span> {
+        match self.scopes[file.index()].values.get(name)? {
+            ValueItem::Global(global) => Some(self.globals[global.index()].span),
+            ValueItem::Module(_) => self
+                .program
+                .file(file)
+                .imports
+                .iter()
+                .find(|link| link.alias == name)
+                .map(|link| link.alias_span),
+        }
+    }
+
+    /// Returns whether `ty` holds an opaque type inside another type.
+    fn nests_opaque(&self, ty: TypeId) -> bool {
+        let holds = |inner: TypeId| {
+            matches!(self.types.get(inner), Type::Opaque(_)) || self.nests_opaque(inner)
+        };
+        match self.types.get(ty) {
+            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => holds(*t),
+            Type::Map(k, v) => holds(*k) || holds(*v),
+            Type::Fn(params, ret) => params.iter().any(|&p| holds(p)) || holds(*ret),
+            _ => false,
+        }
+    }
+
     /// Declares the host functions of the module sections of an interface,
-    /// with the types their signatures name.
+    /// with the types their signatures name. As for a host, a function
+    /// whose signature names a type of a module that the program does not
+    /// import is left out.
     pub(super) fn declare_interface_functions(&mut self) {
         let program = self.program;
         for (index, file) in program.files.iter().enumerate() {
@@ -197,7 +227,13 @@ impl Checker<'_> {
                     None => None,
                 };
                 let key = (receiver, name.text().to_owned());
-                if let Some(&first) = spans.get(&key) {
+                let first = spans.get(&key).copied().or_else(|| {
+                    receiver
+                        .is_none()
+                        .then(|| self.value_span(id, name.text()))
+                        .flatten()
+                });
+                if let Some(first) = first {
                     self.duplicate(id, name.text(), name.span(), first);
                     continue;
                 }
@@ -216,6 +252,30 @@ impl Checker<'_> {
                     Some(ty) => self.resolve_type(id, ty, None),
                     None => TypeId::ERROR,
                 };
+                if params
+                    .iter()
+                    .chain([&result])
+                    .any(|&ty| self.types.has_error(ty))
+                {
+                    continue;
+                }
+                let whole = usize::from(receiver.is_some());
+                if params[whole..]
+                    .iter()
+                    .chain([&result])
+                    .any(|&ty| self.nests_opaque(ty))
+                {
+                    self.error(
+                        id,
+                        Diagnostic::error(
+                            "E0728",
+                            name.span(),
+                            "a host function takes or returns an opaque type inside another type",
+                        )
+                        .with_help("take or return the opaque type as a whole"),
+                    );
+                    continue;
+                }
                 self.host_fns.push(
                     HostFn {
                         module: module.clone(),

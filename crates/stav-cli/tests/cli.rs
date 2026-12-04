@@ -2132,3 +2132,33 @@ fn check_uses_a_stale_copy_with_a_warning_when_revalidation_fails() {
     let offline = stav(&dir, &["check", "--offline", "repo/editor.stav"], "");
     assert_eq!(offline, "status: 0\n--- stdout\n--- stderr\n");
 }
+
+#[test]
+fn std_does_not_apply_to_a_file_that_names_an_interface() {
+    let dir = fixture(
+        "std_does_not_apply_to_a_file_that_names_an_interface",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/host.stav", EDITOR),
+            ("std/extra.stav", "let n: Int = 1\n"),
+            (
+                "repo/editor.stav",
+                "#! host ./host.stav\nimport \"std/extra\" as extra\ntab_width = extra.n\n",
+            ),
+        ],
+    );
+    let output = stav(
+        &dir,
+        &[
+            "--color",
+            "never",
+            "check",
+            "--std",
+            "std",
+            "repo/editor.stav",
+        ],
+        "",
+    );
+    assert!(output.starts_with("status: 1\n"), "{output}");
+    assert!(output.contains("error[E0701]"), "{output}");
+}

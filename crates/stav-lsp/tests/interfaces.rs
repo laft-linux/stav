@@ -319,3 +319,41 @@ fn every_download_question_has_its_own_id() {
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
 }
+
+#[test]
+fn a_part_is_checked_through_the_hosted_entry_that_includes_it() {
+    let dir = Dir::new();
+    dir.file("data/stav/hosts/editor.stav", EDITOR);
+    dir.file(
+        "repo/editor.stav",
+        "#! host editor\ninclude \"./part.stav\"\nname = \"main\"\n",
+    );
+    let text = "import \"editor/ui\" as ui\ntab_width = ui.width(2)\n";
+    let path = dir.file("repo/part.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0401"]);
+}
+
+#[test]
+fn definition_into_a_url_copy_skips_its_header_line() {
+    let dir = Dir::new();
+    let copy = dir.cache(EDITOR, 0);
+    let text = format!("#! host {URL}\nimport \"editor/ui\" as ui\ntab_width = ui.width(\"ab\")\n");
+    let path = dir.file("repo/editor.stav", &text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, &text);
+    assert_eq!(published(&mut server, &path), json!([]));
+    let found = request(
+        &mut server,
+        "textDocument/definition",
+        &path,
+        &text,
+        "width(",
+    );
+    assert_eq!(found["uri"], uri(&copy));
+    let line = EDITOR[..EDITOR.find("fn width").expect("declared")]
+        .matches('\n')
+        .count();
+    assert_eq!(found["range"]["start"]["line"], line + 1);
+}
