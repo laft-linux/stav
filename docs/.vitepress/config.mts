@@ -4,6 +4,18 @@ import { birch, stavLanguage, tar } from './syntax'
 
 const repo = 'https://github.com/laft-linux/stav'
 
+/** The docs of the latest release, which Cloudflare Pages builds from the `docs` branch. */
+const releasedDocs = 'https://stav.qaidvoid.dev'
+
+/** The docs of `main`, which describe changes that are not released yet. */
+const unreleasedDocs = 'https://main.stav-9du.pages.dev'
+
+/** The open release pull request, whose changelog lists what `main` adds. */
+const unreleasedChanges = `${repo}/pulls?q=is%3Apr+is%3Aopen+label%3Arelease`
+
+/** Whether this build is the docs of the latest release. */
+const released = process.env.CF_PAGES_BRANCH === 'docs'
+
 /**
  * Drops the lines of a Rust example that rustdoc hides: those that start
  * with `# ` or are a lone `#`. They give the doctests their context, and
@@ -26,6 +38,12 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   appearance: true,
+
+  vite: {
+    define: {
+      __UNRELEASED__: JSON.stringify(released ? null : { released: releasedDocs, changes: unreleasedChanges }),
+    },
+  },
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${process.env.DOCS_BASE ?? '/'}favicon.svg` }],
@@ -64,8 +82,11 @@ export default defineConfig({
       { text: 'Reference', link: '/reference/lexical-structure', activeMatch: '/reference/' },
       { text: 'Examples', link: '/examples/application', activeMatch: '/examples/' },
       {
-        text: 'Releases',
+        text: released ? 'Released' : 'main',
         items: [
+          released
+            ? { text: 'Unreleased docs', link: unreleasedDocs }
+            : { text: 'Released docs', link: releasedDocs },
           { text: 'Changelog', link: `${repo}/blob/main/CHANGELOG.md` },
           { text: 'stav on crates.io', link: 'https://crates.io/crates/stav' },
           { text: 'API documentation', link: 'https://docs.rs/stav' },

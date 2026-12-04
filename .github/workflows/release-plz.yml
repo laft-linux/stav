@@ -50,6 +50,26 @@ jobs:
     with:
       tag: ${{ needs.release-plz-release.outputs.tag }}
 
+  docs-branch:
+    name: Move the docs branch
+    needs: release-plz-release
+    if: ${{ needs.release-plz-release.outputs.tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Cloudflare Pages publishes the docs branch as the public site.
+      - name: Point the docs branch at the release tag
+        env:
+          TAG: ${{ needs.release-plz-release.outputs.tag }}
+        run: |
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git push --force origin "refs/tags/$TAG^{commit}:refs/heads/docs"
+
   release-plz-pr:
     name: Release-plz PR
     if: ${{ github.repository_owner == 'laft-linux' }}
