@@ -26,7 +26,7 @@ use crate::report::{Color, Emitter, MessageFormat};
 
 /// Formats, type checks and evaluates Stav programs.
 #[derive(Debug, Parser)]
-#[command(name = "stav", version)]
+#[command(name = "stav", version = env!("STAV_VERSION"))]
 struct Cli {
     /// How diagnostics are written to standard error.
     #[arg(long, global = true, value_enum, default_value_t = MessageFormat::Human)]
