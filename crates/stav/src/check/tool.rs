@@ -51,7 +51,8 @@ impl Checked {
     /// what it declares, as a use of its name does, so the name of a
     /// struct, field, type, variant or function shows its declaration and
     /// doc comment. A file that does not parse is described as far as the
-    /// parser recovered it.
+    /// parser recovered it, and the search for an ancestor stops at the
+    /// text the parser skipped, which describes nothing.
     ///
     /// A part file included in several places is described as at its first
     /// include.
@@ -83,6 +84,7 @@ impl Checked {
             .find(|(_, file)| node.belongs_to(&file.parsed.tree))
             .map(|(index, _)| FileId::new(index))?;
         node.ancestors()
+            .take_while(|node| node.kind() != NodeKind::Error)
             .find_map(|node| self.describe_node(file, node))
     }
 

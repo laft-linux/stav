@@ -209,8 +209,9 @@ fn analyze_gives_the_tree_of_a_program_that_does_not_parse() {
         .cover(at(text, "port", 0))
         .expect("the offset is covered");
     assert_eq!(
-        analyzed.describe(port).map(|found| found.detail).as_deref(),
-        Some("struct Root")
+        analyzed.describe(port),
+        None,
+        "skipped text describes nothing"
     );
     assert!(root.cover(text.len() - 1).is_some());
     assert!(analyzed.eval(&Limits::default()).is_err());
@@ -545,5 +546,36 @@ fn a_type_error_is_held_back_while_a_file_does_not_parse() {
     assert_eq!(
         codes(one(fixed).errors().expect("the port is a Str")),
         ["E0401"]
+    );
+}
+
+#[test]
+fn hover_stops_at_the_error_node_around_a_broken_part() {
+    let source = "struct Root {\n  a: Int = 1\n  b: Int = )\n}\n";
+    let loader = MemoryLoader::new().with_file("app/main.stav", source);
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let analyzed = analyze(&Host::new(loader), &root);
+    let file = analyzed.files().next().expect("one file").0;
+    let tree = analyzed.syntax(file).expect("a tree");
+    let stray = tree
+        .cover(source.find(')').expect("a stray paren"))
+        .expect("a node");
+    assert!(
+        stray
+            .ancestors()
+            .any(|node| node.kind() == stav::NodeKind::Error),
+        "the paren is inside an error node"
+    );
+    assert_eq!(analyzed.describe(stray), None);
+    let named = tree
+        .cover(source.find("a:").expect("a field"))
+        .expect("a node");
+    assert_eq!(
+        analyzed.describe(named).map(|d| d.detail).as_deref(),
+        Some("a: Int")
     );
 }
