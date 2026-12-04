@@ -408,7 +408,7 @@ fn host_input(host: &Host, module: &str, source: &str) -> String {
 /// assert_eq!(error.help.as_deref(), Some("did you mean `debug`?"));
 /// ```
 pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
-    let checked = analyze(host, root);
+    let checked = run(host, root, false);
     match &checked.errors {
         Some(errors) => Err(errors.clone()),
         None => Ok(checked),
@@ -423,12 +423,13 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
 /// every case: [`Checked::errors`] holds the errors with the warnings, and
 /// [`Checked::warnings`] the warnings alone.
 ///
-/// The checker runs only on a program whose files load and parse. One that
-/// does not, or that imports a file the loader cannot read, has syntax
-/// trees and diagnostics but no types, so [`Checked::describe`] answers
-/// little. A program with type errors is checked as far as the checker
-/// goes, and the editor shows its errors while its other names still
-/// resolve.
+/// The checker runs on every program, also on one with syntax errors or an
+/// import that the loader cannot read. A broken construct and the names of
+/// a missing file get an unknown type, so the rest of the program keeps its
+/// types and [`Checked::describe`] answers for it. While any file fails to
+/// load or parse, only those failures are reported, because what the
+/// checker would add then is mostly their consequence. Once every file
+/// parses, the checker's errors are reported as [`check`] reports them.
 ///
 /// Nothing evaluates a program with errors: the methods that would, such as
 /// [`Checked::eval`] and [`Checked::prepare`], return its errors instead.
@@ -450,6 +451,14 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
 /// assert!(analyzed.eval(&Limits::default()).is_err());
 /// ```
 pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
+    run(host, root, true)
+}
+
+/// Loads and checks a root. With `tolerant`, the checker runs on a program
+/// that fails to load or parse too, for the types a tool reads; without it,
+/// such a program is not checked, because its checker diagnostics would not
+/// be reported.
+fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
     let (program, mut found) = load::load(host, root);
     for (i, file) in program.files.iter().enumerate() {
         let id = Some(FileId::new(i));
@@ -464,17 +473,19 @@ pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
             diagnostic,
         }));
     }
-    let parses = !found
+    let loaded = !found
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
     let (checked, parts) = {
         let mut checker = Checker::new(&program, host, root.profile);
-        if parses {
+        if loaded || tolerant {
             checker.run(root);
         }
         checker.finish()
     };
-    found.extend(checked);
+    if loaded {
+        found.extend(checked);
+    }
     let diagnostics = diagnostics(&program, found);
     let errors = diagnostics.has_errors().then(|| diagnostics.clone());
     let warnings = Diagnostics {

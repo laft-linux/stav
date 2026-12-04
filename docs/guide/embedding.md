@@ -266,7 +266,7 @@ let ours = errors.with_items(errors.iter().map(|item| match item.diagnostic.code
 
 ## For a tool: a program with errors
 
-An editor works on programs that do not check yet. `analyze` checks a root like `check` does and returns the result in every case: `errors()` holds the errors with the warnings, and `warnings()` the warnings alone. The checker runs only on a program whose files load and parse, so a program with a syntax error or an import the loader cannot read has syntax trees and diagnostics but no types. Nothing evaluates a program with errors, so `eval`, `prepare` and their siblings return them instead.
+An editor works on programs that do not check yet. `analyze` checks a root like `check` does and returns the result in every case: `errors()` holds the errors with the warnings, and `warnings()` the warnings alone. The checker runs on a program with a syntax error or an import that the loader cannot read too: a broken construct and the names of a missing file get an unknown type, and the rest of the program keeps its types. While a file fails to load or parse, only those failures are reported, because what the checker would add then is mostly their consequence. Nothing evaluates a program with errors, so `eval`, `prepare` and their siblings return them instead.
 
 ```rust
 use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, analyze};

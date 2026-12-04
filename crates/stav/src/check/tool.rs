@@ -47,9 +47,8 @@ impl Checked {
     ///
     /// The node comes from [`Checked::syntax`]. When the node itself has no
     /// meaning, the nearest ancestor that has one is described, so the dot
-    /// of a field access describes that access. Returns `None` for a node
-    /// of a file that does not parse, other than an `import` or an
-    /// `include`, which the loader resolves.
+    /// of a field access describes that access. A file that does not parse
+    /// is described as far as the parser recovered it.
     ///
     /// A part file included in several places is described as at its first
     /// include.

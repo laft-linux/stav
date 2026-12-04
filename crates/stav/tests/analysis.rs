@@ -417,3 +417,79 @@ fn a_declaration_shows_what_it_declares() {
     assert_eq!(detail, "let first: Int");
     assert_eq!(definition.as_deref(), Some("first"));
 }
+
+#[test]
+fn a_syntax_error_leaves_the_rest_of_the_file_typed() {
+    let text = "struct Root { port: Int = 1 }\nlet n = 1 + 2\nlet broken = (1 +\nlet m = n * 2\n";
+    let analyzed = one(text);
+    let errors = analyzed.errors().expect("the file does not parse");
+    assert!(
+        codes(errors).iter().all(|code| code.starts_with("E02")),
+        "{errors}"
+    );
+    assert_eq!(shown(&analyzed, text, "1 + 2", 0).0, "Int");
+    assert_eq!(shown(&analyzed, text, "n = 1", 0).0, "let n: Int");
+    assert_eq!(shown(&analyzed, text, "n * 2", 0).0, "let n: Int");
+    assert!(analyzed.eval(&Limits::default()).is_err());
+}
+
+#[test]
+fn an_unfinished_member_access_still_resolves_its_module() {
+    let main = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.base }\nlet x = lib.\n";
+    let loader = MemoryLoader::new()
+        .with_file("app/main.stav", main)
+        .with_file("app/lib.stav", LIB);
+    let analyzed = analyze(&Host::new(loader), &root_of());
+    assert!(analyzed.errors().is_some());
+    assert_eq!(shown(&analyzed, main, "lib.base", 0).0, "module lib");
+    assert_eq!(shown(&analyzed, main, "base }", 0).0, "let base: Int");
+    assert_eq!(shown(&analyzed, main, "lib.\n", 0).0, "module lib");
+}
+
+#[test]
+fn an_unresolved_import_leaves_the_other_names_typed() {
+    let text = "import \"./missing.stav\" as gone\nstruct Root { n: Int = gone.x }\n\
+                let n = 1 + 2\nfn twice(x: Int) -> Int = x * 2\nlet m = twice(n)\n";
+    let analyzed = one(text);
+    let errors = analyzed.errors().expect("the import does not resolve");
+    assert_eq!(codes(errors).len(), 1, "{errors}");
+    assert_eq!(shown(&analyzed, text, "n = 1", 0).0, "let n: Int");
+    assert_eq!(
+        shown(&analyzed, text, "twice(n)", 0).0,
+        "fn twice(x: Int) -> Int"
+    );
+    assert_eq!(shown(&analyzed, text, "m = twice", 0).0, "let m: Int");
+    assert!(described(&analyzed, text, "gone.x", 0).is_none_or(|found| found.definition.is_none()));
+}
+
+#[test]
+fn a_syntax_error_in_an_imported_file_leaves_the_importer_typed() {
+    let main = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.add(1, 2) }\nlet m = lib.add(3, 4)\n";
+    let lib = "## Adds two numbers.\nfn add(a: Int, b: Int) -> Int = a + b\nlet broken = [1,\n";
+    let loader = MemoryLoader::new()
+        .with_file("app/main.stav", main)
+        .with_file("app/lib.stav", lib);
+    let analyzed = analyze(&Host::new(loader), &root_of());
+    assert!(analyzed.errors().is_some());
+    assert_eq!(shown(&analyzed, main, "m = lib", 0).0, "let m: Int");
+    let (detail, doc, definition) = shown(&analyzed, main, "add(3", 0);
+    assert_eq!(detail, "fn add(a: Int, b: Int) -> Int");
+    assert_eq!(doc.as_deref(), Some("Adds two numbers."));
+    assert_eq!(definition.as_deref(), Some("add"));
+}
+
+#[test]
+fn a_type_error_is_held_back_while_a_file_does_not_parse() {
+    let broken = "struct Root { port: Int = \"443\" }\nlet n = (1 +\n";
+    let analyzed = one(broken);
+    let errors = analyzed.errors().expect("the file does not parse");
+    assert!(
+        codes(errors).iter().all(|code| code.starts_with("E02")),
+        "{errors}"
+    );
+    let fixed = "struct Root { port: Int = \"443\" }\nlet n = (1 + 2)\n";
+    assert_eq!(
+        codes(one(fixed).errors().expect("the port is a Str")),
+        ["E0401"]
+    );
+}
