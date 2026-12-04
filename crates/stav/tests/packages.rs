@@ -1195,3 +1195,29 @@ fn json(evaluated: &stav::Evaluated) -> String {
         .render(stav::Format::Json)
         .expect("the value renders")
 }
+
+#[cfg(unix)]
+#[test]
+fn a_lock_that_is_a_fifo_is_refused_without_blocking() {
+    let fixture = Fixture::new("fifo-lock").manifest(&[]);
+    let lock = fixture.project().join("stav.lock");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&lock)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+    let error = fixture.packages().expect_err("a FIFO is no lock");
+    assert!(
+        error.to_string().contains("is not a regular file"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_lock_larger_than_a_source_is_refused() {
+    let fixture = Fixture::new("huge-lock")
+        .manifest(&[])
+        .lock_text(&" ".repeat(stav::MAX_SOURCE_LEN + 1));
+    let error = fixture.packages().expect_err("the lock is too large");
+    assert!(error.to_string().contains("is larger than"), "{error}");
+}

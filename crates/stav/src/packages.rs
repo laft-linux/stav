@@ -122,9 +122,9 @@ impl Packages {
         let manifest_text = read_text(&manifest_path)?;
         let root = manifest::check(&manifest_text).map_err(PackageError::Manifest)?;
         let lock_path = dir.join("stav.lock");
-        let lock_text = match fs::read_to_string(&lock_path) {
+        let lock_text = match read_text(&lock_path) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(PackageError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(lock_error(
                     &lock_path,
                     "run `stav fetch`",
@@ -134,12 +134,7 @@ impl Packages {
                     ),
                 ));
             }
-            Err(error) => {
-                return Err(PackageError::Io {
-                    path: lock_path,
-                    error,
-                });
-            }
+            Err(error) => return Err(error),
         };
         let lock = Lock::parse(&lock_text).map_err(|error| {
             lock_error(
@@ -179,6 +174,13 @@ impl Packages {
     /// Returns the number of locked packages.
     pub fn len(&self) -> usize {
         self.packages.len()
+    }
+
+    /// Returns the directory of the files of the package `name`, whose
+    /// files a program names `pkg/<name>/<path>`: its tree in the cache,
+    /// or the directory of a package by path.
+    pub fn dir(&self, name: &str) -> Option<&Path> {
+        self.packages.get(name).map(|locked| locked.tree.as_path())
     }
 
     /// The manifest, the lock, the manifest of every package and the hash
@@ -411,11 +413,29 @@ fn lock_error(path: &Path, help: &str, message: String) -> PackageError {
     ))
 }
 
+/// Reads a manifest or a lock. It must be a regular file no larger than a
+/// source, so that a FIFO or a device in its place cannot block or exhaust
+/// the reader; the metadata is checked before the file is opened, because
+/// opening a FIFO blocks.
 fn read_text(path: &Path) -> Result<String, PackageError> {
-    fs::read_to_string(path).map_err(|error| PackageError::Io {
+    let io_error = |error| PackageError::Io {
         path: path.to_path_buf(),
         error,
-    })
+    };
+    let metadata = fs::metadata(path).map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(io_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "is not a regular file",
+        )));
+    }
+    if metadata.len() > crate::MAX_SOURCE_LEN as u64 {
+        return Err(io_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("is larger than {} bytes", crate::MAX_SOURCE_LEN),
+        )));
+    }
+    fs::read_to_string(path).map_err(io_error)
 }
 
 fn load_error(error: io::Error) -> LoadError {
