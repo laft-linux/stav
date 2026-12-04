@@ -2,10 +2,12 @@
 //! it.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use stav_lsp::{Options, Server};
@@ -41,7 +43,11 @@ impl Drop for Dir {
 }
 
 fn uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    let path = path.to_string_lossy().replace('\\', "/");
+    match path.starts_with('/') {
+        true => format!("file://{path}"),
+        false => format!("file:///{path}"),
+    }
 }
 
 fn initialized(capabilities: Value) -> Server {
@@ -313,27 +319,96 @@ fn an_unknown_request_is_an_error_and_shutdown_comes_before_exit() {
     assert!(server.is_shut_down());
 }
 
-fn send(stream: &mut UnixStream, message: &Value) {
-    let body = message.to_string();
-    write!(stream, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("the message is sent");
+/// An editor connected to a server that runs on its own thread, over a
+/// pipe in each direction.
+struct Editor {
+    input: io::PipeWriter,
+    replies: mpsc::Receiver<Value>,
+    server: thread::JoinHandle<io::Result<bool>>,
 }
 
-fn receive(reader: &mut BufReader<UnixStream>) -> Value {
+impl Editor {
+    fn start() -> Self {
+        let (server_input, input) = io::pipe().expect("a pipe to the server");
+        let (output, server_output) = io::pipe().expect("a pipe from the server");
+        let server = thread::spawn(move || {
+            stav_lsp::run(
+                BufReader::new(server_input),
+                server_output,
+                Options::default(),
+            )
+        });
+        let (sender, replies) = mpsc::channel();
+        thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            while let Some(message) = read_frame(&mut output) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            input,
+            replies,
+            server,
+        }
+    }
+
+    fn send(&mut self, message: &Value) {
+        let body = message.to_string();
+        self.raw(format!("Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
+        self.input.write_all(bytes).expect("the message is sent");
+    }
+
+    /// Returns the next message from the server, failing the test when none
+    /// arrives within ten seconds.
+    fn receive(&self) -> Value {
+        self.replies
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the server answers within ten seconds")
+    }
+
+    /// Shuts the server down and returns whether it exited cleanly.
+    fn finish(mut self, id: i64) -> bool {
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "shutdown"}));
+        assert_eq!(self.receive()["id"], id);
+        self.send(&json!({"jsonrpc": "2.0", "method": "exit"}));
+        self.server
+            .join()
+            .expect("the server thread ends")
+            .expect("the output is written")
+    }
+}
+
+fn read_frame(reader: &mut impl BufRead) -> Option<Value> {
     let mut length = 0;
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).expect("a header line");
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
         let line = line.trim_end();
         if line.is_empty() {
             break;
         }
         if let Some(value) = line.strip_prefix("Content-Length: ") {
-            length = value.parse().expect("a length");
+            length = value.parse().ok()?;
         }
     }
     let mut body = vec![0; length];
-    reader.read_exact(&mut body).expect("the body");
-    serde_json::from_slice(&body).expect("the body is JSON")
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn did_open(path: &Path, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri(path), "languageId": "stav", "version": 1, "text": text}}})
+}
+
+fn did_change(path: &Path, version: i64, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri(path), "version": version}, "contentChanges": [{"text": text}]}})
 }
 
 #[test]
@@ -341,39 +416,61 @@ fn the_server_runs_over_framed_streams_and_publishes_after_a_pause() {
     let dir = Dir::new();
     let text = "struct Root { port: Int = \"443\" }\n";
     let path = dir.file("main.stav", text);
-    let (mut editor, server_side) = UnixStream::pair().expect("a socket pair");
-    let output = server_side.try_clone().expect("a second handle");
-    let server = std::thread::spawn(move || {
-        stav_lsp::run(BufReader::new(server_side), output, Options::default())
-    });
-    let mut reader = BufReader::new(editor.try_clone().expect("a reader"));
-    send(
-        &mut editor,
+    let mut editor = Editor::start();
+    editor.send(
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
     );
-    assert_eq!(receive(&mut reader)["id"], 1);
-    send(
-        &mut editor,
-        &json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri(&path), "languageId": "stav", "version": 1, "text": text}}}),
-    );
-    let published = receive(&mut reader);
+    assert_eq!(editor.receive()["id"], 1);
+    editor.send(&did_open(&path, text));
+    let published = editor.receive();
     assert_eq!(published["method"], "textDocument/publishDiagnostics");
     assert_eq!(published["params"]["diagnostics"][0]["code"], "E0401");
-    editor
-        .write_all(b"Content-Length: 3\r\n\r\n{x}")
-        .expect("sent");
-    assert_eq!(receive(&mut reader)["error"]["code"], -32700);
-    send(
-        &mut editor,
-        &json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+    editor.raw(b"Content-Length: 3\r\n\r\n{x}");
+    assert_eq!(editor.receive()["error"]["code"], -32700);
+    assert!(editor.finish(2));
+}
+
+#[test]
+fn a_bad_frame_is_reported_and_the_next_one_is_answered() {
+    let mut editor = Editor::start();
+    editor.raw(b"Content-Length: abc\r\n\r\n{}\r\n");
+    editor.send(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
     );
-    assert_eq!(receive(&mut reader)["id"], 2);
-    send(&mut editor, &json!({"jsonrpc": "2.0", "method": "exit"}));
-    let clean = server
-        .join()
-        .expect("the server thread ends")
-        .expect("the output is written");
-    assert!(clean);
+    let error = editor.receive();
+    assert_eq!(error["error"]["code"], -32700);
+    assert_eq!(
+        error["error"]["message"],
+        "the Content-Length header is not a number"
+    );
+    assert_eq!(editor.receive()["id"], 1);
+    assert!(editor.finish(2));
+}
+
+#[test]
+fn changes_in_quick_succession_are_published_once() {
+    let dir = Dir::new();
+    let path = dir.file("main.stav", "struct Root { n: Int = 1 }\n");
+    let mut editor = Editor::start();
+    editor.send(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+    );
+    assert_eq!(editor.receive()["id"], 1);
+    editor.send(&did_open(&path, "struct Root { n: Int = 1 }\n"));
+    for version in 2..6 {
+        editor.send(&did_change(
+            &path,
+            version,
+            &format!("struct Root {{ n: Int = \"{version}\" }}\n"),
+        ));
+    }
+    let published = editor.receive();
+    assert_eq!(published["method"], "textDocument/publishDiagnostics");
+    assert_eq!(published["params"]["diagnostics"][0]["code"], "E0401");
+    assert!(
+        editor.finish(2),
+        "no second publication came before the shutdown"
+    );
 }
 
 fn published(server: &mut Server, path: &Path) -> Value {
@@ -541,4 +638,216 @@ fn semantic_tokens_of_a_long_line_take_linear_time() {
         "took {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn requests_before_initialize_and_after_shutdown_are_refused() {
+    let mut server = Server::new(Options::default());
+    let early = server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "shutdown"}));
+    assert_eq!(early[0]["error"]["code"], -32002);
+    let dir = Dir::new();
+    let path = dir.file("main.stav", "struct Root { n: Int = \"x\" }\n");
+    assert!(
+        server
+            .handle(&did_open(&path, "struct Root { n: Int = \"x\" }\n"))
+            .is_empty()
+    );
+    assert!(
+        !server.has_stale_diagnostics(),
+        "a notification before initialize is dropped"
+    );
+    let mut server = initialized(json!({}));
+    let no_method = server.handle(&json!({"jsonrpc": "2.0", "id": 2}));
+    assert_eq!(no_method[0]["error"]["code"], -32600);
+    let response = server.handle(&json!({"jsonrpc": "2.0", "id": "stav/watch", "result": null}));
+    assert!(
+        response.is_empty(),
+        "a response to the server's request is dropped"
+    );
+    request(&mut server, "shutdown", Value::Null);
+    let late = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {}}));
+    assert_eq!(late[0]["error"]["code"], -32600);
+}
+
+#[test]
+fn a_closed_document_gets_empty_diagnostics_and_others_answer_nothing() {
+    let dir = Dir::new();
+    let text = "struct Root { n: Int = \"x\" }\n";
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    assert_eq!(
+        published(&mut server, &path).as_array().map(Vec::len),
+        Some(1)
+    );
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    assert_eq!(published(&mut server, &path), json!([]));
+    let hover = request(&mut server, "textDocument/hover", at(&path, text, "n:"));
+    assert_eq!(
+        hover,
+        Value::Null,
+        "a document that is not open is not answered"
+    );
+}
+
+#[test]
+fn hover_counts_utf8_positions_when_the_editor_offers_them() {
+    let dir = Dir::new();
+    let text =
+        "import \"./lib.stav\" as lib\nstruct Root { s: Str = \"é\" + toStr(lib.add(1, 2)) }\n";
+    dir.file("lib.stav", LIB);
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({"general": {"positionEncodings": ["utf-8"]}}));
+    open(&mut server, &path, text);
+    let offset = text.find("add(").expect("a call");
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let params = json!({"textDocument": {"uri": uri(&path)}, "position": {"line": 1, "character": offset - line_start}});
+    let hover = request(&mut server, "textDocument/hover", params);
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|v| v.contains("fn add")),
+        "{hover}"
+    );
+}
+
+#[test]
+fn a_document_in_a_subdirectory_imports_beside_itself() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("app")).expect("created");
+    dir.file("app/lib.stav", LIB);
+    let text = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.add(1, 2) }\n";
+    let path = dir.file("app/main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[test]
+fn warnings_stay_beside_the_errors_of_evaluation() {
+    let dir = Dir::new();
+    let text = "struct Root { n: Int = 1 / 0 }\n## Attached to nothing.\n";
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    let codes: Vec<&str> = items
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|item| item["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"W0101"), "{items}");
+    assert!(codes.iter().any(|code| code.starts_with("E06")), "{items}");
+}
+
+#[test]
+fn an_evaluation_too_long_for_the_editor_is_a_hint_not_an_error() {
+    let dir = Dir::new();
+    let text = "struct Root { n: Int = 1 }\n\
+                n = fold(range(0, 3000), 0, fn(a: Int, i: Int) = \
+                a + fold(range(0, 1000), 0, fn(b: Int, j: Int) = b + j))\n";
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{items}");
+    assert_eq!(items[0]["severity"], 3);
+    assert!(
+        items[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("stav check"))
+    );
+}
+
+#[test]
+fn a_change_on_disk_is_seen_after_the_editor_reports_it() {
+    let dir = Dir::new();
+    let lib = dir.file("lib.stav", LIB);
+    let text = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.base }\n";
+    let path = dir.file("main.stav", text);
+    let mut server =
+        initialized(json!({"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}));
+    let registration =
+        server.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+    assert_eq!(registration[0]["method"], "client/registerCapability");
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+    fs::write(&lib, "let base = \"ten\"\n").expect("the library changes");
+    notify(
+        &mut server,
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&lib), "type": 2}]}),
+    );
+    let items = published(&mut server, &path);
+    assert_eq!(items[0]["code"], "E0401", "{items}");
+    fs::write(&lib, LIB).expect("the library is restored");
+    notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[test]
+fn definition_reaches_into_a_package_and_package_errors_have_codes() {
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("util")).expect("created");
+    fs::create_dir_all(dir.0.join("app")).expect("created");
+    dir.file("util/stav.pkg", "name = \"util\"\nversion = \"1.0.0\"\n");
+    let lib = dir.file("util/lib.stav", LIB);
+    dir.file(
+        "app/stav.pkg",
+        "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.util.path = \"../util\"\n",
+    );
+    dir.file(
+        "app/stav.lock",
+        "{\n  \"format\": 1,\n  \"packages\": {\n    \"util\": {\n      \"path\": \"../util\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n",
+    );
+    let text = "import \"pkg/util\" as util\nstruct Root { n: Int = util.add(1, 2) }\n";
+    let path = dir.file("app/main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+    let found = request(
+        &mut server,
+        "textDocument/definition",
+        at(&path, text, "add("),
+    );
+    assert_eq!(found["uri"], uri(&lib), "{found}");
+    fs::remove_file(dir.0.join("app/stav.lock")).expect("the lock is removed");
+    notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    let items = published(&mut server, &path);
+    assert!(
+        items[0]["code"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("E07")),
+        "{items}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_open_through_a_link_is_read_by_its_importers() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("real")).expect("created");
+    std::os::unix::fs::symlink(dir.0.join("real"), dir.0.join("link")).expect("linked");
+    dir.file("real/lib.stav", LIB);
+    let edited = format!("{LIB}fn twice(x: Int) -> Int = x * 2\n");
+    let mut server = initialized(json!({}));
+    open(&mut server, &dir.0.join("link/lib.stav"), &edited);
+    let text = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.twice(2) }\n";
+    let path = dir.file("real/main.stav", text);
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
 }

@@ -7,16 +7,18 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use stav::{
     Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
-    ImportRoot, Limits, LoadError, Loader, NodeKind, Packages, Profile, RelPath, RootSpec,
-    Severity, SourceSpan, Span, SyntaxElement, SyntaxNode, TokenKind,
+    ImportRoot, Limits, LoadError, Loader, NodeKind, PackageError, Packages, Profile, RelPath,
+    RootSpec, Severity, SourceSpan, Span, SyntaxElement, SyntaxNode, TokenKind,
 };
 use stav_caps::DiskLoader;
 
 use crate::position::{Cursor, Encoding, LineIndex};
 use crate::{symbols, uri};
 
+const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const SERVER_NOT_INITIALIZED: i64 = -32002;
 /// The semantic token types, in the order their indexes refer to.
 const TOKEN_TYPES: [&str; 14] = [
     "namespace",
@@ -38,6 +40,12 @@ const TOKEN_TYPES: [&str; 14] = [
 const TOKEN_MODIFIERS: [&str; 3] = ["declaration", "documentation", "defaultLibrary"];
 /// The code of a statement in a library root.
 const LIBRARY_STATEMENT: &str = "E0209";
+/// The code of an evaluation that ran out of steps.
+const OUT_OF_STEPS: &str = "E0611";
+/// The steps of the evaluation that finds a configuration's evaluation
+/// errors. It runs after every change, so it gets a twenty-fifth of the
+/// default steps, and a program that needs more is evaluated by `stav check`.
+const EDITOR_STEPS: u64 = 2_000_000;
 
 /// How the server checks the documents.
 #[derive(Debug, Clone, Default)]
@@ -59,7 +67,10 @@ pub struct Server {
     encoding: Encoding,
     documents: BTreeMap<String, Document>,
     stale: BTreeSet<String>,
+    initialized: bool,
     shutdown: bool,
+    /// Whether the editor can watch files for the server.
+    watch: bool,
 }
 
 struct Document {
@@ -79,6 +90,8 @@ struct Analysis {
     /// Diagnostics about the document that come from outside the program,
     /// such as packages that cannot be used.
     extra: Vec<Value>,
+    /// The packages of the root, which locate the files of packages.
+    packages: Option<Packages>,
 }
 
 impl Server {
@@ -89,7 +102,9 @@ impl Server {
             encoding: Encoding::Utf16,
             documents: BTreeMap::new(),
             stale: BTreeSet::new(),
+            initialized: false,
             shutdown: false,
+            watch: false,
         }
     }
 
@@ -105,25 +120,42 @@ impl Server {
     }
 
     /// Answers one message and returns the messages to send: the response
-    /// of a request, and nothing for a notification.
+    /// of a request, and for a notification the requests it leads to.
+    ///
+    /// A request before `initialize` gets the error `-32002`, a request
+    /// after `shutdown` and a message with an id but neither a method nor a
+    /// result get `-32600`, and the editor's responses to the server's own
+    /// requests are dropped. Notifications before `initialize` and after
+    /// `shutdown` are dropped too.
     pub fn handle(&mut self, message: &Value) -> Vec<Value> {
+        let id = message.get("id");
         let Some(method) = message.get("method").and_then(Value::as_str) else {
-            return Vec::new();
+            let response = message.get("result").is_some() || message.get("error").is_some();
+            return match id {
+                Some(id) if !response => {
+                    vec![error(id, INVALID_REQUEST, "the message has no method")]
+                }
+                _ => Vec::new(),
+            };
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
-        match message.get("id") {
+        match id {
+            Some(id) if !self.initialized && method != "initialize" => {
+                vec![error(
+                    id,
+                    SERVER_NOT_INITIALIZED,
+                    "the server is not initialized",
+                )]
+            }
+            Some(id) if self.shutdown => {
+                vec![error(id, INVALID_REQUEST, "the server is shut down")]
+            }
             Some(id) => vec![match self.request(method, &params) {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                Err((code, text)) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": code, "message": text},
-                }),
+                Err((code, text)) => error(id, code, &text),
             }],
-            None => {
-                self.notification(method, &params);
-                Vec::new()
-            }
+            None if !self.initialized || self.shutdown => Vec::new(),
+            None => self.notification(method, &params),
         }
     }
 
@@ -164,9 +196,18 @@ impl Server {
         }
     }
 
-    fn notification(&mut self, method: &str, params: &Value) {
+    fn notification(&mut self, method: &str, params: &Value) -> Vec<Value> {
+        match method {
+            "initialized" if self.watch => return vec![watch_files()],
+            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
+                self.forget_analyses();
+                self.stale.extend(self.documents.keys().cloned());
+                return Vec::new();
+            }
+            _ => {}
+        }
         let Ok(uri) = document_uri(params) else {
-            return;
+            return Vec::new();
         };
         match method {
             "textDocument/didOpen" => {
@@ -198,6 +239,7 @@ impl Server {
             }
             _ => {}
         }
+        Vec::new()
     }
 
     /// Marks `uri` for new diagnostics. Every analysis is dropped, because
@@ -214,6 +256,11 @@ impl Server {
     }
 
     fn initialize(&mut self, params: &Value) -> Value {
+        self.initialized = true;
+        self.watch =
+            params["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
+                .as_bool()
+                .unwrap_or(false);
         let utf8 = params["capabilities"]["general"]["positionEncodings"]
             .as_array()
             .is_some_and(|encodings| encodings.iter().any(|e| e == "utf-8"));
@@ -225,7 +272,7 @@ impl Server {
         json!({
             "capabilities": {
                 "positionEncoding": self.encoding.name(),
-                "textDocumentSync": {"openClose": true, "change": 1},
+                "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "completionProvider": {"triggerCharacters": ["."]},
@@ -298,7 +345,7 @@ impl Server {
             .or_else(|| offset.checked_sub(1).and_then(|before| root.cover(before)));
         node.and_then(|node| checked.describe(node))
             .and_then(|found| found.definition)
-            .and_then(|at| self.location(checked, at))
+            .and_then(|at| self.location(analysis, at))
             .unwrap_or(Value::Null)
     }
 
@@ -504,7 +551,7 @@ impl Server {
         let open = self
             .documents
             .values()
-            .filter_map(|d| Some((d.path.clone()?, d.text.clone())))
+            .filter_map(|d| Some((real(d.path.as_deref()?), d.text.clone())))
             .collect();
         let loader = Overlay {
             disk: DiskLoader {
@@ -523,15 +570,15 @@ impl Server {
         if dir.join("stav.pkg").is_file() {
             match package_cache().map(|cache| Packages::from_lock(&dir, cache)) {
                 Some(Ok(packages)) => root.packages = Some(packages),
-                Some(Err(error)) => extra.push(format!(
-                    "the packages of this directory cannot be used: {error}"
-                )),
-                None => extra.push(
+                Some(Err(error)) => extra.extend(package_errors(&error)),
+                None => extra.push((
+                    None,
                     "there is no package cache: set XDG_CACHE_HOME or HOME to an absolute path"
                         .to_owned(),
-                ),
+                )),
             }
         }
+        let packages = root.packages.clone();
         let checked = stav::analyze(&Host::new(loader), &root);
         let file = checked
             .files()
@@ -540,13 +587,17 @@ impl Server {
         let index = LineIndex::new(text, self.encoding);
         let extra = extra
             .into_iter()
-            .map(|message| {
-                json!({
+            .map(|(code, message)| {
+                let mut value = json!({
                     "range": range(&index, Span { start: 0, end: 0 }),
                     "severity": 1,
                     "source": "stav",
                     "message": message,
-                })
+                });
+                if let Some(code) = code {
+                    value["code"] = json!(code);
+                }
+                value
             })
             .collect();
         Analysis {
@@ -555,6 +606,7 @@ impl Server {
             config,
             orphan: false,
             extra,
+            packages,
         }
     }
 
@@ -577,19 +629,34 @@ impl Server {
         let Some(file) = analysis.file else {
             return found;
         };
-        let evaluated;
-        let items: &Diagnostics = match checked.errors() {
-            Some(errors) => errors,
+        let evaluated = match checked.errors() {
             None if analysis.config => {
-                evaluated = checked.eval(&Limits::default()).err();
-                evaluated.as_ref().unwrap_or(checked.warnings())
+                let mut limits = Limits::default();
+                limits.steps = EDITOR_STEPS;
+                checked.eval(&limits).err()
             }
-            None => checked.warnings(),
+            _ => None,
+        };
+        let lists: Vec<&Diagnostics> = match checked.errors() {
+            Some(errors) => vec![errors],
+            None => evaluated.iter().chain([checked.warnings()]).collect(),
         };
         let index = LineIndex::new(&document.text, self.encoding);
         let mut elsewhere: BTreeMap<FileId, Vec<Value>> = BTreeMap::new();
-        for item in items.iter() {
+        for item in lists.iter().flat_map(|list| list.iter()) {
             if analysis.orphan && item.diagnostic.code == LIBRARY_STATEMENT {
+                continue;
+            }
+            if item.diagnostic.code == OUT_OF_STEPS {
+                found.push(json!({
+                    "range": range(&index, Span { start: 0, end: 0 }),
+                    "severity": 3,
+                    "source": "stav",
+                    "message": format!(
+                        "the editor stops evaluating after {EDITOR_STEPS} steps, so evaluation errors \
+                         are not shown; `stav check` evaluates in full"
+                    ),
+                }));
                 continue;
             }
             match item.file {
@@ -599,7 +666,7 @@ impl Server {
                             file: other,
                             span: item.diagnostic.span,
                         };
-                        if let Some(location) = self.location(checked, at) {
+                        if let Some(location) = self.location(analysis, at) {
                             elsewhere.entry(other).or_default().push(json!({
                                 "location": location,
                                 "message": item.diagnostic.message,
@@ -607,7 +674,7 @@ impl Server {
                         }
                     }
                 }
-                _ => found.push(self.diagnostic(checked, file, &index, &item.diagnostic)),
+                _ => found.push(self.diagnostic(analysis, file, &index, &item.diagnostic)),
             }
         }
         let dir = document.path.as_deref().and_then(Path::parent);
@@ -643,7 +710,7 @@ impl Server {
     /// labels as related information.
     fn diagnostic(
         &self,
-        checked: &Checked,
+        analysis: &Analysis,
         file: FileId,
         index: &LineIndex<'_>,
         diagnostic: &stav::Diagnostic,
@@ -658,7 +725,7 @@ impl Server {
                     span: label.span,
                 };
                 Some(json!({
-                    "location": self.location(checked, at)?,
+                    "location": self.location(analysis, at)?,
                     "message": label.message,
                 }))
             })
@@ -670,16 +737,21 @@ impl Server {
     }
 
     /// Returns the location of a span of a file of the program, when the
-    /// file is on disk.
-    fn location(&self, checked: &Checked, at: SourceSpan) -> Option<Value> {
+    /// file is on disk: a file of the root, a std module of `--std` or a
+    /// file of a package.
+    fn location(&self, analysis: &Analysis, at: SourceSpan) -> Option<Value> {
+        let checked = &analysis.checked;
         let name = checked.files().find(|(f, _)| *f == at.file)?.1;
-        let path = match name.strip_prefix("std/") {
-            Some(module) if !Path::new(name).is_absolute() => self
-                .options
+        let path = if let Some(module) = name.strip_prefix("std/") {
+            self.options
                 .std_dir
                 .as_ref()?
-                .join(format!("{module}.stav")),
-            _ => PathBuf::from(name),
+                .join(format!("{module}.stav"))
+        } else if let Some(rest) = name.strip_prefix("pkg/") {
+            let (package, rel) = rest.split_once('/')?;
+            analysis.packages.as_ref()?.dir(package)?.join(rel)
+        } else {
+            PathBuf::from(name)
         };
         if !path.is_absolute() {
             return None;
@@ -691,7 +763,8 @@ impl Server {
 }
 
 /// Serves the open documents from the editor and every other file from
-/// disk.
+/// disk. Documents are matched by their real paths, so a document open
+/// through a symbolic link is found by a file that imports its target.
 struct Overlay {
     disk: DiskLoader,
     open: BTreeMap<PathBuf, String>,
@@ -703,7 +776,7 @@ impl Loader for Overlay {
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
-        match self.open.get(&root.path().join(rel.as_str())) {
+        match self.open.get(&real(&root.path().join(rel.as_str()))) {
             Some(text) if text.len() > stav::MAX_SOURCE_LEN => Err(LoadError::TooLarge),
             Some(text) => Ok(text.clone()),
             None => self.disk.read(root, rel),
@@ -784,6 +857,70 @@ fn package_cache() -> Option<PathBuf> {
         })
         .filter(|base| base.is_absolute())?;
     Some(base.join("stav").join("pkgs"))
+}
+
+/// Returns `path` with its symbolic links resolved. A document that is not
+/// saved yet has no file, so only its directory is resolved then.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(found) = std::fs::canonicalize(path) {
+        return found;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => {
+            std::fs::canonicalize(dir).map_or_else(|_| path.to_owned(), |dir| dir.join(name))
+        }
+        _ => path.to_owned(),
+    }
+}
+
+/// Returns the code and message of each reason why the packages of a
+/// root cannot be used, each with its help.
+fn package_errors(error: &PackageError) -> Vec<(Option<String>, String)> {
+    let item = |file: Option<&str>, d: &stav::Diagnostic| {
+        let mut message = match file {
+            Some(file) => format!("the packages cannot be used: `{file}`: {}", d.message),
+            None => format!("the packages cannot be used: {}", d.message),
+        };
+        if let Some(help) = &d.help {
+            message.push_str(&format!("\nhelp: {help}"));
+        }
+        (Some(d.code.to_string()), message)
+    };
+    match error {
+        PackageError::Manifest(diagnostics) => diagnostics
+            .iter()
+            .map(|found| {
+                let file = found.file.and_then(|f| diagnostics.file_name(f));
+                item(file, &found.diagnostic)
+            })
+            .collect(),
+        PackageError::Lock(diagnostic) => vec![item(None, diagnostic)],
+        PackageError::Io { .. } => vec![(None, format!("the packages cannot be used: {error}"))],
+    }
+}
+
+/// Returns the error response to the request `id`.
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Returns the request that asks the editor to report changes of the files
+/// that a check reads from disk: sources, manifests and locks.
+fn watch_files() -> Value {
+    let watchers: Vec<Value> = ["**/*.stav", "**/stav.pkg", "**/stav.lock"]
+        .iter()
+        .map(|glob| json!({"globPattern": glob}))
+        .collect();
+    json!({
+        "jsonrpc": "2.0",
+        "id": "stav/watch",
+        "method": "client/registerCapability",
+        "params": {"registrations": [{
+            "id": "stav/watch",
+            "method": "workspace/didChangeWatchedFiles",
+            "registerOptions": {"watchers": watchers},
+        }]},
+    })
 }
 
 fn document_uri(params: &Value) -> Result<String, (i64, String)> {

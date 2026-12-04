@@ -42,10 +42,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use server::{Options, Server};
-use transport::{Incoming, read_message, write_message};
+use transport::{Incoming, Reader, write_message};
 
 /// How long the server waits after the last change of a document before it
 /// publishes diagnostics, so that typing does not re-check every keystroke.
+/// Other messages do not delay the publication.
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Serves the editor on `input` and `output` until it sends `exit` or
@@ -65,8 +66,8 @@ pub fn run(
 ) -> io::Result<bool> {
     let (sender, messages) = mpsc::channel();
     thread::spawn(move || {
-        let mut input = input;
-        while let Ok(Some(incoming)) = read_message(&mut input) {
+        let mut reader = Reader::new(input);
+        while let Ok(Some(incoming)) = reader.next() {
             if sender.send(incoming).is_err() {
                 break;
             }
@@ -92,12 +93,11 @@ pub fn run(
         let message = match incoming {
             Some(Incoming::Message(message)) => message,
             Some(Incoming::Malformed) => {
-                let error = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": {"code": -32700, "message": "the message is not JSON"},
-                });
-                write_message(&mut output, &error)?;
+                write_message(&mut output, &parse_error("the message is not JSON"))?;
+                continue;
+            }
+            Some(Incoming::Framing(reason)) => {
+                write_message(&mut output, &parse_error(reason))?;
                 continue;
             }
             None => return Ok(false),
@@ -108,8 +108,30 @@ pub fn run(
         for reply in server.handle(&message) {
             write_message(&mut output, &reply)?;
         }
-        if server.has_stale_diagnostics() {
+        let change = message["method"]
+            .as_str()
+            .is_some_and(|method| CHANGES.contains(&method));
+        if server.has_stale_diagnostics() && (change || deadline.is_none()) {
             deadline = Some(Instant::now() + DEBOUNCE);
         }
     }
+}
+
+/// The notifications that change what the server checks, after which it
+/// waits [`DEBOUNCE`] again before it publishes diagnostics.
+const CHANGES: [&str; 5] = [
+    "textDocument/didOpen",
+    "textDocument/didChange",
+    "textDocument/didClose",
+    "textDocument/didSave",
+    "workspace/didChangeWatchedFiles",
+];
+
+/// Returns the error response to input that is not a message.
+fn parse_error(reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {"code": -32700, "message": reason},
+    })
 }

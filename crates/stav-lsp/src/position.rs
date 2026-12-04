@@ -28,10 +28,17 @@ pub(crate) struct LineIndex<'a> {
 }
 
 impl<'a> LineIndex<'a> {
-    /// Indexes `text`, whose positions count characters in `encoding`.
+    /// Indexes `text`, whose positions count characters in `encoding`. A
+    /// line ends at `\n`, `\r\n` or a lone `\r`, as the protocol counts
+    /// lines, although the language refuses a lone `\r`.
     pub(crate) fn new(text: &'a str, encoding: Encoding) -> Self {
+        let bytes = text.as_bytes();
         let starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .chain(bytes.iter().enumerate().filter_map(|(i, b)| match b {
+                b'\n' => Some(i + 1),
+                b'\r' if bytes.get(i + 1) != Some(&b'\n') => Some(i + 1),
+                _ => None,
+            }))
             .collect();
         Self {
             text,

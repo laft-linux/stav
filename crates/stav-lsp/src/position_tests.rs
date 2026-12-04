@@ -43,3 +43,12 @@ fn a_cursor_agrees_with_the_index() {
         assert_eq!(cursor.position(1), index.position(1));
     }
 }
+
+#[test]
+fn a_lone_carriage_return_ends_a_line_as_the_protocol_counts() {
+    let text = "a\rb\r\nc\n";
+    let index = LineIndex::new(text, Encoding::Utf16);
+    assert_eq!(index.position(text.find('b').expect("b")), (1, 0));
+    assert_eq!(index.position(text.find('c').expect("c")), (2, 0));
+    assert_eq!(index.offset(1, 0), 2);
+}
