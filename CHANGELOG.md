@@ -1,4 +1,266 @@
 
+## [0.3.0](https://github.com/laft-linux/stav/compare/v0.2.0...v0.3.0) - 2026-12-04
+
+### ⛰️  Features
+
+- *(api)* [**breaking**] Build a RootSpec with RootSpec::new - ([9c2fa8d](https://github.com/laft-linux/stav/commit/9c2fa8dd8b40325a1315d2d6bc470585b9a40419))
+
+  Hosts build a `RootSpec` with `RootSpec::new(root_struct, entries, import_roots)` instead of a struct
+  literal, and assign its public fields afterwards if they need to. The
+  field `root_struct` is now an `Option<String>`, and a root without a
+  root struct fails the check with E0710.
+
+- *(ast)* Expose the doc comment of a node - ([d19e67e](https://github.com/laft-linux/stav/commit/d19e67e093f5859e0e977c22db9a2cdc93f7f7bd))
+- *(check)* Add method-call syntax - ([20599de](https://github.com/laft-linux/stav/commit/20599de3e663b1c810f5efd431ed19507cbcaaa8))
+- *(check)* Warn about doc comments that document nothing - ([66d95b0](https://github.com/laft-linux/stav/commit/66d95b02cb7fce30788ac6598d926414976b1724))
+- *(check)* [**breaking**] Declare type aliases - ([3a52b90](https://github.com/laft-linux/stav/commit/3a52b90fb72ffc2adc18e4b457e7305c0a0156db))
+
+  Type X = Y with an uppercase Y declared a sum with
+  one variant Y. It now declares an alias of the type Y, which is E0302
+  when no type has that name. Write type X = | Y for a sum with one
+  variant.
+
+- *(check)* Suggest true and false for misspelled bools - ([0558eed](https://github.com/laft-linux/stav/commit/0558eeded13070910911559f96cf199c73b62a05))
+- *(check)* Tell builtin type names apart - ([76727c3](https://github.com/laft-linux/stav/commit/76727c3b6c863da8e8d0a8d9453c0cc75a02c731))
+- *(cli)* Show the build commit in stav --version - ([3939f30](https://github.com/laft-linux/stav/commit/3939f3001a9fca20c51596955311206668a1626f))
+- *(cli)* Add stav explain - ([b722086](https://github.com/laft-linux/stav/commit/b722086138d0a22af6d50ea3578398107b44c41a))
+- *(explain)* Explain diagnostic codes from the reference - ([1e4e265](https://github.com/laft-linux/stav/commit/1e4e26598624cefb626e27a9125c549795c1e69d))
+- *(host)* [**breaking**] Add the host function registry - ([ba5bd4e](https://github.com/laft-linux/stav/commit/ba5bd4ec6d0bbef10cafa3c9c13543da784d8cce))
+
+  Host has a private field for its registrations.
+
+- *(lexer)* [**breaking**] Let a symbol word carry a brace group - ([11fef8e](https://github.com/laft-linux/stav/commit/11fef8e4b87208436f8fc23bd920af6228ffcb98))
+- *(lsp)* Add the language server as stav lsp - ([9ea0cf4](https://github.com/laft-linux/stav/commit/9ea0cf445c57a7b7c33c75a31613c92b61c88936))
+- *(lsp)* Serve semantic tokens - ([1833f50](https://github.com/laft-linux/stav/commit/1833f5098f22887dccb93a092b3b3b89e5abe9c8))
+- *(parser)* Add field punning to struct literals - ([391501e](https://github.com/laft-linux/stav/commit/391501e7b0b98e90d4bba986897fe05891ad9757))
+- *(parser)* Infer lambda parameter types - ([3fc696f](https://github.com/laft-linux/stav/commit/3fc696f715634b360c9fb9ec95296b46bd92f851))
+- *(stav)* Implement Error for Diagnostics - ([40b6fd8](https://github.com/laft-linux/stav/commit/40b6fd821e9c7d0a9aa15b348ebef158fe804bc2))
+- *(stav)* Classify every token of a checked file - ([dbf9828](https://github.com/laft-linux/stav/commit/dbf982891e59852b5f31f8924709f52d7f006d74))
+- *(stav)* Complete names, fields and variants at a position - ([e51104f](https://github.com/laft-linux/stav/commit/e51104fbf126184e8dab90b55bba1094e26b4ff4))
+- *(stav)* Describe a declaration at its own name - ([294c679](https://github.com/laft-linux/stav/commit/294c679d1dbf927771a0ba402e9e6695fb835a83))
+- *(stav)* Keep the types of a program that does not parse - ([5d24c97](https://github.com/laft-linux/stav/commit/5d24c97e272b6e20b7d45b884eeb301a3e43ebb0))
+- *(stav)* Describe what a node of a program stands for - ([545dbc0](https://github.com/laft-linux/stav/commit/545dbc0c83f578c3b772ca6d84114fdb842f46a7))
+- *(stav)* Analyze a program that has errors - ([ac01d1b](https://github.com/laft-linux/stav/commit/ac01d1b97e0dae64d54ac61cae7e8c32ade53a50))
+- Feat: check files against host interfaces
+ Host::interface writes what a host provides as one Stav file, and Host::from_interface reads it back. stav check and stav lsp find it
+through a #! host directive or stav.host, by name, path or URL.
+
+Dependencies: blake3, ureq and rustix are existing workspace
+dependencies; no new crates. - ([55bed7a](https://github.com/laft-linux/stav/commit/55bed7ab9e07b07c96bbd094343e664832cfafb3))
+- Add the parseJson, parseToml and toJson builtins - ([f93a0b4](https://github.com/laft-linux/stav/commit/f93a0b4fbb558e7958f0491177f8816a85f1f78e))
+- Drive a program through its HTTP replies - ([5bd72de](https://github.com/laft-linux/stav/commit/5bd72dea03591bfe12cd1926584acb7cb9dc2a6b))
+- Add the standard host modules crate - ([9ff919f](https://github.com/laft-linux/stav/commit/9ff919ff28aa592fe137d911fc7485343611b471))
+- Declare a dependency by the path of a local package - ([4c05d5e](https://github.com/laft-linux/stav/commit/4c05d5e4921d5afb12bcbc99667b87787da72989))
+- Find the package root of a downloaded archive - ([b3d81b6](https://github.com/laft-linux/stav/commit/b3d81b64101d44cc5e1e690b0c96bd1a7e3fae53))
+- Import locked packages in the checker - ([7094260](https://github.com/laft-linux/stav/commit/7094260e546a6b05f9faec309b6d4c7903b7f38a))
+- Fetch packages and write the lock - ([5269944](https://github.com/laft-linux/stav/commit/52699442ea8ab2c7baf8858af4cb810c3ad1291a))
+- Check a package manifest - ([4ee783b](https://github.com/laft-linux/stav/commit/4ee783b06f0be16a3012229b628a691fa7f10f29))
+- Add the Result type and try - ([128d49e](https://github.com/laft-linux/stav/commit/128d49e769e0ce99ca747d0cc888b4d353c90928))
+- Add generic declarations and inference - ([8b9d647](https://github.com/laft-linux/stav/commit/8b9d64760d5450442bd3edeb915681b3ae774126))
+- Name a top-level function as data - ([d2174c8](https://github.com/laft-linux/stav/commit/d2174c8e3f4fd81ddbd8bca2fa8916796daf754d))
+- Copy a struct and replace some fields - ([31b5306](https://github.com/laft-linux/stav/commit/31b53063f2a50d3f00b45bb349efd7bb101cc4ca))
+- Refuse a capability in a rendered value - ([9d26d93](https://github.com/laft-linux/stav/commit/9d26d93a306b5bf58f4729f74b3c382e9f859088))
+- Let a program hold and call a host capability - ([27ad2a9](https://github.com/laft-linux/stav/commit/27ad2a9ef1460f2ce0348d2b1464ade15d4c8647))
+- Allow recursive types under the script profile - ([716c923](https://github.com/laft-linux/stav/commit/716c92330c43448aa7637b1b1c9c6ff4c916b7da))
+- Check a root under a chosen profile - ([15929d2](https://github.com/laft-linux/stav/commit/15929d238fee6b8a5d0e1f6abce90038af86b188))
+- Call a function through a dynamic handle - ([6ae1177](https://github.com/laft-linux/stav/commit/6ae1177b4bc621958c4f557f9e5304a4d8f4aada))
+- Record the calls and reads of an evaluation - ([83f2f43](https://github.com/laft-linux/stav/commit/83f2f4359ebbb34cbcdee4e189617d81e9b7c2d8))
+- Make a prepared program shareable and thaw values lazily - ([15d05a0](https://github.com/laft-linux/stav/commit/15d05a0859d1afd2305b2dcdfd1d2184145cf0b1))
+- [**breaking**] Bound evaluation depth and grow the stack - ([cf6faca](https://github.com/laft-linux/stav/commit/cf6faca50ad6c74a9b35e95dcd9e2a3b7a7e57b8))
+
+  `Limits` gains `depth` (default 1000) and becomes
+  `#[non_exhaustive]`, so a host builds it from `Limits::default`. Evaluation
+  and value nesting stop with `E0617` at that bound instead of `E0611` and
+  `E0612` at 384 and 128.
+
+  stacker is crates.io only, MIT OR Apache-2.0, no git sources; psm needs
+  Rust 1.88 within the workspace's 1.89.
+
+- Stop a call with a deadline or a cancellation token - ([5785db8](https://github.com/laft-linux/stav/commit/5785db8faae852e4e77a0587e6aa7097fd7c6dc6))
+- Feat: call a function of a prepared program
+ RootSpec::library checks a program whose entries are modules and which has no value; Checked::eval refuses it with E0710. Checked::prepare evaluates every top-level binding once and freezes the values. Program::function checks an address and a nominal signature once, and Function::call converts the arguments, refines them, evaluates the function under the call's limits, and converts the result back; a value that does not fit the boundary is E0618. - ([bd09f8c](https://github.com/laft-linux/stav/commit/bd09f8cd0d9120e9cf5f4fadadd1246d0ecadbd1))
+- Feat: key a host module's inputs by its version and signatures
+ Checked::inputs composes a host module's entry from its version, the signatures of the functions the host registered for it, and its source, because a host can change the first two without touching the third. A type in a signature names the module that declares it, so two hosts that differ only in which module declares a type no longer share a key. - ([5bba478](https://github.com/laft-linux/stav/commit/5bba478f4b8b0650955a191ee5e4298e26d17e02))
+- Feat: report a program that names a nondeterministic host function
+ Checked::may_be_nondeterministic answers the static question of whether some file names a host function marked deterministic(false), which makes the inputs alone no cache key. A name in a definition the checker leaves unchecked does not count, because no evaluation runs it. The documentation of function and method now states the whole read-only rule. - ([f4e1b31](https://github.com/laft-linux/stav/commit/f4e1b31e670fa1686603bf2b02e3b5c4df4a6bd9))
+- Type check and call host functions - ([6026bd9](https://github.com/laft-linux/stav/commit/6026bd9925846d9ec450f93e16618a3dca4ae585))
+- [**breaking**] Add hashed raw strings, trimEnd and path constructor - ([7ced68b](https://github.com/laft-linux/stav/commit/7ced68bc8fff1c6aa9e3206ead046111a3a03a8c))
+
+  `r#"..."#` is now a raw string. A program that wrote the identifier `r` directly followed by a comment that starts with a quote now writes a space between them.
+
+- Add slices, captures, sortBy and indexed for - ([96a169d](https://github.com/laft-linux/stav/commit/96a169dc1503edfa30d7a1264c1f0d8938dc5110))
+- Add the stav why command - ([4f6e550](https://github.com/laft-linux/stav/commit/4f6e5501f82f021db4adaf1bf724876d12c9dd51))
+- Add field keys and hidden fields - ([6fd744b](https://github.com/laft-linux/stav/commit/6fd744be1234cd81e3a5dfb9a7d055ce7079fec2))
+- Add check clauses to structs - ([7728629](https://github.com/laft-linux/stav/commit/77286296316e7c99ee5628e97b08fae2d9557054))
+- [**breaking**] Add exact(e), absent and remove(x) - ([160382b](https://github.com/laft-linux/stav/commit/160382b9033069a0a98fb6d748b9993f26e957fd))
+
+  `absent` is a keyword, like `none`. Stav 0.2.0 reads
+  it as an identifier, so a file that uses `absent` as a name renames
+  the name or quotes it.
+
+- Leave opaque fields unchecked and evaluate selected attributes - ([9953149](https://github.com/laft-linux/stav/commit/9953149606f080543ed41ba5c6505de6f9621161))
+- Drive a fetch exchange from a fixture in stav call - ([324efc0](https://github.com/laft-linux/stav/commit/324efc0de046a12986eb13cb40a236479ee9ca08))
+- Add the HTTP module with its client and types - ([4f56c79](https://github.com/laft-linux/stav/commit/4f56c7974b9c40a01aa062c081486b98acc07334))
+- Add the stav repl - ([32643f7](https://github.com/laft-linux/stav/commit/32643f7a716cbaed8430816438cd75db6c230deb))
+- Download the packages of a fetch in parallel - ([2ed490a](https://github.com/laft-linux/stav/commit/2ed490aac1ebe5a40af45841ca43602e71e348dd))
+- Call a function and print its result - ([2786056](https://github.com/laft-linux/stav/commit/278605693a31f2d85d4c7e87689d22e63762a5f3))
+
+### 🐛 Bug Fixes
+
+- *(check)* Find an opaque struct through an alias - ([020cd24](https://github.com/laft-linux/stav/commit/020cd24e5fa681967dd1b6908313dc2b8346642c))
+- *(check)* [**breaking**] Refuse list and map literals of the wrong kind - ([354f046](https://github.com/laft-linux/stav/commit/354f0466e2bb70237093a2c4e30fb8663639b7fb))
+
+  An empty [] or {} where the expected type is not a
+  collection that literal can be, such as {} for a sum type or [] for an
+  Int, no longer checks. Write a value of the expected type instead.
+
+- *(check)* Report no unreachable arms after a refused binder - ([0fc2392](https://github.com/laft-linux/stav/commit/0fc23924236196ae2535438f75f243efe7f582cc))
+- *(check)* [**breaking**] Refuse variants named after built-in types - ([a7c4959](https://github.com/laft-linux/stav/commit/a7c4959a592a8b065121956fdf6bda884d82afab))
+
+  A sum variant named after a built-in type, such as
+  the variants of type T = Int | Str, no longer checks. Rename the
+  variant, for example to a payload variant | int(v: Int) | str(v: Str).
+
+- *(check)* [**breaking**] Refuse match binders that look like variants - ([c948874](https://github.com/laft-linux/stav/commit/c948874c14d89a072173f166829fc2460a468b9f))
+
+  A match binder close to a variant of the matched
+  sum, such as debgu for debug, no longer checks. Write the variant you
+  meant, or start the binder with _ when it should match every value.
+
+- *(check)* [**breaking**] Reserve priority marker names - ([c6d4f12](https://github.com/laft-linux/stav/commit/c6d4f1222933f12fac9f36a66bddbeb3bece22c1))
+
+  A top-level fn or a payload variant named default,
+  force or exact no longer checks, also where it was reached as
+  m.force(1) or P.force(x = 1). A bare call of such a name while a let,
+  parameter or import of that name is in scope is now E0307 instead of
+  calling the binding, so a = default(5) with
+  let default = fn(x: Int) = x * 2, which gave 10, stops checking.
+  Rename the declaration or the binding.
+
+- *(check)* Reject ambiguous block names within structs - ([b102ef8](https://github.com/laft-linux/stav/commit/b102ef88884d1c150bcbe15850d0232876945128))
+- *(eval)* Keep the order of the host in the note of E0619 - ([2bf71e0](https://github.com/laft-linux/stav/commit/2bf71e06829547cd2e6f62564f8f3fbdd5b01868))
+- *(eval)* Settle deferred values before selecting a path - ([6a5722e](https://github.com/laft-linux/stav/commit/6a5722ef888bdb6fa29a1ca2af47b5f6edd8ab8c))
+- *(eval)* Report E0619 for the outermost selected attribute - ([6f78d92](https://github.com/laft-linux/stav/commit/6f78d92231050db0ef59185379ceefcda8bd68b0))
+- *(eval)* [**breaking**] Merge nullary tagged selections as scalars - ([3091075](https://github.com/laft-linux/stav/commit/309107556ce6a25587ae8155b5cbdacc9dd5c12b))
+
+  Reject equal-priority none and nullary selections.
+
+- *(format)* Write an alias as type Name = Type - ([70aaea5](https://github.com/laft-linux/stav/commit/70aaea504965e096251689be9c8def1678a4565f))
+- *(format)* Keep the leading bar of a sum with one variant - ([d815864](https://github.com/laft-linux/stav/commit/d81586464d58c9f7d193572a437a2cbd092256bc))
+- *(lexer)* [**breaking**] Refuse decimal numbers with a leading zero - ([92a10e0](https://github.com/laft-linux/stav/commit/92a10e0ab20f9eb74c4e814733a8fb89b14dbf71))
+
+  Literals such as 0755, 00 and 01.5, which were read
+  as the decimal numbers 755, 0 and 1.5, no longer check. Write 0o755
+  for an octal number, or remove the leading zero.
+
+- *(lsp)* Resync frames, follow the lifecycle and watch files - ([9ac1e69](https://github.com/laft-linux/stav/commit/9ac1e69edb4f33fad0367184c7e333f573d60c03))
+- *(merge)* [**breaking**] Check computed-entry instance defaults - ([a5ebd26](https://github.com/laft-linux/stav/commit/a5ebd2659fdce1b875119b62adcaca4dd568a42f))
+
+  Computed-key default entries now reject cycles in omitted struct defaults before evaluating keys or whole values.
+
+- *(merge)* [**breaking**] Align fallback validation and suspend defaults - ([e733343](https://github.com/laft-linux/stav/commit/e733343f38ead0247faec45127cbb43375b92e33))
+
+  Computed-key defaults retain map-level dependency edges. Late whole structs retain their computed URLs, and supplied map entries no longer append declared list defaults. Higher whole map keys replace lower nested maps, and higher whole options replace lower fields before defaults fill gaps.
+
+- *(merge)* Merge deferred nullary sums as scalars - ([457e1b3](https://github.com/laft-linux/stav/commit/457e1b3a296c0f420eb5cfa54dfec26270e7caf3))
+- *(merge)* [**breaking**] Preserve whole-value replacement boundaries - ([46e2f8a](https://github.com/laft-linux/stav/commit/46e2f8a671cba9bd1beffc0ab80cf819461c9129))
+
+  Reject created options missing required replaced fields.
+
+- *(merge)* [**breaking**] Resolve recursive late whole-value fallbacks - ([0955fb6](https://github.com/laft-linux/stav/commit/0955fb69efd9c0c0faddf497cae44e2239f5caba))
+
+  Evaluate late sums beside higher tagged selections.
+  Reject cycles in potential fallback defaults.
+
+- *(merge)* [**breaking**] Validate late whole sums before evaluation - ([4d78c38](https://github.com/laft-linux/stav/commit/4d78c389f049ad175c50b1257fe4cc07b27db358))
+
+  Reject equal or lower priority contributions to
+  late whole sums with E0504.
+
+- *(merge)* [**breaking**] Enforce static late whole-value priorities - ([3ea2cfb](https://github.com/laft-linux/stav/commit/3ea2cfbb35d7a53fdda01663deac57c1c9eda7a4))
+
+  Reject self in map keys (E0606), equal or lower
+  priority competitors of late whole values (E0504), ambiguous block
+  names (E0443, formerly E0306), and duplicate interpolated keys
+  (E0605). Invalid block field types now report E0447, not E0443.
+
+- *(merge)* Evaluate only winning late literal children - ([098fabc](https://github.com/laft-linux/stav/commit/098fabcd49430926fba0cbeaa17b020b843af56e))
+- *(merge)* Keep contribution paths independent of self - ([f1cb8bb](https://github.com/laft-linux/stav/commit/f1cb8bbcfd7a98daebe41e8f74c62890201aefde))
+- *(render)* [**breaking**] Render paths relative to their import root - ([09dae84](https://github.com/laft-linux/stav/commit/09dae84a823c167542188c044aa93a75bd3eafc8))
+
+  Every rendered Path changes text, for example from
+  dir/files/x.conf to ./files/x.conf, so hashes of rendered values that
+  hold paths change once. Value::Path(PathBuf) is now Value::Path { root, rel }. Code that matched on it reads the import
+  root's directory from root and the relative path from rel, or joins
+  them.
+
+- *(self)* Make body cycle diagnostics provisional - ([f6cb986](https://github.com/laft-linux/stav/commit/f6cb986aa370ac603fe462798f1129d7998d6cc5))
+- *(stav)* Read locks safely and expose package directories - ([d5425a7](https://github.com/laft-linux/stav/commit/d5425a7a09c1c21254203ce15d4cfc16bb7bf35e))
+- *(stav)* Complete self, binders, types and variants as checked - ([6deb89b](https://github.com/laft-linux/stav/commit/6deb89b587d840113ec2d14ac2c84b0f1380b6ee))
+- *(stav)* Describe nothing inside text the parser skipped - ([49be8b7](https://github.com/laft-linux/stav/commit/49be8b73a06882421f7ef9da7dad46bcc9468680))
+- *(stav)* Highlight sum-keyed block labels and host types - ([6d20a1b](https://github.com/laft-linux/stav/commit/6d20a1bb032bbb0edb500895eda02aef944a9100))
+- Match the application when checking against interfaces - ([9f0d2f3](https://github.com/laft-linux/stav/commit/9f0d2f3cdce8050de7e014cfb50d53fefa629914))
+- Name a package manifest by its path in fetch errors - ([fefeba9](https://github.com/laft-linux/stav/commit/fefeba93b245ad507b328fe0c989d2d7c2b6a88f))
+- Refuse an archive whose root holds no manifest - ([30eab2c](https://github.com/laft-linux/stav/commit/30eab2c2a957f0aa962f92c6b11ba394fb434411))
+- Refuse a malformed lock and name a broken cached package - ([5a47a40](https://github.com/laft-linux/stav/commit/5a47a40419081fcfc59e352d0ba49a62bc5d0d8c))
+- Finish the capability rules and their tests - ([627b2bc](https://github.com/laft-linux/stav/commit/627b2bc3f1e998a3dc9fd3fe488dd25507a90916))
+- Point the recursive type error at its unguarded field - ([0200302](https://github.com/laft-linux/stav/commit/0200302f493d78158210e2242c00a9bdda1d36a6))
+- Name the recursive type without a value - ([466de5f](https://github.com/laft-linux/stav/commit/466de5f806b9a0d8da0ccf8520aff5dda10c5e2b))
+- Seal the dynamic parameter and its depth rule - ([f431a9f](https://github.com/laft-linux/stav/commit/f431a9f4538a5a6c1d7e89355e2f3e5341b2a9bc))
+- Return the evaluated value from a dynamic call - ([b5bef79](https://github.com/laft-linux/stav/commit/b5bef790e5c41ec5edd770b231c7f15a281eb16f))
+- Check the token after every host return and pin it with a test - ([14032ad](https://github.com/laft-linux/stav/commit/14032ad9777391b1ec861a8569a849064822842a))
+- Check a hosted file under its repository root - ([1ed9dc3](https://github.com/laft-linux/stav/commit/1ed9dc336edfed6c1e1a09de3b2532fdfacb169e))
+
+### 🚜 Refactor
+
+- *(caps)* Move the disk loader into stav-caps - ([02ad832](https://github.com/laft-linux/stav/commit/02ad83279c458c18fc4234bf861bc815598b88ae))
+- Settle the review notes on the lock and the fetch - ([8da94eb](https://github.com/laft-linux/stav/commit/8da94eb5c5dab23cd93f1ce6e9c87a812869c21e))
+- Share the lock format between fetch and check - ([500cb1c](https://github.com/laft-linux/stav/commit/500cb1ceb60fc125caef052db91ee797f71638b2))
+
+### 📚 Documentation
+
+- *(api)* Give RootSpec::new an example and name definitions - ([8e78c83](https://github.com/laft-linux/stav/commit/8e78c8346858ad3a1792845cd69a6f9fa87593b9))
+- *(check)* Restore the doc comment of finish - ([8de3c44](https://github.com/laft-linux/stav/commit/8de3c44bb76dbd668769e384a0a353a485c19dbc))
+- *(merge)* Clarify placeholder checks and default eligibility - ([9bb156b](https://github.com/laft-linux/stav/commit/9bb156b758b4377a5f4b30f6f32ba73c197c1149))
+- Qualify totality and determinism, name no version - ([dd4caa0](https://github.com/laft-linux/stav/commit/dd4caa0475bee457124667f73fc0ccf87db0eb73))
+- Remove a duplicated paragraph from E0614 - ([bdbb59e](https://github.com/laft-linux/stav/commit/bdbb59e9e5ce004215bb5877bba09b22fb6039cd))
+- Show a host that reads a directory and drives an exchange - ([31bfa54](https://github.com/laft-linux/stav/commit/31bfa5423e104748ccdab757a6cfb7d6a44271e2))
+- Rewrite the README and crate docs for a first release - ([3dae2ef](https://github.com/laft-linux/stav/commit/3dae2efd7554fd250b43b045e49e5997acaabd72))
+
+### ⚡ Performance
+
+- *(merge)* Memoize optional fallback creator checks - ([f70e685](https://github.com/laft-linux/stav/commit/f70e685d7af4577a0c426598957bcafa29cd1ca7))
+- *(stav)* Check and render many errors in linear time - ([ab5186d](https://github.com/laft-linux/stav/commit/ab5186d1050bc3d639429c053f76912aac1ef67a))
+
+### 🎨 Styling
+
+- *(merge)* Keep computed literal filtering formattable - ([0222e4e](https://github.com/laft-linux/stav/commit/0222e4e4975d2e58f90e7b7a123048193013b978))
+
+### 🧪 Testing
+
+- *(check)* Cover module lets and uppercase names - ([1005701](https://github.com/laft-linux/stav/commit/1005701bf73d1cd585fcca3e00b1f54ee84b04ac))
+- *(eval)* Cover deleted entries and removals in why - ([ba1d2ea](https://github.com/laft-linux/stav/commit/ba1d2ea233f20f4fa707c04f47bf0d66d8101ec7))
+- *(eval)* Cover which struct fields count as explicit - ([2aee044](https://github.com/laft-linux/stav/commit/2aee04455a19e9616bbbc857c572aae31590a87b))
+- *(eval)* Cover the remaining language examples - ([e27b393](https://github.com/laft-linux/stav/commit/e27b3939ff85ede3bb8752377d9be25317ee7e1d))
+- *(eval)* Cover eager constructor payload defaults - ([a4fb8c4](https://github.com/laft-linux/stav/commit/a4fb8c4555f0725a0f9307670b71525c9e6d0223))
+- *(merge)* Cover static eligibility of constructor defaults - ([205c214](https://github.com/laft-linux/stav/commit/205c214b4b827694cd48c5da0db013c5d9c84ffa))
+- *(merge)* Cover declared ancestor and computed key rules - ([15a656a](https://github.com/laft-linux/stav/commit/15a656a1cc42515eeaa8004f05adf79251aae40f))
+- *(merge)* Cover supplied defaults and optional winners - ([aab4d6a](https://github.com/laft-linux/stav/commit/aab4d6aa2766bebd64144921d6c403989d460ab4))
+- *(stav)* Assert the recipe budget in the recipes example - ([3e2a40d](https://github.com/laft-linux/stav/commit/3e2a40dc9653fcbd58415c4bd2423023e5af7f14))
+- Cover packages end to end and document them - ([a4e9cb2](https://github.com/laft-linux/stav/commit/a4e9cb261a2d9d77504f6f2a421d145bd6736fdb))
+- Show evaluation reads no input without capabilities - ([18d1531](https://github.com/laft-linux/stav/commit/18d15316eafae09e341bd872ba942e73b96dba07))
+- Run the evaluation fixtures under both profiles - ([451339a](https://github.com/laft-linux/stav/commit/451339ac895e367674c3c60217467c7adfae1cd0))
+- Cover the call acceptance tests and benchmark a call - ([3981921](https://github.com/laft-linux/stav/commit/3981921dbc34cb2eed781ba10e7e60a62a615f0a))
+- Run the root path selection over every fixture - ([53f6ae0](https://github.com/laft-linux/stav/commit/53f6ae0311a0d53b304acea8cd1d983c0b77617c))
+- Run the aliased variant arm and explain the clock - ([0d084db](https://github.com/laft-linux/stav/commit/0d084db41a8c9b9943a59af66830561377e089f2))
+- Kill the fetch test child while it still unpacks - ([e1bb639](https://github.com/laft-linux/stav/commit/e1bb639eecccaaed887aaf49b045e3b7136086c8))
+- Cover the call command's failure paths - ([7696e93](https://github.com/laft-linux/stav/commit/7696e93138f674bfe1b378c2cb09ba9675482105))
+
+### ⚙️ Miscellaneous Tasks
+
+- Bootstrap cargo workspace - ([eac7a9d](https://github.com/laft-linux/stav/commit/eac7a9d1cf0c368415862b53493e55fa455084ea))
+- Keep a single changelog for the workspace - ([4e3d6ca](https://github.com/laft-linux/stav/commit/4e3d6ca619c0a4376286bd182cf124954c2be11f))
+
 ## [0.2.0](https://github.com/QaidVoid/stav/compare/v0.1.0...v0.2.0) - 2026-10-29
 
 ### ⛰️  Features
