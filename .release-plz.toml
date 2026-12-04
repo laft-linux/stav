@@ -21,7 +21,7 @@ git_release_body = """
 name = "stav"
 git_tag_name = "v{{ version }}"
 git_release_enable = true
-changelog_include = ["stav-cli"]
+changelog_include = ["stav-caps", "stav-cli", "stav-lsp"]
 changelog_path = "./CHANGELOG.md"
 
 [changelog]
