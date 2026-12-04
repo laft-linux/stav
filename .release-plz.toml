@@ -66,6 +66,11 @@ body = """
 {% endfor -%}
 """
 trim = true
+# A body line that starts with a Rust path, such as `Value::Path`, would
+# otherwise end a breaking-change note as a footer of its own.
+commit_preprocessors = [
+  { pattern = '\n(`?[A-Za-z_][A-Za-z0-9_]*::)', replace = ' ${1}' },
+]
 commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->⛰️  Features" },
   { message = "^fix", group = "<!-- 1 -->🐛 Bug Fixes" },

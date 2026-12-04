@@ -14,7 +14,7 @@ stav fetch [OPTIONS] [DIR]
 stav lsp [OPTIONS]
 ```
 
-`stav help <COMMAND>` and `stav <COMMAND> --help` describe every option, and `stav --version` prints the version and the commit it was built from, such as `stav 0.2.0 (e51104f)`.
+`stav help <COMMAND>` and `stav <COMMAND> --help` describe every option, and `stav --version` prints the version and the commit it was built from, such as `stav 0.3.0 (1ed9dc3)`.
 
 ## Options for every command
 

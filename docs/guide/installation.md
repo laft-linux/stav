@@ -19,7 +19,7 @@ stav --version
 ```
 
 ```text
-stav 0.2.0 (e51104f)
+stav 0.3.0 (1ed9dc3)
 ```
 
 The version is followed by the commit the binary was built from, when the build knows it. A build from crates.io or from a checkout knows it.

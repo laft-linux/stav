@@ -11,7 +11,7 @@ Add `stav` to your dependencies, and `serde` with its `derive` feature:
 ```toml
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-stav = "0.1"
+stav = "0.3"
 ```
 
 ## Check, evaluate, read
