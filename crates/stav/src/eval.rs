@@ -750,6 +750,9 @@ impl Checked {
         values: &HostValues,
         paths: &[AttrPath],
     ) -> Result<Evaluated, Diagnostics> {
+        if let Some(errors) = self.errors() {
+            return Err(errors.clone());
+        }
         let files = self.named_sources();
         let (Some(root), Some(root_ty)) = (self.root, self.root_ty) else {
             return Err(Diagnostics {

@@ -264,6 +264,22 @@ let ours = errors.with_items(errors.iter().map(|item| match item.diagnostic.code
 }));
 ``` [Diagnostics](../reference/diagnostics) describes the parts of a diagnostic, and [Error codes](../reference/error-codes) lists every code.
 
+## For a tool: a program with errors
+
+An editor works on programs that do not check yet. `analyze` checks a root like `check` does and returns the result in every case: `errors()` holds the errors with the warnings, and `warnings()` the warnings alone. The checker runs only on a program whose files load and parse, so a program with a syntax error or an import the loader cannot read has syntax trees and diagnostics but no types. Nothing evaluates a program with errors, so `eval`, `prepare` and their siblings return them instead.
+
+```rust
+use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, analyze};
+
+let loader = MemoryLoader::new().with_file("app/main.stav", "struct Root { port: Int = \"8080\" }\n");
+let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+let analyzed = analyze(&Host::new(loader), &root);
+let errors = analyzed.errors().expect("the port is not an Int");
+assert_eq!(errors.len(), 1);
+assert!(analyzed.warnings().is_empty());
+assert!(analyzed.eval(&Limits::default()).is_err());
+```
+
 ## Reading files from disk
 
 `MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.

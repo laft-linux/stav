@@ -444,6 +444,9 @@ impl Checked {
     ///
     /// Returns the diagnostics of the evaluation of the bindings.
     pub fn prepare(self, limits: &Limits) -> Result<Program, Diagnostics> {
+        if let Some(errors) = self.errors() {
+            return Err(errors.clone());
+        }
         let rooted = self.root.zip(self.root_ty);
         let (result, errors, frozen, records) = {
             let mut eval = Eval::new(&self, *limits, rooted, None, None);

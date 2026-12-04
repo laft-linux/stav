@@ -48,7 +48,8 @@ use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource, Se
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
 
-/// A program that passed every check, ready to be evaluated.
+/// A program that passed every check, ready to be evaluated, or, from
+/// [`analyze`], one that has errors, whose analysis a tool may still read.
 ///
 /// It owns every source file of the root, the declarations with their
 /// resolved types, the type and meaning of every expression, and the
@@ -72,6 +73,9 @@ pub struct Checked {
     alias_names: Vec<String>,
     pub(crate) ref_targets: BTreeMap<StructId, Vec<model::Step>>,
     warnings: Diagnostics,
+    /// The errors, with the warnings, of a program that does not check.
+    /// Nothing evaluates a program with errors.
+    errors: Option<Diagnostics>,
     inputs: BTreeMap<PathBuf, InputText>,
     pub(crate) symbols: Vec<SymbolType>,
     /// The implicit references of the host, each with the structs its
@@ -109,7 +113,14 @@ impl Checked {
         self.nondeterministic
     }
 
-    /// Returns the warnings found while checking.
+    /// Returns the errors of a program that does not check, with its
+    /// warnings, or `None` for a program that checks.
+    pub fn errors(&self) -> Option<&Diagnostics> {
+        self.errors.as_ref()
+    }
+
+    /// Returns the warnings found while checking, without the errors of a
+    /// program that does not check, which [`Checked::errors`] holds.
     pub fn warnings(&self) -> &Diagnostics {
         &self.warnings
     }
@@ -391,6 +402,47 @@ fn host_input(host: &Host, module: &str, source: &str) -> String {
 /// assert_eq!(error.help.as_deref(), Some("did you mean `debug`?"));
 /// ```
 pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
+    let checked = analyze(host, root);
+    match &checked.errors {
+        Some(errors) => Err(errors.clone()),
+        None => Ok(checked),
+    }
+}
+
+/// Checks a root for a tool, such as an editor, and returns what the
+/// checker found whether or not the program has errors.
+///
+/// [`check`] returns a [`Checked`] only for a program without errors. A
+/// tool works on programs with errors too, so this returns the analysis in
+/// every case: [`Checked::errors`] holds the errors with the warnings, and
+/// [`Checked::warnings`] the warnings alone.
+///
+/// The checker runs only on a program whose files load and parse. One that
+/// does not, or that imports a file the loader cannot read, has syntax
+/// trees and diagnostics but no types. A program with type errors is
+/// checked as far as the checker goes, so a tool still reads the types it
+/// resolved.
+///
+/// Nothing evaluates a program with errors: the methods that would, such as
+/// [`Checked::eval`] and [`Checked::prepare`], return its errors instead.
+///
+/// # Examples
+///
+/// ```
+/// use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, analyze};
+///
+/// let loader = MemoryLoader::new().with_file(
+///     "app/main.stav",
+///     "struct Root { port: Int = \"8080\" }\n",
+/// );
+/// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+/// let analyzed = analyze(&Host::new(loader), &root);
+/// let errors = analyzed.errors().expect("the port is not an Int");
+/// assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0401");
+/// assert!(analyzed.warnings().is_empty());
+/// assert!(analyzed.eval(&Limits::default()).is_err());
+/// ```
+pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
     let (program, mut found) = load::load(host, root);
     for (i, file) in program.files.iter().enumerate() {
         let id = Some(FileId::new(i));
@@ -405,59 +457,63 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
             diagnostic,
         }));
     }
-    if found
+    let parses = !found
         .iter()
-        .any(|d| d.diagnostic.severity == Severity::Error)
-    {
-        return Err(diagnostics(&program, found));
-    }
+        .any(|d| d.diagnostic.severity == Severity::Error);
     let (checked, parts) = {
         let mut checker = Checker::new(&program, host, root.profile);
-        checker.run(root);
+        if parses {
+            checker.run(root);
+        }
         checker.finish()
     };
     found.extend(checked);
-    match parts {
-        Some(parts) => {
-            let warnings = diagnostics(&program, found);
-            let inputs = inputs(&program, root, host);
-            let mut types = parts.types;
-            let root_ty = parts
-                .root
-                .map(|root| types.intern(types::Type::Struct(root)));
-            Ok(Checked {
-                program,
-                types,
-                profile: root.profile,
-                root_ty,
-                globals: parts.globals,
-                units: parts.units,
-                root: parts.root,
-                entries: parts.entries,
-                implicit_parts: parts.implicit_parts,
-                let_order: parts.let_order,
-                calls: parts.calls,
-                alias_names: parts.alias_names,
-                ref_targets: parts.ref_targets,
-                warnings,
-                inputs,
-                symbols: host.symbols.clone(),
-                implicit_refs: parts
-                    .implicit_targets
-                    .into_iter()
-                    .zip(host.implicit_refs.iter().cloned())
-                    .collect(),
-                import_roots: root.import_roots.clone(),
-                host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
-                nondeterministic: parts.nondeterministic,
-                host_fns: parts.host_fns,
-            })
-        }
-        None => Err(diagnostics(&program, found)),
+    let diagnostics = diagnostics(&program, found);
+    let errors = diagnostics.has_errors().then(|| diagnostics.clone());
+    let warnings = Diagnostics {
+        files: diagnostics.files.clone(),
+        items: diagnostics
+            .iter()
+            .filter(|found| found.diagnostic.severity != Severity::Error)
+            .cloned()
+            .collect(),
+    };
+    let inputs = inputs(&program, root, host);
+    let mut types = parts.types;
+    let root_ty = parts
+        .root
+        .map(|root| types.intern(types::Type::Struct(root)));
+    Checked {
+        program,
+        types,
+        profile: root.profile,
+        root_ty,
+        globals: parts.globals,
+        units: parts.units,
+        root: parts.root,
+        entries: parts.entries,
+        implicit_parts: parts.implicit_parts,
+        let_order: parts.let_order,
+        calls: parts.calls,
+        alias_names: parts.alias_names,
+        ref_targets: parts.ref_targets,
+        warnings,
+        errors,
+        inputs,
+        symbols: host.symbols.clone(),
+        implicit_refs: parts
+            .implicit_targets
+            .into_iter()
+            .zip(host.implicit_refs.iter().cloned())
+            .collect(),
+        import_roots: root.import_roots.clone(),
+        host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
+        nondeterministic: parts.nondeterministic,
+        host_fns: parts.host_fns,
     }
 }
 
-/// What a successful run of the checker produced.
+/// What a run of the checker produced.
 struct Parts {
     types: Types,
     globals: Vec<Global>,
@@ -782,35 +838,28 @@ impl<'p> Checker<'p> {
             .collect()
     }
 
-    /// Returns the diagnostics, and what the evaluator needs when none of
-    /// them is an error.
-    fn finish(mut self) -> (Vec<FileDiagnostic>, Option<Parts>) {
+    /// Returns the diagnostics, and what the evaluator needs. Nothing
+    /// evaluates a program whose diagnostics hold an error, so the parts
+    /// are returned in every case.
+    fn finish(mut self) -> (Vec<FileDiagnostic>, Parts) {
         self.diagnostics
             .sort_by_key(|d| (d.file, d.diagnostic.span.start, d.diagnostic.span.end));
-        let errors = self
-            .diagnostics
-            .iter()
-            .any(|d| d.diagnostic.severity == Severity::Error);
         let implicit_targets = self.implicit_targets();
         let alias_names = self.aliases.iter().map(|a| a.name.clone()).collect();
-        let parts = if errors {
-            None
-        } else {
-            Some(Parts {
-                types: self.types,
-                globals: self.globals,
-                units: self.units,
-                root: self.root,
-                entries: self.entries,
-                implicit_parts: self.implicit_parts,
-                let_order: self.let_order,
-                calls: self.calls,
-                implicit_targets,
-                alias_names,
-                ref_targets: self.ref_targets,
-                host_fns: self.host_fns,
-                nondeterministic: self.nondeterministic,
-            })
+        let parts = Parts {
+            types: self.types,
+            globals: self.globals,
+            units: self.units,
+            root: self.root,
+            entries: self.entries,
+            implicit_parts: self.implicit_parts,
+            let_order: self.let_order,
+            calls: self.calls,
+            implicit_targets,
+            alias_names,
+            ref_targets: self.ref_targets,
+            host_fns: self.host_fns,
+            nondeterministic: self.nondeterministic,
         };
         (self.diagnostics, parts)
     }
