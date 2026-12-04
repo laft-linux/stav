@@ -93,6 +93,12 @@ fuzz_target!(|input: &str| {
     assert_eq!(first, run(&host, &root));
     let analyzed = stav::analyze(&host, &root);
     for (file, _) in analyzed.files() {
-        describe_all(&analyzed, analyzed.syntax(file).expect("every file has a tree"));
+        let tree = analyzed.syntax(file).expect("every file has a tree");
+        describe_all(&analyzed, tree);
+        let len = tree.span().end;
+        let past = [len + 1, usize::MAX];
+        for offset in (0..=len).step_by((len / 64).max(1)).chain(past) {
+            let _ = analyzed.complete(file, offset);
+        }
     }
 });
