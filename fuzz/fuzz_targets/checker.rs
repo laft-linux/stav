@@ -1,7 +1,8 @@
 //! Checks arbitrary UTF-8 as a program of several files, also with the
 //! fields `Root.a` and `S.x` left opaque, and checks that checking never
-//! panics, that every diagnostic points into its file, and that checking
-//! twice gives the same result.
+//! panics, that every diagnostic points into its file, that checking
+//! twice gives the same result, and that highlighting gives tokens of the
+//! file in order without overlap.
 //!
 //! The input is split at lines `#-` into the entry file, a file that the
 //! entry may import or include as `./lib.stav`, the module `std/lib` and
@@ -99,6 +100,11 @@ fuzz_target!(|input: &str| {
         let past = [len + 1, usize::MAX];
         for offset in (0..=len).step_by((len / 64).max(1)).chain(past) {
             let _ = analyzed.complete(file, offset);
+        }
+        let mut end = 0;
+        for highlight in analyzed.highlight(file) {
+            assert!(highlight.span.start >= end && highlight.span.end <= len);
+            end = highlight.span.end;
         }
     }
 });
