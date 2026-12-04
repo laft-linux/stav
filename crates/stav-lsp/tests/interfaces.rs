@@ -357,3 +357,32 @@ fn definition_into_a_url_copy_skips_its_header_line() {
         .count();
     assert_eq!(found["range"]["start"]["line"], line + 1);
 }
+
+#[test]
+fn a_document_that_names_an_interface_may_import_across_its_repository() {
+    let dir = Dir::new();
+    dir.file("data/stav/hosts/editor.stav", EDITOR);
+    fs::create_dir_all(dir.0.join("repo/common")).expect("the directory is created");
+    fs::create_dir_all(dir.0.join("repo/conf")).expect("the directory is created");
+    dir.file("repo/common/width.stav", "let tab: Int = 2\n");
+    let text = "#! host editor\nimport \"../common/width.stav\" as width\ntab_width = width.tab\n";
+    let path = dir.file("repo/conf/editor.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_linked_directory_is_checked() {
+    let dir = Dir::new();
+    dir.file("data/stav/hosts/editor.stav", EDITOR);
+    fs::create_dir_all(dir.0.join("repo/conf")).expect("the directory is created");
+    std::os::unix::fs::symlink(dir.0.join("repo"), dir.0.join("linked")).expect("the link is made");
+    let text = "#! host editor\ntab_width = \"wide\"\n";
+    dir.file("repo/conf/editor.stav", text);
+    let path = dir.0.join("linked/conf/editor.stav");
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0401"]);
+}

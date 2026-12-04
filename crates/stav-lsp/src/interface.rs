@@ -419,6 +419,25 @@ fn is_url(text: &str) -> bool {
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Returns the import root of the file at `path` when it is checked
+/// against a host interface: the root of the repository that holds it, so
+/// that it may import any file of the repository as the application does,
+/// or its directory outside a repository. The home directory is never the
+/// root, even when it is a repository. `path` is used as it is given,
+/// without resolving symbolic links, so that the root contains it.
+pub fn import_root(path: &Path) -> PathBuf {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let home = env::var_os("HOME").map(PathBuf::from);
+    dir.ancestors()
+        .take_while(|ancestor| home.as_deref() != Some(*ancestor))
+        .find(|ancestor| is_repository(ancestor))
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
 /// Returns the nearest directory from `dir` upward that holds `.git` or
 /// `.jj`.
 fn repository(dir: &Path) -> Option<&Path> {
@@ -431,8 +450,8 @@ fn is_repository(dir: &Path) -> bool {
 }
 
 /// Resolves the `.` and `..` components of `path` without reading the
-/// filesystem, for a path whose file does not exist yet.
-fn normalize(path: &Path) -> PathBuf {
+/// filesystem, for a path whose file may not exist yet.
+pub fn normalize(path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in path.components() {
         match component {

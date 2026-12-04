@@ -2162,3 +2162,58 @@ fn std_does_not_apply_to_a_file_that_names_an_interface() {
     assert!(output.starts_with("status: 1\n"), "{output}");
     assert!(output.contains("error[E0701]"), "{output}");
 }
+
+#[test]
+fn a_file_that_names_an_interface_may_import_across_its_repository() {
+    let dir = fixture(
+        "a_file_that_names_an_interface_may_import_across_its_repository",
+        &[
+            ("data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            ("repo/common/width.stav", "let tab: Int = 2\n"),
+            (
+                "repo/conf/editor.stav",
+                "#! host editor\nimport \"../common/width.stav\" as width\n\
+                 tab_width = width.tab\nname = \"x\"\n",
+            ),
+            (
+                "repo/conf/broken.stav",
+                "#! host editor\nimport \"../common/width.stav\" as width\n\
+                 tab_width = \"wide\"\n",
+            ),
+        ],
+    );
+    let output = stav(&dir, &["check", "repo/conf/editor.stav"], "");
+    assert_eq!(output, "status: 0\n--- stdout\n--- stderr\n");
+    let broken = stav(
+        &dir,
+        &["--color", "never", "check", "repo/conf/broken.stav"],
+        "",
+    );
+    assert!(broken.contains("┌─ repo/conf/broken.stav:3:13"), "{broken}");
+}
+
+#[test]
+fn a_file_that_names_an_interface_checks_from_inside_its_repository() {
+    let dir = fixture(
+        "a_file_that_names_an_interface_checks_from_inside_its_repository",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/host.stav", EDITOR),
+            ("repo/common/width.stav", "let tab: Int = 2\n"),
+            (
+                "repo/conf/editor.stav",
+                "#! host ../host.stav\nimport \"../common/width.stav\" as width\n\
+                 tab_width = \"wide\"\n",
+            ),
+        ],
+    );
+    let output = stav(
+        &dir.join("repo/conf"),
+        &["--color", "never", "check", "editor.stav"],
+        "",
+    );
+    assert!(output.starts_with("status: 1\n"), "{output}");
+    assert!(output.contains("error[E0401]"), "{output}");
+    assert!(output.contains("/repo/conf/editor.stav:3:13"), "{output}");
+}

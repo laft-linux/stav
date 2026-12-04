@@ -26,7 +26,7 @@ host = "editor"
 
 It applies to every `.stav` file in its directory and below. The search for it goes up from the file's directory and stops at the first `stav.host`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host`.
 
-When an entry includes or imports other files, only the interface of the entry counts. A part file that names no interface is checked through the entry that includes it.
+When an entry includes or imports other files, only the interface of the entry counts. Its imports may reach any file of its repository, such as a `../common/` module that several files share. A part file that names no interface is checked through the entry that includes it.
 
 ## Where an interface comes from
 

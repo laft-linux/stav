@@ -744,7 +744,8 @@ impl Server {
                     offset: u32::from(matches!(named.reference, Reference::Url(_))),
                     sections,
                 };
-                let mut analysis = self.check_root(host, root, entry, text, document);
+                let dir = interface::import_root(entry);
+                let mut analysis = self.check_root(host, root, entry, &dir, text, document);
                 analysis.config = false;
                 analysis.interface = Some(file);
                 analysis
@@ -933,26 +934,27 @@ impl Server {
             false => RootSpec::library(Vec::new(), Vec::new()),
         };
         root.profile = self.options.profile;
-        self.check_root(Host::new(self.overlay()), root, entry, text, document)
+        let dir = entry.parent().unwrap_or(Path::new("/"));
+        self.check_root(Host::new(self.overlay()), root, entry, dir, text, document)
     }
 
     /// Checks `root` with `host`, with `entry` as its entry under the
-    /// entry's directory, and finds `document`, whose text is `text`, among
+    /// import root `dir`, and finds `document`, whose text is `text`, among
     /// its files.
     fn check_root(
         &self,
         host: Host,
         mut root: RootSpec,
         entry: &Path,
+        dir: &Path,
         text: &str,
         document: &Path,
     ) -> Analysis {
-        let dir = entry.parent().unwrap_or(Path::new("/")).to_owned();
         root.entries = vec![entry.to_owned()];
-        root.import_roots = vec![ImportRoot::new(&dir)];
+        root.import_roots = vec![ImportRoot::new(dir)];
         let mut extra = Vec::new();
         if dir.join("stav.pkg").is_file() {
-            match package_cache().map(|cache| Packages::from_lock(&dir, cache)) {
+            match package_cache().map(|cache| Packages::from_lock(dir, cache)) {
                 Some(Ok(packages)) => root.packages = Some(packages),
                 Some(Err(error)) => extra.extend(package_errors(&error)),
                 None => extra.push((

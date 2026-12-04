@@ -2,9 +2,10 @@
 //! interface, revalidating a copy that a URL names, and refusing to
 //! evaluate such a file.
 
+use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use stav::{Checked, Diagnostic, Host, ImportRoot, Span};
 use stav_caps::DiskLoader;
@@ -179,13 +180,32 @@ pub(crate) fn checked(
             return Ok(None);
         }
     };
-    let (entry, import_root) = source_of(args)?;
+    let (entry, import_root) = match args.root_dir {
+        Some(_) => source_of(args)?,
+        None => repository_source(&args.entry)?,
+    };
     root.entries.push(entry);
     root.import_roots.push(ImportRoot::new(&import_root));
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
     check_root(&host, root, emitter)
+}
+
+/// Returns the entry and the import root of `entry`, whose import root is
+/// the root of its repository. Both are relative to the working directory
+/// when the root is inside it, and absolute otherwise.
+fn repository_source(entry: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let cwd = env::current_dir()?;
+    let absolute = interface::normalize(&cwd.join(entry));
+    let root = interface::import_root(&absolute);
+    Ok(match root.strip_prefix(&cwd) {
+        Ok(relative) => {
+            let rest = absolute.strip_prefix(&root).unwrap_or(&absolute);
+            (relative.join(rest), relative.to_path_buf())
+        }
+        Err(_) => (absolute, root),
+    })
 }
 
 /// Returns how long ago `seconds` is, in the largest whole unit.

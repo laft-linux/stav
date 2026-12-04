@@ -109,6 +109,28 @@ fn a_link_that_leaves_the_root_is_refused() {
 
 #[cfg(unix)]
 #[test]
+fn a_file_inside_version_control_data_is_refused() {
+    let tree = Tree::new("vcs");
+    fs::create_dir_all(tree.base.join("root/.git")).expect("the tree is writable");
+    fs::create_dir_all(tree.base.join("root/.jj/repo")).expect("the tree is writable");
+    tree.write("root/.git/config", "token = 1\n");
+    tree.write("root/.jj/repo/store.stav", "let x = 1\n");
+    std::os::unix::fs::symlink(
+        tree.base.join("root/.git/config"),
+        tree.base.join("root/lib.stav"),
+    )
+    .expect("the link is made");
+    let loader = DiskLoader::default();
+    for rel in ["lib.stav", ".jj/repo/store.stav"] {
+        assert!(
+            matches!(read(&loader, &tree.root(), rel), Err(LoadError::Other(_))),
+            "{rel}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_to_a_file_inside_the_root_is_read() {
     let tree = Tree::new("link-inside");
     tree.write("root/real.stav", "let real = 1\n");

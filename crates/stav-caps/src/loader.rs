@@ -11,7 +11,8 @@ use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath};
 ///
 /// A file is read only when it is a regular file and its real path, with
 /// every symbolic link resolved, lies inside the real path of its import
-/// root. An import root with an empty path is the current directory.
+/// root, and no `.git` or `.jj` directory below the root holds it. An
+/// import root with an empty path is the current directory.
 #[derive(Debug, Clone, Default)]
 pub struct DiskLoader {
     /// The directory that serves `std/<name>` from `<name>.stav`, under
@@ -42,6 +43,16 @@ fn read(root: &Path, rel: &RelPath) -> Result<String, LoadError> {
     let real = fs::canonicalize(base.join(rel.to_path())).map_err(load_error)?;
     if !real.starts_with(&base) {
         return Err(LoadError::OutsideRoot);
+    }
+    let in_vcs = real
+        .strip_prefix(&base)
+        .into_iter()
+        .flat_map(Path::components)
+        .any(|part| matches!(part.as_os_str().to_str(), Some(".git" | ".jj")));
+    if in_vcs {
+        return Err(LoadError::Other(
+            "a file inside `.git` or `.jj` is never read".to_owned(),
+        ));
     }
     let metadata = fs::metadata(&real).map_err(load_error)?;
     if !metadata.is_file() {
