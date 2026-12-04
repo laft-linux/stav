@@ -85,10 +85,10 @@ pub use call::{
     Program, Signature,
 };
 pub use check::{
-    Checked, Completion, CompletionKind, Description, FieldName, FileId, Host, HostModule,
-    ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, MemoryLoader, Profile, RelPath,
-    RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, Source, SymbolType,
-    analyze, check, is_builtin_type_name,
+    Checked, Completion, CompletionKind, Description, FieldName, FileId, Highlight, HighlightKind,
+    Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, MemoryLoader,
+    Profile, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant,
+    Source, SymbolType, analyze, check, is_builtin_type_name,
 };
 pub use de::ConvertError;
 pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};

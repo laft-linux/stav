@@ -16,6 +16,7 @@ mod complete;
 pub(crate) mod decls;
 mod expr;
 pub(crate) mod graph;
+mod highlight;
 mod host;
 mod host_fns;
 pub(crate) mod load;
@@ -34,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
+pub use highlight::{Highlight, HighlightKind};
 pub use host::{
     FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MemoryLoader,
     Profile, RelPath, RootSpec, Source, SymbolType,
