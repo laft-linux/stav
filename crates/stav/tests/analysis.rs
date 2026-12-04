@@ -208,7 +208,10 @@ fn analyze_gives_the_tree_of_a_program_that_does_not_parse() {
     let port = root
         .cover(at(text, "port", 0))
         .expect("the offset is covered");
-    assert!(analyzed.describe(port).is_none());
+    assert_eq!(
+        analyzed.describe(port).map(|found| found.detail).as_deref(),
+        Some("struct Root")
+    );
     assert!(root.cover(text.len() - 1).is_some());
     assert!(analyzed.eval(&Limits::default()).is_err());
 }
@@ -476,6 +479,57 @@ fn a_syntax_error_in_an_imported_file_leaves_the_importer_typed() {
     assert_eq!(detail, "fn add(a: Int, b: Int) -> Int");
     assert_eq!(doc.as_deref(), Some("Adds two numbers."));
     assert_eq!(definition.as_deref(), Some("add"));
+}
+
+#[test]
+fn a_declared_name_shows_what_it_declares() {
+    let analyzed = program();
+    let cases = [
+        (
+            "Source {",
+            "struct Source",
+            Some("A source to download."),
+            "Source",
+        ),
+        (
+            "url: Str",
+            "url: Str where matches(r\"https://.*\")",
+            Some("Where it comes from."),
+            "url",
+        ),
+        ("Kind =", "type Kind", None, "Kind"),
+        ("custom(cmd", "custom(cmd: Str)", None, "custom"),
+        ("Name =", "type Name = Str", None, "Name"),
+        (
+            "add(a",
+            "fn add(a: Int, b: Int) -> Int",
+            Some("Adds two numbers."),
+            "add",
+        ),
+        ("base =", "let base: Int", None, "base"),
+    ];
+    for (needle, detail, doc, name) in cases {
+        let found = shown(&analyzed, LIB, needle, 0);
+        assert_eq!(
+            (found.0.as_str(), found.1.as_deref(), found.2.as_deref()),
+            (detail, doc, Some(name)),
+            "at `{needle}`"
+        );
+    }
+    assert_eq!(shown(&analyzed, MAIN, "Root {", 0).0, "struct Root");
+}
+
+#[test]
+fn the_first_sum_of_the_entry_file_shows_its_own_declaration() {
+    let text = "type K = x | y\nstruct Root { k: K = K.x }\n";
+    let analyzed = one(text);
+    assert!(analyzed.errors().is_none(), "{:?}", analyzed.errors());
+    assert_eq!(shown(&analyzed, text, "K =", 0).0, "type K");
+    assert_eq!(shown(&analyzed, text, "x |", 0).0, "x");
+    assert_eq!(shown(&analyzed, text, "y\n", 0).0, "y");
+    let half = "type K =\nstruct Root { a: Int = 1 }\n";
+    let analyzed = one(half);
+    assert!(described(&analyzed, half, "K =", 0).is_none_or(|found| found.detail != "type Result"));
 }
 
 #[test]

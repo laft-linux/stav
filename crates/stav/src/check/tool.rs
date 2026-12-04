@@ -7,7 +7,7 @@ use crate::check::decls::{AliasDef, GlobalKind, LetState, TypeItem};
 use crate::check::model::{
     Callee, Fact, FieldRef, LetFact, LocalId, Meaning, PatternFact, Target, Unit,
 };
-use crate::check::types::{GlobalId, StructId, SumId, SymbolId, TypeId};
+use crate::check::types::{AliasId, GlobalId, StructId, SumId, SymbolId, TypeId};
 use crate::span::{SourceSpan, Span};
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
 
@@ -47,8 +47,11 @@ impl Checked {
     ///
     /// The node comes from [`Checked::syntax`]. When the node itself has no
     /// meaning, the nearest ancestor that has one is described, so the dot
-    /// of a field access describes that access. A file that does not parse
-    /// is described as far as the parser recovered it.
+    /// of a field access describes that access. A declaration describes
+    /// what it declares, as a use of its name does, so the name of a
+    /// struct, field, type, variant or function shows its declaration and
+    /// doc comment. A file that does not parse is described as far as the
+    /// parser recovered it.
     ///
     /// A part file included in several places is described as at its first
     /// include.
@@ -105,6 +108,11 @@ impl Checked {
                 NodeKind::AttrPath => self.describe_attr_path(file, index),
                 NodeKind::MapEntry => self.describe_entry(file, node),
                 NodeKind::Name => self.describe_qualifier(file, node),
+                NodeKind::Struct
+                | NodeKind::Field
+                | NodeKind::TypeDecl
+                | NodeKind::Variant
+                | NodeKind::FnDecl => self.describe_declaration(file, node),
                 _ => None,
             },
         }
@@ -159,6 +167,12 @@ impl Checked {
             .iter()
             .find(|(f, i, _)| *f == file && *i == index)
             .map(|(_, _, item)| *item)?;
+        self.describe_type_item(item)
+    }
+
+    /// Describes a struct, a sum type, an alias, a symbol type or an
+    /// opaque type.
+    fn describe_type_item(&self, item: TypeItem) -> Option<Description> {
         match item {
             TypeItem::Struct(s) => {
                 let def = self.types.structure(s);
@@ -186,6 +200,73 @@ impl Checked {
                 doc: None,
                 definition: None,
             }),
+        }
+    }
+
+    /// Describes the struct, field, type, variant or function that the
+    /// declaration `node` of `file` declares, as a use of its name would.
+    fn describe_declaration(&self, file: FileId, node: SyntaxNode<'_>) -> Option<Description> {
+        let within = |outer: SyntaxNode<'_>, span: Span| {
+            let outer = outer.span();
+            outer.start <= span.start && span.end <= outer.end
+        };
+        let structure = |node: SyntaxNode<'_>| {
+            self.types
+                .structs
+                .iter()
+                .position(|def| def.file == file && def.decl.is_none() && within(node, def.span))
+                .map(StructId::new)
+        };
+        let sum = |node: SyntaxNode<'_>| {
+            self.types
+                .sums
+                .iter()
+                .position(|def| {
+                    !def.builtin
+                        && def.file == file
+                        && def.decl.is_none()
+                        && def.node == node.index()
+                })
+                .map(SumId::new)
+        };
+        match node.kind() {
+            NodeKind::Struct => self.describe_type_item(TypeItem::Struct(structure(node)?)),
+            NodeKind::Field => {
+                let owner = structure(node.parent()?)?;
+                let index = self
+                    .types
+                    .structure(owner)
+                    .fields
+                    .iter()
+                    .position(|field| within(node, field.span))?;
+                self.describe_field(owner, index)
+            }
+            NodeKind::TypeDecl => match sum(node) {
+                Some(sum) => self.describe_type_item(TypeItem::Sum(sum)),
+                None => self
+                    .aliases
+                    .iter()
+                    .position(|alias| alias.file == file && within(node, alias.span))
+                    .and_then(|alias| {
+                        self.describe_type_item(TypeItem::Alias(AliasId::new(alias)))
+                    }),
+            },
+            NodeKind::Variant => {
+                let owner = node.ancestors().find_map(sum)?;
+                let variant = self
+                    .types
+                    .sum(owner)
+                    .variants
+                    .iter()
+                    .position(|variant| within(node, variant.span))?;
+                self.describe_variant(owner, variant)
+            }
+            NodeKind::FnDecl => self
+                .globals
+                .iter()
+                .position(|global| global.file == file && global.node == node.index())
+                .and_then(|global| self.describe_global(GlobalId::new(global))),
+            _ => None,
         }
     }
 
