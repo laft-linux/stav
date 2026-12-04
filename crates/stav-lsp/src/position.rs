@@ -56,6 +56,17 @@ impl<'a> LineIndex<'a> {
         (to_u32(line), to_u32(character))
     }
 
+    fn line_of(&self, offset: usize) -> usize {
+        self.starts.partition_point(|&start| start <= offset) - 1
+    }
+
+    fn count(&self, text: &str) -> u32 {
+        match self.encoding {
+            Encoding::Utf8 => to_u32(text.len()),
+            Encoding::Utf16 => to_u32(text.chars().map(char::len_utf16).sum()),
+        }
+    }
+
     /// Returns the byte offset of a line and character. A line past the
     /// end gives the end of the text, and a character past the end of its
     /// line gives the end of the line.
@@ -88,3 +99,44 @@ fn to_u32(value: usize) -> u32 {
 #[cfg(test)]
 #[path = "position_tests.rs"]
 mod tests;
+
+/// Converts byte offsets that do not decrease into positions, counting
+/// each line's characters once rather than from the line start each time.
+pub(crate) struct Cursor<'i, 'a> {
+    index: &'i LineIndex<'a>,
+    offset: usize,
+    line: usize,
+    character: u32,
+}
+
+impl<'i, 'a> Cursor<'i, 'a> {
+    /// Starts a cursor at the start of the text of `index`.
+    pub(crate) fn new(index: &'i LineIndex<'a>) -> Self {
+        Self {
+            index,
+            offset: 0,
+            line: 0,
+            character: 0,
+        }
+    }
+
+    /// Returns the line and character of the byte `offset`, as
+    /// [`LineIndex::position`] does. An offset before the previous one is
+    /// counted from the start of its line.
+    pub(crate) fn position(&mut self, offset: usize) -> (u32, u32) {
+        let text = self.index.text;
+        let mut offset = offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let line = self.index.line_of(offset);
+        if line != self.line || offset < self.offset {
+            self.line = line;
+            self.offset = self.index.starts[line];
+            self.character = 0;
+        }
+        self.character += self.index.count(&text[self.offset..offset]);
+        self.offset = offset;
+        (to_u32(self.line), self.character)
+    }
+}

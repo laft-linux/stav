@@ -1,4 +1,4 @@
-use super::{Encoding, LineIndex};
+use super::{Cursor, Encoding, LineIndex};
 
 #[test]
 fn utf16_counts_a_character_outside_the_basic_plane_twice() {
@@ -25,4 +25,21 @@ fn positions_past_the_end_are_clamped() {
     assert_eq!(index.offset(0, 99), 2);
     assert_eq!(index.offset(9, 0), text.len());
     assert_eq!(index.position(99), (1, 2));
+}
+
+#[test]
+fn a_cursor_agrees_with_the_index() {
+    let text = "a😀b\nxé\r\n\nlast";
+    for encoding in [Encoding::Utf8, Encoding::Utf16] {
+        let index = LineIndex::new(text, encoding);
+        let mut cursor = Cursor::new(&index);
+        for offset in (0..=text.len() + 2).filter(|o| text.is_char_boundary((*o).min(text.len()))) {
+            assert_eq!(
+                cursor.position(offset),
+                index.position(offset),
+                "at {offset}"
+            );
+        }
+        assert_eq!(cursor.position(1), index.position(1));
+    }
 }

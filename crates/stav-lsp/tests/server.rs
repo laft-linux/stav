@@ -456,3 +456,89 @@ fn an_error_in_an_imported_file_is_shown_at_the_import() {
     let related = &items[0]["relatedInformation"][0]["location"];
     assert_eq!(related["uri"], uri(&lib));
 }
+
+#[test]
+fn semantic_tokens_classify_names_one_line_at_a_time() {
+    let dir = Dir::new();
+    let text = "type Level = debug | info\nstruct Root {\n  level: Level = info\n  \
+                t: Str = \"\"\"\n    é one\n    two\n    \"\"\"\n}\nlevel = debug\n";
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({}));
+    let legend = request(&mut server, "initialize", json!({"capabilities": {}}))["capabilities"]
+        ["semanticTokensProvider"]["legend"]
+        .clone();
+    let types: Vec<&str> = legend["tokenTypes"]
+        .as_array()
+        .expect("types")
+        .iter()
+        .map(|t| t.as_str().expect("a name"))
+        .collect();
+    open(&mut server, &path, text);
+    let result = request(
+        &mut server,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri(&path)}}),
+    );
+    let data: Vec<u64> = result["data"]
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(|n| n.as_u64().expect("a number"))
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut line, mut start) = (0, 0);
+    let mut decoded = Vec::new();
+    for token in data.chunks(5) {
+        if token[0] > 0 {
+            (line, start) = (line + token[0] as usize, 0);
+        }
+        start += token[1] as usize;
+        let units: Vec<u16> = lines[line].encode_utf16().collect();
+        let word = String::from_utf16(&units[start..start + token[2] as usize]).expect("text");
+        decoded.push((line, word, types[token[3] as usize], token[4]));
+    }
+    let find = |line: usize, word: &str| {
+        decoded
+            .iter()
+            .find(|(l, w, _, _)| *l == line && w == word)
+            .map(|(_, _, kind, modifiers)| (*kind, *modifiers))
+            .unwrap_or_else(|| panic!("`{word}` on line {line} in {decoded:?}"))
+    };
+    assert_eq!(find(0, "Level"), ("enum", 1));
+    assert_eq!(find(0, "debug"), ("enumMember", 1));
+    assert_eq!(find(2, "level"), ("property", 1));
+    assert_eq!(find(2, "info"), ("enumMember", 0));
+    assert_eq!(find(3, "Str"), ("type", 4));
+    assert_eq!(find(4, "é one"), ("string", 0));
+    assert_eq!(find(5, "two"), ("string", 0));
+    assert_eq!(find(8, "level"), ("property", 0));
+    assert!(decoded.iter().all(|(_, word, _, _)| !word.contains('\n')));
+}
+
+#[test]
+fn semantic_tokens_of_a_long_line_take_linear_time() {
+    let dir = Dir::new();
+    let items = vec!["1"; 20_000].join(", ");
+    let text = format!("struct Root {{ x: List<Int> = [{items}] }}\n");
+    let path = dir.file("main.stav", &text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, &text);
+    let params = json!({"textDocument": {"uri": uri(&path)}});
+    request(
+        &mut server,
+        "textDocument/semanticTokens/full",
+        params.clone(),
+    );
+    let started = std::time::Instant::now();
+    let result = request(&mut server, "textDocument/semanticTokens/full", params);
+    assert!(
+        result["data"]
+            .as_array()
+            .is_some_and(|data| data.len() > 100_000)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+}

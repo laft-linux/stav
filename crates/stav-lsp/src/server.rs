@@ -6,17 +6,36 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use stav::{
-    Checked, Completion, CompletionKind, Diagnostics, FileId, Host, ImportRoot, Limits, LoadError,
-    Loader, NodeKind, Packages, Profile, RelPath, RootSpec, Severity, SourceSpan, Span,
-    SyntaxElement, SyntaxNode, TokenKind,
+    Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
+    ImportRoot, Limits, LoadError, Loader, NodeKind, Packages, Profile, RelPath, RootSpec,
+    Severity, SourceSpan, Span, SyntaxElement, SyntaxNode, TokenKind,
 };
 use stav_caps::DiskLoader;
 
-use crate::position::{Encoding, LineIndex};
+use crate::position::{Cursor, Encoding, LineIndex};
 use crate::{symbols, uri};
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+/// The semantic token types, in the order their indexes refer to.
+const TOKEN_TYPES: [&str; 14] = [
+    "namespace",
+    "type",
+    "struct",
+    "enum",
+    "enumMember",
+    "function",
+    "parameter",
+    "variable",
+    "property",
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "operator",
+];
+/// The semantic token modifiers, in the order their bits refer to.
+const TOKEN_MODIFIERS: [&str; 3] = ["declaration", "documentation", "defaultLibrary"];
 /// The code of a statement in a library root.
 const LIBRARY_STATEMENT: &str = "E0209";
 
@@ -140,6 +159,7 @@ impl Server {
             "textDocument/completion" => self.at(params, Self::completion),
             "textDocument/formatting" => Ok(self.formatting(&document_uri(params)?)),
             "textDocument/documentSymbol" => Ok(self.symbols(&document_uri(params)?)),
+            "textDocument/semanticTokens/full" => Ok(self.tokens(&document_uri(params)?)),
             _ => Err((METHOD_NOT_FOUND, format!("unknown method `{method}`"))),
         }
     }
@@ -211,6 +231,10 @@ impl Server {
                 "completionProvider": {"triggerCharacters": ["."]},
                 "documentFormattingProvider": true,
                 "documentSymbolProvider": true,
+                "semanticTokensProvider": {
+                    "legend": {"tokenTypes": TOKEN_TYPES, "tokenModifiers": TOKEN_MODIFIERS},
+                    "full": true,
+                },
             },
             "serverInfo": {"name": "stav-lsp", "version": env!("CARGO_PKG_VERSION")},
         })
@@ -312,6 +336,57 @@ impl Server {
         let parsed = stav::parse(&document.text);
         let index = LineIndex::new(&document.text, self.encoding);
         Value::Array(symbols::outline(parsed.tree.root(), &index))
+    }
+
+    /// Returns the semantic tokens of the document `uri`, relative to each
+    /// other as the protocol encodes them. A token that spans lines is
+    /// split into one token per line.
+    fn tokens(&mut self, uri: &str) -> Value {
+        self.analyze(uri);
+        let mut data = Vec::new();
+        let Some(document) = self.documents.get(uri) else {
+            return json!({"data": data});
+        };
+        let Some((analysis, file)) = document
+            .analysis
+            .as_ref()
+            .and_then(|analysis| Some((analysis, analysis.file?)))
+        else {
+            return json!({"data": data});
+        };
+        let text = &document.text;
+        let index = LineIndex::new(text, self.encoding);
+        let mut cursor = Cursor::new(&index);
+        let (mut last_line, mut last_start) = (0, 0);
+        for highlight in analysis.checked.highlight(file) {
+            let (kind, modifiers) = token_type(&highlight);
+            let Some(written) = text.get(highlight.span.range()) else {
+                continue;
+            };
+            let mut start = highlight.span.start;
+            for piece in written.split_inclusive('\n') {
+                let end = start + piece.trim_end_matches(['\n', '\r']).len();
+                let (line, character) = cursor.position(start);
+                let (_, end_character) = cursor.position(end);
+                start += piece.len();
+                if end_character <= character {
+                    continue;
+                }
+                let delta_start = match line == last_line {
+                    true => character - last_start,
+                    false => character,
+                };
+                data.extend([
+                    line - last_line,
+                    delta_start,
+                    end_character - character,
+                    kind,
+                    modifiers,
+                ]);
+                (last_line, last_start) = (line, character);
+            }
+        }
+        json!({"data": data})
     }
 
     /// Analyzes the document `uri` unless its analysis is current.
@@ -748,6 +823,39 @@ fn plain_diagnostic(index: &LineIndex<'_>, diagnostic: &stav::Diagnostic) -> Val
         "source": "stav",
         "message": message,
     })
+}
+
+/// Returns the index of the token type of `highlight` and the bits of its
+/// modifiers, in [`TOKEN_TYPES`] and [`TOKEN_MODIFIERS`].
+fn token_type(highlight: &Highlight) -> (u32, u32) {
+    let kind = match highlight.kind {
+        HighlightKind::Module => 0,
+        HighlightKind::Type => 1,
+        HighlightKind::Struct => 2,
+        HighlightKind::Sum => 3,
+        HighlightKind::Variant => 4,
+        HighlightKind::Function => 5,
+        HighlightKind::Parameter => 6,
+        HighlightKind::Variable => 7,
+        HighlightKind::Field => 8,
+        HighlightKind::Keyword => 9,
+        HighlightKind::Comment | HighlightKind::DocComment => 10,
+        HighlightKind::Number => 12,
+        HighlightKind::Operator => 13,
+        HighlightKind::String => 11,
+        _ => 11,
+    };
+    let mut modifiers = 0;
+    if highlight.declaration {
+        modifiers |= 1;
+    }
+    if highlight.kind == HighlightKind::DocComment {
+        modifiers |= 2;
+    }
+    if highlight.builtin {
+        modifiers |= 4;
+    }
+    (kind, modifiers)
 }
 
 fn completion_item(completion: Completion) -> Value {

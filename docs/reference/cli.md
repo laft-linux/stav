@@ -610,6 +610,7 @@ It gives every open document:
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
 - **Formatting** as `stav fmt` formats. A document that does not parse is left as it is.
 - **The outline**: imports, declarations with their fields and variants, top-level `let` bindings and blocks.
+- **Semantic highlighting**: every name is colored by what the checker resolved it to, so a variant, a field, a parameter and a module spelled alike look different. Declarations and built-ins such as `Int` and `max` are marked, and so are doc comments.
 
 A document that declares a struct named `Root` is checked as the entry of a configuration, the way `stav check` checks it. A part file is checked through the entry that includes it, which the server looks for in the part's directory and the directories above it, up to a directory that holds `stav.pkg`, `.git` or `.jj`. Any other document is checked as a library. An error in another file of the program is shown at the import that leads to it. The document's directory is the import root, and a `stav.pkg` there enables its packages, as `stav fetch` locked them. The server reads the open documents from the editor, unsaved changes included, and every other file from disk.
 
