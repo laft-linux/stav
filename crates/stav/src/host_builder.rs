@@ -222,6 +222,7 @@ impl ModuleBuilder<'_> {
                 id: TypeId::of::<T>(),
                 rust_type: rust_name::<T>(),
                 declaration,
+                doc: None,
             }));
         }
         self
@@ -240,8 +241,20 @@ impl ModuleBuilder<'_> {
             id: TypeId::of::<T>(),
             rust_type: rust_name::<T>(),
             declaration: String::new(),
+            doc: None,
         });
         module.last_opaque = Some(TypeId::of::<T>());
+        self
+    }
+
+    /// Sets the doc comment of the opaque type declared last with
+    /// [`ModuleBuilder::opaque`], without the `##` markers, which
+    /// [`Host::interface`](crate::Host::interface) writes above its
+    /// declaration. Without an opaque type before it, it does nothing.
+    pub fn opaque_doc(mut self, text: impl Into<String>) -> Self {
+        if let Some(decl) = self.module_mut().opaques.last_mut() {
+            decl.doc = Some(text.into());
+        }
         self
     }
 
@@ -262,12 +275,13 @@ impl ModuleBuilder<'_> {
     where
         F: HostFunction<M>,
     {
-        let (callable, deterministic) = function.register();
+        let (callable, deterministic, doc) = function.register();
         self.module_mut().functions.push(Function {
             name: name.into(),
             receiver: Receiver::Function,
             deterministic,
             callable,
+            doc,
         });
         self
     }
@@ -287,13 +301,14 @@ impl ModuleBuilder<'_> {
         F: HostFunction<M>,
     {
         let module = self.module_mut();
-        let (callable, deterministic) = function.register();
+        let (callable, deterministic, doc) = function.register();
         let receiver = module.last_opaque;
         module.functions.push(Function {
             name: name.into(),
             receiver: Receiver::Method(receiver),
             deterministic,
             callable,
+            doc,
         });
         self
     }
@@ -365,6 +380,7 @@ struct TypeDecl {
     id: TypeId,
     rust_type: String,
     declaration: String,
+    doc: Option<String>,
 }
 
 impl fmt::Debug for TypeDecl {
@@ -382,6 +398,7 @@ struct Function {
     receiver: Receiver,
     deterministic: bool,
     callable: ErasedFn,
+    doc: Option<String>,
 }
 
 /// Whether a registered function is a plain function or a method, and of
@@ -401,6 +418,11 @@ pub(crate) struct Registry {
     pub types: Vec<RegisteredType>,
     /// The version of each module that has one, by import path.
     pub versions: BTreeMap<String, String>,
+    /// Whether the host was built from an interface, whose host modules
+    /// declare their functions and opaque types in their sources.
+    pub interface: bool,
+    /// The host modules that an interface lets packages import.
+    pub package_modules: Vec<String>,
 }
 
 /// A function of a built host.
@@ -419,6 +441,8 @@ pub(crate) struct RegisteredFunction {
     pub deterministic: bool,
     /// The function, in the form the evaluator calls.
     pub callable: ErasedFn,
+    /// The doc comment the host gave it.
+    pub doc: Option<String>,
 }
 
 /// A type a built host declares.
@@ -432,6 +456,8 @@ pub(crate) struct RegisteredType {
     pub id: TypeId,
     /// Whether it is an opaque type.
     pub opaque: bool,
+    /// The doc comment the host gave an opaque type.
+    pub doc: Option<String>,
 }
 
 /// Where a host module declared a Rust type.
@@ -533,6 +559,7 @@ fn validate(modules: Vec<Module>) -> Result<Registry, HostError> {
                 name: decl.name.clone(),
                 id: decl.id,
                 opaque,
+                doc: decl.doc.clone(),
             });
         }
         let mut methods = BTreeSet::new();
@@ -549,6 +576,7 @@ fn validate(modules: Vec<Module>) -> Result<Registry, HostError> {
                 receiver,
                 deterministic,
                 callable,
+                doc,
             } = function;
             let (params, result) = callable.signature();
             let receiver = match receiver {
@@ -625,6 +653,7 @@ fn validate(modules: Vec<Module>) -> Result<Registry, HostError> {
                 result,
                 deterministic,
                 callable,
+                doc,
             });
         }
     }

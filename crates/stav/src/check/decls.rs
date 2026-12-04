@@ -249,8 +249,10 @@ impl<'p> Checker<'p> {
             let id = OpaqueId::new(self.types.opaques.len());
             self.types.opaques.push(OpaqueDef {
                 name: decl.name.clone(),
-                rust: decl.id,
+                rust: Some(decl.id),
                 file,
+                span: None,
+                doc: None,
             });
             let Some(file) = file else {
                 continue;
@@ -404,6 +406,7 @@ impl<'p> Checker<'p> {
                     });
                     scope.types.insert(name, TypeItem::Sum(sid));
                 }
+                Item::Fn(decl) if decl.is_signature() && self.is_interface_module(id) => {}
                 Item::Fn(decl) => {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
@@ -465,7 +468,7 @@ impl<'p> Checker<'p> {
                     });
                     scope.values.insert(name, ValueItem::Global(g));
                 }
-                Item::Import(_) | Item::Stmt(_) => {}
+                Item::Import(_) | Item::Stmt(_) | Item::Opaque(_) => {}
             }
         }
         self.scopes[id.index()] = scope;
@@ -522,7 +525,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn duplicate(&mut self, file: FileId, name: &str, span: Span, first: Span) {
+    pub(super) fn duplicate(&mut self, file: FileId, name: &str, span: Span, first: Span) {
         self.error(
             file,
             Diagnostic::error(
@@ -649,7 +652,7 @@ impl<'p> Checker<'p> {
                             }
                         }
                     }
-                    Item::Import(_) | Item::Stmt(_) => {}
+                    Item::Import(_) | Item::Stmt(_) | Item::Opaque(_) => {}
                 }
             }
         }

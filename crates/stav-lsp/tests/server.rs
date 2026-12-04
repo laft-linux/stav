@@ -761,7 +761,7 @@ fn an_evaluation_too_long_for_the_editor_is_a_hint_not_an_error() {
     assert!(
         items[0]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("stav check"))
+            .is_some_and(|m| m.contains("stav eval"))
     );
 }
 

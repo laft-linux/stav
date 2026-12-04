@@ -113,6 +113,12 @@ The formatter works on the lossless syntax tree, so it never changes what a prog
 
 `stav check <ENTRY>` loads the entry file and everything it imports and includes, and type checks the whole program without evaluating it. It reports every error it finds and the warnings of the program. It exits with status 0 when there are no errors, warnings or not.
 
+When the entry names a [host interface](/guide/host-interfaces), with a `#! host` directive or a `stav.host` file, the program is checked against the interface, which sets the root struct, the profile and the standard modules, so `--root` and `--profile` do not apply. A copy of an interface that a URL names is revalidated first when it is an hour old. When an entry is itself an interface, whose first line is `#! interface`, `stav check` checks it and reports its errors.
+
+| Option | Meaning |
+|---|---|
+| `--offline` | Checks against the cached copy of an interface that a URL names, without revalidating it. Without a copy, the check fails. |
+
 <!-- file: levels.stav -->
 
 ```stav
@@ -141,7 +147,7 @@ warning[W0434]: this arm can never match
 
 ## `stav eval`
 
-`stav eval <ENTRY>` type checks the program, evaluates it and prints its value. When the program does not check, nothing is evaluated. When evaluation fails, nothing is printed on standard output.
+`stav eval <ENTRY>` type checks the program, evaluates it and prints its value. When the program does not check, nothing is evaluated. When evaluation fails, nothing is printed on standard output. A file that names a [host interface](/guide/host-interfaces) is refused with exit status 2, as `stav why` and `stav call` refuse it, because the functions of an interface have no body.
 
 | Option | Meaning |
 |---|---|
@@ -604,7 +610,7 @@ A dependency that cannot be downloaded or unpacked, an archive without a package
 
 It gives every open document:
 
-- **Diagnostics**, 150 ms after the last change: syntax errors, type errors, warnings and, for a configuration, the errors of evaluating it. The editor's evaluation stops after 2000000 steps, a twenty-fifth of what `stav check` allows, so that a heavy configuration does not slow every keystroke; such a document shows a hint instead of its evaluation errors. A document that fails to load or parse shows only those failures, because what the checker would add then is mostly their consequence.
+- **Diagnostics**, 150 ms after the last change: syntax errors, type errors, warnings and, for a configuration, the errors of evaluating it. The editor's evaluation stops after 2000000 steps, a twenty-fifth of what `stav eval` allows, so that a heavy configuration does not slow every keystroke; such a document shows a hint instead of its evaluation errors. A document that fails to load or parse shows only those failures, because what the checker would add then is mostly their consequence.
 - **Hover** with the type and doc comment of a name, at its uses and where it is declared.
 - **Go to definition**, also into imported files, part files, standard modules and the files of packages.
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
@@ -618,6 +624,9 @@ A document that declares a struct named `Root` is checked as the entry of a conf
 |---|---|
 | `--std <DIR>` | Serves `std/<name>` from `<DIR>/<name>.stav`. |
 | `--profile script` | Checks every document under the `script` profile, which allows recursion. The default is `config`. |
+| `--offline` | Never downloads a host interface that a URL names, and uses only the copies that are cached. A document whose interface has no copy gets `E0727`. |
+
+A document that names a [host interface](/guide/host-interfaces) is checked against it, as `stav check` checks it, and is not evaluated. A part file that names the interface is checked through the entry that includes it, when it has errors on its own. Go to definition opens the interface file. A copy of an interface that a URL names is used as it is, and revalidated in the background when it is an hour old, so a check never waits for the network. Before the first download of a URL, the server asks through the editor, once per URL in a session. Until the copy arrives, and when the download is declined, the document shows a note instead of its diagnostics. A failed download is tried again at most once a minute. A document that is itself an interface shows its own errors.
 
 The server exits with status 0 when the editor shut it down before telling it to exit, and with status 1 otherwise, as the protocol asks.
 
@@ -776,7 +785,7 @@ A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0
 |---|---|
 | 0 | Success. Warnings do not change the status. |
 | 1 | A diagnostic is an error, `fmt --check` found a file that would change, or `fetch` could not resolve, download or verify a dependency. |
-| 2 | The command line is wrong, for example an unknown option or value. |
+| 2 | The command line is wrong, for example an unknown option or value, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
 | 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file, an arguments file that is not a JSON array, or a fixture that does not answer the requests of an exchange. |
 
 <!-- run: eval missing.stav -->

@@ -66,6 +66,7 @@ impl Parser<'_> {
             T::IfKw => self.if_stmt(),
             T::ForKw => self.for_stmt(),
             T::ImportKw | T::StructKw | T::TypeKw | T::FnKw => self.declaration(top_level),
+            T::Ident if top_level && self.at_opaque_decl() => self.opaque_decl(),
             kind if is_name(kind) || is_string_start(kind) => self.keyed(Keyed::Statement),
             _ if top_level => self.expected("a declaration or a statement"),
             _ => self.expected("a statement"),
@@ -313,12 +314,27 @@ impl Parser<'_> {
         self.finish_node();
     }
 
+    /// Parses a function declaration. A declaration without `=` and a body,
+    /// one with a dotted name and a parameter that is only a type are the
+    /// forms of a host function, which the checker allows in an interface
+    /// only.
     fn fn_decl(&mut self) {
         self.start_node(NodeKind::FnDecl);
         self.bump();
+        if self.at(T::TypeIdent) && self.nth(1) == T::Dot {
+            self.bump();
+            self.bump();
+        }
         self.name("a function name");
         self.type_param_list();
-        self.param_list(true);
+        if self.at(T::LParen) {
+            self.start_node(NodeKind::ParamList);
+            let opener = self.open();
+            self.comma_list(opener, T::RParen, "a parameter", Self::fn_param);
+            self.finish_node();
+        } else {
+            self.expected("`(`");
+        }
         if self.eat(T::Arrow) {
             self.type_();
         } else {
@@ -326,9 +342,37 @@ impl Parser<'_> {
         }
         if self.eat(T::Eq) {
             self.expr();
-        } else {
-            self.expected("`=`");
         }
+        self.finish_node();
+    }
+
+    fn fn_param(&mut self) {
+        let type_only = match self.current() {
+            T::TypeIdent => self.nth(1) != T::Colon,
+            T::Ident => self.nth(1) == T::Dot,
+            _ => false,
+        };
+        if type_only {
+            self.start_node(NodeKind::Param);
+            self.type_();
+            self.finish_node();
+        } else {
+            self.param(true);
+        }
+    }
+
+    /// Returns whether `opaque Name` stands alone on its line, which makes
+    /// it an opaque type declaration rather than the start of a block.
+    fn at_opaque_decl(&self) -> bool {
+        self.current_text() == "opaque"
+            && self.nth(1) == T::TypeIdent
+            && matches!(self.nth(2), T::Newline | T::Eof)
+    }
+
+    fn opaque_decl(&mut self) {
+        self.start_node(NodeKind::OpaqueDecl);
+        self.bump();
+        self.bump();
         self.finish_node();
     }
 

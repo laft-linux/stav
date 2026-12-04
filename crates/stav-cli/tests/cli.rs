@@ -1897,3 +1897,238 @@ struct Root {
 
 fn json() -> Str = toJson(Root {})
 "##;
+
+/// An interface of an editor named `editor`, with a root struct, a field
+/// without a default and a host function.
+const EDITOR: &str = "#! interface 1 stav 0.1.0
+#! root Config
+
+struct Config {
+  tab_width: Int = 4
+  name: Str
+}
+
+#! module editor/ui
+
+## The width of a text in columns.
+fn width(Str) -> Int
+";
+
+#[test]
+fn check_uses_the_installed_interface_that_a_file_names() {
+    let dir = fixture(
+        "check_uses_the_installed_interface_that_a_file_names",
+        &[
+            ("data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            (
+                "repo/editor.stav",
+                "#! host editor\nimport \"editor/ui\" as ui\ntab_width = ui.width(\"ab\")\n",
+            ),
+            ("repo/bad.stav", "#! host editor\ntab_width = \"wide\"\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["check", "repo/editor.stav"], ""), @r"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/bad.stav"], ""), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0401]: expected `Int`, found `Str`
+      ┌─ repo/bad.stav:2:13
+      │
+    2 │ tab_width = "wide"
+      │             ^^^^^^
+
+    "#);
+}
+
+#[test]
+fn check_follows_a_stav_host_file_in_a_parent_directory() {
+    let dir = fixture(
+        "check_follows_a_stav_host_file_in_a_parent_directory",
+        &[
+            ("data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            ("repo/stav.host", "host = \"editor\"\n"),
+            ("repo/conf/editor.stav", "tab_width = 2\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["check", "repo/conf/editor.stav"], ""), @r"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+}
+
+#[test]
+fn check_reports_an_interface_that_is_not_installed() {
+    let dir = fixture(
+        "check_reports_an_interface_that_is_not_installed",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/editor.stav", "#! host editor\ntab_width = 2\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0727]: no interface named `editor` is installed
+      ┌─ repo/editor.stav:1:1
+      │
+    1 │ #! host editor
+      │ ^^^^^^^^^^^^^^
+
+    ");
+}
+
+#[test]
+fn check_reports_a_misplaced_host_directive() {
+    let dir = fixture(
+        "check_reports_a_misplaced_host_directive",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/editor.stav", "tab_width = 2\n#! host editor\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0729]: `#! host` stands after the leading lines of the file
+      ┌─ repo/editor.stav:2:1
+      │
+    2 │ #! host editor
+      │ ^^^^^^^^^^^^^^
+      │
+      = help: move it to the top of the file, where only comments and blank lines may stand before it
+
+    ");
+}
+
+#[test]
+fn check_reports_the_errors_of_an_interface_behind_a_path_tersely() {
+    let dir = fixture(
+        "check_reports_the_errors_of_an_interface_behind_a_path_tersely",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/editor.stav", "#! host ./host.stav\ntab_width = 2\n"),
+            (
+                "repo/host.stav",
+                "#! interface 1 stav 0.1.0\n#! root Config\nstruct Config { tab_width: Int = \"x\" }\n",
+            ),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0727]: the host interface `./host.stav` has errors
+      ┌─ repo/editor.stav:1:1
+      │
+    1 │ #! host ./host.stav
+      │ ^^^^^^^^^^^^^^^^^^^
+      │
+      = note: line 3: E0401
+      = help: open the interface to see its errors in full
+
+    ");
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/host.stav"], ""), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0727]: expected `Int`, found `Str`
+      ┌─ repo/host.stav:3:34
+      │
+    3 │ struct Config { tab_width: Int = "x" }
+      │                                  ^^^
+      │
+      = note: the error is `E0401`
+
+    "#);
+}
+
+#[test]
+fn eval_why_and_call_refuse_a_file_that_names_an_interface() {
+    let dir = fixture(
+        "eval_why_and_call_refuse_a_file_that_names_an_interface",
+        &[
+            ("data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            ("repo/editor.stav", "#! host editor\ntab_width = 2\n"),
+        ],
+    );
+    for args in [
+        &["eval", "repo/editor.stav"][..],
+        &["why", "repo/editor.stav", "tab_width"],
+        &["call", "repo/editor.stav", "f"],
+    ] {
+        let output = stav(&dir, args, "");
+        assert!(output.starts_with("status: 2\n"), "{output}");
+        assert!(
+            output.contains("evaluate it with the application"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn check_offline_reports_a_url_without_a_copy() {
+    let dir = fixture(
+        "check_offline_reports_a_url_without_a_copy",
+        &[
+            ("repo/.jj/repo", ""),
+            (
+                "repo/editor.stav",
+                "#! host https://example.com/editor.stav\ntab_width = 2\n",
+            ),
+        ],
+    );
+    assert_snapshot!(
+        stav(&dir, &["--color", "never", "check", "--offline", "repo/editor.stav"], ""),
+        @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0727]: no copy of `https://example.com/editor.stav` is cached
+      ┌─ repo/editor.stav:1:1
+      │
+    1 │ #! host https://example.com/editor.stav
+      │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    "
+    );
+}
+
+#[test]
+fn check_uses_a_stale_copy_with_a_warning_when_revalidation_fails() {
+    let url = "https://127.0.0.1:9/editor.stav";
+    let copy = format!("{{\"etag\":null,\"last_modified\":null,\"checked\":0}}\n{EDITOR}");
+    let cached = format!(
+        "cache/stav/hosts/{}.stav",
+        blake3::hash(url.as_bytes()).to_hex()
+    );
+    let entry = format!("#! host {url}\ntab_width = 2\n");
+    let dir = fixture(
+        "check_uses_a_stale_copy_with_a_warning_when_revalidation_fails",
+        &[
+            ("repo/.jj/repo", ""),
+            (&cached, &copy),
+            ("repo/editor.stav", &entry),
+        ],
+    );
+    let output = stav(&dir, &["--color", "never", "check", "repo/editor.stav"], "");
+    assert!(output.starts_with("status: 0\n"), "{output}");
+    assert!(output.contains("warning[W0727]"), "{output}");
+    assert!(
+        output.contains("could not be revalidated, so its cached copy is used"),
+        "{output}"
+    );
+    assert!(output.contains("days ago"), "{output}");
+    let offline = stav(&dir, &["check", "--offline", "repo/editor.stav"], "");
+    assert_eq!(offline, "status: 0\n--- stdout\n--- stderr\n");
+}

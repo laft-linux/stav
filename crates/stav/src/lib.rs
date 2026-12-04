@@ -67,6 +67,7 @@ mod explain;
 mod format;
 mod host_builder;
 mod host_fn;
+mod interface;
 mod lexer;
 pub mod lock;
 pub mod manifest;

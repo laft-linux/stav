@@ -1069,7 +1069,7 @@ impl FunctionDyn<'_> {
                             record: eval.take_record(),
                         });
                     };
-                    if checked.types.opaque(opaque).rust != capability.type_id() {
+                    if checked.types.opaque(opaque).rust != Some(capability.type_id()) {
                         return Err(CallError {
                             diagnostics: self.fits_error(
                                 &files(),
@@ -1240,7 +1240,7 @@ fn matches(checked: &Checked, declared: TypeId, stav: &StavTy) -> bool {
             Some((module, name)) => declared_nominal(checked, *id) == Some((module, name)),
             None => false,
         },
-        (Type::Opaque(o), StavTy::Opaque { id, .. }) => checked.types.opaque(*o).rust == *id,
+        (Type::Opaque(o), StavTy::Opaque { id, .. }) => checked.types.opaque(*o).rust == Some(*id),
         _ => false,
     }
 }

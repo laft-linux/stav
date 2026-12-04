@@ -324,10 +324,15 @@ pub(crate) struct Types {
 pub(crate) struct OpaqueDef {
     /// The name of the type, such as `Dir`.
     pub(crate) name: String,
-    /// The Rust type that stands for it.
-    pub(crate) rust: RustTypeId,
+    /// The Rust type that stands for it, or `None` for a type that an
+    /// interface declares.
+    pub(crate) rust: Option<RustTypeId>,
     /// The host module file, when the program imports it.
     pub(crate) file: Option<FileId>,
+    /// Where an interface declares it.
+    pub(crate) span: Option<Span>,
+    /// The doc comment of its declaration in an interface.
+    pub(crate) doc: Option<String>,
 }
 
 impl TypeId {
@@ -434,7 +439,7 @@ impl Types {
     pub(crate) fn opaque_by_rust(&self, rust: RustTypeId) -> Option<OpaqueId> {
         self.opaques
             .iter()
-            .position(|opaque| opaque.rust == rust)
+            .position(|opaque| opaque.rust == Some(rust))
             .map(OpaqueId::new)
     }
 

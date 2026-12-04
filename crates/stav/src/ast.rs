@@ -82,6 +82,7 @@ fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
                 }
             }
             Item::Fn(decl) => attach(decl.syntax()),
+            Item::Opaque(decl) => attach(decl.syntax()),
             Item::Stmt(Stmt::Let(decl)) => attach(decl.syntax()),
             Item::Import(_) | Item::Stmt(_) => {}
         }
@@ -363,6 +364,8 @@ choice! {
         Type(TypeDecl),
         /// A function declaration.
         Fn(FnDecl),
+        /// An opaque type declaration of an interface.
+        Opaque(OpaqueDecl),
         /// A statement. A top-level `let` is also a declaration that
         /// importing files can reach.
         Stmt(Stmt),
@@ -528,9 +531,28 @@ node! {
 }
 
 impl<'a> FnDecl<'a> {
-    /// Returns the name of the function.
+    /// Returns the name of the function, which follows the dot of a method
+    /// name such as `Buffer.line`.
     pub fn name(self) -> Option<SyntaxToken<'a>> {
+        let mut names = names(self.0);
+        let first = names.next();
+        match self.receiver() {
+            Some(_) => names.next(),
+            None => first,
+        }
+    }
+
+    /// Returns the opaque type that a host function's dotted name, such as
+    /// `Buffer.line`, makes it a method of.
+    pub fn receiver(self) -> Option<SyntaxToken<'a>> {
+        token(self.0, TokenKind::Dot)?;
         names(self.0).next()
+    }
+
+    /// Returns whether the declaration has no `=` and so no body, as a host
+    /// function of an interface has none.
+    pub fn is_signature(self) -> bool {
+        token(self.0, TokenKind::Eq).is_none()
     }
 
     /// Returns the type parameters.
@@ -551,6 +573,18 @@ impl<'a> FnDecl<'a> {
     /// Returns the expression the function evaluates to.
     pub fn body(self) -> Option<Expr<'a>> {
         child_after(self.0, TokenKind::Eq, &[])
+    }
+}
+
+node! {
+    /// `opaque Name`, an opaque type that an interface declares.
+    OpaqueDecl = OpaqueDecl
+}
+
+impl<'a> OpaqueDecl<'a> {
+    /// Returns the name of the type.
+    pub fn name(self) -> Option<SyntaxToken<'a>> {
+        token(self.0, TokenKind::TypeIdent)
     }
 }
 

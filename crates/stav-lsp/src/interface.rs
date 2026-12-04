@@ -1,0 +1,830 @@
+//! Finding, reading and fetching the host interface that a file names.
+//!
+//! A file names its interface with a `#! host <ref>` directive among its
+//! leading lines, or through a `stav.host` file in its directory or one of
+//! its parents. [`find`] returns the reference and where it was written,
+//! and reports a mistake in naming it as `E0729`. A [`Store`] reads the
+//! interface that a reference names: an installed interface by its name, a
+//! file by its path, or the cached copy of a URL, which [`Store::refresh`]
+//! downloads and revalidates.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, process};
+
+use serde_json::{Value, json};
+use stav::ast::{Expr, Item, Key, Stmt};
+use stav::{Diagnostic, Span, TokenKind};
+
+/// The largest interface that is read or downloaded, in bytes.
+const MAX_SIZE: u64 = 4 * 1024 * 1024;
+/// The longest `ETag` or `Last-Modified` value that is kept with a copy.
+/// A longer one is dropped, so the first line of a cached copy stays short.
+const MAX_HEADER_VALUE: usize = 1024;
+/// The longest first line of a cached copy that is read, in bytes. It holds
+/// two header values of at most [`MAX_HEADER_VALUE`] bytes, each of which
+/// JSON may escape to twice its length.
+const MAX_HEADER_LINE: u64 = 8 * 1024;
+/// How long a cached copy is used before it is revalidated, in seconds.
+const FRESH_FOR: u64 = 60 * 60;
+/// How long a download may take in all.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// The most redirects that a download follows.
+const MAX_REDIRECTS: u32 = 5;
+/// The name of the file that names the interface of a directory tree.
+const HOST_FILE: &str = "stav.host";
+
+/// What a file names as its interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    /// An installed interface, such as `app` or `app/plugin`.
+    Name(String),
+    /// An interface file. The path is absolute, and it stays inside the
+    /// repository of the file or `stav.host` that names it.
+    Path(PathBuf),
+    /// An interface downloaded from an `https://` URL.
+    Url(String),
+}
+
+/// Where a reference was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Site {
+    /// A `#! host` directive of the file itself, with the span of the
+    /// directive line.
+    Directive(Span),
+    /// A `stav.host` file, by its path.
+    HostFile(PathBuf),
+}
+
+/// An interface that a file names, and where it names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The interface.
+    pub reference: Reference,
+    /// The reference as it is written, which messages show.
+    pub written: String,
+    /// Where the reference was written.
+    pub site: Site,
+}
+
+/// A mistake in naming an interface, `E0729`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamingError {
+    /// Where the mistake is. The span of the diagnostic is in the text of
+    /// the file for a directive, and in the text of the `stav.host` for a
+    /// `stav.host`.
+    pub site: Site,
+    /// The error.
+    pub diagnostic: Box<Diagnostic>,
+}
+
+impl std::fmt::Display for Reference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reference::Name(name) => f.write_str(name),
+            Reference::Path(path) => write!(f, "{}", path.display()),
+            Reference::Url(url) => f.write_str(url),
+        }
+    }
+}
+
+/// The most errors of an interface that the notes of `E0727` list.
+const MAX_NOTED: usize = 5;
+
+/// Returns `E0727` for a file whose interface `named` cannot be used, for
+/// the reason `message`. It stands at the directive, or at the start of
+/// the file when a `stav.host` names the interface.
+pub fn unusable(named: &Named, message: impl Into<String>) -> Diagnostic {
+    let span = match named.site {
+        Site::Directive(span) => span,
+        Site::HostFile(_) => Span { start: 0, end: 0 },
+    };
+    let diagnostic = Diagnostic::error("E0727", span, message);
+    match &named.site {
+        Site::Directive(_) => diagnostic,
+        Site::HostFile(path) => {
+            diagnostic.with_note(format!("`{}` names the interface", path.display()))
+        }
+    }
+}
+
+/// Returns `E0727` for a file whose interface `named`, of the text `text`,
+/// has the errors `errors`. For an installed interface, the notes give the
+/// first errors in full. For a path or a URL, they give only the code and
+/// the line of each, because the text could be any file that the reference
+/// reaches.
+pub fn invalid(named: &Named, text: &str, errors: &stav::Diagnostics) -> Diagnostic {
+    let mut diagnostic = unusable(
+        named,
+        format!("the host interface `{}` has errors", named.written),
+    );
+    for item in errors.iter().take(MAX_NOTED) {
+        let found = &item.diagnostic;
+        let line = text[..found.span.start.min(text.len())]
+            .matches('\n')
+            .count()
+            + 1;
+        let code = found
+            .notes
+            .first()
+            .and_then(|note| note.strip_prefix("the error is `")?.strip_suffix('`'))
+            .unwrap_or(found.code);
+        diagnostic = diagnostic.with_note(match named.reference {
+            Reference::Name(_) => format!("line {line}: {} [{code}]", found.message),
+            Reference::Path(_) | Reference::Url(_) => format!("line {line}: {code}"),
+        });
+    }
+    if errors.len() > MAX_NOTED {
+        diagnostic = diagnostic.with_note(format!("and {} more", errors.len() - MAX_NOTED));
+    }
+    diagnostic.with_help("open the interface to see its errors in full")
+}
+
+/// Finds the interface that the file at `path`, whose text is `text`,
+/// names. A `#! host` directive wins over a `stav.host` file.
+///
+/// # Errors
+///
+/// Returns `E0729` for a `#! host` directive after the leading lines of the
+/// file or a second one, for a `stav.host` that holds anything but one
+/// `host` field with a plain string, and for a reference of no valid form
+/// or a path that leaves its repository.
+pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if let Some(named) = find_directive(&dir, text)? {
+        return Ok(Some(named));
+    }
+    find_host_file(&dir)
+}
+
+/// Finds the `#! host` directive of a file whose directory is `dir`.
+fn find_directive(dir: &Path, text: &str) -> Result<Option<Named>, NamingError> {
+    let mut leading = true;
+    let mut found = None;
+    for token in stav::lex(text).tokens {
+        match token.kind {
+            TokenKind::Whitespace | TokenKind::Newline | TokenKind::DocComment => {}
+            TokenKind::Comment => {
+                let Some(argument) = host_argument(text, token.span) else {
+                    continue;
+                };
+                let site = Site::Directive(token.span);
+                let error = |diagnostic| NamingError {
+                    site: site.clone(),
+                    diagnostic,
+                };
+                if found.is_some() {
+                    return Err(error(Box::new(
+                        Diagnostic::error("E0729", token.span, "the file names its host twice")
+                            .with_help("remove one of the `#! host` directives"),
+                    )));
+                }
+                if !leading {
+                    return Err(error(Box::new(
+                        Diagnostic::error(
+                            "E0729",
+                            token.span,
+                            "`#! host` stands after the leading lines of the file",
+                        )
+                        .with_help(
+                            "move it to the top of the file, where only comments and blank lines may stand before it",
+                        ),
+                    )));
+                }
+                let written = text[argument.range()].to_owned();
+                let reference = reference(&written, dir, argument).map_err(error)?;
+                found = Some(Named {
+                    reference,
+                    written,
+                    site,
+                });
+            }
+            _ => leading = false,
+        }
+    }
+    Ok(found)
+}
+
+/// Returns the span of the reference of a comment that is a `#! host`
+/// directive, or `None` when the comment is no such directive.
+fn host_argument(text: &str, comment: Span) -> Option<Span> {
+    if comment.start > 0 && text.as_bytes()[comment.start - 1] != b'\n' {
+        return None;
+    }
+    let line = &text[comment.range()];
+    let words = line.strip_prefix("#! ")?.trim_start();
+    let after = words.strip_prefix("host")?;
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let argument = after.trim();
+    let start = comment.end - after.len() + (after.len() - after.trim_start().len());
+    Some(Span {
+        start,
+        end: start + argument.len(),
+    })
+}
+
+/// Searches for a `stav.host` from `dir` upward.
+fn find_host_file(dir: &Path) -> Result<Option<Named>, NamingError> {
+    let home = env::var_os("HOME").map(|home| {
+        let home = PathBuf::from(home);
+        home.canonicalize().unwrap_or(home)
+    });
+    for dir in dir.ancestors() {
+        let path = dir.join(HOST_FILE);
+        if let Ok(metadata) = fs::symlink_metadata(&path)
+            && metadata.is_file()
+            && is_trusted(dir, &metadata)
+        {
+            return read_host_file(dir, path).map(Some);
+        }
+        if is_repository(dir) || home.as_deref() == Some(dir) {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Returns whether a `stav.host` with `metadata` in `dir` may be used: the
+/// current user or root owns it, and not every user can write `dir`. A
+/// `stav.host` that is a symbolic link is never used, so that it cannot
+/// make a tool read and quote another file.
+#[cfg(unix)]
+fn is_trusted(dir: &Path, metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let owner = metadata.uid();
+    let owned = owner == 0 || owner == rustix::process::geteuid().as_raw();
+    owned && fs::metadata(dir).is_ok_and(|dir| dir.mode() & 0o002 == 0)
+}
+
+/// Returns whether a `stav.host` may be used. Without unix ownership and
+/// modes, every one may.
+#[cfg(not(unix))]
+fn is_trusted(_dir: &Path, _metadata: &fs::Metadata) -> bool {
+    true
+}
+
+/// Reads the `stav.host` at `path` in `dir`, and the reference it holds.
+fn read_host_file(dir: &Path, path: PathBuf) -> Result<Named, NamingError> {
+    let site = Site::HostFile(path.clone());
+    let error = |diagnostic| NamingError {
+        site: site.clone(),
+        diagnostic,
+    };
+    let text = read_limited(&path, MAX_SIZE).map_err(|message| {
+        error(Box::new(Diagnostic::error(
+            "E0729",
+            Span { start: 0, end: 0 },
+            message,
+        )))
+    })?;
+    let (value, span) = host_field(&text).map_err(error)?;
+    let reference = reference(&value, dir, span).map_err(error)?;
+    Ok(Named {
+        reference,
+        written: value,
+        site,
+    })
+}
+
+/// Returns the value of the single `host` field of a `stav.host` and the
+/// span of its string.
+fn host_field(text: &str) -> Result<(String, Span), Box<Diagnostic>> {
+    let parsed = stav::parse(text);
+    if let Some(first) = parsed.diagnostics.first() {
+        return Err(Box::new(Diagnostic::error(
+            "E0729",
+            first.span,
+            format!("`stav.host` does not parse: {}", first.message),
+        )));
+    }
+    host_value(&parsed).map_err(|(span, message)| {
+        Box::new(
+            Diagnostic::error("E0729", span, message)
+                .with_help("a `stav.host` holds one line such as `host = \"app\"`"),
+        )
+    })
+}
+
+/// Returns the value of the single `host` field of a parsed `stav.host`
+/// and the span of its string, or the span of a mistake and its message.
+fn host_value(parsed: &stav::Parsed) -> Result<(String, Span), (Span, &'static str)> {
+    let mut items = parsed.file().items();
+    let Some(item) = items.next() else {
+        return Err((Span { start: 0, end: 0 }, "`stav.host` names no host"));
+    };
+    if let Some(extra) = items.next() {
+        return Err((
+            extra.syntax().span(),
+            "`stav.host` holds more than the `host` field",
+        ));
+    }
+    let Item::Stmt(Stmt::Attr(attr)) = item else {
+        return Err((
+            item.syntax().span(),
+            "`stav.host` holds only the `host` field",
+        ));
+    };
+    let mut keys = attr.path().into_iter().flat_map(|path| path.keys());
+    let is_host = match (keys.next(), keys.next()) {
+        (Some(Key::Name(name)), None) => name.text() == "host",
+        (Some(Key::Str(name)), None) => name.value().as_deref() == Some("host"),
+        _ => false,
+    };
+    if !is_host {
+        let span = attr
+            .path()
+            .map_or(attr.syntax().span(), |path| path.syntax().span());
+        return Err((span, "`stav.host` holds only the `host` field"));
+    }
+    match attr.value() {
+        Some(Expr::Str(string)) => match string.value() {
+            Some(value) => Ok((value, string.syntax().span())),
+            None => Err((
+                string.syntax().span(),
+                "the `host` field is not a plain string",
+            )),
+        },
+        Some(other) => Err((other.syntax().span(), "the `host` field is not a string")),
+        None => Err((attr.syntax().span(), "the `host` field has no value")),
+    }
+}
+
+/// Reads `text`, written at `span` by a file or `stav.host` in `dir`, as a
+/// reference.
+fn reference(text: &str, dir: &Path, span: Span) -> Result<Reference, Box<Diagnostic>> {
+    if is_name(text) {
+        return Ok(Reference::Name(text.to_owned()));
+    }
+    if is_url(text) {
+        return Ok(Reference::Url(text.to_owned()));
+    }
+    if text.starts_with("./") || text.starts_with("../") {
+        let bound = repository(dir).unwrap_or(dir);
+        let joined = normalize(&dir.join(text));
+        let resolved = joined.canonicalize().unwrap_or(joined);
+        if resolved.starts_with(bound) {
+            return Ok(Reference::Path(resolved));
+        }
+        let message = match repository(dir) {
+            Some(_) => format!("the path `{text}` leads outside the repository"),
+            None => format!("the path `{text}` leads outside the directory that names it"),
+        };
+        return Err(Box::new(Diagnostic::error("E0729", span, message)));
+    }
+    let message = match text {
+        "" => "the reference to a host interface is empty".to_owned(),
+        _ => format!("`{text}` is not a reference to a host interface"),
+    };
+    Err(Box::new(Diagnostic::error("E0729", span, message).with_help(
+        "write a name such as `app` or `app/plugin`, a relative path that starts with `./` or `../`, or an `https://` URL without user information",
+    )))
+}
+
+/// Returns whether `text` is the name of an installed interface: one or
+/// two segments separated by `/`, each matching `[a-z][a-z0-9-]{0,63}`.
+fn is_name(text: &str) -> bool {
+    let is_segment = |segment: &str| {
+        segment.len() <= 64
+            && segment.starts_with(|c: char| c.is_ascii_lowercase())
+            && segment
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    match text.split_once('/') {
+        Some((app, root)) => is_segment(app) && is_segment(root),
+        None => is_segment(text),
+    }
+}
+
+/// Returns whether `text` is an `https://` URL with a host and without user
+/// information.
+fn is_url(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Returns the nearest directory from `dir` upward that holds `.git` or
+/// `.jj`.
+fn repository(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|dir| is_repository(dir))
+}
+
+/// Returns whether `dir` is the root of a repository.
+fn is_repository(dir: &Path) -> bool {
+    dir.join(".git").exists() || dir.join(".jj").exists()
+}
+
+/// Resolves the `.` and `..` components of `path` without reading the
+/// filesystem, for a path whose file does not exist yet.
+fn normalize(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+/// Reads the regular file at `path`, which must hold UTF-8 text of at most
+/// `limit` bytes. The file's type is checked before it is opened, because
+/// opening a FIFO blocks.
+fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
+    let shown = path.display();
+    let metadata = fs::metadata(path).map_err(|error| format!("cannot read `{shown}`: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("`{shown}` is not a regular file"));
+    }
+    let too_large = || format!("`{shown}` is larger than 4 MiB");
+    if metadata.len() > limit {
+        return Err(too_large());
+    }
+    let file = File::open(path).map_err(|error| format!("cannot read `{shown}`: {error}"))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read `{shown}`: {error}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("`{shown}` is not UTF-8 text"))
+}
+
+/// Where interfaces are installed, and where copies of interfaces named by
+/// a URL are cached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Store {
+    data_dirs: Vec<PathBuf>,
+    cache_dir: PathBuf,
+}
+
+/// An interface that a [`Store`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    /// The text of the interface.
+    pub text: String,
+    /// For the copy of a URL, the seconds since it was last checked.
+    pub age: Option<u64>,
+    /// The file that was read, to show where the interface comes from.
+    pub origin: PathBuf,
+}
+
+impl Store {
+    /// Returns the store of the current user: installed interfaces in
+    /// `$XDG_DATA_HOME` and then `$XDG_DATA_DIRS`, and cached copies in
+    /// `$XDG_CACHE_HOME/stav`. An unset, empty or relative variable takes
+    /// its default, `~/.local/share`, `/usr/local/share:/usr/share` and
+    /// `~/.cache`. Returns `None` when the data or the cache directory has
+    /// no value and `$HOME` is not set either.
+    pub fn from_env() -> Option<Store> {
+        Self::from_vars(|name| env::var_os(name))
+    }
+
+    /// Returns the store that the environment variables that `var` returns
+    /// describe.
+    fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Option<Store> {
+        let absolute = |name: &str| {
+            var(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let home = absolute("HOME");
+        let data_home = absolute("XDG_DATA_HOME")
+            .or_else(|| home.as_ref().map(|home| home.join(".local").join("share")))?;
+        let cache_home =
+            absolute("XDG_CACHE_HOME").or_else(|| home.as_ref().map(|home| home.join(".cache")))?;
+        let mut data_dirs = vec![data_home];
+        let listed: Vec<PathBuf> = var("XDG_DATA_DIRS")
+            .map(|dirs| {
+                env::split_paths(&dirs)
+                    .filter(|path| path.is_absolute())
+                    .collect()
+            })
+            .unwrap_or_default();
+        match listed.is_empty() {
+            true => data_dirs.extend(["/usr/local/share", "/usr/share"].map(PathBuf::from)),
+            false => data_dirs.extend(listed),
+        }
+        Some(Store::new(data_dirs, cache_home.join("stav")))
+    }
+
+    /// Returns a store with explicit directories. The first of `data_dirs`
+    /// stands for `$XDG_DATA_HOME` and the others for `$XDG_DATA_DIRS`.
+    /// `cache_dir` is the cache directory of Stav, and copies are kept in
+    /// its `hosts` directory.
+    pub fn new(data_dirs: Vec<PathBuf>, cache_dir: PathBuf) -> Store {
+        Store {
+            data_dirs,
+            cache_dir,
+        }
+    }
+
+    /// Reads the interface that `reference` names. A name is looked up in
+    /// the data directories in order, and a path is read as it is. For a
+    /// URL, the cached copy is read, and the network is never touched.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when no installed interface has the name, when a
+    /// URL has no cached copy, and when the file is not a regular file, is
+    /// larger than 4 MiB or is not UTF-8.
+    pub fn read(&self, reference: &Reference) -> Result<Loaded, String> {
+        match reference {
+            Reference::Name(name) => {
+                let relative = Path::new("stav").join("hosts").join(format!("{name}.stav"));
+                let path = self
+                    .data_dirs
+                    .iter()
+                    .map(|dir| dir.join(&relative))
+                    .find(|path| fs::metadata(path).is_ok())
+                    .ok_or_else(|| format!("no interface named `{name}` is installed"))?;
+                Ok(Loaded {
+                    text: read_limited(&path, MAX_SIZE)?,
+                    age: None,
+                    origin: path,
+                })
+            }
+            Reference::Path(path) => Ok(Loaded {
+                text: read_limited(path, MAX_SIZE)?,
+                age: None,
+                origin: path.clone(),
+            }),
+            Reference::Url(url) => {
+                let path = self.cache_path(url);
+                if fs::metadata(&path).is_err() {
+                    return Err(format!("no copy of `{url}` is cached"));
+                }
+                let content = read_limited(&path, MAX_HEADER_LINE + MAX_SIZE)?;
+                let cached = Cached::parse(&content)
+                    .ok_or_else(|| format!("the cached copy of `{url}` is damaged"))?;
+                Ok(Loaded {
+                    text: cached.text,
+                    age: Some(now().saturating_sub(cached.header.checked)),
+                    origin: path,
+                })
+            }
+        }
+    }
+
+    /// Returns whether the cached copy of `url` was last checked an hour
+    /// ago or earlier, or there is no copy that can be read.
+    pub fn is_due(&self, url: &str) -> bool {
+        self.read_header(url)
+            .is_none_or(|header| is_due(header.checked, now()))
+    }
+
+    /// Downloads `url` or revalidates its cached copy, and updates the
+    /// copy. A copy is revalidated with a conditional request. Returns
+    /// whether the text of the copy changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the request fails, when the server answers
+    /// with a status other than `200` or `304`, and when the copy cannot be
+    /// written. The cached copy is then left as it was.
+    pub fn refresh(&self, url: &str) -> Result<bool, String> {
+        let path = self.cache_path(url);
+        let old = read_limited(&path, MAX_HEADER_LINE + MAX_SIZE)
+            .ok()
+            .and_then(|content| Cached::parse(&content));
+        let answer = request(url, old.as_ref().map(|old| &old.header))?;
+        let (copy, changed) = update(old, answer, now())?;
+        write_atomically(&path, &copy.render())?;
+        Ok(changed)
+    }
+
+    /// Returns the path of the cached copy of `url`.
+    fn cache_path(&self, url: &str) -> PathBuf {
+        let hash = blake3::hash(url.as_bytes());
+        self.cache_dir
+            .join("hosts")
+            .join(format!("{}.stav", hash.to_hex()))
+    }
+
+    /// Reads only the first line of the cached copy of `url`.
+    fn read_header(&self, url: &str) -> Option<Header> {
+        let path = self.cache_path(url);
+        if !fs::metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let mut line = String::new();
+        BufReader::new(File::open(&path).ok()?.take(MAX_HEADER_LINE))
+            .read_line(&mut line)
+            .ok()?;
+        Header::parse(line.strip_suffix('\n')?)
+    }
+}
+
+/// Returns whether a copy last checked at `checked` is due a revalidation
+/// at `now`, both in seconds since the Unix epoch. A copy checked in the
+/// future is due, so that a wrong clock cannot keep a copy forever.
+fn is_due(checked: u64, now: u64) -> bool {
+    now.checked_sub(checked).is_none_or(|age| age >= FRESH_FOR)
+}
+
+/// Returns the current time in seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The first line of a cached copy: the validators that the server sent
+/// and the time of the last check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Header {
+    etag: Option<String>,
+    last_modified: Option<String>,
+    /// When the copy was last checked, in seconds since the Unix epoch.
+    checked: u64,
+}
+
+impl Header {
+    /// Reads a header from its JSON line.
+    fn parse(line: &str) -> Option<Header> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let text = |name: &str| match &value[name] {
+            Value::Null => Some(None),
+            Value::String(text) => Some(Some(text.clone())),
+            _ => None,
+        };
+        Some(Header {
+            etag: text("etag")?,
+            last_modified: text("last_modified")?,
+            checked: value["checked"].as_u64()?,
+        })
+    }
+
+    /// Returns the JSON line of the header, without a line feed.
+    fn line(&self) -> String {
+        json!({
+            "etag": self.etag,
+            "last_modified": self.last_modified,
+            "checked": self.checked,
+        })
+        .to_string()
+    }
+
+    /// Returns the headers of a conditional request for the copy.
+    fn conditions(&self) -> Vec<(&'static str, &str)> {
+        let mut conditions = Vec::new();
+        if let Some(etag) = &self.etag {
+            conditions.push(("If-None-Match", etag.as_str()));
+        }
+        if let Some(last_modified) = &self.last_modified {
+            conditions.push(("If-Modified-Since", last_modified.as_str()));
+        }
+        conditions
+    }
+}
+
+/// A cached copy of an interface named by a URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cached {
+    header: Header,
+    text: String,
+}
+
+impl Cached {
+    /// Reads a copy from the content of its file.
+    fn parse(content: &str) -> Option<Cached> {
+        let (line, text) = content.split_once('\n')?;
+        Some(Cached {
+            header: Header::parse(line)?,
+            text: text.to_owned(),
+        })
+    }
+
+    /// Returns the content of the file of the copy.
+    fn render(&self) -> String {
+        format!("{}\n{}", self.header.line(), self.text)
+    }
+}
+
+/// What a server answered to a request for an interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Answer {
+    /// `304`: the copy is current.
+    NotModified,
+    /// `200`: the interface and its validators.
+    Content {
+        text: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+/// Returns the copy to cache after `answer` at `now`, and whether its text
+/// differs from the text of `old`.
+fn update(old: Option<Cached>, answer: Answer, now: u64) -> Result<(Cached, bool), String> {
+    match answer {
+        Answer::NotModified => {
+            let mut copy = old.ok_or("the server answered 304 to a request without a copy")?;
+            copy.header.checked = now;
+            Ok((copy, false))
+        }
+        Answer::Content {
+            text,
+            etag,
+            last_modified,
+        } => {
+            let changed = old.is_none_or(|old| old.text != text);
+            let header = Header {
+                etag,
+                last_modified,
+                checked: now,
+            };
+            Ok((Cached { header, text }, changed))
+        }
+    }
+}
+
+/// Requests `url`, conditionally when `old` is the header of a copy.
+fn request(url: &str, old: Option<&Header>) -> Result<Answer, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .https_only(true)
+        .max_redirects(MAX_REDIRECTS)
+        .http_status_as_error(false)
+        .user_agent(concat!("stav/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let mut request = agent.get(url);
+    for (name, value) in old.map(Header::conditions).unwrap_or_default() {
+        request = request.header(name, value);
+    }
+    let mut response = request.call().map_err(|error| error.to_string())?;
+    let validator = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| value.len() <= MAX_HEADER_VALUE)
+            .map(str::to_owned)
+    };
+    match response.status().as_u16() {
+        304 => Ok(Answer::NotModified),
+        200 => {
+            let etag = validator("etag");
+            let last_modified = validator("last-modified");
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_SIZE)
+                .read_to_vec()
+                .map_err(|error| error.to_string())?;
+            let text = String::from_utf8(body).map_err(|_| format!("`{url}` is not UTF-8 text"))?;
+            Ok(Answer::Content {
+                text,
+                etag,
+                last_modified,
+            })
+        }
+        status => Err(format!("the server answered `{url}` with status {status}")),
+    }
+}
+
+/// Writes `content` to a temporary file next to `path` and renames it into
+/// place, so that a reader sees either the old or the new content.
+fn write_atomically(path: &Path, content: &str) -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let failed = |error: std::io::Error| format!("cannot write `{}`: {error}", path.display());
+    fs::create_dir_all(dir).map_err(failed)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::write(&temporary, content).and_then(|()| fs::rename(&temporary, path));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(failed(error));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "interface_tests.rs"]
+mod tests;

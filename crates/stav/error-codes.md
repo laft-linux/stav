@@ -129,6 +129,9 @@ The first digits of a code name the area it belongs to.
 | [E0724](#e0724) | a manifest that is not data only, a bad dependency name, a dependency without exactly one of `url` and `path`, or a bad archive URL |
 | [E0725](#e0725) | an archive without a package root |
 | [E0726](#e0726) | a package that declares a dependency by path |
+| [E0727](#e0727) | a host interface that cannot be found, read, fetched or used |
+| [E0728](#e0728) | a declaration form of a host interface outside one |
+| [E0729](#e0729) | a mistake in naming a host interface, in a `#! host` directive or a `stav.host` file |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -144,6 +147,7 @@ The first digits of a code name the area it belongs to.
 | [W0434](#w0434) | a `match` arm that can never match |
 | [W0607](#w0607) | a provisional cycle of `self` dependencies inside one body |
 | [W0703](#w0703) | a part file included twice into one body |
+| [W0727](#w0727) | a cached host interface that could not be revalidated |
 
 ## Lexical errors
 
@@ -2915,6 +2919,43 @@ With `kit` in the cache and in the lock, `stav check` reports `kit` and names `d
 
 <!-- scratch -->
 
+### E0727
+
+A file names a [host interface](/guide/host-interfaces), and the interface cannot be used: it cannot be found, read or fetched, it is no interface of a format the tool reads, a directive in it is unknown or misplaced, or one of its sections has an error of its own. The file is not checked further, because every name of the application would be reported as unknown.
+
+<!-- file: e0727.stav -->
+
+```stav
+#! host editor
+
+tab_width = 4
+```
+
+When no interface named `editor` is installed, `stav check` reports the directive. Install the interface with the application's own command, or name it by a path or a URL. When the interface has errors of its own, the notes give the code and line of each, and the interface should be generated again with the version of the application that the file is written for. When a newer Stav wrote the interface, a note says so, and updating `stav` fixes it.
+
+### E0728
+
+A declaration that only a host interface may hold stands in an ordinary file: a function without `=` and a body, a function whose name has a dot, such as `Buffer.line`, a parameter that is only a type, or an `opaque` declaration. An interface describes functions that the application implements in Rust, so it declares them without a body. Anywhere else, a function needs a body.
+
+```stav
+fn width(text: Str) -> Int = 0
+```
+
+Give the function parameter names and a body, as above. The same code is reported inside an interface for a host function whose parameters have names, one with type parameters, and a method of a type that the module does not declare with `opaque`.
+
+### E0729
+
+A file names its host interface wrongly. The reference of a `#! host` directive, or of the `host` field of a `stav.host` file, is a name such as `editor` or `app/plugin`, a relative path that starts with `./` or `../` and stays inside the repository, or an `https://` URL without user information. The directive is one of the leading lines of the file, before anything but comments and blank lines, and a file has at most one. A `stav.host` file holds exactly one field, `host`, with a plain string.
+
+<!-- file: e0729.stav -->
+
+```stav
+tab_width = 4
+#! host editor
+```
+
+Move the directive to the top of the file, and write the reference in one of the three forms.
+
 ## Final value and rendering
 
 These are reported once the value is merged, when it is checked as a whole, and when it is rendered or converted.
@@ -3304,3 +3345,7 @@ warning[W0703]: `w0703-part.stav` is already included into this body
 ```
 
 Remove one of the includes.
+
+### W0727
+
+`stav check` could not revalidate the cached copy of a host interface that a URL names, because the request failed, and checked with the copy. The warning gives the age of the copy. The next check revalidates again, and `stav check --offline` checks with the copy without asking the network.

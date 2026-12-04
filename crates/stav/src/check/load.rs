@@ -1,17 +1,18 @@
 //! Loading the files of a root: entry files, the prelude, implicit parts,
 //! imported modules and part files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use super::graph;
 use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
-use crate::ast::{Expr, FileKind, Item};
+use crate::ast::{Expr, FileKind, FnDecl, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
 use crate::packages::Packages;
 use crate::parser::{Parsed, parse};
 use crate::span::Span;
-use crate::syntax::{NodeKind, SyntaxNode};
+use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
+use crate::token::TokenKind;
 
 /// The largest source file the checker accepts, in bytes. A larger file
 /// is reported as `E0706`.
@@ -421,14 +422,20 @@ impl Loader<'_> {
             }
             imports.clear();
         }
+        let used = self.names_outside_signatures(file);
         let mut links = Vec::new();
         for (path, alias, span) in imports {
             let Some((alias, alias_span)) = alias else {
                 continue;
             };
+            let signature_only = used.as_ref().is_some_and(|used| !used.contains(&alias));
             let target = path.and_then(|(path, path_span)| {
                 self.follow(file, &path, path_span, Role::Module, roots)
-                    .inspect(|&target| self.edges[file.index()].push((target.index(), span)))
+                    .inspect(|&target| {
+                        if !signature_only {
+                            self.edges[file.index()].push((target.index(), span));
+                        }
+                    })
             });
             links.push(ImportLink {
                 alias,
@@ -446,6 +453,42 @@ impl Loader<'_> {
         let f = &mut self.files[file.index()];
         f.imports = links;
         f.includes = resolved;
+    }
+
+    /// Returns the names that a module section of an interface writes
+    /// outside its imports and host function signatures, or `None` for
+    /// any other file. An import whose alias is not among them is a
+    /// signature import, which names the types of signatures and adds no
+    /// edge to the import graph.
+    fn names_outside_signatures(&self, file: FileId) -> Option<BTreeSet<String>> {
+        let f = &self.files[file.index()];
+        if !self.host.registry.interface || !matches!(f.origin, Origin::HostModule(_)) {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        let mut stack = vec![f.parsed.tree.root()];
+        while let Some(node) = stack.pop() {
+            let skipped = match node.kind() {
+                NodeKind::Import => true,
+                NodeKind::FnDecl => FnDecl::cast(node).is_some_and(FnDecl::is_signature),
+                _ => false,
+            };
+            if skipped {
+                continue;
+            }
+            for element in node.children_with_tokens() {
+                match element {
+                    SyntaxElement::Node(child) => stack.push(child),
+                    SyntaxElement::Token(token)
+                        if matches!(token.kind(), TokenKind::Ident | TokenKind::TypeIdent) =>
+                    {
+                        names.insert(token.text().to_owned());
+                    }
+                    SyntaxElement::Token(_) => {}
+                }
+            }
+        }
+        Some(names)
     }
 
     /// Resolves the import or part file path `path` written in `file`, and
@@ -565,6 +608,7 @@ impl Loader<'_> {
         if registered && valid_module && role == Role::Module {
             if let Origin::Package { .. } = from
                 && !self.packages.is_some_and(|p| p.host_module_allowed(path))
+                && !self.host.registry.package_modules.iter().any(|m| m == path)
             {
                 return Err(Box::new(
                     Diagnostic::error(

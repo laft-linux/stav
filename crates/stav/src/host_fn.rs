@@ -720,6 +720,18 @@ pub enum HostError {
         /// The import path of the module.
         path: String,
     },
+    /// The loader lists a standard module for an interface but has no
+    /// source for it.
+    MissingStd {
+        /// The name of the module, without `std/`.
+        name: String,
+    },
+    /// A source that an interface would hold has a line comment that starts
+    /// with `#! `, which the interface would read as a directive.
+    DirectiveInSource {
+        /// The name of the source: a prelude file or a module path.
+        source: String,
+    },
 }
 
 impl From<&str> for HostError {
@@ -783,6 +795,13 @@ impl fmt::Display for HostError {
             Self::ReservedNamespace { path } => write!(
                 f,
                 "module `{path}` is under `pkg/`, which names the locked packages of a root"
+            ),
+            Self::MissingStd { name } => {
+                write!(f, "the loader lists `std/{name}` but has no source for it")
+            }
+            Self::DirectiveInSource { source } => write!(
+                f,
+                "`{source}` has a line comment that starts with `#! `, which an interface would read as a directive"
             ),
         }
     }
@@ -907,6 +926,7 @@ where
     function: F,
     deterministic: bool,
     cost: sealed::Cost<<F as sealed::Sealed<M>>::Args>,
+    doc: Option<String>,
     marker: PhantomData<fn() -> M>,
 }
 
@@ -921,8 +941,17 @@ where
             function,
             deterministic: true,
             cost: None,
+            doc: None,
             marker: PhantomData,
         }
+    }
+
+    /// Sets the doc comment of the function, without the `##` markers,
+    /// which [`Host::interface`](crate::Host::interface) writes above its
+    /// signature and editors show on hover.
+    pub fn doc(mut self, text: impl Into<String>) -> Self {
+        self.doc = Some(text.into());
+        self
     }
 
     /// Sets the fuel one call charges, computed from the arguments as a
@@ -950,8 +979,12 @@ where
         self
     }
 
-    pub(crate) fn register(self) -> (ErasedFn, bool) {
-        (self.function.into_callable(self.cost), self.deterministic)
+    pub(crate) fn register(self) -> (ErasedFn, bool, Option<String>) {
+        (
+            self.function.into_callable(self.cost),
+            self.deterministic,
+            self.doc,
+        )
     }
 }
 
@@ -1175,6 +1208,34 @@ where
 
     fn signature(&self) -> (Vec<StavTy>, StavTy) {
         (Vec::new(), R::ty())
+    }
+}
+
+/// A host function that an interface declares, which has no body to call.
+struct Declared;
+
+impl sealed::Callable for Declared {
+    fn cost(&self, _args: &[HostValue]) -> Result<Option<u64>, HostError> {
+        Ok(None)
+    }
+
+    fn call(&self, _cx: &CallCx<'_>, _args: Vec<HostValue>) -> Result<HostValue, HostError> {
+        Err(HostError::Message(
+            "the function is declared by a host interface and has no body; evaluate with the application"
+                .to_owned(),
+        ))
+    }
+
+    fn signature(&self) -> (Vec<StavTy>, StavTy) {
+        (Vec::new(), StavTy::Data)
+    }
+}
+
+impl ErasedFn {
+    /// Returns a function that fails whenever it is called, for a host
+    /// function that an interface declares.
+    pub(crate) fn declared() -> Self {
+        Self(std::sync::Arc::new(Declared))
     }
 }
 

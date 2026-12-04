@@ -901,6 +901,7 @@ dependencies = [
 name = "stav-cli"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "clap",
  "codespan-reporting",
  "flate2",
@@ -929,9 +930,12 @@ dependencies = [
 name = "stav-lsp"
 version = "0.2.0"
 dependencies = [
+ "blake3",
+ "rustix",
  "serde_json",
  "stav",
  "stav-caps",
+ "ureq",
 ]
 
 [[package]]

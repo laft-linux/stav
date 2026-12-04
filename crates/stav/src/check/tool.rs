@@ -197,11 +197,17 @@ impl Checked {
                 })
             }
             TypeItem::Symbol(s) => Some(self.describe_symbol(s)),
-            TypeItem::Opaque(o) => Some(Description {
-                detail: format!("opaque {}", self.types.opaques[o.index()].name),
-                doc: None,
-                definition: None,
-            }),
+            TypeItem::Opaque(o) => {
+                let def = &self.types.opaques[o.index()];
+                Some(Description {
+                    detail: format!("opaque {}", def.name),
+                    doc: def.doc.clone(),
+                    definition: def
+                        .file
+                        .zip(def.span)
+                        .map(|(file, span)| SourceSpan { file, span }),
+                })
+            }
         }
     }
 
@@ -454,8 +460,8 @@ impl Checked {
             .join(", ");
         Description {
             detail: format!("fn {}({params}) -> {}", f.name, self.types.render(f.result)),
-            doc: None,
-            definition: None,
+            doc: f.doc.clone(),
+            definition: f.definition,
         }
     }
 

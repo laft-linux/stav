@@ -11,9 +11,9 @@ use stav::{
     Format, Host, ImportRoot, Limits, LookupError, RootSpec, Span, Value,
 };
 
-use crate::exchange;
 use crate::report::Emitter;
 use crate::{Status, read_error};
+use crate::{exchange, hosted};
 use stav_caps::DiskLoader;
 
 /// The profile a root is checked under.
@@ -66,6 +66,17 @@ pub(crate) struct RootArgs {
     pub(crate) root: String,
 }
 
+/// The arguments of `check`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct CheckArgs {
+    #[command(flatten)]
+    pub(crate) root: RootArgs,
+    /// Checks against the cached copy of a host interface that a URL names,
+    /// without revalidating it.
+    #[arg(long)]
+    pub(crate) offline: bool,
+}
+
 /// The format `eval` prints the value in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Output {
@@ -105,8 +116,16 @@ pub(crate) struct EvalArgs {
 ///
 /// Returns an error when the entry file cannot be read or a diagnostic
 /// cannot be written.
-pub(crate) fn check(args: &RootArgs, emitter: &Emitter) -> io::Result<Status> {
-    match checked(args, emitter)? {
+pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
+    if let Some(status) = hosted::check_interface(&args.root.source, emitter)? {
+        return Ok(status);
+    }
+    let checked = match hosted::named(&args.root.source.entry, emitter)? {
+        Some(Ok(named)) => hosted::checked(&args.root.source, &named, args.offline, emitter)?,
+        Some(Err(())) => return Ok(Status::Failure),
+        None => checked(&args.root, emitter)?,
+    };
+    match checked {
         Some(checked) => {
             emitter.diagnostics(checked.warnings())?;
             Ok(Status::Success)
@@ -123,6 +142,9 @@ pub(crate) fn check(args: &RootArgs, emitter: &Emitter) -> io::Result<Status> {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
+    if let Some(status) = hosted::refuse(&args.root.source.entry, emitter)? {
+        return Ok(status);
+    }
     let Some(checked) = checked(&args.root, emitter)? else {
         return Ok(Status::Failure);
     };
@@ -201,6 +223,9 @@ pub(crate) struct CallArgs {
 /// be read, a diagnostic cannot be written, or standard output cannot be
 /// written.
 pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
+    if let Some(status) = hosted::refuse(&args.source.entry, emitter)? {
+        return Ok(status);
+    }
     let Some(checked) = checked_library(&args.source, emitter)? else {
         return Ok(Status::Failure);
     };
@@ -308,6 +333,9 @@ pub(crate) fn format_of(output: Output) -> Format {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
+    if let Some(status) = hosted::refuse(&args.root.source.entry, emitter)? {
+        return Ok(status);
+    }
     let Some(checked) = checked(&args.root, emitter)? else {
         return Ok(Status::Failure);
     };
@@ -408,7 +436,7 @@ pub(crate) fn enable_packages(
 ///
 /// Returns an error when the entry file or the root directory cannot be
 /// read.
-fn source_of(args: &SourceArgs) -> io::Result<(PathBuf, PathBuf)> {
+pub(crate) fn source_of(args: &SourceArgs) -> io::Result<(PathBuf, PathBuf)> {
     fs::metadata(&args.entry).map_err(|e| read_error(&args.entry, &e))?;
     Ok(match &args.root_dir {
         Some(dir) => (entry_in(dir, &args.entry)?, dir.clone()),
@@ -427,7 +455,11 @@ fn host_of(args: &SourceArgs) -> Host {
 }
 
 /// Type checks the program at `root` and reports its diagnostics.
-fn check_root(host: &Host, root: RootSpec, emitter: &Emitter) -> io::Result<Option<Checked>> {
+pub(crate) fn check_root(
+    host: &Host,
+    root: RootSpec,
+    emitter: &Emitter,
+) -> io::Result<Option<Checked>> {
     match stav::check(host, &root) {
         Ok(checked) => Ok(Some(checked)),
         Err(diagnostics) => {

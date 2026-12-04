@@ -548,6 +548,37 @@ for arch in ["x86_64", "aarch64"] {
 - **Limits.** `Limits::default()` allows 50 000 000 evaluation steps, 512 MiB of values and a depth of 1000. A host can raise or lower them for each evaluation. [Totality and limits](../reference/totality) explains how they are counted.
 - **Profiles.** `RootSpec::profile` chooses `Profile::Config`, which is total by construction, or `Profile::Script`, which allows recursion between named functions and recursive types that stop at an empty value, and relies on the step and depth limits. `Checked::profile()` reports the profile of a checked root.
 
+## Host interfaces
+
+Files written for an application name what it provides: the prelude, host modules and their functions, opaque types and symbol types. `stav check` and the language server can check them only through a [host interface](./host-interfaces), a Stav file that describes all of it. `Host::interface` writes the interface of a host for one root:
+
+```rust
+use stav::{HostBuilder, HostFn, MemoryLoader, RootSpec, Source};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut builder = HostBuilder::new(MemoryLoader::new());
+builder.module("editor/ui").function(
+    "width",
+    HostFn::new(|text: String| Ok(text.chars().count() as i64))
+        .doc("The width of a text in columns."),
+);
+let mut host = builder.build()?;
+host.prelude.push(Source::new("prelude.stav", "struct Config { tab_width: Int = 4 }
+"));
+
+let interface = host.interface(&RootSpec::new("Config", vec![], vec![]))?;
+assert!(interface.starts_with("#! interface 1 stav "));
+assert!(interface.contains("## The width of a text in columns.\nfn width(Str) -> Int\n"));
+# Ok(())
+# }
+```
+
+The interface holds the header of the root, the prelude, and a section for every host module, with its source, the signatures of its functions and its opaque types. `HostFn::doc` gives a function a doc comment, and `ModuleBuilder::opaque_doc` gives one to the opaque type declared last. A loader whose standard modules are part of what the application provides lists them in `Loader::std_names`, and the interface holds them too.
+
+The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
+
+`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, and returns the `E0727` errors of an interface that cannot be used. Its host functions have no body, so evaluating a call of one fails.
+
 ## The API documentation
 
 The full API, with every type and method, is on [docs.rs](https://docs.rs/stav).

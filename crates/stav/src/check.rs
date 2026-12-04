@@ -19,6 +19,7 @@ pub(crate) mod graph;
 mod highlight;
 mod host;
 mod host_fns;
+mod interface;
 pub(crate) mod load;
 pub(crate) mod model;
 mod opaque;
@@ -856,7 +857,9 @@ impl<'p> Checker<'p> {
 
     fn run(&mut self, spec: &RootSpec) {
         self.declare();
+        self.check_interface_forms();
         self.declare_opaque_types();
+        self.declare_interface_opaques();
         self.find_opaque_structs(&spec.opaque);
         self.resolve_declarations();
         self.declare_host_functions();

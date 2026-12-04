@@ -18,6 +18,9 @@ pub(crate) enum Incoming {
     /// Input that is not a valid frame, which was skipped up to the next
     /// `Content-Length` header.
     Framing(&'static str),
+    /// The download of a host interface ended, with whether the copy
+    /// changed or why it failed.
+    Fetched(String, Result<bool, String>),
 }
 
 /// Reads framed messages, and skips to the next frame after a bad one.

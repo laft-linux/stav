@@ -10,7 +10,7 @@
 - the outline of the file
 - semantic highlighting, which colors every name by what it resolves to
 
-[The `stav` command](../reference/cli#stav-lsp) describes each feature and how the server decides which program a file belongs to.
+[The `stav` command](../reference/cli#stav-lsp) describes each feature and how the server decides which program a file belongs to. A configuration file of an application that embeds Stav is checked against the application's [host interface](./host-interfaces), when the file names one.
 
 ## Before you start
 
@@ -123,10 +123,11 @@ It counts positions in UTF-16 code units, the protocol's default, and in UTF-8 b
 
 ## Options
 
-`stav lsp` takes two options, which go after `lsp` in the command the editor runs:
+`stav lsp` takes three options, which go after `lsp` in the command the editor runs:
 
 - `--std <DIR>` serves the module `std/<name>` from the file `<DIR>/<name>.stav`, as it does for `stav check`.
 - `--profile script` checks every file under the `script` profile, which allows recursion.
+- `--offline` never downloads a host interface that a URL names, and uses only the copies that are cached.
 
 For example, in Neovim the command becomes `{ "stav", "lsp", "--std", "/path/to/std" }`.
 

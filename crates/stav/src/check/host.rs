@@ -27,6 +27,13 @@ pub trait Loader {
     /// regular file, leaves the import root once symbolic links are
     /// resolved, or cannot be read.
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError>;
+
+    /// Returns the names of the standard modules the loader serves, which
+    /// [`Host::interface`] writes into an interface. The default lists
+    /// none.
+    fn std_names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Why a [`Loader`] could not read a file.

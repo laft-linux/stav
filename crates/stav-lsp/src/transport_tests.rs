@@ -12,6 +12,7 @@ fn read_all(input: &str) -> Vec<String> {
             Incoming::Message(value) => value["id"].to_string(),
             Incoming::Malformed => "malformed".to_owned(),
             Incoming::Framing(reason) => format!("framing: {reason}"),
+            Incoming::Fetched(url, _) => format!("fetched: {url}"),
         });
     }
     found

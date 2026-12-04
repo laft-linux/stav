@@ -10,6 +10,7 @@ use super::decls::TypeItem;
 use super::load::{FileId, Origin};
 use super::types::{HostId, OpaqueId, Type, TypeId};
 use crate::host_fn::{ErasedFn, StavTy};
+use crate::span::SourceSpan;
 
 /// A host function that a Stav program may call.
 pub(crate) struct HostFn {
@@ -25,6 +26,10 @@ pub(crate) struct HostFn {
     pub(crate) deterministic: bool,
     /// The closure the evaluator calls.
     pub(crate) callable: ErasedFn,
+    /// The doc comment the host or the interface gave it.
+    pub(crate) doc: Option<String>,
+    /// The name of its declaration in an interface.
+    pub(crate) definition: Option<SourceSpan>,
 }
 
 /// The host functions of the host modules a program imports: one table per
@@ -53,6 +58,26 @@ impl HostFns {
             .get(module)
             .into_iter()
             .flat_map(|names| names.keys().map(String::as_str))
+    }
+
+    /// Adds a function that an interface declares, as a method of
+    /// `receiver` when it has one, and returns its identifier.
+    pub(crate) fn push(&mut self, function: HostFn, receiver: Option<OpaqueId>) -> HostId {
+        let id = HostId::new(self.functions.len());
+        let name = function.name.clone();
+        match receiver {
+            Some(opaque) => {
+                self.methods.insert((opaque, name), id);
+            }
+            None => {
+                self.by_module
+                    .entry(function.module.clone())
+                    .or_default()
+                    .insert(name, id);
+            }
+        }
+        self.functions.push(function);
+        id
     }
 
     /// Returns the function with the identifier `id`.
@@ -136,6 +161,7 @@ impl Checker<'_> {
                     function.callable.clone(),
                     function.deterministic,
                     function.receiver,
+                    function.doc.clone(),
                 ))
             })
             .collect();
@@ -143,7 +169,7 @@ impl Checker<'_> {
         let mut functions: Vec<HostFn> = Vec::with_capacity(registered.len());
         let mut by_module: BTreeMap<String, BTreeMap<String, HostId>> = BTreeMap::new();
         let mut methods: BTreeMap<(OpaqueId, String), HostId> = BTreeMap::new();
-        for (module, name, params, result, callable, deterministic, receiver) in registered {
+        for (module, name, params, result, callable, deterministic, receiver, doc) in registered {
             let params: Option<Vec<TypeId>> = params
                 .iter()
                 .map(|ty| self.host_type(ty, &files, &declared))
@@ -167,6 +193,8 @@ impl Checker<'_> {
                 result,
                 deterministic,
                 callable,
+                doc,
+                definition: None,
             });
             match receiver {
                 Some(opaque) => {
@@ -183,6 +211,7 @@ impl Checker<'_> {
             methods,
             declared: self.host.registry.types.clone(),
         };
+        self.declare_interface_functions();
     }
 
     /// Returns the host function `name` of the module in `file`, if the file

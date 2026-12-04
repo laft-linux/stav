@@ -32,6 +32,8 @@ pub(crate) fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
         .args(args)
         .current_dir(dir)
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_DATA_DIRS", dir.join("system"))
         .env_remove("NO_COLOR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

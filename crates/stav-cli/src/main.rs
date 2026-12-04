@@ -12,6 +12,7 @@ mod cache;
 mod exchange;
 mod fetch;
 mod fmt;
+mod hosted;
 mod repl;
 mod report;
 mod run;
@@ -52,7 +53,7 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Type checks a program.
-    Check(run::RootArgs),
+    Check(run::CheckArgs),
     /// Type checks and evaluates a program, and prints its value.
     Eval(run::EvalArgs),
     /// Calls a function of a library root and prints its result.
@@ -83,6 +84,9 @@ enum Status {
     Success,
     /// A diagnostic is an error, or a file would change.
     Failure,
+    /// The command cannot do what it was asked, such as evaluating a file
+    /// that names a host interface.
+    Usage,
 }
 
 fn main() -> ExitCode {
@@ -102,6 +106,7 @@ fn main() -> ExitCode {
     match result {
         Ok(Status::Success) => ExitCode::SUCCESS,
         Ok(Status::Failure) => ExitCode::from(1),
+        Ok(Status::Usage) => ExitCode::from(2),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(3),
         Err(error) => {
             // Standard error may be closed as well, and nothing else is
@@ -155,6 +160,10 @@ struct LspArgs {
     /// The profile every document is checked under.
     #[arg(long, value_enum, default_value = "config")]
     profile: run::ProfileArg,
+    /// Never downloads a host interface, and checks only against the
+    /// copies that are cached.
+    #[arg(long)]
+    offline: bool,
 }
 
 /// Serves an editor until it exits. The status is 0 when the editor shut
@@ -169,6 +178,8 @@ fn lsp(args: &LspArgs) -> ExitCode {
             let options = stav_lsp::Options {
                 std_dir,
                 profile: args.profile.into(),
+                offline: args.offline,
+                ..stav_lsp::Options::default()
             };
             stav_lsp::run(io::BufReader::new(io::stdin()), io::stdout(), options)
         });

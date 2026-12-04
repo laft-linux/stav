@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod interface;
 mod position;
 mod server;
 mod symbols;
@@ -65,6 +66,7 @@ pub fn run(
     options: Options,
 ) -> io::Result<bool> {
     let (sender, messages) = mpsc::channel();
+    let fetched = sender.clone();
     thread::spawn(move || {
         let mut reader = Reader::new(input);
         while let Ok(Some(incoming)) = reader.next() {
@@ -84,6 +86,7 @@ pub fn run(
                         write_message(&mut output, &message)?;
                     }
                     deadline = None;
+                    dispatch(&mut server, &mut output, &fetched)?;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => None,
@@ -100,6 +103,13 @@ pub fn run(
                 write_message(&mut output, &parse_error(reason))?;
                 continue;
             }
+            Some(Incoming::Fetched(url, result)) => {
+                server.fetched(&url, result);
+                if server.has_stale_diagnostics() && deadline.is_none() {
+                    deadline = Some(Instant::now() + DEBOUNCE);
+                }
+                continue;
+            }
             None => return Ok(false),
         };
         if message["method"] == "exit" {
@@ -108,6 +118,7 @@ pub fn run(
         for reply in server.handle(&message) {
             write_message(&mut output, &reply)?;
         }
+        dispatch(&mut server, &mut output, &fetched)?;
         let change = message["method"]
             .as_str()
             .is_some_and(|method| CHANGES.contains(&method));
@@ -115,6 +126,30 @@ pub fn run(
             deadline = Some(Instant::now() + DEBOUNCE);
         }
     }
+}
+
+/// Sends the server's requests to the editor, and starts a thread for each
+/// download of an interface that the server wants, which reports its end
+/// through `fetched`.
+fn dispatch(
+    server: &mut Server,
+    output: &mut impl Write,
+    fetched: &mpsc::Sender<Incoming>,
+) -> io::Result<()> {
+    for request in server.requests() {
+        write_message(output, &request)?;
+    }
+    for url in server.fetches() {
+        let Some(store) = server.store().cloned() else {
+            continue;
+        };
+        let fetched = fetched.clone();
+        thread::spawn(move || {
+            let result = store.refresh(&url);
+            let _ = fetched.send(Incoming::Fetched(url, result));
+        });
+    }
+    Ok(())
 }
 
 /// The notifications that change what the server checks, after which it

@@ -216,6 +216,11 @@ impl Packages {
         declared && self.packages.contains_key(name)
     }
 
+    /// Returns the host modules that packages may import.
+    pub(crate) fn allowed_host_modules(&self) -> &[String] {
+        &self.allowed
+    }
+
     /// Returns whether a package may import the host module `path`.
     pub(crate) fn host_module_allowed(&self, path: &str) -> bool {
         self.allowed.iter().any(|allowed| allowed == path)

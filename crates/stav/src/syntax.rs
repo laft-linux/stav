@@ -36,11 +36,15 @@ pub enum NodeKind {
     TypeDecl,
     /// A variant of a sum type, with an optional parameter list.
     Variant,
-    /// `fn name(params) -> Type = body`.
+    /// `fn name(params) -> Type = body`, or a host function of an
+    /// interface, `fn Type.name(Type) -> Type`, which has no body.
     FnDecl,
+    /// `opaque Name`, an opaque type of an interface.
+    OpaqueDecl,
     /// The parenthesized parameters of a function, lambda or variant.
     ParamList,
-    /// A parameter: `name: Type = default`.
+    /// A parameter: `name: Type = default`, or only a type in a host
+    /// function of an interface.
     Param,
     /// `let name: Type = value`, as a statement or a top-level declaration.
     Let,

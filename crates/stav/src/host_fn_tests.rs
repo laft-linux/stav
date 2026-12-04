@@ -452,7 +452,7 @@ fn a_capability_crosses_a_host_fn_in_both_directions() {
             depth: dir.depth + 1,
         }))
     });
-    let (callable, _) = narrow.register();
+    let (callable, _, _) = narrow.register();
     let (params, result) = callable.signature();
     assert!(is_opaque(&params[0], "Dir"));
     assert_eq!(params[1], StavTy::Str);
