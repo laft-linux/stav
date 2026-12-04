@@ -2065,7 +2065,13 @@ impl<'p> Checker<'p> {
         expected: Option<TypeId>,
     ) -> (TypeId, Meaning) {
         let span = field.syntax().span();
-        let (Some(base), Some(member)) = (field.base(), field.field()) else {
+        let Some(base) = field.base() else {
+            return (TypeId::ERROR, Meaning::Plain);
+        };
+        let Some(member) = field.field() else {
+            if !matches!(base, Expr::SelfExpr(_)) && self.static_path(cx, base).is_none() {
+                self.expr(cx, base, None);
+            }
             return (TypeId::ERROR, Meaning::Plain);
         };
         if let Expr::SelfExpr(_) = base {

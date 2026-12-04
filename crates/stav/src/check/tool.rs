@@ -7,7 +7,7 @@ use crate::check::decls::{AliasDef, GlobalKind, LetState, TypeItem};
 use crate::check::model::{
     Callee, Fact, FieldRef, LetFact, LocalId, Meaning, PatternFact, Target, Unit,
 };
-use crate::check::types::{AliasId, GlobalId, StructId, SumId, SymbolId, TypeId};
+use crate::check::types::{AliasId, GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
 use crate::span::{SourceSpan, Span};
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
 
@@ -119,7 +119,7 @@ impl Checked {
     }
 
     /// Returns the first fact the checker gave the node `index` of `file`.
-    fn fact_of(&self, file: FileId, index: usize) -> Option<(&Unit, Fact)> {
+    pub(super) fn fact_of(&self, file: FileId, index: usize) -> Option<(&Unit, Fact)> {
         self.units
             .iter()
             .filter(|unit| unit.file == file)
@@ -172,7 +172,7 @@ impl Checked {
 
     /// Describes a struct, a sum type, an alias, a symbol type or an
     /// opaque type.
-    fn describe_type_item(&self, item: TypeItem) -> Option<Description> {
+    pub(super) fn describe_type_item(&self, item: TypeItem) -> Option<Description> {
         match item {
             TypeItem::Struct(s) => {
                 let def = self.types.structure(s);
@@ -420,26 +420,7 @@ impl Checked {
         match meaning {
             Meaning::Local(local) => self.describe_local(unit, *local),
             Meaning::Global(g) | Meaning::FnName(g) => self.describe_global(*g),
-            Meaning::Host(h) => {
-                let f = self.host_fns.function(*h);
-                let params = |types: &[TypeId]| {
-                    types
-                        .iter()
-                        .map(|t| self.types.render(*t))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                Some(Description {
-                    detail: format!(
-                        "fn {}({}) -> {}",
-                        f.name,
-                        params(&f.params),
-                        self.types.render(f.result)
-                    ),
-                    doc: None,
-                    definition: None,
-                })
-            }
+            Meaning::Host(h) => Some(self.describe_host(*h)),
             Meaning::Variant { sum, variant } => self.describe_variant(*sum, *variant),
             Meaning::Symbol(symbol) => Some(self.describe_symbol(*symbol)),
             Meaning::RefLabel(s) | Meaning::Struct(s) => {
@@ -460,8 +441,24 @@ impl Checked {
         }
     }
 
+    /// Describes a host function.
+    pub(super) fn describe_host(&self, host: HostId) -> Description {
+        let f = self.host_fns.function(host);
+        let params = f
+            .params
+            .iter()
+            .map(|t| self.types.render(*t))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Description {
+            detail: format!("fn {}({params}) -> {}", f.name, self.types.render(f.result)),
+            doc: None,
+            definition: None,
+        }
+    }
+
     /// Describes a local binding.
-    fn describe_local(&self, unit: &Unit, local: LocalId) -> Option<Description> {
+    pub(super) fn describe_local(&self, unit: &Unit, local: LocalId) -> Option<Description> {
         let def = unit.locals.get(local.index())?;
         Some(Description {
             detail: format!("{}: {}", def.name, self.types.render(def.ty)),
@@ -474,7 +471,7 @@ impl Checked {
     }
 
     /// Describes a struct field.
-    fn describe_field(&self, structure: StructId, index: usize) -> Option<Description> {
+    pub(super) fn describe_field(&self, structure: StructId, index: usize) -> Option<Description> {
         let def = self.types.structure(structure);
         let field = def.fields.get(index)?;
         Some(self.declared_field(
@@ -490,7 +487,7 @@ impl Checked {
     /// refinements included, unless the declaration is an instantiation of
     /// a generic one, whose text still names the type parameters: that
     /// type is rendered.
-    fn declared_field(
+    pub(super) fn declared_field(
         &self,
         file: FileId,
         field: (&str, Span, TypeId, Span),
@@ -509,7 +506,7 @@ impl Checked {
         }
     }
 
-    fn describe_variant(&self, sum: SumId, variant: usize) -> Option<Description> {
+    pub(super) fn describe_variant(&self, sum: SumId, variant: usize) -> Option<Description> {
         let def = self.types.sum(sum);
         let variant = def.variants.get(variant)?;
         let payload = variant.fields.as_ref().map(|fields| {
@@ -540,7 +537,7 @@ impl Checked {
         })
     }
 
-    fn describe_global(&self, global: GlobalId) -> Option<Description> {
+    pub(super) fn describe_global(&self, global: GlobalId) -> Option<Description> {
         let def = self.globals.get(global.index())?;
         let node = self.program.file(def.file).parsed.tree.node(def.node)?;
         let render = |ty: TypeId| self.types.render(ty);

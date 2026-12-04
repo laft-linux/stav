@@ -282,6 +282,8 @@ assert!(analyzed.eval(&Limits::default()).is_err());
 
 From there a tool reads what the checker found. `syntax(file)` gives the syntax tree of a file, `SyntaxNode::cover` finds the node at a byte offset, and `describe(node)` says what a node stands for: the declaration it names with its doc comment and the span of its declared name, or else its type. When the node itself has no meaning, the nearest ancestor that has one is described. That is what hover and go to definition are made of.
 
+`complete(file, offset)` returns what can be written at a byte offset, each candidate with its kind and with the detail and doc comment that `describe` shows for it. After `.` or `?.` the candidates are the declarations of a module, the variants of a sum type or the fields of a struct value. At the start of a statement they are the fields and block kinds of the body, and in a type the types in scope. Elsewhere they are the names in scope, with the variants first where a sum type is expected. The program does not have to parse, so completion works on the line that is being typed, and the word typed so far is left for the tool to filter on.
+
 ## Reading files from disk
 
 `MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.

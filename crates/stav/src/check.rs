@@ -12,6 +12,7 @@ pub(crate) mod address;
 mod body;
 pub(crate) mod builtins;
 mod call;
+mod complete;
 pub(crate) mod decls;
 mod expr;
 pub(crate) mod graph;
@@ -31,6 +32,7 @@ pub(crate) mod types;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
 pub use host::{
     FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MemoryLoader,
@@ -79,8 +81,12 @@ pub struct Checked {
     /// Nothing evaluates a program with errors.
     errors: Option<Diagnostics>,
     inputs: BTreeMap<PathBuf, InputText>,
-    /// The names each file declares or imports.
+    /// The type aliases, by alias identifier.
     pub(crate) aliases: Vec<AliasDef>,
+    /// The names each file declares or imports, by file.
+    pub(crate) scopes: Vec<decls::FileScope>,
+    /// The names the prelude declares, which every file sees.
+    pub(crate) prelude: decls::FileScope,
     pub(crate) type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     pub(crate) field_refs: Vec<(FileId, usize, model::FieldRef)>,
     pub(crate) symbols: Vec<SymbolType>,
@@ -531,6 +537,8 @@ fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
         aliases: parts.aliases,
         type_refs: parts.type_refs,
         field_refs: parts.field_refs,
+        scopes: parts.scopes,
+        prelude: parts.prelude,
     }
 }
 
@@ -552,6 +560,8 @@ struct Parts {
     aliases: Vec<AliasDef>,
     type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     field_refs: Vec<(FileId, usize, model::FieldRef)>,
+    scopes: Vec<decls::FileScope>,
+    prelude: decls::FileScope,
 }
 
 fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
@@ -909,6 +919,8 @@ impl<'p> Checker<'p> {
             aliases,
             type_refs: self.type_refs,
             field_refs: self.field_refs,
+            scopes: self.scopes,
+            prelude: self.prelude,
         };
         (self.diagnostics, parts)
     }
