@@ -204,6 +204,8 @@ pub(crate) struct ParamDef {
 #[derive(Debug, Clone)]
 pub(crate) struct VariantDef {
     pub(crate) name: String,
+    /// The span of the name, empty for a variant the checker synthesizes.
+    pub(crate) span: Span,
     /// The payload fields, or `None` for a nullary variant.
     pub(crate) fields: Option<Vec<ParamDef>>,
     pub(crate) doc: Option<String>,
@@ -378,6 +380,7 @@ impl Types {
             variants: vec![
                 VariantDef {
                     name: "ok".to_owned(),
+                    span,
                     fields: Some(vec![ParamDef {
                         name: "value".to_owned(),
                         span,
@@ -389,6 +392,7 @@ impl Types {
                 },
                 VariantDef {
                     name: "err".to_owned(),
+                    span,
                     fields: Some(vec![ParamDef {
                         name: "error".to_owned(),
                         span,

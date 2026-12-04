@@ -118,7 +118,7 @@ impl Checked {
             let mut stack = vec![(file.parsed.tree.root(), 0usize, start)];
             while let Some((node, depth, target)) = stack.pop() {
                 let fact = unit.facts.get(node.index()).unwrap_or(&Fact::None);
-                let line = self.describe(i, node, fact, target);
+                let line = self.describe_line(i, node, fact, target);
                 let nested = if line.is_some() { depth + 1 } else { depth };
                 let inner = match fact {
                     Fact::Block(block) => Some(block.target),
@@ -212,7 +212,7 @@ impl Checked {
         name.unwrap_or_else(|| format!("#{index}"))
     }
 
-    fn describe(
+    fn describe_line(
         &self,
         unit: usize,
         node: SyntaxNode<'_>,

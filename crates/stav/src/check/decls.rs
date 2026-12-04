@@ -87,6 +87,20 @@ pub(crate) struct Alias<'p> {
     pub(crate) params: Vec<ParamId>,
     /// How far the type is resolved.
     pub(crate) state: AliasState,
+    /// The doc comment of the declaration.
+    pub(crate) doc: Option<String>,
+}
+
+/// A type alias as a checked program keeps it, for tools.
+#[derive(Debug, Clone)]
+pub(crate) struct AliasDef {
+    pub(crate) name: String,
+    pub(crate) file: FileId,
+    pub(crate) span: Span,
+    /// The type the alias names, once it is resolved.
+    pub(crate) ty: Option<TypeId>,
+    /// The doc comment of the declaration.
+    pub(crate) doc: Option<String>,
 }
 
 /// The generic declaration whose types are being resolved.
@@ -369,6 +383,7 @@ impl<'p> Checker<'p> {
                             ty,
                             params,
                             state: AliasState::Pending,
+                            doc: ast::doc_comment(decl.syntax()),
                         });
                         scope.types.insert(name, TypeItem::Alias(alias));
                         continue;
@@ -928,6 +943,7 @@ impl<'p> Checker<'p> {
             });
             variants.push(VariantDef {
                 name,
+                span,
                 fields,
                 doc: ast::doc_comment(variant.syntax()),
             });
@@ -1118,6 +1134,9 @@ impl<'p> Checker<'p> {
             },
             _ => return TypeId::ERROR,
         };
+        if let Some(item) = item {
+            self.type_refs.push((file, path.syntax().index(), item));
+        }
         let Some(item) = item else {
             let name = segments.last().map_or("", |t| t.text());
             let help = self.suggest_type(file, &segments);
@@ -2836,6 +2855,7 @@ impl<'p> Checker<'p> {
     pub(super) fn local(
         &mut self,
         cx: &Cx,
+        span: Span,
         name: &str,
         ty: TypeId,
         reads: Vec<SelfRead>,
@@ -2848,6 +2868,7 @@ impl<'p> Checker<'p> {
         let id = LocalId::new(unit.locals.len());
         unit.locals.push(LocalDef {
             name: name.to_owned(),
+            span,
             ty,
             reads,
             top,

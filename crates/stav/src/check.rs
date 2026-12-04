@@ -24,6 +24,7 @@ mod pattern;
 mod schema;
 pub(crate) mod suggest;
 mod summary;
+mod tool;
 mod totality;
 pub(crate) mod types;
 
@@ -37,8 +38,9 @@ pub use host::{
 };
 pub use load::{FileId, MAX_SOURCE_LEN};
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};
+pub use tool::Description;
 
-use self::decls::{FileScope, Global};
+use self::decls::{AliasDef, AliasState, FileScope, Global};
 use self::host_fns::HostFns;
 use self::load::{Origin, Program, Role, file_kind};
 use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
@@ -77,6 +79,10 @@ pub struct Checked {
     /// Nothing evaluates a program with errors.
     errors: Option<Diagnostics>,
     inputs: BTreeMap<PathBuf, InputText>,
+    /// The names each file declares or imports.
+    pub(crate) aliases: Vec<AliasDef>,
+    pub(crate) type_refs: Vec<(FileId, usize, decls::TypeItem)>,
+    pub(crate) field_refs: Vec<(FileId, usize, model::FieldRef)>,
     pub(crate) symbols: Vec<SymbolType>,
     /// The implicit references of the host, each with the structs its
     /// target names.
@@ -419,9 +425,10 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
 ///
 /// The checker runs only on a program whose files load and parse. One that
 /// does not, or that imports a file the loader cannot read, has syntax
-/// trees and diagnostics but no types. A program with type errors is
-/// checked as far as the checker goes, so a tool still reads the types it
-/// resolved.
+/// trees and diagnostics but no types, so [`Checked::describe`] answers
+/// little. A program with type errors is checked as far as the checker
+/// goes, and the editor shows its errors while its other names still
+/// resolve.
 ///
 /// Nothing evaluates a program with errors: the methods that would, such as
 /// [`Checked::eval`] and [`Checked::prepare`], return its errors instead.
@@ -510,6 +517,9 @@ pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
         host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
         nondeterministic: parts.nondeterministic,
         host_fns: parts.host_fns,
+        aliases: parts.aliases,
+        type_refs: parts.type_refs,
+        field_refs: parts.field_refs,
     }
 }
 
@@ -528,6 +538,9 @@ struct Parts {
     alias_names: Vec<String>,
     host_fns: HostFns,
     nondeterministic: bool,
+    aliases: Vec<AliasDef>,
+    type_refs: Vec<(FileId, usize, decls::TypeItem)>,
+    field_refs: Vec<(FileId, usize, model::FieldRef)>,
 }
 
 fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
@@ -706,6 +719,12 @@ struct Checker<'p> {
     let_order: Vec<types::GlobalId>,
     ref_targets: BTreeMap<StructId, Vec<model::Step>>,
     ref_uses: Vec<(FileId, Span, StructId)>,
+    /// Every type name that resolved, with the node of its path and what it
+    /// names, for tools.
+    type_refs: Vec<(FileId, usize, decls::TypeItem)>,
+    /// Every attribute path that ends at a field, with the node of its path
+    /// and the field it sets, for tools.
+    field_refs: Vec<(FileId, usize, model::FieldRef)>,
     /// The paths of the target maps of every struct, once the declared
     /// types are known.
     target_maps: Option<BTreeMap<StructId, Vec<Vec<model::Step>>>>,
@@ -766,6 +785,8 @@ impl<'p> Checker<'p> {
             let_order: Vec::new(),
             ref_targets: BTreeMap::new(),
             ref_uses: Vec::new(),
+            type_refs: Vec::new(),
+            field_refs: Vec::new(),
             target_maps: None,
             aliases: Vec::new(),
             pending_predicates: Vec::new(),
@@ -846,6 +867,20 @@ impl<'p> Checker<'p> {
             .sort_by_key(|d| (d.file, d.diagnostic.span.start, d.diagnostic.span.end));
         let implicit_targets = self.implicit_targets();
         let alias_names = self.aliases.iter().map(|a| a.name.clone()).collect();
+        let aliases = self
+            .aliases
+            .iter()
+            .map(|alias| AliasDef {
+                name: alias.name.clone(),
+                file: alias.file,
+                span: alias.span,
+                ty: match alias.state {
+                    AliasState::Done(ty) => Some(ty),
+                    _ => None,
+                },
+                doc: alias.doc.clone(),
+            })
+            .collect();
         let parts = Parts {
             types: self.types,
             globals: self.globals,
@@ -860,6 +895,9 @@ impl<'p> Checker<'p> {
             ref_targets: self.ref_targets,
             host_fns: self.host_fns,
             nondeterministic: self.nondeterministic,
+            aliases,
+            type_refs: self.type_refs,
+            field_refs: self.field_refs,
         };
         (self.diagnostics, parts)
     }

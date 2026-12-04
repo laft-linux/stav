@@ -226,6 +226,36 @@ impl<'a> SyntaxNode<'a> {
         self.data().kind
     }
 
+    /// Returns the deepest node whose span contains the byte `offset`,
+    /// starting from this one, or `None` when the offset is outside it.
+    ///
+    /// Whitespace and comments are not part of any node's span, so an
+    /// offset there gives the node that surrounds it, up to this one.
+    pub fn cover(self, offset: usize) -> Option<SyntaxNode<'a>> {
+        let span = self.span();
+        if !(span.start..span.end).contains(&offset) {
+            return None;
+        }
+        let mut node = self;
+        while let Some(child) = node
+            .children()
+            .find(|child| (child.span().start..child.span().end).contains(&offset))
+        {
+            node = child;
+        }
+        Some(node)
+    }
+
+    /// Returns whether the node is in `tree`.
+    pub(crate) fn belongs_to(self, tree: &SyntaxTree) -> bool {
+        std::ptr::eq(self.tree, tree)
+    }
+
+    /// Returns this node and its ancestors, nearest first.
+    pub fn ancestors(self) -> impl Iterator<Item = SyntaxNode<'a>> {
+        std::iter::successors(Some(self), |node| node.parent())
+    }
+
     /// Returns the bytes the node covers, from the start of its first token
     /// to the end of its last token. A node without tokens has an empty span
     /// where it would have started.
@@ -263,8 +293,9 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Returns the index of the node in its tree. Every node of a tree has
-    /// a distinct index below [`SyntaxTree::node_count`].
-    pub(crate) fn index(self) -> usize {
+    /// a distinct index, and nodes are indexed in the order the parser
+    /// produced them.
+    pub fn index(self) -> usize {
         self.index
     }
 

@@ -8,8 +8,8 @@ use super::decls::{GlobalKind, ValueItem};
 use super::graph;
 use super::load::FileId;
 use super::model::{
-    AttrFact, BlockFact, BlockRule, ExprFact, Fact, ForFact, IncludeFact, LabelFact, LetFact,
-    Meaning, OpaqueFact, Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
+    AttrFact, BlockFact, BlockRule, ExprFact, Fact, FieldRef, ForFact, IncludeFact, LabelFact,
+    LetFact, Meaning, OpaqueFact, Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
 };
 use super::opaque::written_priority;
 use super::suggest::did_you_mean;
@@ -254,7 +254,7 @@ impl<'p> Checker<'p> {
         let unchecked = self.end_definition(cx, definition);
         let reads = std::mem::replace(&mut cx.reads, saved);
         let Some(name) = l.name() else { return };
-        let id = self.local(cx, name.text(), ty, reads);
+        let id = self.local(cx, name.span(), name.text(), ty, reads);
         if let Some(read) = unchecked {
             if let Some(value) = l.value() {
                 self.fact(cx, value.syntax(), Fact::Unchecked(read.clone()));
@@ -272,6 +272,7 @@ impl<'p> Checker<'p> {
         let mut steps = Vec::new();
         let mut names = Vec::new();
         let mut owner = self.target_name(target);
+        let mut set = None;
         let mut i = 0;
         let ty = loop {
             let Some(key) = keys.get(i) else {
@@ -305,6 +306,7 @@ impl<'p> Checker<'p> {
                     }
                     steps.push(Step::Key(text.clone()));
                     names.push(text);
+                    set = None;
                     place = Place::Type(value);
                     i += 1;
                 }
@@ -326,6 +328,15 @@ impl<'p> Checker<'p> {
                     };
                     owner = self.target_name(t);
                     steps.push(Step::Field(field.index));
+                    set = match t {
+                        Target::Struct(s) => Some(FieldRef::Struct(s, field.index)),
+                        Target::Variant { sum, variant } => Some(FieldRef::Payload {
+                            sum,
+                            variant,
+                            index: field.index,
+                        }),
+                        Target::Map { .. } => None,
+                    };
                     names.push(text);
                     if let Target::Struct(s) = t
                         && self.is_opaque(s, field.index)
@@ -336,6 +347,7 @@ impl<'p> Checker<'p> {
                             field: (s, field.index),
                             kind: ReadKind::Contribution,
                         };
+                        self.field_ref(cx.file, &path, set);
                         let fact = OpaqueFact {
                             steps,
                             priority: attr.value().map_or(Priority::Plain, written_priority),
@@ -400,6 +412,7 @@ impl<'p> Checker<'p> {
         let reads = std::mem::replace(&mut cx.reads, saved);
         let reads = if unchecked { Vec::new() } else { reads };
         let Some(ty) = ty else { return };
+        self.field_ref(cx.file, &path, set);
         if !reads.is_empty() {
             self.late_contribution(cx, &names, owner, &reads, value.syntax().span());
         }
@@ -415,6 +428,13 @@ impl<'p> Checker<'p> {
                 removal: removal.is_some(),
             }),
         );
+    }
+
+    /// Records the field the path of a checked attribute ends at, for tools.
+    fn field_ref(&mut self, file: FileId, path: &ast::AttrPath<'p>, set: Option<FieldRef>) {
+        if let Some(set) = set {
+            self.field_refs.push((file, path.syntax().index(), set));
+        }
     }
 
     /// Returns the argument of a right-hand side `remove(x)` at an
@@ -1302,7 +1322,7 @@ impl<'p> Checker<'p> {
         cx.return_ty = Some(ret);
         let mut binds = Vec::new();
         for param in &params {
-            let id = self.local(&cx, &param.name, param.ty, Vec::new());
+            let id = self.local(&cx, param.span, &param.name, param.ty, Vec::new());
             cx.scope.push((param.name.clone(), Binding::Local(id)));
             binds.push(id);
         }

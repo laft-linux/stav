@@ -67,6 +67,7 @@ struct ArmRow {
 struct Bind {
     name: String,
     ty: TypeId,
+    span: Span,
     node: Option<usize>,
 }
 
@@ -162,7 +163,7 @@ impl<'p> Checker<'p> {
             let id = match locals.iter().find(|(n, _)| *n == bind.name) {
                 Some((_, id)) => *id,
                 None => {
-                    let id = self.local(cx, &bind.name, bind.ty, Vec::new());
+                    let id = self.local(cx, bind.span, &bind.name, bind.ty, Vec::new());
                     cx.scope.push((bind.name.clone(), Binding::Local(id)));
                     locals.push((bind.name.clone(), id));
                     id
@@ -272,6 +273,7 @@ impl<'p> Checker<'p> {
                         arm.binds.push(Bind {
                             name: token.text().to_owned(),
                             ty: inner,
+                            span: token.span(),
                             node: Some(node),
                         });
                         return some(Pat::Wild);
@@ -570,6 +572,7 @@ impl<'p> Checker<'p> {
                     arm.binds.push(Bind {
                         name: name.text().to_owned(),
                         ty: field_ty,
+                        span: name.span(),
                         node: None,
                     });
                     fields.push((field_index, Some(name.text().to_owned())));

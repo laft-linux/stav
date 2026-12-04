@@ -1310,7 +1310,7 @@ impl<'p> Checker<'p> {
         let mut binds = Vec::new();
         for (i, token) in names.iter().enumerate() {
             let ty = types.get(i).copied().unwrap_or(TypeId::ERROR);
-            let id = self.local(cx, token.text(), ty, Vec::new());
+            let id = self.local(cx, token.span(), token.text(), ty, Vec::new());
             cx.scope.push((token.text().to_owned(), Binding::Local(id)));
             binds.push(id);
         }
@@ -2156,7 +2156,14 @@ impl<'p> Checker<'p> {
         if wrap {
             ty = self.types.option(ty);
         }
-        (ty, Meaning::Field { index, optional })
+        (
+            ty,
+            Meaning::Field {
+                index,
+                structure: s,
+                optional,
+            },
+        )
     }
 
     /// Returns the type of a host function used as a value, and its meaning.
@@ -2651,7 +2658,7 @@ impl<'p> Checker<'p> {
             };
             let Some(name) = binding.name() else { continue };
             let reads = cx.reads[reads_start..].to_vec();
-            let id = self.local(cx, name.text(), ty, reads);
+            let id = self.local(cx, name.span(), name.text(), ty, reads);
             cx.scope.push((name.text().to_owned(), Binding::Local(id)));
             self.fact(cx, binding.syntax(), Fact::Let(LetFact::Local(id)));
         }
@@ -2723,7 +2730,7 @@ impl<'p> Checker<'p> {
         let mark = cx.scope.len();
         let mut binds = Vec::new();
         for param in &params {
-            let id = self.local(cx, &param.name, param.ty, Vec::new());
+            let id = self.local(cx, param.span, &param.name, param.ty, Vec::new());
             cx.scope.push((param.name.clone(), Binding::Local(id)));
             binds.push(id);
         }

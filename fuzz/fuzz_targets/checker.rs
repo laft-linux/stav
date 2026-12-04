@@ -71,6 +71,14 @@ fn run(host: &Host, root: &RootSpec) -> String {
     }
 }
 
+/// Describes `node` and every node below it, which must never panic.
+fn describe_all(analyzed: &stav::Checked, node: stav::SyntaxNode<'_>) {
+    let _ = analyzed.describe(node);
+    for child in node.children() {
+        describe_all(analyzed, child);
+    }
+}
+
 fuzz_target!(|input: &str| {
     let host = host(input);
     let mut root = RootSpec::new(
@@ -83,4 +91,8 @@ fuzz_target!(|input: &str| {
     root.opaque = vec![FieldName::new("Root", "a"), FieldName::new("S", "x")];
     let first = run(&host, &root);
     assert_eq!(first, run(&host, &root));
+    let analyzed = stav::analyze(&host, &root);
+    for (file, _) in analyzed.files() {
+        describe_all(&analyzed, analyzed.syntax(file).expect("every file has a tree"));
+    }
 });

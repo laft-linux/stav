@@ -585,7 +585,9 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
     ) -> R<Val> {
         match meaning {
-            Meaning::Field { index, optional } => {
+            Meaning::Field {
+                index, optional, ..
+            } => {
                 let Some(base) = field.base() else {
                     return Err(self.bug(cx.file, at.span, "a field access has no base"));
                 };

@@ -78,6 +78,8 @@ pub(crate) struct Unit {
 #[derive(Debug, Clone)]
 pub(crate) struct LocalDef {
     pub(crate) name: String,
+    /// The span of the name where it is bound.
+    pub(crate) span: Span,
     pub(crate) ty: TypeId,
     /// The `self` fields the value reads, directly or through other
     /// bindings. A binding that reads `self` is late.
@@ -183,7 +185,11 @@ pub(crate) enum Meaning {
     /// An identifier or string literal read as the label of a reference.
     RefLabel(StructId),
     /// A field of a struct value. With `optional`, the access is `?.`.
-    Field { index: usize, optional: bool },
+    Field {
+        index: usize,
+        structure: StructId,
+        optional: bool,
+    },
     /// The field `field` of the merged value of the enclosing block that
     /// [`SelfRead::depth`] names.
     SelfField(SelfRead),
@@ -288,6 +294,19 @@ pub(crate) struct AttrFact {
     /// The statement is `remove(x)`, which removes elements from a list or
     /// a set, and `value` is `x`.
     pub(crate) removal: bool,
+}
+
+/// The field an attribute path ends at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FieldRef {
+    /// A struct field.
+    Struct(StructId, usize),
+    /// A payload field of a variant.
+    Payload {
+        sum: SumId,
+        variant: usize,
+        index: usize,
+    },
 }
 
 /// What the body of a block statement is typed against.

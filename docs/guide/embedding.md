@@ -280,6 +280,8 @@ assert!(analyzed.warnings().is_empty());
 assert!(analyzed.eval(&Limits::default()).is_err());
 ```
 
+From there a tool reads what the checker found. `syntax(file)` gives the syntax tree of a file, `SyntaxNode::cover` finds the node at a byte offset, and `describe(node)` says what a node stands for: the declaration it names with its doc comment and the span of its declared name, or else its type. When the node itself has no meaning, the nearest ancestor that has one is described. That is what hover and go to definition are made of.
+
 ## Reading files from disk
 
 `MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.
