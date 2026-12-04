@@ -33,9 +33,11 @@ Stav is eager. Statements are evaluated in order, each once, and every right-han
 
 Eager evaluation keeps errors close to their cause and makes the order of evaluation easy to follow. It is also what makes merging precise: every contribution is known, with its path and its priority, before the merge begins.
 
-## Pure and deterministic
+## Deterministic by default
 
-Evaluation reads nothing except the source files that the host serves. There is no access to environment variables, the clock, the network, random numbers or other files. The same files always give the same value, byte for byte, and the canonical JSON output is stable enough to hash.
+Evaluation reads nothing except what the host provides. The `stav` command provides the source files and nothing else, so a program that it runs has no access to environment variables, the clock, random numbers or other files. The same files always give the same value, byte for byte, and the canonical JSON output is stable enough to hash.
+
+An application that embeds Stav can give its programs host functions, and some of them, such as one that reads the clock, give a different result on each call. The host marks such a function as not deterministic, and the check tells it when a program uses one, so that it does not cache that result. Stav itself never reaches the network: a program that needs a service returns the requests it wants made, and the host sends them, as [requests as data](./effects) shows.
 
 Paths in a program are values that name files. Stav never opens the files that paths name. What happens to them is up to the program that consumes the value.
 
@@ -56,7 +58,7 @@ The `stav` command evaluates a program and prints its value as JSON, TOML or YAM
 
 A Rust program can embed the `stav` crate instead. The host program supplies the source files, and it can add a prelude of schemas, standard modules, domain types of its own and validation after evaluation. It then reads the evaluated value straight into its own types through serde.
 
-::: info Version 0.1
+::: info Before 1.0
 Stav is young. Until version 1.0, a minor release may change the language and the API. The changelog lists every change.
 :::
 

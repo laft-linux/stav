@@ -64,7 +64,7 @@ export default defineConfig({
       { text: 'Reference', link: '/reference/lexical-structure', activeMatch: '/reference/' },
       { text: 'Examples', link: '/examples/application', activeMatch: '/examples/' },
       {
-        text: '0.1.0',
+        text: 'Releases',
         items: [
           { text: 'Changelog', link: `${repo}/blob/main/CHANGELOG.md` },
           { text: 'stav on crates.io', link: 'https://crates.io/crates/stav' },

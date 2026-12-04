@@ -2,8 +2,8 @@
 
 Stav is a statically typed, eager and total configuration language. A program is a set of `.stav` files written in block syntax. Stav type checks the whole program before it evaluates anything, merges the contributions of every file by priority, and produces a value that renders to JSON, TOML or YAML or converts to Rust types through serde.
 
-- **Total.** Evaluation always terminates. Functions cannot call themselves, types cannot be recursive, loops run over finite collections, and fuel limits stop evaluations that are finite but too large.
-- **Deterministic.** Evaluation reads nothing except the files the host serves. The same inputs give the same value, byte for byte.
+- **Total.** Under the default `config` profile, evaluation always terminates. Functions cannot call themselves, types cannot be recursive and loops run over finite collections. Step, size and depth limits stop evaluations that are finite but too large, and they bound the `script` profile, which allows recursion.
+- **Deterministic.** Evaluation reads only what the host provides, and the `stav` command provides nothing but the source files. The same inputs give the same value, byte for byte. A host that registers a function that is not deterministic, such as one that reads the clock, learns when a program uses it.
 - **Static.** Type errors, unknown names and broken imports are reported before anything runs, with the closest valid name as a hint.
 
 Stav is young. Until 1.0, a minor release may change the language and the API.

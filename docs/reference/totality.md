@@ -367,6 +367,6 @@ error[E0612]: a string is longer than 16777216 bytes
 
 ## Purity and determinism
 
-Evaluation reads nothing except the source files the host serves. It has no access to environment variables, the clock, the network, randomness or any other file. Path literals name files, but Stav never reads them.
+Evaluation reads nothing except the source files and the host functions that the host provides. Stav itself has no access to environment variables, the clock, the network, randomness or any other file. Path literals name files, but Stav never reads them. A host function may read such things, and the host that registers one marks it as not deterministic, so that `Checked::may_be_nondeterministic` tells the host when a program names it. The `stav` command registers no host function.
 
-The same files therefore always give the same value, byte for byte. Maps and sets are kept in canonical order, contributions are ordered by their place in the source, and nothing depends on hashing or memory addresses. The order of diagnostics is fixed in the same way. Canonical JSON, printed by `stav eval --canonical`, is a stable form of a value to compare or hash. See [the stav command](/reference/cli).
+Without such a function, the same files always give the same value, byte for byte. Maps and sets are kept in canonical order, contributions are ordered by their place in the source, and nothing depends on hashing or memory addresses. The order of diagnostics is fixed in the same way. Canonical JSON, printed by `stav eval --canonical`, is a stable form of a value to compare or hash. See [the stav command](/reference/cli).

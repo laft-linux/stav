@@ -18,11 +18,7 @@ Check that the command is on your `PATH`:
 stav --version
 ```
 
-```text
-stav 0.3.0 (1ed9dc3)
-```
-
-The version is followed by the commit the binary was built from, when the build knows it. A build from crates.io or from a checkout knows it.
+It prints the version, followed by the commit the binary was built from when the build knows it. A build from crates.io or from a checkout knows it.
 
 ### Prebuilt binaries
 

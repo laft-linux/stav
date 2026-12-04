@@ -29,7 +29,7 @@ const properties = [
   },
   {
     name: 'Total',
-    body: 'Evaluation always ends. Functions cannot call themselves, types cannot be recursive, loops run over finite collections, and fuel limits stop runaway growth.',
+    body: 'Under the default config profile, evaluation always ends: functions cannot call themselves, types cannot be recursive, and loops run over finite collections. Step and depth limits stop runaway work under either profile.',
     code: 'fold(range(1, 6), 1, f)',
     link: '/reference/totality',
   },
@@ -40,14 +40,14 @@ const properties = [
     link: '/guide/self',
   },
   {
-    name: 'Pure',
-    body: 'Evaluation reads nothing but the source files it is given. No environment, no clock, no network. The same inputs give the same value, byte for byte.',
+    name: 'Deterministic',
+    body: 'Evaluation reads only what the host provides, and the stav command provides nothing but source files. A host is told when a program uses a function that is not deterministic. The same inputs give the same value, byte for byte.',
     code: 'stav eval --canonical',
-    link: '/guide/introduction#pure-and-deterministic',
+    link: '/guide/introduction#deterministic-by-default',
   },
   {
     name: 'Merging',
-    body: 'Every file contributes to one value. Lists concatenate, maps merge per key, and single values settle by priority, from declared default up to force.',
+    body: 'Every file contributes to one value. Lists concatenate, maps merge per key, and single values settle by priority, from declared default up to exact.',
     code: 'port = force(443)',
     link: '/reference/merging',
   },

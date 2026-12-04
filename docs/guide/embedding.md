@@ -8,10 +8,9 @@ The library performs no I/O of its own. The program that embeds it, the **host**
 
 Add `stav` to your dependencies, and `serde` with its `derive` feature:
 
-```toml
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-stav = "0.3"
+```sh
+cargo add stav
+cargo add serde --features derive
 ```
 
 ## Check, evaluate, read

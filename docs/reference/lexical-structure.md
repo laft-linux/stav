@@ -153,7 +153,7 @@ plain = 3
 port = 1
 ```
 
-`absent` is a keyword because it deletes a map entry instead of giving a value. Stav 0.2.0 still reads it as an identifier, so a program that used it as a name renames the name or quotes it.
+`absent` is a keyword because it deletes a map entry instead of giving a value.
 
 The names of the built-in types are not keywords, and most are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301). The names added later, `FnName` and `Result`, are not reserved: a declaration shadows them, with warning [W0301](/reference/error-codes#w0301).
 
@@ -350,7 +350,7 @@ text = """
 
 `r"..."` is a raw single-line string, and `r"""..."""` is a raw multi-line string with the same layout rules as other multi-line strings. Raw strings have no escapes and no interpolation, which makes them the natural form for regular expressions. A raw single-line string cannot contain `"`.
 
-A raw string can put one or more `#` between the `r` and its opening quotes. It then ends at the first closing quotes followed by at least that number of `#`, so it can contain quotes. Whatever follows is read as usual, so `r#"a"# rest` is the string `a` and a comment. `r#"a "b" c"#` is `a "b" c`, `r##"x"#y"##` is `x"#y`, and `r#"""..."""#` is a raw multi-line string that can contain `"""`. The `#` must come directly before the quotes: any other `r#` is the identifier `r` followed by a comment. Stav 0.2.0 reads `r#"x"` that way, as `r` and a comment, so a program that used it as such writes a space after the `r` or renames it. A hashed raw string that is not closed is [`E0108`](/reference/error-codes#e0108).
+A raw string can put one or more `#` between the `r` and its opening quotes. It then ends at the first closing quotes followed by at least that number of `#`, so it can contain quotes. Whatever follows is read as usual, so `r#"a"# rest` is the string `a` and a comment. `r#"a "b" c"#` is `a "b" c`, `r##"x"#y"##` is `x"#y`, and `r#"""..."""#` is a raw multi-line string that can contain `"""`. The `#` must come directly before the quotes: any other `r#` is the identifier `r` followed by a comment. A hashed raw string that is not closed is [`E0108`](/reference/error-codes#e0108).
 
 The three forms side by side:
 
