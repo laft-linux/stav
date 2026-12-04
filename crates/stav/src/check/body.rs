@@ -12,7 +12,6 @@ use super::model::{
     LetFact, Meaning, OpaqueFact, Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
 };
 use super::opaque::written_priority;
-use super::suggest::did_you_mean;
 use super::types::{StructId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, Expr, Item, Key, Stmt};
@@ -291,7 +290,7 @@ impl<'p> Checker<'p> {
                     {
                         let sum = self.types.sum(s);
                         let help =
-                            did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
+                            self.did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
                         let name = sum.name.clone();
                         self.error(
                             cx.file,
@@ -313,7 +312,7 @@ impl<'p> Checker<'p> {
                 Place::Target(t) => {
                     let fields = self.body_fields(t);
                     let Some(field) = fields.iter().find(|f| f.name == text) else {
-                        let help = did_you_mean(&text, fields.iter().map(|f| f.name.as_str()));
+                        let help = self.did_you_mean(&text, fields.iter().map(|f| f.name.as_str()));
                         let name = self.target_name(t);
                         self.error(
                             cx.file,
@@ -911,7 +910,7 @@ impl<'p> Checker<'p> {
         match sum.variant(&text) {
             Some((index, _)) => Some(index),
             None => {
-                let help = did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
+                let help = self.did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
                 let name = sum.name.clone();
                 self.error(
                     cx.file,
@@ -958,7 +957,7 @@ impl<'p> Checker<'p> {
             .flat_map(|f| [Some(f.name.as_str()), f.block.as_deref()])
             .flatten()
             .collect();
-        let help = did_you_mean(kind, candidates);
+        let help = self.did_you_mean(kind, candidates);
         let name = self.target_name(target);
         self.error(
             cx.file,

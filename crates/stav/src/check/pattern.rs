@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::decls::{TypeItem, ValueItem};
 use super::model::{Fact, LocalId, Meaning, PatternFact};
-use super::suggest::{closest, did_you_mean};
+use super::suggest::closest;
 use super::types::{SumId, Type, TypeId};
 use super::{Binding, Checker, Cx};
 use crate::ast::{self, Expr, LiteralKind, UnaryOp};
@@ -295,7 +295,7 @@ impl<'p> Checker<'p> {
                             Some((i, _)) => Some((s, i)),
                             None => {
                                 let sum = self.types.sum(s);
-                                let help = did_you_mean(
+                                let help = self.did_you_mean(
                                     token.text(),
                                     sum.variants.iter().map(|v| v.name.as_str()),
                                 );
@@ -494,7 +494,7 @@ impl<'p> Checker<'p> {
             Some((index, _)) => Some((s, index)),
             None => {
                 let help =
-                    did_you_mean(variant.text(), sum.variants.iter().map(|v| v.name.as_str()));
+                    self.did_you_mean(variant.text(), sum.variants.iter().map(|v| v.name.as_str()));
                 let name = sum.name.clone();
                 self.error(
                     cx.file,
@@ -538,7 +538,7 @@ impl<'p> Checker<'p> {
         for field in pattern.fields() {
             let Some(name) = field.name() else { continue };
             let Some(field_index) = params.iter().position(|p| p.name == name.text()) else {
-                let help = did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
+                let help = self.did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
                 self.error(
                     cx.file,
                     Diagnostic::error(

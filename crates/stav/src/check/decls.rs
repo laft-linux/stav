@@ -8,7 +8,6 @@ use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::host::Profile;
 use super::load::{FileId, Origin, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
-use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{
     AliasId, CheckDef, FieldDef, GlobalId, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
@@ -1773,6 +1772,9 @@ impl<'p> Checker<'p> {
     }
 
     fn suggest_type(&self, file: FileId, segments: &[SyntaxToken<'_>]) -> Option<String> {
+        if !self.may_suggest() {
+            return None;
+        }
         let name = segments.last().map_or("", |t| t.text());
         let candidates: Vec<&str> = if segments.len() == 2 {
             match self.scopes[file.index()].values.get(segments[0].text()) {
@@ -1794,16 +1796,19 @@ impl<'p> Checker<'p> {
                 .chain(self.param_scope.iter().map(|(name, _)| name.as_str()))
                 .collect()
         };
-        did_you_mean(name, candidates)
+        self.did_you_mean(name, candidates)
     }
 
     fn suggest_module(&self, file: FileId, name: &str) -> Option<String> {
+        if !self.may_suggest() {
+            return None;
+        }
         let candidates = self.scopes[file.index()]
             .values
             .iter()
             .filter(|(_, item)| matches!(item, ValueItem::Module(_)))
             .map(|(name, _)| name.as_str());
-        did_you_mean(name, candidates)
+        self.did_you_mean(name, candidates)
     }
 
     fn builtin_type(
@@ -2175,7 +2180,7 @@ impl<'p> Checker<'p> {
         let name = segments.last().map_or("", |t| t.text());
         let Some(ValueItem::Global(g)) = found else {
             let candidates: Vec<String> = self.value_names(file);
-            let help = did_you_mean(
+            let help = self.did_you_mean(
                 name,
                 candidates
                     .iter()
@@ -2286,8 +2291,12 @@ impl<'p> Checker<'p> {
             .copied()
     }
 
-    /// Returns the names of the value namespace of a file and the prelude.
+    /// Returns the names of the value namespace of a file and the prelude,
+    /// the candidates of a suggestion, or none once suggestions are spent.
     pub(super) fn value_names(&self, file: FileId) -> Vec<String> {
+        if !self.may_suggest() {
+            return Vec::new();
+        }
         self.scopes[file.index()]
             .values
             .keys()

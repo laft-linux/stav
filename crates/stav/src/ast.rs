@@ -37,14 +37,10 @@ pub fn doc_comment(node: SyntaxNode<'_>) -> Option<String> {
 
 /// Returns the `##` tokens of the doc block that attaches to `node`.
 fn doc_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
-    let Some(parent) = node.parent() else {
-        return Vec::new();
-    };
     let mut lines = Vec::new();
     let mut line_feeds = 0;
-    for element in parent.children_with_tokens() {
+    for element in node.preceding() {
         match element {
-            SyntaxElement::Node(child) if child.index() == node.index() => return lines,
             SyntaxElement::Token(token) if token.kind() == TokenKind::DocComment => {
                 lines.push(token);
                 line_feeds = 0;
@@ -52,18 +48,16 @@ fn doc_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
             SyntaxElement::Token(token) if token.kind() == TokenKind::Newline => {
                 line_feeds += 1;
                 if line_feeds > 1 {
-                    lines.clear();
+                    break;
                 }
             }
             SyntaxElement::Token(token)
                 if matches!(token.kind(), TokenKind::Whitespace | TokenKind::Pipe) => {}
-            _ => {
-                lines.clear();
-                line_feeds = 0;
-            }
+            _ => break,
         }
     }
-    Vec::new()
+    lines.reverse();
+    lines
 }
 
 /// Returns a warning for every doc block that attaches to no declaration,

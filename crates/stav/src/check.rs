@@ -720,8 +720,15 @@ impl Cx {
 }
 
 /// The state of a checking run.
+/// How many diagnostics of one check may suggest a name.
+const SUGGESTIONS: usize = 100;
+
 struct Checker<'p> {
     program: &'p Program,
+    /// How many more diagnostics may suggest a name. Each suggestion scans
+    /// every candidate, so a program with many misspellings stops getting
+    /// them, and checking stays linear in its size.
+    suggestions: std::cell::Cell<usize>,
     host: &'p Host,
     /// The profile the root is checked under.
     profile: crate::check::host::Profile,
@@ -784,9 +791,28 @@ struct Checker<'p> {
 }
 
 impl<'p> Checker<'p> {
+    /// Returns a help line suggesting the candidates closest to `name`,
+    /// while the check has suggestions left.
+    fn did_you_mean<'a>(
+        &self,
+        name: &str,
+        candidates: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let left = self.suggestions.get().checked_sub(1)?;
+        self.suggestions.set(left);
+        suggest::did_you_mean(name, candidates)
+    }
+
+    /// Returns whether the check has suggestions left, so that a caller
+    /// can skip gathering candidates.
+    fn may_suggest(&self) -> bool {
+        self.suggestions.get() > 0
+    }
+
     fn new(program: &'p Program, host: &'p Host, profile: crate::check::host::Profile) -> Self {
         Self {
             program,
+            suggestions: std::cell::Cell::new(SUGGESTIONS),
             host,
             profile,
             diagnostics: Vec::new(),

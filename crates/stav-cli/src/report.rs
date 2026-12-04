@@ -201,6 +201,9 @@ impl<'a> Sources<'a> {
     where
         'd: 'a,
     {
+        if self.0.contains_key(&file.index()) {
+            return;
+        }
         if let (Some(name), Some(text)) = (diagnostics.file_name(file), diagnostics.source(file)) {
             self.0.insert(file.index(), SimpleFile::new(name, text));
         }

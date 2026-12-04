@@ -292,6 +292,26 @@ impl<'a> SyntaxNode<'a> {
             .map(move |&element| tree.element(element))
     }
 
+    /// Returns the siblings before the node, the nearest first. Finding the
+    /// node among its siblings takes time logarithmic in their number.
+    pub(crate) fn preceding(self) -> impl Iterator<Item = SyntaxElement<'a>> {
+        let tree = self.tree;
+        let siblings: &[Element] = match self.data().parent {
+            Some(parent) => {
+                let data = &tree.nodes[parent];
+                &tree.elements[data.first_child..data.first_child + data.child_count]
+            }
+            None => &[],
+        };
+        let start = self.span().start;
+        let from = siblings.partition_point(|&e| tree.element(e).span().start < start);
+        let at = siblings[from..]
+            .iter()
+            .position(|&e| matches!(e, Element::Node(i) if i == self.index))
+            .map_or(0, |i| from + i);
+        siblings[..at].iter().rev().map(move |&e| tree.element(e))
+    }
+
     /// Returns the index of the node in its tree. Every node of a tree has
     /// a distinct index, and nodes are indexed in the order the parser
     /// produced them.

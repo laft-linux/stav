@@ -1,5 +1,6 @@
 //! Errors and warnings reported about source text.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::check::FileId;
@@ -228,28 +229,50 @@ impl Diagnostics {
         self.files.get(file.index()).map(|f| f.text.as_str())
     }
 
-    fn location(&self, file: Option<FileId>, span: Span) -> String {
-        let Some(source) = file.and_then(|file| self.files.get(file.index())) else {
+    /// Returns where `span` of `file` is, as `name:line:column`, with the
+    /// line starts of each file computed once into `starts`.
+    fn location(
+        &self,
+        starts: &mut BTreeMap<usize, Vec<usize>>,
+        file: Option<FileId>,
+        span: Span,
+    ) -> String {
+        let Some((index, source)) =
+            file.and_then(|file| Some((file.index(), self.files.get(file.index())?)))
+        else {
             return format!("{}..{}", span.start, span.end);
         };
-        let (line, column) = line_column(&source.text, span.start);
+        let starts = starts
+            .entry(index)
+            .or_insert_with(|| line_starts(&source.text));
+        let (line, column) = line_column(&source.text, starts, span.start);
         format!("{}:{line}:{column}", source.name)
     }
 }
 
+/// Returns the byte offset at which each line of `text` starts.
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
 /// Returns the one-based line and column of `offset`, counting columns in
-/// characters.
-fn line_column(text: &str, offset: usize) -> (usize, usize) {
-    let offset = offset.min(text.len());
-    let before = text.get(..offset).unwrap_or(text);
-    let line = before.matches('\n').count() + 1;
-    let start = before.rfind('\n').map_or(0, |i| i + 1);
-    let column = before[start..].chars().count() + 1;
+/// characters, given the line starts of `text`.
+fn line_column(text: &str, starts: &[usize], offset: usize) -> (usize, usize) {
+    let offset = match text.is_char_boundary(offset.min(text.len())) {
+        true => offset.min(text.len()),
+        false => text.len(),
+    };
+    let line = starts.partition_point(|&start| start <= offset);
+    let start = starts[line - 1];
+    let column = text[start..offset].chars().count() + 1;
     (line, column)
 }
 
 impl fmt::Display for Diagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut starts = BTreeMap::new();
         for item in &self.items {
             let d = &item.diagnostic;
             let kind = match d.severity {
@@ -258,14 +281,14 @@ impl fmt::Display for Diagnostics {
             };
             writeln!(f, "{kind}[{}]: {}", d.code, d.message)?;
             if item.file.is_some() {
-                writeln!(f, "  --> {}", self.location(item.file, d.span))?;
+                writeln!(f, "  --> {}", self.location(&mut starts, item.file, d.span))?;
             }
             for label in &d.labels {
                 let file = label.file.or(item.file);
                 writeln!(
                     f,
                     "  label: {}: {}",
-                    self.location(file, label.span),
+                    self.location(&mut starts, file, label.span),
                     label.message
                 )?;
             }

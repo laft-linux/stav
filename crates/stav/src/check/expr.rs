@@ -11,7 +11,6 @@ use std::sync::Arc;
 use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
 use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
-use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{GlobalId, HostId, StructId, SumId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
@@ -664,7 +663,7 @@ impl<'p> Checker<'p> {
                 }
                 None => {
                     let candidates = self.value_names(cx.file);
-                    let help = did_you_mean(name, candidates.iter().map(String::as_str));
+                    let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -926,8 +925,11 @@ impl<'p> Checker<'p> {
     }
 
     fn unknown_name(&mut self, cx: &Cx, name: &str, span: Span, want: Option<TypeId>) {
-        let mut candidates: Vec<String> = cx.scope.names().map(str::to_owned).collect();
-        candidates.extend(self.value_names(cx.file));
+        let mut candidates: Vec<String> = Vec::new();
+        if self.may_suggest() {
+            candidates.extend(cx.scope.names().map(str::to_owned));
+            candidates.extend(self.value_names(cx.file));
+        }
         let mut message = format!("unknown name `{name}`");
         if want.is_some_and(|w| self.types.same(w, TypeId::BOOL)) {
             candidates.extend(["true".to_owned(), "false".to_owned()]);
@@ -940,7 +942,7 @@ impl<'p> Checker<'p> {
                 sum.name
             );
         }
-        let help = did_you_mean(name, candidates.iter().map(String::as_str));
+        let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
         self.error(
             cx.file,
             Diagnostic::error("E0302", span, message).with_optional_help(help),
@@ -1558,7 +1560,7 @@ impl<'p> Checker<'p> {
                 && self.types.sum(s).variant(&text).is_none()
             {
                 let def = self.types.sum(s);
-                let help = did_you_mean(&text, def.variants.iter().map(|v| v.name.as_str()));
+                let help = self.did_you_mean(&text, def.variants.iter().map(|v| v.name.as_str()));
                 let name = def.name.clone();
                 self.error(
                     cx.file,
@@ -1644,7 +1646,7 @@ impl<'p> Checker<'p> {
             let field_ty = match def.field(&name) {
                 Some((_, field)) => Some(field.ty),
                 None => {
-                    let help = did_you_mean(&name, def.fields.iter().map(|f| f.name.as_str()));
+                    let help = self.did_you_mean(&name, def.fields.iter().map(|f| f.name.as_str()));
                     let struct_name = def.name.clone();
                     self.error(
                         cx.file,
@@ -1943,13 +1945,16 @@ impl<'p> Checker<'p> {
         };
         if found.is_none() {
             let name = segments.last().map_or("", |t| t.text());
-            let candidates: Vec<String> = self.scopes[cx.file.index()]
-                .types
-                .keys()
-                .chain(self.prelude.types.keys())
-                .cloned()
-                .collect();
-            let help = did_you_mean(name, candidates.iter().map(String::as_str));
+            let candidates: Vec<String> = match self.may_suggest() {
+                true => self.scopes[cx.file.index()]
+                    .types
+                    .keys()
+                    .chain(self.prelude.types.keys())
+                    .cloned()
+                    .collect(),
+                false => Vec::new(),
+            };
+            let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
             self.error(
                 cx.file,
                 Diagnostic::error("E0302", span, format!("unknown type `{name}`"))
@@ -1998,6 +2003,7 @@ impl<'p> Checker<'p> {
                         let candidates: Vec<String> = scope
                             .values
                             .iter()
+                            .take_while(|_| self.may_suggest())
                             .filter(|(_, v)| matches!(v, ValueItem::Global(_)))
                             .map(|(n, _)| n.clone())
                             .chain(scope.types.keys().cloned())
@@ -2008,7 +2014,7 @@ impl<'p> Checker<'p> {
                                     .map(str::to_owned),
                             )
                             .collect();
-                        let help = did_you_mean(text, candidates.iter().map(String::as_str));
+                        let help = self.did_you_mean(text, candidates.iter().map(String::as_str));
                         let module = base.syntax().text().to_owned();
                         self.error(
                             cx.file,
@@ -2026,7 +2032,8 @@ impl<'p> Checker<'p> {
                         if let Some((index, _)) = sum.variant(text) {
                             return Some(PathItem::Variant(s, index));
                         }
-                        let help = did_you_mean(text, sum.variants.iter().map(|v| v.name.as_str()));
+                        let help =
+                            self.did_you_mean(text, sum.variants.iter().map(|v| v.name.as_str()));
                         let name = sum.name.clone();
                         self.error(
                             cx.file,
@@ -2141,7 +2148,7 @@ impl<'p> Checker<'p> {
         };
         let def = self.types.structure(s);
         let Some((index, f)) = def.field(name) else {
-            let help = did_you_mean(name, def.fields.iter().map(|f| f.name.as_str()));
+            let help = self.did_you_mean(name, def.fields.iter().map(|f| f.name.as_str()));
             let struct_name = def.name.clone();
             self.error(
                 cx.file,
@@ -2326,7 +2333,7 @@ impl<'p> Checker<'p> {
                     .collect(),
                 SelfMode::Forbidden(_) => Vec::new(),
             };
-            let help = did_you_mean(name, candidates.iter().map(String::as_str));
+            let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
             self.error(
                 cx.file,
                 Diagnostic::error(

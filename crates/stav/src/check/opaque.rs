@@ -16,7 +16,6 @@ use std::sync::Arc;
 
 use super::host::FieldName;
 use super::model::{Priority, Read, ReadKind};
-use super::suggest::did_you_mean;
 use super::types::{StructId, Type, TypeId};
 use super::{Checker, Cx, SelfMode};
 use crate::ast::Expr;
@@ -55,7 +54,8 @@ impl Checker<'_> {
                 None => {
                     let structs: Vec<String> =
                         self.types.structs.iter().map(|s| s.name.clone()).collect();
-                    let help = did_you_mean(name.structure(), structs.iter().map(String::as_str));
+                    let help =
+                        self.did_you_mean(name.structure(), structs.iter().map(String::as_str));
                     let file = self.program.entries.first().copied();
                     self.report(
                         file,
@@ -91,7 +91,7 @@ impl Checker<'_> {
                 if def.field(name).is_some() {
                     continue;
                 }
-                let help = did_you_mean(name, def.fields.iter().map(|f| f.name.as_str()));
+                let help = self.did_you_mean(name, def.fields.iter().map(|f| f.name.as_str()));
                 errors.push((
                     def.file,
                     Diagnostic::error(

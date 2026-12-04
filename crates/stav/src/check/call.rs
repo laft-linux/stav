@@ -6,7 +6,6 @@ use super::builtins::{self, Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::decls::{GlobalKind, ValueItem};
 use super::expr::PathItem;
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
-use super::suggest::did_you_mean;
 use super::totality::Node;
 use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId};
 use super::{Checker, Cx};
@@ -531,7 +530,7 @@ impl<'p> Checker<'p> {
                 let help = if marker {
                     Some(format!("`{text}` is reserved for a priority marker"))
                 } else {
-                    did_you_mean(text, candidates.iter().map(String::as_str))
+                    self.did_you_mean(text, candidates.iter().map(String::as_str))
                 };
                 self.error(
                     cx.file,
@@ -718,7 +717,7 @@ impl<'p> Checker<'p> {
             if let Some(opaque) = opaque {
                 candidates.extend(self.host_fns.method_names(opaque).map(str::to_owned));
             }
-            did_you_mean(text, candidates.iter().map(String::as_str))
+            self.did_you_mean(text, candidates.iter().map(String::as_str))
         };
         let noun = if opaque.is_some() {
             "method"
@@ -836,7 +835,7 @@ impl<'p> Checker<'p> {
                     Some(index) => Some(index),
                     None => {
                         let help =
-                            did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
+                            self.did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
                         self.error(
                             cx.file,
                             Diagnostic::error(

@@ -977,3 +977,45 @@ fn doc_comments_attach_only_directly_before_their_item() {
         .collect();
     assert_eq!(codes, ["W0101", "W0101"]);
 }
+
+/// Returns the program of `count` lines that each read an unknown name.
+fn unknown_names(count: usize) -> String {
+    let mut text = String::from("struct Root { n: Int = 1 }\n");
+    for i in 0..count {
+        text.push_str(&format!("let v{i} = v{i}x + 1\n"));
+    }
+    text
+}
+
+#[test]
+fn only_the_first_hundred_diagnostics_suggest_a_name() {
+    let text = unknown_names(150);
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", &text));
+    let errors = check(&host, &app_root()).expect_err("every name is unknown");
+    let helps: Vec<bool> = errors
+        .iter()
+        .filter(|item| item.diagnostic.code == "E0302")
+        .map(|item| item.diagnostic.help.is_some())
+        .collect();
+    assert_eq!(helps.len(), 150);
+    assert!(
+        helps[..100].iter().all(|help| *help),
+        "the first hundred suggest"
+    );
+    assert!(helps[100..].iter().all(|help| !help), "the rest do not");
+}
+
+#[test]
+fn checking_many_unknown_names_takes_linear_time() {
+    let text = unknown_names(20_000);
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", &text));
+    let started = std::time::Instant::now();
+    let errors = check(&host, &app_root()).expect_err("every name is unknown");
+    let rendered = errors.to_string();
+    assert!(rendered.lines().count() > 20_000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}
