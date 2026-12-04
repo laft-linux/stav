@@ -280,6 +280,8 @@ impl fmt::Display for Diagnostics {
     }
 }
 
+impl std::error::Error for Diagnostics {}
+
 #[cfg(test)]
 #[path = "diagnostic_tests.rs"]
 mod tests;
