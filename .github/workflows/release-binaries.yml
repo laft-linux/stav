@@ -50,9 +50,14 @@ jobs:
         uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7 # 1.99.0
         with:
           targets: ${{ matrix.target }}
+      - name: Install the musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build
         run: |
           rustup target add "$TARGET"
+          export "CC_${TARGET//-/_}=musl-gcc"
           cargo build --release --locked --target "$TARGET" -p stav-cli
       - name: Check that the binary is static
         run: |
