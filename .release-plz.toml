@@ -1,6 +1,6 @@
 [workspace]
 allow_dirty = false
-changelog_update = true
+changelog_update = false
 dependencies_update = false
 git_release_enable = false
 pr_labels = ["release"]
@@ -21,6 +21,7 @@ git_release_body = """
 name = "stav"
 git_tag_name = "v{{ version }}"
 git_release_enable = true
+changelog_update = true
 changelog_include = ["stav-caps", "stav-cli", "stav-lsp"]
 changelog_path = "./CHANGELOG.md"
 
