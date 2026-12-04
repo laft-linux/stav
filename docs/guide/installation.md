@@ -57,7 +57,9 @@ The library performs no I/O of its own and has a small dependency tree. [Embeddi
 
 ## Editor setup
 
-Stav source files use the `.stav` extension, UTF-8 encoding and LF line endings. Indent with spaces. `stav fmt` lays files out in their canonical form, so it is worth running on save or before every commit:
+Stav source files use the `.stav` extension, UTF-8 encoding and LF line endings. Indent with spaces. `stav lsp` is a language server that gives an editor diagnostics, hover, completion, formatting and highlighting, and [editor setup](./editors) shows how to configure Neovim, Helix, Emacs and other editors for it.
+
+`stav fmt` lays files out in their canonical form, so it is worth running on save or before every commit:
 
 ```sh
 stav fmt .

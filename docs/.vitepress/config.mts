@@ -57,6 +57,7 @@ export default defineConfig({
           items: [
             { text: 'What Stav is', link: '/guide/introduction' },
             { text: 'Installation', link: '/guide/installation' },
+            { text: 'Editor setup', link: '/guide/editors' },
             { text: 'A first program', link: '/guide/first-program' },
             { text: 'A tour of the language', link: '/guide/tour' },
             { text: 'Structuring configuration', link: '/guide/structuring' },

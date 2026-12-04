@@ -1,0 +1,139 @@
+# Editor setup
+
+`stav lsp` is a language server, and any editor that speaks the Language Server Protocol can use it. It gives every open file:
+
+- diagnostics as you type, the same ones `stav check` reports
+- hover with the type and doc comment of a name
+- go to definition, also into imported files and part files
+- completion of fields, variants, module members and names in scope
+- formatting, as `stav fmt` formats
+- the outline of the file
+- semantic highlighting, which colors every name by what it resolves to
+
+[The `stav` command](../reference/cli#stav-lsp) describes each feature and how the server decides which program a file belongs to.
+
+## Before you start
+
+The server is part of the `stav` command from version 0.3.0. Check that the command is on your `PATH`:
+
+```sh
+stav --version
+```
+
+The editor starts the server itself, so there is nothing to keep running. Stav files use the `.stav` extension and are indented with two spaces, which is what the formatter writes.
+
+## Neovim
+
+Neovim 0.11 and newer configure language servers without plugins. Put this in your configuration, for example in `init.lua`:
+
+```lua
+vim.filetype.add({ extension = { stav = "stav" } })
+
+vim.lsp.config("stav", {
+  cmd = { "stav", "lsp" },
+  filetypes = { "stav" },
+  root_markers = { "stav.pkg", ".git" },
+})
+vim.lsp.enable("stav")
+```
+
+The server checks each file from its own directory, so the root markers only decide which files share one server process.
+
+Comments start with `#`. To make `gc` comment lines out, add `ftplugin/stav.lua` to your configuration directory:
+
+```lua
+vim.bo.commentstring = "# %s"
+vim.bo.expandtab = true
+vim.bo.shiftwidth = 2
+```
+
+To format on save, run the server's formatter before each write:
+
+```lua
+vim.api.nvim_create_autocmd("BufWritePre", {
+  pattern = "*.stav",
+  callback = function(ev)
+    vim.lsp.buf.format({ bufnr = ev.buf, name = "stav" })
+  end,
+})
+```
+
+Hover is `K`, go to definition is `gd` once you map it to `vim.lsp.buf.definition`, and `gO` shows the outline. Semantic highlighting needs no setup. Colorschemes style the `@lsp.type.*` groups it uses.
+
+## Helix
+
+Add the language and its server to `~/.config/helix/languages.toml`:
+
+```toml
+[language-server.stav]
+command = "stav"
+args = ["lsp"]
+
+[[language]]
+name = "stav"
+scope = "source.stav"
+file-types = ["stav"]
+roots = ["stav.pkg"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["stav"]
+auto-format = true
+```
+
+`auto-format` formats each file when it is saved. `hx --health stav` shows whether Helix finds the server.
+
+## Emacs
+
+Emacs 29 and newer include Eglot, a client for language servers. Stav has no major mode of its own yet, so define a small one in your init file and point Eglot at the server:
+
+```elisp
+(define-derived-mode stav-mode prog-mode "Stav"
+  "Major mode for Stav files."
+  (setq-local comment-start "# ")
+  (setq-local comment-start-skip "#+ *")
+  (setq-local indent-tabs-mode nil)
+  (setq-local tab-width 2))
+
+(add-to-list 'auto-mode-alist '("\\.stav\\'" . stav-mode))
+
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(stav-mode "stav" "lsp")))
+
+(add-hook 'stav-mode-hook #'eglot-ensure)
+```
+
+`M-x eglot-format-buffer` formats the file.
+
+## VS Code and Zed
+
+VS Code starts a language server only through an extension, and Zed defines a language only in an extension with a tree-sitter grammar. Stav does not publish either yet.
+
+## Other editors
+
+Any client for the Language Server Protocol works. The server needs:
+
+| Setting | Value |
+|---|---|
+| Command | `stav lsp`, speaking over standard input and output |
+| Language identifier | `stav` |
+| Files | `*.stav` |
+| Root markers | `stav.pkg`, or the root of the repository |
+
+It counts positions in UTF-16 code units, the protocol's default, and in UTF-8 bytes when the client offers them. It needs no initialization options.
+
+## Options
+
+`stav lsp` takes two options, which go after `lsp` in the command the editor runs:
+
+- `--std <DIR>` serves the module `std/<name>` from the file `<DIR>/<name>.stav`, as it does for `stav check`.
+- `--profile script` checks every file under the `script` profile, which allows recursion.
+
+For example, in Neovim the command becomes `{ "stav", "lsp", "--std", "/path/to/std" }`.
+
+## Formatting without a server
+
+`stav fmt` formats files from the command line too, which suits editors without a language client and hooks that run before a commit:
+
+```sh
+stav fmt .
+```
