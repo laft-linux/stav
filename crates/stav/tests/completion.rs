@@ -3,7 +3,7 @@
 
 use stav::{
     Checked, Completion, CompletionKind, Host, HostBuilder, HostFn, ImportRoot, MemoryLoader,
-    RootSpec, analyze,
+    RootSpec, Source, analyze,
 };
 
 const LIB: &str = r#"## A source to download.
@@ -243,4 +243,252 @@ fn a_qualified_type_offers_the_types_of_the_module() {
             "in {main:?}"
         );
     }
+}
+
+/// Returns what completion offers at the `$` in one of `files`, analyzed
+/// under `app` with the first file as the entry file. A path `std/<name>`
+/// is a std module, and `prelude` is the prelude.
+fn offered_in(files: &[(&str, &str)], prelude: &str) -> Vec<Completion> {
+    let mut loader = MemoryLoader::new();
+    let mut marked = None;
+    for (path, text) in files {
+        let text = match text.find('$') {
+            Some(offset) => {
+                let text = text.replacen('$', "", 1);
+                marked = Some((text.clone(), offset));
+                text
+            }
+            None => (*text).to_owned(),
+        };
+        loader = match path.strip_prefix("std/") {
+            Some(name) => loader.with_std(name, text),
+            None => loader.with_file(format!("app/{path}"), text),
+        };
+    }
+    let (text, offset) = marked.expect("one file marks the position with `$`");
+    let mut host = Host::new(loader);
+    host.prelude.push(Source::new("prelude.stav", prelude));
+    let root = RootSpec::new(
+        "Root",
+        vec![format!("app/{}", files[0].0).into()],
+        vec![ImportRoot::new("app")],
+    );
+    let analyzed = analyze(&host, &root);
+    let file = analyzed
+        .files()
+        .find(|(file, _)| analyzed.source(*file) == Some(text.as_str()))
+        .map(|(file, _)| file)
+        .expect("the marked file is a file of the program");
+    analyzed.complete(file, offset)
+}
+
+#[test]
+fn self_in_a_nested_block_offers_the_fields_of_every_enclosing_struct() {
+    let main = "struct Srv { host2: Str = \"\" }\n\
+                struct Root {\n  t: Int = 1\n  srvs: Map<Str, Srv> = {} block srv\n}\n\
+                srv a { host2 = self.$ }\n";
+    assert_eq!(labels(&offered(main)), ["host2", "t", "srvs"]);
+}
+
+#[test]
+fn self_offers_nothing_where_the_checker_forbids_it() {
+    let base = "struct Root {\n  t: Int = 1\n}\n";
+    for line in [
+        "fn h() -> Int = self.$\n",
+        "let g = fn(x: Int) = self.$\n",
+        "fn h(a: Int = self.$) -> Int = a\n",
+        "type K = k(a: Int = self.$)\n",
+    ] {
+        let found = offered(&format!("{base}{line}"));
+        assert!(found.is_empty(), "in `{line}`: {:?}", labels(&found));
+    }
+    let part = offered(&format!(
+        "{base}fn p() -> Part<Root> = part {{\n  t = self.$\n}}\n"
+    ));
+    assert_eq!(labels(&part), ["t"]);
+}
+
+#[test]
+fn an_expression_offers_the_types_of_the_prelude() {
+    let found = offered_in(
+        &[("main.stav", "struct Root { n: Int = 1 }\nn = $\n")],
+        "type Mode = fast | slow\nstruct Pre { a: Int = 1 }\n",
+    );
+    let labels = labels(&found);
+    for name in ["Mode", "Pre", "Root"] {
+        assert!(labels.contains(&name), "`{name}` among {labels:?}");
+    }
+}
+
+#[test]
+fn a_binding_is_not_offered_inside_its_own_binder() {
+    let base = "struct Root { n: Int = 1 }\n";
+    for (line, name) in [
+        ("let v = let zz = z$ in zz\n", "zz"),
+        ("let v = [for item in i$ -> item]\n", "item"),
+        ("fn h(a: Int = $) -> Int = a\n", "a"),
+        (
+            "type K = k(x: Int) | e\nfn f(kk: K) -> List<Int> = match kk {\n  k(x) => [$]\n  e => []\n}\n",
+            "none",
+        ),
+    ] {
+        let found = offered(&format!("{base}{line}"));
+        let labels = labels(&found);
+        if name == "none" {
+            assert!(labels.contains(&"x"), "the arm sees `x`: {labels:?}");
+        } else {
+            assert!(!labels.contains(&name), "`{name}` in `{line}`: {labels:?}");
+        }
+    }
+    for (line, name) in [
+        ("let v = let zz = 1 in z$\n", "zz"),
+        ("let v = [for item in [1] -> i$]\n", "item"),
+        ("fn h(a: Int = 1) -> Int = $\n", "a"),
+    ] {
+        let found = offered(&format!("{base}{line}"));
+        assert!(labels(&found).contains(&name), "`{name}` in `{line}`");
+    }
+}
+
+#[test]
+fn function_types_and_type_parameters_complete_as_types() {
+    for main in [
+        "struct Root { n: Int = 1 }\nlet f: Fn($) -> Int = fn(x) = 1\n",
+        "struct Root { n: Int = 1 }\nlet f: Fn(Int, $) -> Int = fn(x, y) = 1\n",
+    ] {
+        let found = offered(main);
+        let labels = labels(&found);
+        assert!(
+            labels.contains(&"Int") && labels.contains(&"Root"),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"max"), "{labels:?}");
+    }
+    let generic = "struct Root { n: Int = 1 }\nstruct B<T> {\n  v: $\n}\n";
+    assert!(labels(&offered(generic)).contains(&"T"));
+    let function = "struct Root { n: Int = 1 }\nfn f<U>(x: $) -> Int = 1\n";
+    assert!(labels(&offered(function)).contains(&"U"));
+    let outside = "struct B<T> { v: Int = 1 }\nstruct Root {\n  w: $\n}\n";
+    assert!(!labels(&offered(outside)).contains(&"T"));
+}
+
+#[test]
+fn the_expected_variants_come_first_wherever_a_sum_is_expected() {
+    let base = "type Level = debug | info\nstruct Root { n: Int = 1 }\n";
+    for line in [
+        "let q: Level = $\n",
+        "fn lv(l: Level) -> Int = 1\nlet c = lv($)\n",
+        "type K = k(a: Level = $)\n",
+        "fn f(l: Level = $) -> Int = 1\n",
+    ] {
+        let found = offered(&format!("{base}{line}"));
+        assert_eq!(labels(&found)[..2], ["debug", "info"], "in `{line}`");
+    }
+}
+
+#[test]
+fn a_match_arm_offers_the_variants_of_the_scrutinee() {
+    let base = "type Level = debug | info\nstruct Root { n: Int = 1 }\n";
+    for line in [
+        "fn f(l: Level) -> Int = match l {\n  $\n}\n",
+        "fn f(l: Level) -> Int = match l {\n  debug => 1\n  $\n}\n",
+    ] {
+        let found = offered(&format!("{base}{line}"));
+        assert_eq!(labels(&found), ["debug", "info"], "in `{line}`");
+    }
+}
+
+#[test]
+fn a_keyword_being_typed_is_a_prefix_and_names_are_not_completed() {
+    let member = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.in$ }\n";
+    let labels = labels(&offered(member)).join(" ");
+    assert!(
+        labels.contains("add") && !labels.contains("max"),
+        "{labels}"
+    );
+    let base = "struct Server { host: Str = \"\" }\n\
+                struct Root {\n  servers: Map<Str, Server> = {} block server\n}\n";
+    for line in ["struct $", "type $", "fn $", "let $", "server $"] {
+        let found = offered(&format!("{base}{line}\n"));
+        assert!(
+            found.is_empty(),
+            "after `{line}`: {:?}",
+            self::labels(&found)
+        );
+    }
+}
+
+#[test]
+fn a_part_file_offers_the_fields_of_the_struct_it_sets() {
+    let found = offered_in(
+        &[
+            (
+                "main.stav",
+                "struct Root {\n  port: Int = 1\n}\ninclude \"./part.stav\"\n",
+            ),
+            ("part.stav", "$\n"),
+        ],
+        "",
+    );
+    assert_eq!(labels(&found), ["port"]);
+}
+
+#[test]
+fn a_library_file_offers_its_own_names_and_no_fields() {
+    let files = |util: &'static str| {
+        offered_in(
+            &[
+                (
+                    "main.stav",
+                    "import \"./util.stav\" as util\nstruct Root { port: Int = util.x }\n",
+                ),
+                ("util.stav", util),
+            ],
+            "",
+        )
+    };
+    assert!(labels(&files("let x = 1\nlet y = $\n")).contains(&"x"));
+    assert!(files("let x = 1\n$\n").is_empty());
+}
+
+#[test]
+fn a_std_module_offers_its_members() {
+    let found = offered_in(
+        &[
+            (
+                "main.stav",
+                "import \"std/text\" as text\nstruct Root { s: Str = text.$ }\n",
+            ),
+            (
+                "std/text",
+                "let sep = \",\"\nfn pair(a: Str, b: Str) -> Str = a + sep + b\n",
+            ),
+        ],
+        "",
+    );
+    let labels = labels(&found);
+    assert!(
+        labels.contains(&"sep") && labels.contains(&"pair"),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn the_innermost_binding_of_a_name_is_offered_first() {
+    let main = "struct Root { n: Int = 1 }\nlet x = \"s\"\n\
+                fn f(x: Int) -> Int = let y = [for x in [true] -> x] in $\n";
+    let found = offered(main);
+    assert_eq!(labels(&found)[..2], ["y", "x"]);
+    assert_eq!(find(&found, "x").detail, "x: Int");
+    assert_eq!(labels(&found).iter().filter(|l| **l == "x").count(), 1);
+}
+
+#[test]
+fn an_offset_past_the_end_offers_what_the_end_offers() {
+    let main = "struct Root { n: Int = 1 }\n";
+    let analyzed = analyzed(main);
+    let file = analyzed.files().next().expect("one file").0;
+    let end = analyzed.complete(file, main.len());
+    assert_eq!(analyzed.complete(file, main.len() + 1), end);
+    assert_eq!(analyzed.complete(file, usize::MAX), end);
 }

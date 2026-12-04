@@ -2,9 +2,9 @@
 //! checked program.
 
 use crate::check::decls::{
-    BUILTIN_TYPE_NAMES, FileScope, TypeItem, UNRESERVED_TYPE_NAMES, ValueItem,
+    BUILTIN_TYPE_NAMES, FileScope, GlobalKind, LetState, TypeItem, UNRESERVED_TYPE_NAMES, ValueItem,
 };
-use crate::check::model::{Fact, FieldRef, Target};
+use crate::check::model::{Fact, FieldRef, LetFact, Target};
 use crate::check::types::{StructId, SumId, Type, TypeId};
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
@@ -96,13 +96,16 @@ impl Checked {
         collect_tokens(root, offset, &mut tokens);
         if tokens
             .last()
-            .is_some_and(|t| t.span().end == offset && is_word(t.kind()))
+            .is_some_and(|t| t.span().end == offset && is_prefix(*t))
         {
             tokens.pop();
         }
         let Some(prev) = tokens.last().copied() else {
             return self.statement(file, root);
         };
+        if names_something(prev, offset) {
+            return Vec::new();
+        }
         let parent = prev.parent();
         match (prev.kind(), parent.kind()) {
             (TokenKind::Dot, NodeKind::AttrPath) => self.attr_path(file, parent, prev),
@@ -113,8 +116,9 @@ impl Checked {
                 NodeKind::Field | NodeKind::Param | NodeKind::Let | NodeKind::Binding,
             )
             | (TokenKind::Arrow, NodeKind::FnDecl | NodeKind::Lambda | NodeKind::FnType)
-            | (TokenKind::Lt | TokenKind::Comma, NodeKind::TypeArgList) => {
-                self.types_in_scope(file)
+            | (TokenKind::Lt | TokenKind::Comma, NodeKind::TypeArgList)
+            | (TokenKind::LParen | TokenKind::Comma, NodeKind::FnType) => {
+                self.types_in_scope(file, prev)
             }
             (
                 TokenKind::LBrace | TokenKind::Newline | TokenKind::Comma,
@@ -127,9 +131,19 @@ impl Checked {
             (TokenKind::LBrace | TokenKind::Newline, NodeKind::Struct | NodeKind::TypeDecl) => {
                 Vec::new()
             }
+            (TokenKind::LBrace | TokenKind::Newline, NodeKind::MatchExpr) => {
+                self.scrutinee_variants(file, parent)
+            }
             _ => {
                 let mut found = self.expected_variants(file, prev);
-                found.extend(self.names_in_scope(file, root, offset));
+                let own = defined_let(prev);
+                found.extend(
+                    self.names_in_scope(file, root, offset)
+                        .into_iter()
+                        .filter(|c| {
+                            c.kind != CompletionKind::Binding || Some(&c.label) != own.as_ref()
+                        }),
+                );
                 dedup(found)
             }
         }
@@ -265,10 +279,12 @@ impl Checked {
             return Vec::new();
         };
         if receiver.kind() == NodeKind::SelfExpr {
-            return self
-                .self_struct(file, node)
-                .map(|structure| self.fields(structure))
-                .unwrap_or_default();
+            let found = self
+                .self_structs(file, node)
+                .into_iter()
+                .flat_map(|structure| self.fields(structure))
+                .collect();
+            return dedup(found);
         }
         if let Some(module) = self.module_named(file, receiver) {
             return self.module_members(module);
@@ -284,25 +300,42 @@ impl Checked {
         }
     }
 
-    /// Returns the struct that `self` reads at `node`: the struct whose
-    /// field default it is in, or else what its body sets.
-    fn self_struct(&self, file: FileId, node: SyntaxNode<'_>) -> Option<StructId> {
+    /// Returns the structs whose fields `self` reads at `node`, innermost
+    /// first: the struct whose field default it is in, or the struct of
+    /// every body around it up to the file or `part` that holds them. It is
+    /// empty where `self` cannot be used, in a function, a lambda or a
+    /// default of a parameter or payload field.
+    fn self_structs(&self, file: FileId, node: SyntaxNode<'_>) -> Vec<StructId> {
+        let mut found = Vec::new();
         for ancestor in node.ancestors() {
             match ancestor.kind() {
                 NodeKind::Field => {
-                    let owner = ancestor.parent()?;
-                    return self.struct_declared_by(file, owner);
+                    return ancestor
+                        .parent()
+                        .and_then(|owner| self.struct_declared_by(file, owner))
+                        .into_iter()
+                        .collect();
                 }
-                NodeKind::Body | NodeKind::File => {
-                    return match self.body_target(file, ancestor)? {
-                        BodyTarget::Struct(structure) => Some(structure),
-                        BodyTarget::Variant(..) => None,
-                    };
+                NodeKind::Body
+                    if ancestor.parent().is_some_and(|p| {
+                        matches!(p.kind(), NodeKind::Block | NodeKind::PartExpr)
+                    }) =>
+                {
+                    if let Some(BodyTarget::Struct(structure)) = self.body_target(file, ancestor) {
+                        found.push(structure);
+                    }
                 }
+                NodeKind::PartExpr => return found,
+                NodeKind::File => {
+                    if let Some(BodyTarget::Struct(structure)) = self.body_target(file, ancestor) {
+                        found.push(structure);
+                    }
+                }
+                NodeKind::FnDecl | NodeKind::Lambda | NodeKind::Param => return Vec::new(),
                 _ => {}
             }
         }
-        None
+        found
     }
 
     /// Returns the struct that the `Struct` node `node` of `file` declares.
@@ -382,12 +415,23 @@ impl Checked {
     /// Returns the variants of the type that the value after `prev` is
     /// expected to have, when it is a sum.
     fn expected_variants(&self, file: FileId, prev: SyntaxToken<'_>) -> Vec<Completion> {
-        if prev.kind() != TokenKind::Eq {
+        let Some(ty) = self.expected_type(file, prev) else {
             return Vec::new();
-        }
+        };
+        let inner = self.types.unwrap_option(ty).unwrap_or(ty);
+        self.types
+            .as_sum(inner)
+            .map(|sum| self.variants(sum))
+            .unwrap_or_default()
+    }
+
+    /// Returns the type that the value after `prev` is expected to have:
+    /// the value of an attribute, a field or parameter default, an
+    /// annotated `let` or an argument of a call.
+    fn expected_type(&self, file: FileId, prev: SyntaxToken<'_>) -> Option<TypeId> {
         let owner = prev.parent();
-        let ty = match owner.kind() {
-            NodeKind::Attr => owner
+        match (prev.kind(), owner.kind()) {
+            (TokenKind::Eq, NodeKind::Attr) => owner
                 .children()
                 .find(|child| child.kind() == NodeKind::AttrPath)
                 .and_then(|path| {
@@ -398,8 +442,8 @@ impl Checked {
                 })
                 .and_then(|found| self.field_ref_type(found))
                 .or_else(|| self.path_type(file, owner)),
-            NodeKind::Field => owner.parent().and_then(|decl| {
-                let structure = self.struct_declared_by(file, decl)?;
+            (TokenKind::Eq, NodeKind::Field) => {
+                let structure = self.struct_declared_by(file, owner.parent()?)?;
                 let span = owner.span();
                 self.types
                     .structure(structure)
@@ -407,17 +451,89 @@ impl Checked {
                     .iter()
                     .find(|field| contains(span, field.span))
                     .map(|field| field.ty)
+            }
+            (TokenKind::Eq, NodeKind::Let | NodeKind::Binding) => {
+                match self.fact_of(file, owner.index())?.1 {
+                    Fact::Let(LetFact::Global(global)) => {
+                        match &self.globals.get(global.index())?.kind {
+                            GlobalKind::Let(state) => match &state.state {
+                                LetState::Done { ty, .. } => Some(*ty),
+                                _ => None,
+                            },
+                            GlobalKind::Fn(_) => None,
+                        }
+                    }
+                    Fact::Let(LetFact::Local(local)) => {
+                        let (unit, _) = self.fact_of(file, owner.index())?;
+                        unit.locals.get(local.index()).map(|def| def.ty)
+                    }
+                    _ => None,
+                }
+            }
+            (TokenKind::Eq, NodeKind::Param) => self.param_type(file, owner),
+            (TokenKind::LParen | TokenKind::Comma, NodeKind::ArgList) => {
+                let callee = owner.parent()?.children().next()?;
+                let Some((_, Fact::Expr(expr))) = self.fact_of(file, callee.index()) else {
+                    return None;
+                };
+                let Type::Fn(params, _) = self.types.get(self.types.peel(expr.ty)) else {
+                    return None;
+                };
+                let index = owner
+                    .children_with_tokens()
+                    .filter(|element| {
+                        matches!(element, SyntaxElement::Token(t)
+                            if t.kind() == TokenKind::Comma && t.span().end <= prev.span().end)
+                    })
+                    .count();
+                params.get(index).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the declared type of the parameter `param` of a function or
+    /// of a payload variant.
+    fn param_type(&self, file: FileId, param: SyntaxNode<'_>) -> Option<TypeId> {
+        let span = param.span();
+        let decl = param.parent()?.parent()?;
+        match decl.kind() {
+            NodeKind::FnDecl => self.globals.iter().find_map(|global| match &global.kind {
+                GlobalKind::Fn(sig) if global.file == file && global.node == decl.index() => sig
+                    .params
+                    .iter()
+                    .find(|p| contains(span, p.span))
+                    .map(|p| p.ty),
+                _ => None,
+            }),
+            NodeKind::Variant => self.types.sums.iter().find_map(|sum| {
+                if sum.file != file || sum.decl.is_some() {
+                    return None;
+                }
+                sum.variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter().flatten())
+                    .find(|field| field.span.start < field.span.end && contains(span, field.span))
+                    .map(|field| field.ty)
             }),
             _ => None,
-        };
-        let Some(ty) = ty else {
+        }
+    }
+
+    /// Returns the variants of the scrutinee of the `match` expression
+    /// `node`, which its arms' patterns name.
+    fn scrutinee_variants(&self, file: FileId, node: SyntaxNode<'_>) -> Vec<Completion> {
+        let Some(scrutinee) = node.children().next() else {
             return Vec::new();
         };
-        let inner = self.types.unwrap_option(ty).unwrap_or(ty);
-        self.types
-            .as_sum(inner)
-            .map(|sum| self.variants(sum))
-            .unwrap_or_default()
+        match self.fact_of(file, scrutinee.index()) {
+            Some((_, Fact::Expr(expr))) => self
+                .types
+                .as_sum(expr.ty)
+                .map(|sum| self.variants(sum))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     /// Returns the type of the field that the path of the attribute
@@ -506,22 +622,51 @@ impl Checked {
             doc: None,
         }));
         found.extend(self.types_of_scope(self.scopes.get(file.index())));
+        found.extend(self.types_of_scope(Some(&self.prelude)));
         dedup(found)
     }
 
-    /// Returns the types in scope in `file`, the built-in ones first, and
-    /// the import aliases that qualify a type.
-    fn types_in_scope(&self, file: FileId) -> Vec<Completion> {
-        let mut found: Vec<Completion> = BUILTIN_TYPE_NAMES
-            .iter()
-            .chain(UNRESERVED_TYPE_NAMES.iter())
-            .map(|name| Completion {
-                label: (*name).to_owned(),
-                kind: CompletionKind::Type,
-                detail: format!("built-in type {name}"),
-                doc: None,
+    /// Returns the types in scope in `file` at `prev`: the type parameters
+    /// of the declarations around it, the built-in types, the file's and
+    /// the prelude's, and the import aliases that qualify a type.
+    fn types_in_scope(&self, file: FileId, prev: SyntaxToken<'_>) -> Vec<Completion> {
+        let params = prev
+            .parent()
+            .ancestors()
+            .filter_map(|node| {
+                node.children()
+                    .find(|child| child.kind() == NodeKind::TypeParamList)
             })
-            .collect();
+            .flat_map(|list| {
+                list.children_with_tokens()
+                    .filter_map(|element| match element {
+                        SyntaxElement::Token(t) if t.kind() == TokenKind::TypeIdent => {
+                            Some(t.text())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .map(|name| {
+                completion(
+                    name,
+                    CompletionKind::Type,
+                    format!("type parameter {name}"),
+                    None,
+                )
+            });
+        let mut found: Vec<Completion> = params.collect();
+        found.extend(
+            BUILTIN_TYPE_NAMES
+                .iter()
+                .chain(UNRESERVED_TYPE_NAMES.iter())
+                .map(|name| Completion {
+                    label: (*name).to_owned(),
+                    kind: CompletionKind::Type,
+                    detail: format!("built-in type {name}"),
+                    doc: None,
+                }),
+        );
         found.extend(self.types_of_scope(self.scopes.get(file.index())));
         found.extend(self.types_of_scope(Some(&self.prelude)));
         if let Some(scope) = self.scopes.get(file.index()) {
@@ -702,6 +847,49 @@ fn is_word(kind: TokenKind) -> bool {
     matches!(kind, TokenKind::Ident | TokenKind::TypeIdent)
 }
 
+/// Returns whether `token` can be the start of a word being typed: a name,
+/// or a keyword that a longer name begins with.
+fn is_prefix(token: SyntaxToken<'_>) -> bool {
+    is_word(token.kind()) || TokenKind::keyword(token.text()) == Some(token.kind())
+}
+
+/// Returns whether the text after `prev` up to `offset` names something
+/// new: a declaration after its keyword, a binding after `for` or `as`, or
+/// the label of a block statement after its kind.
+fn names_something(prev: SyntaxToken<'_>, offset: usize) -> bool {
+    match prev.kind() {
+        TokenKind::StructKw
+        | TokenKind::TypeKw
+        | TokenKind::FnKw
+        | TokenKind::LetKw
+        | TokenKind::ForKw
+        | TokenKind::AsKw => true,
+        kind => {
+            let parent = prev.parent();
+            let statement = match parent.kind() {
+                NodeKind::Block | NodeKind::AttrPath => true,
+                NodeKind::Error => parent
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), NodeKind::Body | NodeKind::File)),
+                _ => false,
+            };
+            is_word(kind) && prev.span().end < offset && statement
+        }
+    }
+}
+
+/// Returns the name of the top-level `let` whose value holds `prev`.
+fn defined_let(prev: SyntaxToken<'_>) -> Option<String> {
+    let decl = prev.parent().ancestors().find(|node| {
+        node.kind() == NodeKind::Let && node.parent().is_some_and(|p| p.kind() == NodeKind::File)
+    })?;
+    decl.children_with_tokens()
+        .find_map(|element| match element {
+            SyntaxElement::Token(t) if t.kind() == TokenKind::Ident => Some(t.text().to_owned()),
+            _ => None,
+        })
+}
+
 fn contains(outer: Span, inner: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
@@ -774,8 +962,11 @@ fn enclosing_body(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 }
 
 /// Returns the span in which the local bound at `name` is visible, when it
-/// contains `offset`. A `let` statement is visible from its end to the end
-/// of its body; every other binding inside the construct that binds it.
+/// contains `offset`. A binding is visible after what binds it: a `let`
+/// statement to the end of its body, and a binding of a `let` expression,
+/// the parameters of a function, the source of a loop and the pattern of a
+/// `match` arm from after their end to the end of their construct, so a
+/// binder that is being typed does not see its own name.
 fn local_scope(root: SyntaxNode<'_>, name: Span, offset: usize) -> Option<Span> {
     let binder = root.cover(name.start)?;
     let scope = binder.ancestors().find(|n| {
@@ -791,15 +982,37 @@ fn local_scope(root: SyntaxNode<'_>, name: Span, offset: usize) -> Option<Span> 
                 | NodeKind::Let
         )
     })?;
-    let span = match scope.kind() {
+    let end_of = |node: Option<SyntaxNode<'_>>| node.map_or(scope.span().start, |n| n.span().end);
+    let start = match scope.kind() {
         NodeKind::Let => {
             let body = scope.parent().filter(|p| p.kind() == NodeKind::Body)?;
-            Span {
+            let span = Span {
                 start: scope.span().end,
                 end: body.span().end,
-            }
+            };
+            return (span.start <= offset && offset <= span.end).then_some(span);
         }
-        _ => scope.span(),
+        NodeKind::LetExpr => end_of(binder.ancestors().find(|n| n.kind() == NodeKind::Binding)),
+        NodeKind::FnDecl | NodeKind::Lambda => {
+            end_of(scope.children().find(|n| n.kind() == NodeKind::ParamList))
+        }
+        NodeKind::MatchArm => end_of(scope.children().next()),
+        _ => {
+            let after_in = scope
+                .children_with_tokens()
+                .skip_while(
+                    |e| !matches!(e, SyntaxElement::Token(t) if t.kind() == TokenKind::InKw),
+                )
+                .find_map(|e| match e {
+                    SyntaxElement::Node(n) => Some(n),
+                    SyntaxElement::Token(_) => None,
+                });
+            end_of(after_in)
+        }
     };
-    (span.start <= offset && offset <= span.end).then_some(span)
+    let span = Span {
+        start,
+        end: scope.span().end,
+    };
+    (span.start < offset && offset <= span.end).then_some(span)
 }
