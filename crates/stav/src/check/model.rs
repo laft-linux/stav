@@ -356,6 +356,9 @@ pub(crate) struct BlockFact {
     /// The field of the enclosing body the block contributes to.
     pub(crate) field: usize,
     pub(crate) label: Option<LabelFact>,
+    /// Whether the label names a variant: of the sum type of a tagged
+    /// field, or of the sum type a clause's map is keyed by.
+    pub(crate) label_variant: bool,
     pub(crate) target: Target,
 }
 

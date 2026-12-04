@@ -248,3 +248,30 @@ fn highlighting_takes_linear_time() {
         started.elapsed()
     );
 }
+
+#[test]
+fn the_label_of_a_block_on_a_map_keyed_by_a_sum_type_is_a_variant() {
+    let main = "type Step = fetch | build\nstruct Job { run: Str = \"\" }\n\
+                struct Root { steps: Map<Step, Job> = {} block step }\n\
+                step build {\n  run = \"make\"\n}\n";
+    let found = highlighted(main);
+    assert_eq!(kind(main, &found, "step", 1), (Field, false, false));
+    assert_eq!(kind(main, &found, "build", 1), (Variant, false, false));
+}
+
+#[test]
+fn a_symbol_type_of_the_host_is_a_builtin() {
+    let main = "struct Root { p: Pkg = editor }\n";
+    let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", main));
+    host.symbols.push(stav::SymbolType {
+        name: "Pkg".to_owned(),
+        words: true,
+        strings: true,
+        constructor: "pkg".to_owned(),
+        parse: |text| Ok(text.to_owned()),
+    });
+    let (checked, found) = analyzed(&host, main);
+    assert!(checked.errors().is_none(), "{:?}", checked.errors());
+    assert_eq!(kind(main, &found, "Pkg", 0), (Type, false, true));
+    assert_eq!(kind(main, &found, "editor", 0), (Variant, false, false));
+}

@@ -736,6 +736,7 @@ impl<'p> Checker<'p> {
             Some(LabelFact::Static(text)) => text.clone(),
             _ => format!("#{}", block.syntax().index()),
         };
+        let mut keyed_by_sum = false;
         let mapped = match (clause, named) {
             (Some(field), _) => {
                 let ty = self.types.peel(field.ty);
@@ -751,6 +752,7 @@ impl<'p> Checker<'p> {
                         if label.is_none() {
                             self.needs_label(cx, kind, kind_span);
                         } else if let Some(s) = self.types.as_sum(k) {
+                            keyed_by_sum = true;
                             self.label_variant(cx, s, label_fact.as_ref(), label_span);
                         }
                         Some((
@@ -813,6 +815,7 @@ impl<'p> Checker<'p> {
                 rule,
                 field,
                 label: label_fact,
+                label_variant: keyed_by_sum || rule == BlockRule::Tagged,
                 target: body_target,
             }),
         );

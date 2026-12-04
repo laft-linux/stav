@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::Checked;
 use super::decls::{BUILTIN_TYPE_NAMES, GlobalKind, TypeItem, UNRESERVED_TYPE_NAMES};
-use super::model::{BlockRule, Callee, Fact, LetFact, Meaning, PatternFact, Step, Unit};
+use super::model::{Callee, Fact, LetFact, Meaning, PatternFact, Step, Unit};
 use super::types::GlobalId;
 use crate::{FileId, NodeKind, Span, SyntaxElement, SyntaxNode, SyntaxToken, TokenKind};
 
@@ -413,6 +413,9 @@ impl Context<'_> {
                 true => Class::builtin(HighlightKind::Sum),
                 false => Class::of(HighlightKind::Sum),
             }),
+            Some(TypeItem::Symbol(_) | TypeItem::Opaque(_)) => {
+                Some(Class::builtin(HighlightKind::Type))
+            }
             Some(_) => Some(Class::of(HighlightKind::Type)),
             None if BUILTIN_TYPE_NAMES.contains(&token.text())
                 || UNRESERVED_TYPE_NAMES.contains(&token.text()) =>
@@ -441,8 +444,8 @@ impl Context<'_> {
     }
 
     /// Classifies a word of a block statement: the first is the block
-    /// kind, a field, and a later one is the label, which is the variant of
-    /// a tagged block and a map key otherwise.
+    /// kind, a field, and a later one is the label, which is a variant
+    /// where the checker read it as one and a map key otherwise.
     fn block_word(&self, block: SyntaxNode<'_>, token: SyntaxToken<'_>) -> Class {
         if words(block)
             .first()
@@ -451,9 +454,7 @@ impl Context<'_> {
             return Class::of(HighlightKind::Field);
         }
         match self.fact(block) {
-            Some((_, Fact::Block(fact))) if fact.rule == BlockRule::Tagged => {
-                Class::of(HighlightKind::Variant)
-            }
+            Some((_, Fact::Block(fact))) if fact.label_variant => Class::of(HighlightKind::Variant),
             _ => Class::of(HighlightKind::String),
         }
     }
