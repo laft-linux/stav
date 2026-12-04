@@ -17,8 +17,9 @@ These properties define Stav. A change that breaks one is a bug, even when every
 
 - Crates live in `crates/<name>/`. Each crate has one clear responsibility. A new crate is justified only by a heavy dependency or a real boundary, not by tidiness.
   - `stav`: the language library (lexer, parser, lossless syntax tree, formatter, type checker, evaluator, merge engine, renderers, diagnostics).
-  - `stav-cli`: the `stav` binary (`fmt`, `check`, `eval`, `repl`).
-  - `stav-lsp`: the language server, added once the core language is complete.
+  - `stav-caps`: the standard host modules and the disk loader that the binaries share.
+  - `stav-cli`: the `stav` binary (`fmt`, `check`, `eval`, `call`, `why`, `repl`, `explain`, `fetch`, `lsp`).
+  - `stav-lsp`: the language server, a library that `stav lsp` runs. It speaks the protocol and maps it onto the queries of the `stav` crate, which hold the language knowledge.
 - The `stav` library performs no filesystem or network I/O of its own. Source files are read only through the `Loader` trait that the host provides.
 - Every crate manifest inherits the workspace package fields and lints, and has a one-line `description`, which crates.io requires.
 - Everything targets Rust edition 2024 on the stable toolchain pinned in `rust-toolchain.toml`.

@@ -65,6 +65,9 @@ enum Command {
     /// Reads declarations and expressions one line at a time and prints
     /// the value of each expression.
     Repl(repl::ReplArgs),
+    /// Runs the language server on standard input and output, for an
+    /// editor to start.
+    Lsp(LspArgs),
     /// Prints the explanation of a diagnostic code, with an example and
     /// its fix.
     Explain {
@@ -93,6 +96,7 @@ fn main() -> ExitCode {
         Command::Why(args) => run::why(args, &emitter),
         Command::Repl(args) => repl::run(args, &emitter),
         Command::Fetch(args) => fetch::run(args, &emitter),
+        Command::Lsp(args) => return lsp(args),
         Command::Explain { code } => return explain(code),
     };
     match result {
@@ -140,4 +144,40 @@ fn io_error(verb: &str, path: &Path, error: &io::Error) -> io::Error {
         error.kind(),
         format!("cannot {verb} `{}`: {reason}", path.display()),
     )
+}
+
+/// The options of `stav lsp`.
+#[derive(Debug, clap::Args)]
+struct LspArgs {
+    /// The directory that serves `std/<name>` from `<name>.stav`.
+    #[arg(long, value_name = "DIR")]
+    std: Option<std::path::PathBuf>,
+    /// The profile every document is checked under.
+    #[arg(long, value_enum, default_value = "config")]
+    profile: run::ProfileArg,
+}
+
+/// Serves an editor until it exits. The status is 0 when the editor shut
+/// the server down before exiting and 1 otherwise, as the protocol asks.
+fn lsp(args: &LspArgs) -> ExitCode {
+    let served = args
+        .std
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()
+        .and_then(|std_dir| {
+            let options = stav_lsp::Options {
+                std_dir,
+                profile: args.profile.into(),
+            };
+            stav_lsp::run(io::BufReader::new(io::stdin()), io::stdout(), options)
+        });
+    match served {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "error: {error}");
+            ExitCode::from(3)
+        }
+    }
 }

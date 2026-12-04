@@ -911,8 +911,18 @@ dependencies = [
  "serde_json",
  "stav",
  "stav-caps",
+ "stav-lsp",
  "tar",
  "ureq",
+]
+
+[[package]]
+name = "stav-lsp"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "stav",
+ "stav-caps",
 ]
 
 [[package]]

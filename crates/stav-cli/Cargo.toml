@@ -28,6 +28,7 @@ nix.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 stav-caps.workspace = true
+stav-lsp.workspace = true
 stav.workspace = true
 tar.workspace = true
 ureq.workspace = true

@@ -1,6 +1,6 @@
 # The `stav` command
 
-The `stav` command formats, type checks and evaluates Stav programs, and explains where the value of an attribute comes from. It is the `stav-cli` package on crates.io, and [installation](/guide/installation) shows how to install it.
+The `stav` command formats, type checks and evaluates Stav programs, explains where the value of an attribute comes from, and serves editors as a language server. It is the `stav-cli` package on crates.io, and [installation](/guide/installation) shows how to install it.
 
 ```sh
 stav fmt [--check] <PATH>...
@@ -11,6 +11,7 @@ stav why [OPTIONS] <ENTRY> <PATH>
 stav repl [OPTIONS]
 stav explain <CODE>
 stav fetch [OPTIONS] [DIR]
+stav lsp [OPTIONS]
 ```
 
 `stav help <COMMAND>` and `stav <COMMAND> --help` describe every option, and `stav --version` prints the version.
@@ -596,6 +597,28 @@ The cache is `$XDG_CACHE_HOME/stav`, or `~/.cache/stav` when that variable is un
 An archive is untrusted data, so the fetch limits how much it reads: 64 MiB per archive, 256 MiB of files per package, 20 000 entries per package, paths of at most 32 components and 1024 bytes, 128 MiB of memory for an `xz` archive, and 1 GiB of files for the whole fetch. The last limit is checked as each archive is unpacked, so the archives still downloading can exceed it. `--max-archive`, `--max-expanded`, `--max-entries`, `--max-path-components`, `--max-path-bytes`, `--max-total` and `--max-xz` raise them for one run. Links, device files and paths that leave the archive's directory are refused.
 
 A dependency that cannot be downloaded or unpacked, an archive without a package root ([`E0725`](/reference/error-codes#e0725)), and a lock of another format stop the command with status 1 and leave the lock unchanged. A download that fails and a directory that a path dependency names and cannot be read stop it too: they are I/O errors without a code, as a file that the command cannot read is.
+
+## `stav lsp`
+
+`stav lsp` runs the language server on standard input and output. An editor starts it and speaks the Language Server Protocol with it. It is not a command to type.
+
+It gives every open document:
+
+- **Diagnostics**, 150 ms after the last change: syntax errors, type errors and, for a configuration, the errors of evaluating it. A document that fails to load or parse shows only those failures, because what the checker would add then is mostly their consequence.
+- **Hover** with the type and doc comment of a name, at its uses and where it is declared.
+- **Go to definition**, also into imported files, part files and standard modules.
+- **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
+- **Formatting** as `stav fmt` formats. A document that does not parse is left as it is.
+- **The outline**: imports, declarations with their fields and variants, top-level `let` bindings and blocks.
+
+A document that declares a struct named `Root` is checked as the entry of a configuration, the way `stav check` checks it. A part file is checked through the entry that includes it, which the server looks for in the part's directory and the directories above it, up to a directory that holds `stav.pkg`, `.git` or `.jj`. Any other document is checked as a library. An error in another file of the program is shown at the import that leads to it. The document's directory is the import root, and a `stav.pkg` there enables its packages, as `stav fetch` locked them. The server reads the open documents from the editor, unsaved changes included, and every other file from disk.
+
+| Option | Meaning |
+|---|---|
+| `--std <DIR>` | Serves `std/<name>` from `<DIR>/<name>.stav`. |
+| `--profile script` | Checks every document under the `script` profile, which allows recursion. The default is `config`. |
+
+The server exits with status 0 when the editor shut it down before telling it to exit, and with status 1 otherwise, as the protocol asks.
 
 ## Selecting a program
 

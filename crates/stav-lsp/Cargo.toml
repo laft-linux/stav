@@ -1,0 +1,19 @@
+[package]
+name = "stav-lsp"
+description = "The Stav language server, which the stav lsp command runs"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme.workspace = true
+keywords = ["stav", "lsp", "language-server", "editor", "config"]
+categories = ["development-tools", "text-editors", "config"]
+repository.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+stav-caps.workspace = true
+stav.workspace = true

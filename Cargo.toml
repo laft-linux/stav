@@ -5,6 +5,7 @@ members = [
   "crates/stav",
   "crates/stav-caps",
   "crates/stav-cli",
+  "crates/stav-lsp",
 ]
 
 [workspace.package]
@@ -35,6 +36,7 @@ tar = { version = "0.4.46", default-features = false }
 stacker = "0.1.25"
 stav = { path = "crates/stav", version = "0.2.0" }
 stav-caps = { path = "crates/stav-caps", version = "0.2.0" }
+stav-lsp = { path = "crates/stav-lsp", version = "0.2.0" }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
 toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
 
