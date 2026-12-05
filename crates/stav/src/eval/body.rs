@@ -736,15 +736,19 @@ impl<'c> Eval<'c> {
                             }
                             computed_keys = true;
                             let Some(value) = entry.value() else { continue };
-                            let Fact::Expr(fact) = self.fact(body.unit, value.syntax().index())
-                            else {
-                                return Err(self.bug(
-                                    body.file,
-                                    value.syntax().span(),
-                                    "an expression has no facts",
-                                ));
-                            };
-                            reads.extend(fact.reads.iter().cloned());
+                            match self.fact(body.unit, value.syntax().index()) {
+                                Fact::Expr(fact) => reads.extend(fact.reads.iter().cloned()),
+                                // Resolving the keys contributes an unchecked
+                                // entry at its own path, as a statement does.
+                                Fact::Unchecked(_) => {}
+                                _ => {
+                                    return Err(self.bug(
+                                        body.file,
+                                        value.syntax().span(),
+                                        "an expression has no facts",
+                                    ));
+                                }
+                            }
                         }
                     }
                     if computed_keys {

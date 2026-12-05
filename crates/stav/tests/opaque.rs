@@ -1348,3 +1348,194 @@ fn a_part_statement_that_reads_an_opaque_field_leaves_the_part_checked() {
         "self.package"
     );
 }
+
+/// Declarations whose `Mirror` has a default that builds a `System`.
+const MIRROR: &str = "struct System { package: Bool = true }\n\
+                      struct Root { system: System = System {}, selected: Str }\n\
+                      struct Mirror { url: Str = if (System {}).package { \"mirror\" } else { \"core\" } }\n";
+
+/// Checks `main`, which declares its own root, with `System.package` opaque
+/// when `opaque` holds, and selects `selected`.
+fn select_own(main: &str, opaque: bool) -> (Checked, Result<Evaluated, Diagnostics>) {
+    let fields: &[(&str, &str)] = if opaque {
+        &[("System", "package")]
+    } else {
+        &[]
+    };
+    let checked = Root::new(main)
+        .schema("")
+        .check(fields, &[])
+        .unwrap_or_else(|d| panic!("the program must check:\n{d}"));
+    let result = select(&checked, &["selected"]);
+    (checked, result)
+}
+
+#[test]
+fn a_construction_that_fills_an_unchecked_default_stops_at_its_read() {
+    let main = format!("{MIRROR}selected = (Mirror {{}}).url\n");
+    let (checked, result) = select_own(&main, true);
+    assert_opaque(
+        "opaque_default_filled_by_construction",
+        &checked,
+        result,
+        ("selected", "System.package"),
+        "System {}",
+    );
+    let (_, result) = select_own(&main, false);
+    let found = result.expect("without opaque fields the default is filled");
+    assert_eq!(json(&found, "selected"), json!("mirror"));
+}
+
+/// Asserts that selecting `selected` of `main` stops with `E0619` for
+/// `System.package` at the first `System {}` after `after`, and returns
+/// the diagnostic.
+fn assert_read_after(main: &str, after: &str) -> stav::Diagnostic {
+    let (_, result) = select_own(main, true);
+    let (diagnostics, first) = error(result);
+    let d = first.diagnostic;
+    assert_eq!(d.code, "E0619", "{diagnostics}\n{main}");
+    assert!(d.message.contains("`System.package`"), "{diagnostics}");
+    let start = main.find(after).expect("the marker is in the source");
+    let read = start + main[start..].find("System {}").expect("a read follows");
+    assert_eq!(
+        d.span.range(),
+        read..read + "System {}".len(),
+        "{diagnostics}\n{main}"
+    );
+    d
+}
+
+#[test]
+fn an_unchecked_default_reached_through_a_nested_construction_stops_at_its_read() {
+    let nested = format!(
+        "{MIRROR}struct Outer {{ m: Mirror = Mirror {{}} }}\nselected = (Outer {{}}).m.url\n"
+    );
+    assert_read_after(&nested, "struct Mirror");
+    let split = format!(
+        "{MIRROR}struct Site {{ url: Str = \"core\" }}\n\
+         struct Outer {{ site: Site = {{ url = if (System {{}}).package {{ \"a\" }} else {{ \"b\" }} }} }}\n\
+         selected = (Outer {{}}).site.url\n"
+    );
+    assert_read_after(&split, "struct Outer");
+}
+
+#[test]
+fn an_unchecked_default_reached_through_let_or_match_stops_at_its_read() {
+    for statement in [
+        "selected = let m = Mirror {} in m.url",
+        "selected = match 1 {\n  0 => \"none\"\n  _ => (Mirror {}).url\n}",
+        "selected = (Outer { m = Mirror {} }).m.url",
+    ] {
+        let main = format!("{MIRROR}struct Outer {{ m: Mirror }}\n{statement}\n");
+        assert_read_after(&main, "struct Mirror");
+    }
+}
+
+#[test]
+fn an_unchecked_payload_default_stops_the_variant_call_at_its_read() {
+    for value in ["Choice.pick()", "(Picked {}).c"] {
+        let main = format!(
+            "{MIRROR}type Choice = pick(url: Str = if (System {{}}).package {{ \"mirror\" }} else {{ \"core\" }}) | other\n\
+             struct Picked {{ c: Choice = Choice.pick() }}\n\
+             selected = match {value} {{\n  pick(url) => url\n  other => \"none\"\n}}\n"
+        );
+        assert_read_after(&main, "type Choice");
+        let (_, result) = select_own(&main, false);
+        let found = result.expect("without opaque fields the payload default is filled");
+        assert_eq!(json(&found, "selected"), json!("mirror"));
+    }
+}
+
+#[test]
+fn an_unchecked_parameter_default_stops_the_call_at_its_read() {
+    let main = format!(
+        "{MIRROR}fn pick(url: Str = if (System {{}}).package {{ \"mirror\" }} else {{ \"core\" }}) -> Str = url\n\
+         selected = pick()\n"
+    );
+    let (checked, _) = select_own(&main, true);
+    let d = assert_read_after(&main, "fn pick");
+    assert!(
+        d.labels
+            .iter()
+            .any(|l| text(&checked, l.file, l.span) == "pick()"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn a_record_update_reaches_an_unchecked_default_only_through_its_base() {
+    let main = format!("{MIRROR}selected = ((Mirror {{}}) with {{ url = \"set\" }}).url\n");
+    assert_read_after(&main, "struct Mirror");
+    let main = format!(
+        "{MIRROR}selected = ((Mirror {{ url = \"set\" }}) with {{ url = \"updated\" }}).url\n"
+    );
+    let (_, result) = select_own(&main, true);
+    let found = result.expect("a set field fills no default");
+    assert_eq!(json(&found, "selected"), json!("updated"));
+}
+
+#[test]
+fn an_unchecked_default_filled_by_a_default_or_a_late_value_names_what_reached_it() {
+    let shapes = MIRROR.replace(
+        "selected: Str }",
+        "selected: Str, names: Map<Str, Str> = if true { { a = (Mirror {}).url } } else { {} } }",
+    );
+    let d = assert_read_after(&format!("{shapes}selected = \"s\"\n"), "struct Mirror");
+    assert!(d.message.starts_with("a declared default"), "{d:?}");
+    let late = format!(
+        "{}selected = \"#{{self.name}}#{{(Mirror {{}}).url}}\"\n",
+        MIRROR.replace("selected: Str }", "name: Str = \"n\", selected: Str }")
+    );
+    let d = assert_read_after(&late, "struct Mirror");
+    assert!(d.message.starts_with("`selected` needs"), "{d:?}");
+}
+
+#[test]
+fn an_unchecked_entry_with_a_computed_key_stops_only_what_needs_its_map() {
+    let nested = "struct Root { urls: Map<Str, Map<Str, Str>> = { \"#{0}\" = { \"#{1}\" = if (System {}).package { \"m\" } else { \"c\" } } }, selected: Str }";
+    for root in [
+        "struct Root { urls: Map<Str, Str> = { \"#{0}\" = if (System {}).package { \"m\" } else { \"c\" } }, selected: Str }",
+        nested,
+    ] {
+        let main = format!("struct System {{ package: Bool = true }}\n{root}\nselected = \"x\"\n");
+        let (_, result) = select_own(&main, true);
+        let found = result.unwrap_or_else(|d| panic!("`urls` is not needed:\n{d}\n{main}"));
+        assert_eq!(json(&found, "selected"), json!("x"));
+        let checked = Root::new(main.as_str())
+            .schema("")
+            .check(&[("System", "package")], &[])
+            .unwrap_or_else(|d| panic!("the program must check:\n{d}"));
+        let read = main.find("System {}).package").expect("a read");
+        for paths in [&["urls"][..], &[]] {
+            let result = if paths.is_empty() {
+                checked.eval(&Limits::default())
+            } else {
+                select(&checked, paths)
+            };
+            let (diagnostics, first) = error(result);
+            assert_eq!(first.diagnostic.code, "E0619", "{diagnostics}\n{main}");
+            assert!(
+                first.diagnostic.message.contains("`System.package`"),
+                "{diagnostics}"
+            );
+            assert_eq!(
+                first.diagnostic.span.range(),
+                read..read + "System {}".len(),
+                "{diagnostics}\n{main}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unchecked_entry_with_a_computed_key_leaves_the_shapes_of_its_siblings() {
+    let main = "struct System { package: Bool = true }\n\
+                fn mk() -> Map<Str, Int> = { z = 1 / 0 }\n\
+                struct Root { urls: Map<Str, Map<Str, Int>> = { a = mk(), \"#{0}\" = if (System {}).package { {} } else { {} } }, selected: Str }\n\
+                selected = \"x\"\n";
+    for opaque in [true, false] {
+        let (_, result) = select_own(main, opaque);
+        let (diagnostics, first) = error(result);
+        assert_eq!(first.diagnostic.code, "E0603", "{diagnostics}");
+    }
+}

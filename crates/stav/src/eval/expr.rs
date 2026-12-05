@@ -230,8 +230,10 @@ impl<'c> Eval<'c> {
     /// their shape.
     pub(crate) fn written(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<(Val, Option<Rc<Parts>>)> {
         let at = cx.at(e.syntax().span());
-        let Fact::Expr(fact) = self.fact(cx.unit, e.syntax().index()) else {
-            return Err(self.bug(cx.file, at.span, "an expression has no facts"));
+        let fact = match self.fact(cx.unit, e.syntax().index()) {
+            Fact::Expr(fact) => fact,
+            Fact::Unchecked(read) => return Err(self.entered(read)),
+            _ => return Err(self.bug(cx.file, at.span, "an expression has no facts")),
         };
         let ty = fact.ty;
         let types = &self.c.types;
