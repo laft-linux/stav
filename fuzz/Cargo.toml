@@ -52,7 +52,7 @@ bench = false
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-stav = { version = "0.2.0", path = "../crates/stav" }
+stav = { version = "0.3.0", path = "../crates/stav" }
 
 [[bin]]
 name = "manifest"
