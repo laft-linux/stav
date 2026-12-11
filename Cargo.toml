@@ -15,7 +15,7 @@ rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/laft-linux/stav"
-version = "0.3.0"
+version = "0.4.0"
 
 [workspace.dependencies]
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
@@ -35,9 +35,9 @@ serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 tar = { version = "0.4.46", default-features = false }
 stacker = "0.1.25"
-stav = { path = "crates/stav", version = "0.3.0" }
-stav-caps = { path = "crates/stav-caps", version = "0.3.0" }
-stav-lsp = { path = "crates/stav-lsp", version = "0.3.0" }
+stav = { path = "crates/stav", version = "0.4.0" }
+stav-caps = { path = "crates/stav-caps", version = "0.4.0" }
+stav-lsp = { path = "crates/stav-lsp", version = "0.4.0" }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
 toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
 
