@@ -1,4 +1,17 @@
 
+## [0.4.0](https://github.com/laft-linux/stav/compare/v0.3.0...v0.4.0) - 2026-12-11
+
+### ⛰️  Features
+
+- *(check)* Refuse symbols outside a complete set of values - ([78b5290](https://github.com/laft-linux/stav/commit/78b52902abbc7b685e02ee62b145ce58912b4193))
+- *(check)* Let a host reject attributes set twice in one body - ([4f288e3](https://github.com/laft-linux/stav/commit/4f288e3622d56e7496409df6f852a881bfe623a2))
+- *(interface)* Read symbol values from labels or paths - ([9660f9c](https://github.com/laft-linux/stav/commit/9660f9c783bdb84e823e16b8dc93294fbbab7299))
+- *(lsp)* [**breaking**] Complete list elements and symbol values - ([bf0d6c9](https://github.com/laft-linux/stav/commit/bf0d6c946a4c989dec338458bc2144b96f6ea8cf))
+
+### 🐛 Bug Fixes
+
+- *(eval)* Stop with E0619 at unchecked defaults - ([7141af1](https://github.com/laft-linux/stav/commit/7141af1bdbf32cc2fadc7b9fbd6d76357bda9d5a))
+
 ## [0.3.0](https://github.com/laft-linux/stav/compare/v0.2.0...v0.3.0) - 2026-12-04
 
 ### ⛰️  Features
