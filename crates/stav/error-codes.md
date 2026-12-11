@@ -59,6 +59,7 @@ The first digits of a code name the area it belongs to.
 | [E0307](#e0307) | a call of a priority marker while a binding of that name is in scope |
 | [E0308](#e0308) | two fields of a struct that are output under the same key |
 | [E0309](#e0309) | a field key that interpolates an expression |
+| [E0310](#e0310) | an attribute set twice in one body, where the host asks for unique attributes |
 | [E0401](#e0401) | a type mismatch |
 | [E0410](#e0410) | a recursive type |
 | [E0411](#e0411) | a type that cannot be a map key or a set element |
@@ -1112,6 +1113,50 @@ error[E0309]: the key of `greeting` must be a string without interpolation
 ```
 
 Write the key as a plain string literal.
+
+### E0310
+
+Two statements of one body set the same attribute path, in a root whose host asks for unique attributes with [`RootSpec::unique_attributes`](/guide/embedding#what-a-host-can-add), or in a file checked against an interface with the `#! unique-attributes` directive. Elsewhere such statements merge as usual. A body is the top level of a file, or the braces of a block, an `if`, a `for` or a part. Paths are compared as written, so `a.b = 1` and `a { b = 1 }` set the same path, and so do two blocks with the same kind and label. A path with an interpolated key or label is not compared. Contributions from different bodies or files merge as usual.
+
+<!-- file: host.stav -->
+
+```stav
+#! interface 1 stav 0.1.0
+#! root Root
+#! unique-attributes
+
+struct Root {
+  name: Str
+  tags: List<Str> = []
+}
+```
+
+<!-- file: e0310.stav -->
+
+```stav
+#! host ./host.stav
+
+name = "web"
+tags = ["a"]
+name = "web"
+```
+
+<!-- run: check e0310.stav -->
+
+```text
+error[E0310]: `name` is already set in this body
+  ┌─ e0310.stav:5:1
+  │
+3 │ name = "web"
+  │ ---- first set here
+4 │ tags = ["a"]
+5 │ name = "web"
+  │ ^^^^
+  │
+  = help: set it once, or merge the two statements into one
+```
+
+Keep one of the statements, or merge them into one, such as one list with every element.
 
 ## Types
 

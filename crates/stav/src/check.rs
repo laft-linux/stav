@@ -485,6 +485,15 @@ fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
     let loaded = !found
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
+    if root.unique_attributes {
+        for (i, file) in program.files.iter().enumerate() {
+            let repeated = crate::ast::repeated_attributes(file.parsed.file());
+            found.extend(repeated.into_iter().map(|diagnostic| FileDiagnostic {
+                file: Some(FileId::new(i)),
+                diagnostic,
+            }));
+        }
+    }
     let (checked, parts) = {
         let mut checker = Checker::new(&program, host, root.profile);
         if loaded || tolerant {

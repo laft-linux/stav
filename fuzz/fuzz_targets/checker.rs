@@ -1,5 +1,6 @@
 //! Checks arbitrary UTF-8 as a program of several files, also with the
-//! fields `Root.a` and `S.x` left opaque, and checks that checking never
+//! fields `Root.a` and `S.x` left opaque and then with unique attributes
+//! required, and checks that checking never
 //! panics, that every diagnostic points into its file, that checking
 //! twice gives the same result, and that highlighting gives tokens of the
 //! file in order without overlap.
@@ -91,6 +92,9 @@ fuzz_target!(|input: &str| {
     let first = run(&host, &root);
     assert_eq!(first, run(&host, &root));
     root.opaque = vec![FieldName::new("Root", "a"), FieldName::new("S", "x")];
+    let first = run(&host, &root);
+    assert_eq!(first, run(&host, &root));
+    root.unique_attributes = true;
     let first = run(&host, &root);
     assert_eq!(first, run(&host, &root));
     let analyzed = stav::analyze(&host, &root);

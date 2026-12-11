@@ -43,7 +43,8 @@ impl Host {
     /// that holds the prelude, the source of every host module with the
     /// signatures of its functions and its opaque types, the standard
     /// modules that [`Loader::std_names`] lists, and a header with the root
-    /// struct, the profile, the opaque fields, the symbol types and the
+    /// struct, the profile, whether attributes must be unique per body, the
+    /// opaque fields, the symbol types with the values they offer, and the
     /// host modules that packages may import.
     ///
     /// A tool that reads the interface with [`Host::from_interface`] checks
@@ -84,6 +85,9 @@ impl Host {
             Profile::Script => "script",
         };
         out.push_str(&format!("#! profile {profile}\n"));
+        if root.unique_attributes {
+            out.push_str("#! unique-attributes\n");
+        }
         for field in &root.opaque {
             out.push_str(&format!("#! opaque {field}\n"));
         }
@@ -476,6 +480,7 @@ struct Interface {
     version: String,
     root: Option<String>,
     profile: Profile,
+    unique_attributes: bool,
     opaque: Vec<FieldName>,
     symbols: Vec<Symbol>,
     package_modules: Vec<String>,
@@ -545,6 +550,7 @@ impl Interface {
             version,
             root: Some("Root".to_owned()),
             profile: Profile::Config,
+            unique_attributes: false,
             opaque: Vec::new(),
             symbols: Vec::new(),
             package_modules: Vec::new(),
@@ -579,7 +585,10 @@ impl Interface {
                 ));
                 continue;
             }
-            let once = matches!(keyword, "root" | "library" | "profile");
+            let once = matches!(
+                keyword,
+                "root" | "library" | "profile" | "unique-attributes"
+            );
             let group = if keyword == "library" {
                 "root"
             } else {
@@ -594,6 +603,7 @@ impl Interface {
                 ["library"] => interface.root = None,
                 ["profile", "config"] => interface.profile = Profile::Config,
                 ["profile", "script"] => interface.profile = Profile::Script,
+                ["unique-attributes"] => interface.unique_attributes = true,
                 ["opaque", field] => match field.split_once('.') {
                     Some((structure, name)) if is_type_name(structure) && !name.is_empty() => {
                         interface.opaque.push(FieldName::new(structure, name));
@@ -723,6 +733,7 @@ impl Interface {
         };
         root.profile = self.profile;
         root.opaque = self.opaque.clone();
+        root.unique_attributes = self.unique_attributes;
         root
     }
 }

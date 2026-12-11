@@ -302,6 +302,10 @@ fn a_misplaced_or_repeated_directive_is_refused() {
             "a `#! module` directive names an invalid path",
         ),
         (
+            "#! interface 1 stav 0.1.0\n#! unique-attributes\n#! unique-attributes\n",
+            "the header sets the unique-attributes twice",
+        ),
+        (
             "#! interface 1 stav 0.1.0\n#! values Key a b\n",
             "`#! values` names `Key`, which no earlier `#! symbol` declares",
         ),
@@ -630,4 +634,21 @@ fn a_symbol_value_with_whitespace_cannot_be_written() {
         error,
         HostError::InvalidSymbolValue { symbol, value } if symbol == "Key" && value == "two words"
     ));
+}
+
+#[test]
+fn unique_attributes_are_written_read_and_enforced() {
+    let plain = interface();
+    assert!(!plain.contains("#! unique-attributes"));
+    assert!(check_against(&plain, "tab_width = 2\ntab_width = 2\n").is_ok());
+    let mut root = config_root();
+    root.unique_attributes = true;
+    let text = editor().interface(&root).expect("the interface is written");
+    assert!(text.contains("#! profile config\n#! unique-attributes\n"));
+    let (_, read) = Host::from_interface("editor.stav", &text, MemoryLoader::new())
+        .expect("the interface is valid");
+    assert!(read.unique_attributes);
+    let errors = check_against(&text, "tab_width = 2\ntab_width = 2\n")
+        .expect_err("the attribute is set twice");
+    assert_eq!(codes(&errors), ["E0310"]);
 }

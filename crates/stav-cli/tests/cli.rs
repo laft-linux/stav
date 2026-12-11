@@ -2011,6 +2011,39 @@ fn check_reports_a_misplaced_host_directive() {
 }
 
 #[test]
+fn check_enforces_unique_attributes_that_an_interface_asks_for() {
+    let dir = fixture(
+        "check_enforces_unique_attributes_that_an_interface_asks_for",
+        &[
+            ("repo/.jj/repo", ""),
+            (
+                "repo/editor.stav",
+                "#! host ./host.stav\ntab_width = 2\ntab_width = 2\n",
+            ),
+            (
+                "repo/host.stav",
+                "#! interface 1 stav 0.1.0\n#! root Config\n#! unique-attributes\nstruct Config { tab_width: Int = 4 }\n",
+            ),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0310]: `tab_width` is already set in this body
+      ┌─ repo/editor.stav:3:1
+      │
+    2 │ tab_width = 2
+      │ --------- first set here
+    3 │ tab_width = 2
+      │ ^^^^^^^^^
+      │
+      = help: set it once, or merge the two statements into one
+
+    ");
+}
+
+#[test]
 fn check_reports_the_errors_of_an_interface_behind_a_path_tersely() {
     let dir = fixture(
         "check_reports_the_errors_of_an_interface_behind_a_path_tersely",

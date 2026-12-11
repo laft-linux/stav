@@ -99,7 +99,7 @@ error[E0401]: expected `Str`, found `Int`
 
 The file has a header and sections:
 
-- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings]` for each symbol type, `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, and `#! package-module <path>` for each host module that packages may import.
+- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! unique-attributes` when a body may not set one attribute twice ([E0310](/reference/error-codes#e0310)), `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings]` for each symbol type, `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, and `#! package-module <path>` for each host module that packages may import.
 - **Prelude.** What follows the header, up to the first `#! module`, is the prelude: declarations in scope in every file.
 - **Modules.** Each `#! module <path>` starts the source of one module, a host module such as `editor/ui` or a standard module such as `std/strings`.
 

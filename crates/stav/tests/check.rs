@@ -1020,3 +1020,35 @@ fn checking_many_unknown_names_takes_linear_time() {
         started.elapsed()
     );
 }
+
+/// Returns the codes of checking `main` as the entry of `app_root`, with
+/// `unique_attributes` as given.
+fn unique_codes(main: &str, unique_attributes: bool) -> Vec<&'static str> {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", main));
+    let mut root = app_root();
+    root.unique_attributes = unique_attributes;
+    codes(&host, &root)
+}
+
+#[test]
+fn an_attribute_set_twice_in_one_body_merges_by_default() {
+    let main = "struct Root { tags: List<Str> = [] }\ntags = [\"a\"]\ntags = [\"b\"]\n";
+    assert_eq!(unique_codes(main, false), Vec::<&str>::new());
+}
+
+#[test]
+fn a_root_with_unique_attributes_refuses_a_repeat_in_one_body() {
+    let main = "struct Root { tags: List<Str> = [] }\ntags = [\"a\"]\ntags = [\"b\"]\n";
+    assert_eq!(unique_codes(main, true), ["E0310"]);
+    let apart =
+        "struct Root { tags: List<Str> = [] }\ntags = [\"a\"]\nif true { tags = [\"b\"] }\n";
+    assert_eq!(unique_codes(apart, true), Vec::<&str>::new());
+}
+
+#[test]
+fn unique_attributes_still_reports_type_errors() {
+    let main = "struct Root { n: Int = 0 }\nn = 1\nn = \"x\"\n";
+    let mut found = unique_codes(main, true);
+    found.sort_unstable();
+    assert_eq!(found, ["E0310", "E0401"]);
+}

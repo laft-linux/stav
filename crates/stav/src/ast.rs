@@ -202,6 +202,134 @@ macro_rules! choice {
     };
 }
 
+/// One step of an attribute path that a statement writes: a key, or the
+/// kind and label of a labeled block.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Key(String),
+    Labeled(String, String),
+}
+
+/// Returns an error for every statement that sets an attribute path that
+/// an earlier statement of the same body already sets. Each file top level
+/// and each body in braces is compared on its own. A path with a computed
+/// key or label cannot be compared and is left out.
+pub(crate) fn repeated_attributes(file: SourceFile<'_>) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let top = file.items().filter_map(|item| match item {
+        Item::Stmt(statement) => Some(statement),
+        _ => None,
+    });
+    repeated_in(top, &mut diagnostics);
+    let mut stack = vec![file.0];
+    while let Some(node) = stack.pop() {
+        if let Some(body) = Body::cast(node) {
+            repeated_in(body.statements(), &mut diagnostics);
+        }
+        stack.extend(node.children());
+    }
+    diagnostics.sort_by_key(|d| d.span.start);
+    diagnostics
+}
+
+/// Reports the first path of each of `statements` that an earlier one of
+/// them already sets.
+fn repeated_in<'a>(statements: impl Iterator<Item = Stmt<'a>>, out: &mut Vec<Diagnostic>) {
+    let mut seen: std::collections::BTreeMap<Vec<Step>, Span> = std::collections::BTreeMap::new();
+    for statement in statements {
+        let mut written = Vec::new();
+        writes(statement, &[], &mut written);
+        let repeated = written
+            .iter()
+            .find_map(|(path, span)| seen.get(path).map(|first| (path, *span, *first)));
+        if let Some((path, span, first)) = repeated {
+            out.push(
+                Diagnostic::error(
+                    "E0310",
+                    span,
+                    format!("`{}` is already set in this body", render_steps(path)),
+                )
+                .with_label(None, first, "first set here")
+                .with_help("set it once, or merge the two statements into one"),
+            );
+        }
+        for (path, span) in written {
+            seen.entry(path).or_insert(span);
+        }
+    }
+}
+
+/// Collects the paths that `statement` sets, under `prefix`, with the span
+/// to point at for each. A block sets its own path and the paths of its
+/// body.
+fn writes(statement: Stmt<'_>, prefix: &[Step], out: &mut Vec<(Vec<Step>, Span)>) {
+    match statement {
+        Stmt::Attr(attr) => {
+            let Some(path) = attr.path() else { return };
+            let keys: Option<Vec<Step>> = path
+                .keys()
+                .map(|key| static_key(key).map(Step::Key))
+                .collect();
+            if let Some(keys) = keys {
+                out.push(([prefix, &keys].concat(), path.syntax().span()));
+            }
+        }
+        Stmt::Block(block) => {
+            let Some(kind) = block.kind() else { return };
+            let (step, end) = match block.label() {
+                None => (Step::Key(kind.text().to_owned()), kind.span().end),
+                Some(label) => match static_key(label) {
+                    Some(text) => (
+                        Step::Labeled(kind.text().to_owned(), text),
+                        label.span().end,
+                    ),
+                    None => return,
+                },
+            };
+            let path = [prefix, &[step]].concat();
+            let span = Span {
+                start: kind.span().start,
+                end,
+            };
+            out.push((path.clone(), span));
+            for inner in block.body().into_iter().flat_map(Body::statements) {
+                writes(inner, &path, out);
+            }
+        }
+        Stmt::Let(_) | Stmt::Include(_) | Stmt::If(_) | Stmt::For(_) => {}
+    }
+}
+
+/// Returns the text of a key, or `None` when it interpolates.
+fn static_key(key: Key<'_>) -> Option<String> {
+    match key {
+        Key::Name(token) => Some(token.text().to_owned()),
+        Key::Str(string) => string.value(),
+    }
+}
+
+/// Renders a path as it is written, such as `a.b` or `artifact x86_64.url`.
+fn render_steps(path: &[Step]) -> String {
+    let key = |text: &str| {
+        let plain = text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        if plain {
+            text.to_owned()
+        } else {
+            format!("{text:?}")
+        }
+    };
+    path.iter()
+        .map(|step| match step {
+            Step::Key(text) => key(text),
+            Step::Labeled(kind, label) => format!("{kind} {}", key(label)),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 fn child<'a, N: AstNode<'a>>(node: SyntaxNode<'a>) -> Option<N> {
     node.children().find_map(N::cast)
 }

@@ -332,6 +332,11 @@ pub struct RootSpec {
     ///
     /// [`Packages::from_lock`]: crate::Packages::from_lock
     pub packages: Option<crate::Packages>,
+    /// Whether two statements of one body may not set the same attribute
+    /// path, `false` by default. When set, such a repeat is `E0310`, in
+    /// every file of the root. Contributions of different bodies and files
+    /// merge as usual either way.
+    pub unique_attributes: bool,
 }
 
 impl RootSpec {
@@ -367,6 +372,7 @@ impl RootSpec {
             opaque: Vec::new(),
             profile: Profile::Config,
             packages: None,
+            unique_attributes: false,
         }
     }
 
@@ -397,6 +403,7 @@ impl RootSpec {
             opaque: Vec::new(),
             profile: Profile::Config,
             packages: None,
+            unique_attributes: false,
         }
     }
 }

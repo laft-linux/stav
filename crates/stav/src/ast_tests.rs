@@ -1,3 +1,4 @@
+use crate::ast::repeated_attributes;
 use crate::ast::{
     BinaryOp, ElseBranch, Expr, Item, Key, LiteralKind, Pattern, Predicate, Stmt, StrKind, Type,
 };
@@ -643,4 +644,75 @@ fn a_field_without_doc_comment_has_none() {
     with_first_field("struct S {\n  a: Int\n}\n", |field| {
         assert_eq!(crate::ast::doc_comment(field.syntax()), None);
     });
+}
+
+/// Returns the messages of the `E0310` errors for `source`.
+fn repeated(source: &str) -> Vec<String> {
+    let parsed = parse(source);
+    assert!(parsed.diagnostics.is_empty(), "{source}");
+    repeated_attributes(parsed.file())
+        .into_iter()
+        .filter(|d| d.code == "E0310")
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn an_attribute_set_twice_in_one_body_is_refused() {
+    assert_eq!(
+        repeated("name = \"a\"\nname = \"a\"\n"),
+        ["`name` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("h = [\"a\"]\nx = 1\n\"h\" = [\"b\"]\n"),
+        ["`h` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("a.b = 1\na { b = 1 }\n"),
+        ["`a.b` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("install { x = \"a\" }\ninstall { y = \"b\" }\n"),
+        ["`install` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("artifact x86_64 { url = \"a\" }\nartifact x86_64 { sha = \"b\" }\n"),
+        ["`artifact x86_64` is already set in this body"]
+    );
+}
+
+#[test]
+fn a_repeated_attribute_points_at_the_second_statement() {
+    let parsed = parse("port = 1\nport = 2\n");
+    let errors = repeated_attributes(parsed.file());
+    let error = errors.first().expect("E0310");
+    assert_eq!((error.span.start, error.span.end), (9, 13));
+    assert_eq!(error.labels[0].span.start, 0);
+}
+
+#[test]
+fn different_bodies_and_computed_labels_never_collide() {
+    assert!(repeated("a.b = 1\na.c = 2\na { d = 3 }\n").is_empty());
+    assert!(repeated("artifact x86_64 {}\nartifact aarch64 {}\n").is_empty());
+    assert!(
+        repeated("for a in [1] {\n  artifact \"#{a}\" {}\n  artifact \"#{a}\" {}\n}\n").is_empty()
+    );
+    assert!(repeated("port = 1\nif true { port = 2 }\nfor x in [1] { port = 3 }\n").is_empty());
+    assert!(repeated("a { b = 1 }\nb = 2\n").is_empty());
+}
+
+#[test]
+fn every_body_is_compared_on_its_own() {
+    assert_eq!(
+        repeated("for x in [1] {\n  port = 1\n  port = 2\n}\n"),
+        ["`port` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("server { port = 1\n  port = 2 }\n"),
+        ["`port` is already set in this body"]
+    );
+    assert_eq!(
+        repeated("let p = part { a = 1\n  a = 1 }\n"),
+        ["`a` is already set in this body"]
+    );
 }
