@@ -257,6 +257,7 @@ pub(crate) struct SymbolDef {
     pub(crate) strings: bool,
     pub(crate) constructor: String,
     pub(crate) values: Vec<String>,
+    pub(crate) complete: bool,
 }
 
 /// A number in a range predicate.

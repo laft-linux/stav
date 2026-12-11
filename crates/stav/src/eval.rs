@@ -546,6 +546,7 @@ impl Evaluated {
     ///     constructor: "pkg".to_owned(),
     ///     parse: |text| Ok(text.to_owned()),
     ///     values: Vec::new(),
+    ///     complete: false,
     /// });
     /// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
     /// let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;

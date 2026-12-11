@@ -13,6 +13,7 @@ use super::{Eval, R, Stop, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
 use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, SelfRead, UnitId};
+use crate::check::suggest::did_you_mean;
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{parse_float, parse_int};
@@ -485,6 +486,20 @@ impl<'c> Eval<'c> {
         let Some(def) = self.c.symbols.get(ty.index()) else {
             return Err(self.bug(at.file, at.span, "a symbol type is unknown"));
         };
+        if def.complete && !def.values.iter().any(|v| v == text) {
+            return Err(self.stop(
+                at,
+                Diagnostic::error(
+                    "E0613",
+                    at.span,
+                    format!(
+                        "`{text}` is not a valid `{}`: it is not one of its values",
+                        def.name
+                    ),
+                )
+                .with_optional_help(did_you_mean(text, def.values.iter().map(String::as_str))),
+            ));
+        }
         match (def.parse)(text) {
             Ok(canonical) => Ok(Val::Symbol(Rc::new(SymbolVal {
                 ty,

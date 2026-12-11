@@ -92,6 +92,15 @@ impl Eval<'_> {
                     let Some(def) = self.c.symbols.get(s.index()) else {
                         return Err(misfit(path, "the symbol type is unknown"));
                     };
+                    if def.complete && !def.values.contains(text) {
+                        return Err(misfit(
+                            path,
+                            format!(
+                                "`{text}` is not a valid `{}`: it is not one of its values",
+                                def.name
+                            ),
+                        ));
+                    }
                     match (def.parse)(text) {
                         Ok(_) => Ok(()),
                         Err(reason) => Err(misfit(

@@ -393,7 +393,7 @@ fn main() {
 | `implicit_refs` | Labels that `Ref<T>` values may name although no block declares them, derived from the merged value. |
 | `loader` | Reads every other source file, and serves `std/<name>`. |
 
-The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
+The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid, unless `complete` says that they are every package there is. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
 
 ```rust,no_run
 use std::process::ExitCode;
@@ -455,6 +455,7 @@ fn build(arch: &str) -> Result<String, Diagnostics> {
         constructor: "pkg".to_owned(),
         parse: parse_pkg,
         values: KNOWN.iter().map(|known| (*known).to_owned()).collect(),
+        complete: false,
     });
     host.host_modules.push(HostModule {
         path: "build/target".to_owned(),
@@ -518,7 +519,7 @@ Without `ripgrep`, it prints the image:
 
 A few details are worth knowing:
 
-- **Symbol types.** `words` allows symbol words such as `name@1.2:variant`, and `strings` allows string literals. The `parse` function checks the text of every literal when it is evaluated and returns its canonical text, or a message that becomes the error `E0613`. Stav never checks whether a symbol exists. `Evaluated::symbols` returns every symbol of a type with the place that wrote it, for the host to validate, and `Evaluated::symbol_paths` adds the path of the value that holds it, such as `image.packages.4`, for the host's messages.
+- **Symbol types.** `words` allows symbol words such as `name@1.2:variant`, and `strings` allows string literals. The `parse` function checks the text of every literal when it is evaluated and returns its canonical text, or a message that becomes the error `E0613`. Stav checks whether a symbol exists only when `complete` is set: then a literal that is not among `values` is [`E0450`](../reference/error-codes#e0450) when the program is checked, and a computed value that is not among them is `E0613` when it is evaluated, before `parse` runs. For any other check, `Evaluated::symbols` returns every symbol of a type with the place that wrote it, for the host to validate, and `Evaluated::symbol_paths` adds the path of the value that holds it, such as `image.packages.4`, for the host's messages.
 - **Host modules** keep evaluation pure. Their source is an input of the evaluation exactly like a file, so the same files with the same host module sources and the same registered functions always give the same value.
 - **Host values.** A top-level `let` of a host module with a type annotation, such as `let arch: Arch = x86_64`, is an input of the program. The program is checked once against the annotation, and `Checked::eval_with` takes a `HostValues` that supplies a different `Value` for it in each evaluation. Where an evaluation supplies none, the value written in the module is used. A host that builds for several targets checks once and evaluates once per target. A value has the shape of the annotated type. A struct may leave out a field with a default or an `Option` type, which then takes its default or `none` as in a struct literal, and a field without either is required. Values for a host module that the program does not import are ignored, so one set of values serves every program. A value that names no such `let` of an imported module, or does not fit its type, is [`E0614`](../reference/error-codes#e0614), and one that violates a refinement is [`E0803`](../reference/error-codes#e0803). The values are inputs of the evaluation like the source files, so a cache must key on them too.
 

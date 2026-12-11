@@ -79,6 +79,7 @@ fn editor() -> Host {
         constructor: "key".to_owned(),
         parse: accept,
         values: Vec::new(),
+        complete: false,
     });
     host
 }
@@ -651,4 +652,22 @@ fn unique_attributes_are_written_read_and_enforced() {
     let errors = check_against(&text, "tab_width = 2\ntab_width = 2\n")
         .expect_err("the attribute is set twice");
     assert_eq!(codes(&errors), ["E0310"]);
+}
+
+#[test]
+fn a_complete_symbol_type_is_written_read_and_enforced() {
+    let mut host = editor();
+    host.symbols[0].values = vec!["default".to_owned(), "tab".to_owned()];
+    host.symbols[0].complete = true;
+    let text = host
+        .interface(&config_root())
+        .expect("the interface is written");
+    assert!(text.contains("#! symbol Key key words complete\n#! values Key default tab\n"));
+    let (read, _) = Host::from_interface("editor.stav", &text, MemoryLoader::new())
+        .expect("the interface is valid");
+    assert!(read.symbols[0].complete);
+    assert!(check_against(&text, "key = tab\n").is_ok());
+    let errors = check_against(&text, "key = space\n").expect_err("`space` is not listed");
+    assert_eq!(codes(&errors), ["E0450"]);
+    assert!(check_against(&interface(), "key = space\n").is_ok());
 }

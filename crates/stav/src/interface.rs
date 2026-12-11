@@ -99,6 +99,9 @@ impl Host {
             if symbol.strings {
                 out.push_str(" strings");
             }
+            if symbol.complete {
+                out.push_str(" complete");
+            }
             out.push('\n');
             if let Some(value) = symbol
                 .values
@@ -472,6 +475,7 @@ struct Symbol {
     constructor: String,
     words: bool,
     strings: bool,
+    complete: bool,
     values: Vec<String>,
 }
 
@@ -612,13 +616,16 @@ impl Interface {
                 },
                 ["symbol", name, constructor, flags @ ..]
                     if is_type_name(name)
-                        && flags.iter().all(|f| matches!(*f, "words" | "strings")) =>
+                        && flags
+                            .iter()
+                            .all(|f| matches!(*f, "words" | "strings" | "complete")) =>
                 {
                     interface.symbols.push(Symbol {
                         name: (*name).to_owned(),
                         constructor: (*constructor).to_owned(),
                         words: flags.contains(&"words"),
                         strings: flags.contains(&"strings"),
+                        complete: flags.contains(&"complete"),
                         values: Vec::new(),
                     });
                 }
@@ -715,6 +722,7 @@ impl Interface {
                 constructor: s.constructor.clone(),
                 parse: accept,
                 values: s.values.clone(),
+                complete: s.complete,
             })
             .collect();
         host.registry = Registry {

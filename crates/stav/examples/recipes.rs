@@ -168,6 +168,7 @@ fn main() {
             constructor: name.to_lowercase(),
             parse: accept,
             values: Vec::new(),
+            complete: false,
         })
         .collect();
     let root = RootSpec::new("Root", entries, vec![ImportRoot::new("repo")]);

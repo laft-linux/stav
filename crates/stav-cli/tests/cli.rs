@@ -2044,6 +2044,37 @@ fn check_enforces_unique_attributes_that_an_interface_asks_for() {
 }
 
 #[test]
+fn check_refuses_a_symbol_outside_a_complete_set_of_an_interface() {
+    let dir = fixture(
+        "check_refuses_a_symbol_outside_a_complete_set_of_an_interface",
+        &[
+            ("repo/.jj/repo", ""),
+            (
+                "repo/editor.stav",
+                "#! host ./host.stav\ncategory = [Utility, Utilty]\n",
+            ),
+            (
+                "repo/host.stav",
+                "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Category category words strings complete\n#! values Category Utility Game\nstruct Config { category: Set<Category> = [] }\n",
+            ),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0450]: `Utilty` is not one of the values of `Category`
+      ┌─ repo/editor.stav:2:22
+      │
+    2 │ category = [Utility, Utilty]
+      │                      ^^^^^^
+      │
+      = help: did you mean `Utility`?
+
+    ");
+}
+
+#[test]
 fn check_reports_the_errors_of_an_interface_behind_a_path_tersely() {
     let dir = fixture(
         "check_reports_the_errors_of_an_interface_behind_a_path_tersely",

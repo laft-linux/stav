@@ -98,6 +98,7 @@ fn fixture(text: &str) -> Fixture {
                         constructor: (*constructor).to_owned(),
                         parse: lowercase,
                         values: Vec::new(),
+                        complete: false,
                     }),
                     ["implicit", target] => implicit.push(ImplicitRefs {
                         target: (*target).to_owned(),
@@ -2306,4 +2307,30 @@ fn script_gives_the_same_values() {
         let script = run_named(&text, Profile::Script, name);
         assert_eq!(config, script, "{name} gives another value under `script`");
     }
+}
+
+#[test]
+fn a_complete_symbol_type_refuses_an_unlisted_value_at_run_time() {
+    let main = "struct Root { c: List<Cat> = [] }\nlet tail = \"us\"\nlet name = \"Bog#{tail}\"\nc = [cat(name), cat(\"Utility\")]\n";
+    let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", main));
+    host.symbols.push(SymbolType {
+        name: "Cat".to_owned(),
+        words: true,
+        strings: true,
+        constructor: "cat".to_owned(),
+        parse: |text| Ok(text.to_owned()),
+        values: vec!["Utility".to_owned()],
+        complete: true,
+    });
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let errors = stav::check(&host, &root)
+        .expect("the program checks")
+        .eval(&Limits::default())
+        .expect_err("`Bogus` is not a value of `Cat`");
+    let codes: Vec<&str> = errors.iter().map(|d| d.diagnostic.code).collect();
+    assert_eq!(codes, ["E0613"]);
 }

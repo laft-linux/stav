@@ -79,6 +79,7 @@ fn fixture(text: &str) -> Fixture {
                         constructor: (*constructor).to_owned(),
                         parse: accept,
                         values: Vec::new(),
+                        complete: false,
                     }),
                     _ => panic!("unknown option {option:?}"),
                 }
@@ -1051,4 +1052,54 @@ fn unique_attributes_still_reports_type_errors() {
     let mut found = unique_codes(main, true);
     found.sort_unstable();
     assert_eq!(found, ["E0310", "E0401"]);
+}
+
+/// Returns the diagnostics of checking `main` with a symbol type `Cat`
+/// whose values are `Utility` and `2DGraphics`, complete when `complete`.
+fn category_errors(main: &str, complete: bool) -> Vec<(String, Option<String>)> {
+    let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", main));
+    host.symbols.push(SymbolType {
+        name: "Cat".to_owned(),
+        words: true,
+        strings: true,
+        constructor: "cat".to_owned(),
+        parse: accept,
+        values: vec!["Utility".to_owned(), "2DGraphics".to_owned()],
+        complete,
+    });
+    match check(&host, &app_root()) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors
+            .iter()
+            .map(|d| (d.diagnostic.code.to_owned(), d.diagnostic.help.clone()))
+            .collect(),
+    }
+}
+
+const CATEGORIES: &str = "struct Root { c: Set<Cat> = [] }\n";
+
+#[test]
+fn a_complete_symbol_type_refuses_an_unlisted_literal_at_check() {
+    let word = category_errors(&format!("{CATEGORIES}c = [Utilty]\n"), true);
+    assert_eq!(
+        word,
+        [(
+            "E0450".to_owned(),
+            Some("did you mean `Utility`?".to_owned())
+        )]
+    );
+    let string = category_errors(&format!("{CATEGORIES}c = [\"Bogus\"]\n"), true);
+    assert_eq!(string, [("E0450".to_owned(), None)]);
+}
+
+#[test]
+fn a_complete_symbol_type_accepts_its_listed_values() {
+    let main = format!("{CATEGORIES}c = [Utility, \"2DGraphics\"]\n");
+    assert!(category_errors(&main, true).is_empty());
+}
+
+#[test]
+fn an_incomplete_symbol_type_accepts_any_literal() {
+    let main = format!("{CATEGORIES}c = [Bogus, \"other\"]\n");
+    assert!(category_errors(&main, false).is_empty());
 }

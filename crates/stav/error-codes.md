@@ -89,6 +89,7 @@ The first digits of a code name the area it belongs to.
 | [E0447](#e0447) | a `block` clause on a field of the wrong type |
 | [E0448](#e0448) | a `match` binding that looks like a misspelled variant |
 | [E0449](#e0449) | `absent` or `remove(...)` where they contribute nothing |
+| [E0450](#e0450) | a symbol literal that a type with a complete set of values does not list |
 | [E0501](#e0501) | conflicting values at equal priority |
 | [E0502](#e0502) | tagged blocks that select different variants |
 | [E0503](#e0503) | `Data` values of different shapes at equal priority |
@@ -2015,6 +2016,45 @@ error[E0449]: `remove(...)` removes elements from a list or a set, but this attr
 
 To delete a map entry, write its path, as in `services.web = absent`. To remove list elements, give the element in the type of the list, as in `ports = remove(80)`.
 
+### E0450
+
+A symbol literal, a word or a string, is not one of the values of its symbol type, and the host says that the values it lists are all there are. A host does so for a closed set, such as categories or the people who may maintain something, with `complete` on its [symbol type](/guide/embedding#what-a-host-can-add), and an interface marks it with `complete` on the `#! symbol` line. The check needs no evaluation, so `stav check` and the editor report it too. A value that is computed, such as one passed to the type's constructor, is checked when it is evaluated and is [E0613](#e0613) instead.
+
+<!-- file: host.stav -->
+
+```stav
+#! interface 1 stav 0.1.0
+#! root Root
+#! symbol Category category words strings complete
+#! values Category Game Utility
+
+struct Root {
+  category: Set<Category> = []
+}
+```
+
+<!-- file: e0450.stav -->
+
+```stav
+#! host ./host.stav
+
+category = [Utility, Utilty]
+```
+
+<!-- run: check e0450.stav -->
+
+```text
+error[E0450]: `Utilty` is not one of the values of `Category`
+  ┌─ e0450.stav:3:22
+  │
+3 │ category = [Utility, Utilty]
+  │                      ^^^^^^
+  │
+  = help: did you mean `Utility`?
+```
+
+Write one of the values that the host lists.
+
 ## Merging
 
 These are reported after evaluation, when the contributions of every file are merged. [Merging rules](/reference/merging) explains the rules behind them.
@@ -2593,7 +2633,7 @@ Make the value smaller. A host can raise the limits through `Limits`.
 
 ### E0613
 
-A host's symbol type rejects the text of a symbol, for example a package name with a space in it. The message includes the host's reason. The `stav` command has no symbol types, so only programs that a host evaluates can report this.
+A host's symbol type rejects the text of a symbol, for example a package name with a space in it, or a computed text that is not among the values of a type whose values are complete. The message includes the host's reason. The `stav` command has no symbol types, so only programs that a host evaluates can report this.
 
 Write the symbol in a form the host accepts.
 

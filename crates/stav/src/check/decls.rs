@@ -294,6 +294,7 @@ impl<'p> Checker<'p> {
                 strings: symbol.strings,
                 constructor: symbol.constructor.clone(),
                 values: symbol.values.clone(),
+                complete: symbol.complete,
             });
             self.prelude
                 .types

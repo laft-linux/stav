@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
+use super::load::FileId;
 use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
 use super::totality::Node;
-use super::types::{GlobalId, HostId, StructId, SumId, Type, TypeId};
+use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
@@ -579,6 +580,9 @@ impl<'p> Checker<'p> {
             Type::Symbol(s) => {
                 let def = &self.types.symbols[s.index()];
                 if def.strings {
+                    if let Some(text) = string.value() {
+                        self.complete_symbol(cx.file, s, &text, string.syntax().span());
+                    }
                     return (want, Meaning::Symbol(s));
                 }
                 let (name, ctor) = (def.name.clone(), def.constructor.clone());
@@ -609,6 +613,7 @@ impl<'p> Checker<'p> {
             if let Type::Symbol(s) = self.types.get(want) {
                 let s = *s;
                 if self.types.symbols[s.index()].words {
+                    self.complete_symbol(cx.file, s, symbol.syntax().text(), span);
                     return (want, Meaning::Symbol(s));
                 }
                 let name = self.types.symbols[s.index()].name.clone();
@@ -712,7 +717,10 @@ impl<'p> Checker<'p> {
                         );
                     }
                 }
-                Type::Symbol(s) => return (want, Meaning::Symbol(s)),
+                Type::Symbol(s) => {
+                    self.complete_symbol(cx.file, s, name, span);
+                    return (want, Meaning::Symbol(s));
+                }
                 Type::Ref(target) => return (want, Meaning::RefLabel(target)),
                 Type::Error => return (TypeId::ERROR, Meaning::Plain),
                 _ => {}
@@ -866,7 +874,30 @@ impl<'p> Checker<'p> {
             Diagnostic::warning("W0302", span, format!("`{name}` is {what}, not {binding}"))
                 .with_help("rename the binding, or give it a type that fits"),
         );
+        if let Meaning::Symbol(s) = meaning {
+            self.complete_symbol(cx.file, s, name, span);
+        }
         Some((want, meaning))
+    }
+
+    /// Reports the literal `text` at `span` when the symbol type `s` lists
+    /// every value it has and `text` is not one of them.
+    fn complete_symbol(&mut self, file: FileId, s: SymbolId, text: &str, span: Span) {
+        let def = &self.types.symbols[s.index()];
+        if !def.complete || def.values.iter().any(|v| v == text) {
+            return;
+        }
+        let name = def.name.clone();
+        let help = self.did_you_mean(text, def.values.iter().map(String::as_str));
+        self.error(
+            file,
+            Diagnostic::error(
+                "E0450",
+                span,
+                format!("`{text}` is not one of the values of `{name}`"),
+            )
+            .with_optional_help(help),
+        );
     }
 
     /// Returns the type of the lexical binding of `name` without using it:

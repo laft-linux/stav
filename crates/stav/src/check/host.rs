@@ -176,6 +176,11 @@ pub struct SymbolType {
     /// still decides what is valid. An interface writes them, so a value
     /// must not contain whitespace.
     pub values: Vec<String>,
+    /// Whether `values` lists every valid value of the type, `false` by
+    /// default. When set, a literal whose text is not among `values` is
+    /// `E0450` when the program is checked, and any other value is `E0613`
+    /// when it is evaluated, before `parse` runs.
+    pub complete: bool,
 }
 
 /// A module whose source the host supplies for one evaluation, imported as
