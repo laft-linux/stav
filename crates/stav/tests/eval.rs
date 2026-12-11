@@ -97,6 +97,7 @@ fn fixture(text: &str) -> Fixture {
                         strings: flags.contains(&"strings"),
                         constructor: (*constructor).to_owned(),
                         parse: lowercase,
+                        values: Vec::new(),
                     }),
                     ["implicit", target] => implicit.push(ImplicitRefs {
                         target: (*target).to_owned(),

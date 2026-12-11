@@ -732,6 +732,14 @@ pub enum HostError {
         /// The name of the source: a prelude file or a module path.
         source: String,
     },
+    /// A value of a symbol type is empty or contains whitespace, so an
+    /// interface cannot write it.
+    InvalidSymbolValue {
+        /// The name of the symbol type.
+        symbol: String,
+        /// The value.
+        value: String,
+    },
 }
 
 impl From<&str> for HostError {
@@ -802,6 +810,10 @@ impl fmt::Display for HostError {
             Self::DirectiveInSource { source } => write!(
                 f,
                 "`{source}` has a line comment that starts with `#! `, which an interface would read as a directive"
+            ),
+            Self::InvalidSymbolValue { symbol, value } => write!(
+                f,
+                "the value {value:?} of the symbol type `{symbol}` is empty or contains whitespace, which an interface cannot write"
             ),
         }
     }

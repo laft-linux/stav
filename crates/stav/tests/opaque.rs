@@ -86,6 +86,7 @@ impl<'a> Root<'a> {
             strings: true,
             constructor: name.to_owned(),
             parse: |text| Ok(text.to_owned()),
+            values: Vec::new(),
         });
         self
     }

@@ -1438,6 +1438,7 @@ fn completion_item(completion: Completion) -> Value {
         CompletionKind::Binding => 6,
         CompletionKind::Module => 9,
         CompletionKind::Type => 22,
+        CompletionKind::Value => 12,
         _ => 14,
     };
     let mut item = json!({

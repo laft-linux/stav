@@ -78,6 +78,7 @@ fn editor() -> Host {
         strings: false,
         constructor: "key".to_owned(),
         parse: accept,
+        values: Vec::new(),
     });
     host
 }
@@ -299,6 +300,10 @@ fn a_misplaced_or_repeated_directive_is_refused() {
         (
             "#! interface 1 stav 0.1.0\n#! module pkg/x\n",
             "a `#! module` directive names an invalid path",
+        ),
+        (
+            "#! interface 1 stav 0.1.0\n#! values Key a b\n",
+            "`#! values` names `Key`, which no earlier `#! symbol` declares",
         ),
     ] {
         let errors = interface_errors(text);
@@ -598,4 +603,31 @@ fn a_function_left_out_by_the_host_is_left_out_by_its_interface() {
     let by_interface = check_against(&interface(), source).expect_err("the same");
     assert_eq!(codes(&by_host), ["E0302"]);
     assert_eq!(by_interface.to_string(), by_host.to_string());
+}
+
+#[test]
+fn the_values_of_a_symbol_are_written_and_read() {
+    let mut host = editor();
+    let values: Vec<String> = (0..10).map(|i| format!("v{i}")).collect();
+    host.symbols[0].values = values.clone();
+    let text = host
+        .interface(&config_root())
+        .expect("the interface is written");
+    assert!(text.contains("#! values Key v0 v1 v2 v3 v4 v5 v6 v7\n#! values Key v8 v9\n"));
+    let (read, _) = Host::from_interface("editor.stav", &text, MemoryLoader::new())
+        .expect("the interface is valid");
+    assert_eq!(read.symbols[0].values, values);
+}
+
+#[test]
+fn a_symbol_value_with_whitespace_cannot_be_written() {
+    let mut host = editor();
+    host.symbols[0].values = vec!["two words".to_owned()];
+    let error = host
+        .interface(&config_root())
+        .expect_err("the value has a space");
+    assert!(matches!(
+        error,
+        HostError::InvalidSymbolValue { symbol, value } if symbol == "Key" && value == "two words"
+    ));
 }

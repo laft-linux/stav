@@ -42,6 +42,7 @@ fn host(input: &str) -> Host {
         strings: false,
         constructor: "pkg".to_owned(),
         parse: accept,
+        values: Vec::new(),
     }];
     host
 }

@@ -3,7 +3,7 @@
 
 use stav::{
     Checked, Completion, CompletionKind, Host, HostBuilder, HostFn, ImportRoot, MemoryLoader,
-    RootSpec, Source, analyze,
+    RootSpec, Source, SymbolType, analyze,
 };
 
 const LIB: &str = r#"## A source to download.
@@ -491,4 +491,77 @@ fn an_offset_past_the_end_offers_what_the_end_offers() {
     let end = analyzed.complete(file, main.len());
     assert_eq!(analyzed.complete(file, main.len() + 1), end);
     assert_eq!(analyzed.complete(file, usize::MAX), end);
+}
+
+#[test]
+fn a_list_element_offers_the_variants_of_its_type() {
+    let found =
+        offered("type Arch = x86 | arm\nstruct Root { a: List<Arch> = [] }\na = [x86, $]\n");
+    assert_eq!(find(&found, "arm").kind, CompletionKind::Variant);
+    let found =
+        offered("type Arch = x86 | arm\nstruct Root { n: Int = 1 }\nlet l: List<Arch> = [$]\n");
+    assert_eq!(find(&found, "x86").kind, CompletionKind::Variant);
+}
+
+#[test]
+fn a_set_element_and_a_nested_list_offer_variants() {
+    let found = offered("type Arch = x86 | arm\nstruct Root { s: Option<Set<Arch>> }\ns = [$]\n");
+    assert_eq!(find(&found, "arm").kind, CompletionKind::Variant);
+    let found = offered(
+        "type Arch = x86 | arm\nstruct Root { n: List<List<Arch>> = [] }\nn = [[x86], [$]]\n",
+    );
+    assert_eq!(find(&found, "x86").kind, CompletionKind::Variant);
+}
+
+/// Returns what completion offers at the first `$` of `main`, with a host
+/// whose symbol type `Cat` offers `values`.
+fn offered_symbols(main: &str, words: bool, values: &[&str]) -> Vec<Completion> {
+    let offset = main
+        .find('$')
+        .expect("the text marks the position with `$`");
+    let text = main.replacen('$', "", 1);
+    let loader = MemoryLoader::new().with_file("app/main.stav", &text);
+    let mut host = Host::new(loader);
+    host.symbols.push(SymbolType {
+        name: "Cat".to_owned(),
+        words,
+        strings: true,
+        constructor: "cat".to_owned(),
+        parse: |text| Ok(text.to_owned()),
+        values: values.iter().map(|v| (*v).to_owned()).collect(),
+    });
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let analyzed = analyze(&host, &root);
+    let file = analyzed.files().next().expect("the entry file").0;
+    analyzed.complete(file, offset)
+}
+
+#[test]
+fn a_symbol_offers_its_values_as_words_where_it_can() {
+    let found = offered_symbols(
+        "struct Root { c: Set<Cat> = [] }\nc = [$]\n",
+        true,
+        &["Utility", "2DGraphics", "pkg@1.2", "a\"b"],
+    );
+    let utility = find(&found, "Utility");
+    assert_eq!(utility.kind, CompletionKind::Value);
+    assert_eq!(utility.detail, "Cat");
+    assert_eq!(find(&found, "\"2DGraphics\"").kind, CompletionKind::Value);
+    assert_eq!(find(&found, "pkg@1.2").kind, CompletionKind::Value);
+    assert_eq!(find(&found, "\"a\\\"b\"").kind, CompletionKind::Value);
+}
+
+#[test]
+fn a_symbol_without_words_offers_string_literals() {
+    let found = offered_symbols(
+        "struct Root { c: Option<Cat> }\nc = $\n",
+        false,
+        &["Utility"],
+    );
+    assert_eq!(find(&found, "\"Utility\"").kind, CompletionKind::Value);
+    assert!(!labels(&found).contains(&"Utility"));
 }

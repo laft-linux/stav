@@ -171,6 +171,11 @@ pub struct SymbolType {
     /// Checks the text of a literal when it is evaluated, and returns its
     /// canonical text or a message that says what is wrong.
     pub parse: fn(&str) -> Result<String, String>,
+    /// The values that completion offers where the type is expected, such
+    /// as the packages a repository has. They are suggestions only: `parse`
+    /// still decides what is valid. An interface writes them, so a value
+    /// must not contain whitespace.
+    pub values: Vec<String>,
 }
 
 /// A module whose source the host supplies for one evaluation, imported as

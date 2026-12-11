@@ -269,6 +269,7 @@ fn a_symbol_type_of_the_host_is_a_builtin() {
         strings: true,
         constructor: "pkg".to_owned(),
         parse: |text| Ok(text.to_owned()),
+        values: Vec::new(),
     });
     let (checked, found) = analyzed(&host, main);
     assert!(checked.errors().is_none(), "{:?}", checked.errors());

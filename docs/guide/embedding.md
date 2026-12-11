@@ -393,7 +393,7 @@ fn main() {
 | `implicit_refs` | Labels that `Ref<T>` values may name although no block declares them, derived from the merged value. |
 | `loader` | Reads every other source file, and serves `std/<name>`. |
 
-The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
+The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
 
 ```rust,no_run
 use std::process::ExitCode;
@@ -454,6 +454,7 @@ fn build(arch: &str) -> Result<String, Diagnostics> {
         strings: false,
         constructor: "pkg".to_owned(),
         parse: parse_pkg,
+        values: KNOWN.iter().map(|known| (*known).to_owned()).collect(),
     });
     host.host_modules.push(HostModule {
         path: "build/target".to_owned(),

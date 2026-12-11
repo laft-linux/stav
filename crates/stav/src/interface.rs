@@ -30,6 +30,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// memory and time that reading one costs.
 const MAX_SECTION_BYTES: usize = 32 * 1024 * 1024;
 
+/// The most values of a symbol type that one `#! values` line holds, so
+/// that a long list stays readable and diffs well.
+const VALUES_PER_LINE: usize = 8;
+
 /// The import root of the file that checks an interface by importing every
 /// module of it. No loader serves this directory.
 const PROBE_ROOT: &str = "\u{0}interface";
@@ -51,7 +55,9 @@ impl Host {
     ///
     /// Returns [`HostError::MissingStd`] when the loader lists a standard
     /// module that it has no source for, and [`HostError::DirectiveInSource`]
-    /// when a source has a line comment that starts with `#! `.
+    /// when a source has a line comment that starts with `#! `, and
+    /// [`HostError::InvalidSymbolValue`] when a value of a symbol type is
+    /// empty or contains whitespace.
     ///
     /// # Examples
     ///
@@ -90,6 +96,19 @@ impl Host {
                 out.push_str(" strings");
             }
             out.push('\n');
+            if let Some(value) = symbol
+                .values
+                .iter()
+                .find(|v| v.is_empty() || v.contains(char::is_whitespace))
+            {
+                return Err(HostError::InvalidSymbolValue {
+                    symbol: symbol.name.clone(),
+                    value: value.clone(),
+                });
+            }
+            for chunk in symbol.values.chunks(VALUES_PER_LINE) {
+                out.push_str(&format!("#! values {} {}\n", symbol.name, chunk.join(" ")));
+            }
         }
         let allowed = root
             .packages
@@ -449,6 +468,7 @@ struct Symbol {
     constructor: String,
     words: bool,
     strings: bool,
+    values: Vec<String>,
 }
 
 /// What the header and the sections of an interface say.
@@ -589,7 +609,21 @@ impl Interface {
                         constructor: (*constructor).to_owned(),
                         words: flags.contains(&"words"),
                         strings: flags.contains(&"strings"),
+                        values: Vec::new(),
                     });
+                }
+                ["values", name, values @ ..] => {
+                    match interface.symbols.iter_mut().find(|s| s.name == *name) {
+                        Some(symbol) => {
+                            symbol.values.extend(values.iter().map(|v| (*v).to_owned()))
+                        }
+                        None => errors.push(error(
+                            span,
+                            format!(
+                                "`#! values` names `{name}`, which no earlier `#! symbol` declares"
+                            ),
+                        )),
+                    }
                 }
                 ["package-module", path] => interface.package_modules.push((*path).to_owned()),
                 _ => errors.push(error(
@@ -670,6 +704,7 @@ impl Interface {
                 strings: s.strings,
                 constructor: s.constructor.clone(),
                 parse: accept,
+                values: s.values.clone(),
             })
             .collect();
         host.registry = Registry {

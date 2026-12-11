@@ -5,7 +5,8 @@ use crate::check::decls::{
     BUILTIN_TYPE_NAMES, FileScope, GlobalKind, LetState, TypeItem, UNRESERVED_TYPE_NAMES, ValueItem,
 };
 use crate::check::model::{Fact, FieldRef, LetFact, Target};
-use crate::check::types::{StructId, SumId, Type, TypeId};
+use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
+use crate::lexer::lex;
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
 use crate::token::TokenKind;
@@ -46,6 +47,9 @@ pub enum CompletionKind {
     Module,
     /// A type.
     Type,
+    /// A value of a symbol type that the host offers, written as a word or
+    /// as a string literal.
+    Value,
 }
 
 /// What a body of statements sets: the fields of a struct or the payload
@@ -135,7 +139,7 @@ impl Checked {
                 self.scrutinee_variants(file, parent)
             }
             _ => {
-                let mut found = self.expected_variants(file, prev);
+                let mut found = self.expected_values(file, prev);
                 let own = defined_let(prev);
                 found.extend(
                     self.names_in_scope(file, root, offset)
@@ -413,16 +417,45 @@ impl Checked {
     }
 
     /// Returns the variants of the type that the value after `prev` is
-    /// expected to have, when it is a sum.
-    fn expected_variants(&self, file: FileId, prev: SyntaxToken<'_>) -> Vec<Completion> {
+    /// expected to have when it is a sum, or the values the host offers
+    /// when it is a symbol type.
+    fn expected_values(&self, file: FileId, prev: SyntaxToken<'_>) -> Vec<Completion> {
         let Some(ty) = self.expected_type(file, prev) else {
             return Vec::new();
         };
         let inner = self.types.unwrap_option(ty).unwrap_or(ty);
+        if let Type::Symbol(symbol) = self.types.get(self.types.peel(inner)) {
+            return self.symbol_values(*symbol);
+        }
         self.types
             .as_sum(inner)
             .map(|sum| self.variants(sum))
             .unwrap_or_default()
+    }
+
+    /// Returns the values the host offers for the symbol type `symbol`: as
+    /// words where the type accepts words and the value is one, and as
+    /// string literals otherwise, when the type accepts them.
+    fn symbol_values(&self, symbol: SymbolId) -> Vec<Completion> {
+        let def = &self.types.symbols[symbol.index()];
+        def.values
+            .iter()
+            .filter_map(|value| {
+                let label = if def.words && is_symbol_word(value) {
+                    value.clone()
+                } else if def.strings {
+                    quote(value)
+                } else {
+                    return None;
+                };
+                Some(completion(
+                    &label,
+                    CompletionKind::Value,
+                    def.name.clone(),
+                    None,
+                ))
+            })
+            .collect()
     }
 
     /// Returns the type that the value after `prev` is expected to have:
@@ -471,6 +504,14 @@ impl Checked {
                 }
             }
             (TokenKind::Eq, NodeKind::Param) => self.param_type(file, owner),
+            (TokenKind::LBracket | TokenKind::Comma, NodeKind::List) => {
+                let list = self.expected_type(file, token_before(owner)?)?;
+                let list = self.types.unwrap_option(list).unwrap_or(list);
+                match self.types.get(self.types.peel(list)) {
+                    Type::List(element) | Type::Set(element) => Some(*element),
+                    _ => None,
+                }
+            }
             (TokenKind::LParen | TokenKind::Comma, NodeKind::ArgList) => {
                 let callee = owner.parent()?.children().next()?;
                 let Some((_, Fact::Expr(expr))) = self.fact_of(file, callee.index()) else {
@@ -841,6 +882,47 @@ fn dedup(found: Vec<Completion>) -> Vec<Completion> {
         .into_iter()
         .filter(|c| seen.insert(c.label.clone()))
         .collect()
+}
+
+/// Returns the last token before `node` among the tokens of its parent,
+/// past trivia and line feeds.
+fn token_before(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
+    let start = node.span().start;
+    node.parent()?
+        .children_with_tokens()
+        .filter_map(|element| match element {
+            SyntaxElement::Token(token)
+                if token.span().end <= start
+                    && !token.kind().is_trivia()
+                    && token.kind() != TokenKind::Newline =>
+            {
+                Some(token)
+            }
+            _ => None,
+        })
+        .last()
+}
+
+/// Returns whether `value` reads as one word that a symbol type accepts,
+/// such as `x86_64`, `Utility` or `name@1.2`.
+fn is_symbol_word(value: &str) -> bool {
+    let lexed = lex(value);
+    lexed.diagnostics.is_empty()
+        && matches!(
+            lexed.tokens.as_slice(),
+            [token, end] if end.kind == TokenKind::Eof
+                && matches!(token.kind, TokenKind::Ident | TokenKind::TypeIdent | TokenKind::SymWord)
+                && token.span.end == value.len()
+        )
+}
+
+/// Returns `value` as a string literal that evaluates to it.
+fn quote(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace("#{", "\\#{");
+    format!("\"{escaped}\"")
 }
 
 fn is_word(kind: TokenKind) -> bool {

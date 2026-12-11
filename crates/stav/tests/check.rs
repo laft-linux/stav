@@ -78,6 +78,7 @@ fn fixture(text: &str) -> Fixture {
                         strings: flags.contains(&"strings"),
                         constructor: (*constructor).to_owned(),
                         parse: accept,
+                        values: Vec::new(),
                     }),
                     _ => panic!("unknown option {option:?}"),
                 }

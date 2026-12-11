@@ -293,6 +293,7 @@ impl<'p> Checker<'p> {
                 words: symbol.words,
                 strings: symbol.strings,
                 constructor: symbol.constructor.clone(),
+                values: symbol.values.clone(),
             });
             self.prelude
                 .types
