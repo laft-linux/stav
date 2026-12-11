@@ -99,6 +99,7 @@ fn fixture(text: &str) -> Fixture {
                         parse: lowercase,
                         values: Vec::new(),
                         complete: false,
+                        values_from: None,
                     }),
                     ["implicit", target] => implicit.push(ImplicitRefs {
                         target: (*target).to_owned(),
@@ -2321,6 +2322,7 @@ fn a_complete_symbol_type_refuses_an_unlisted_value_at_run_time() {
         parse: |text| Ok(text.to_owned()),
         values: vec!["Utility".to_owned()],
         complete: true,
+        values_from: None,
     });
     let root = RootSpec::new(
         "Root",

@@ -39,7 +39,7 @@ pub use decls::is_builtin_type_name;
 pub use highlight::{Highlight, HighlightKind};
 pub use host::{
     FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MemoryLoader,
-    Profile, RelPath, RootSpec, Source, SymbolType,
+    Profile, RelPath, RootSpec, Source, SymbolType, ValueSource,
 };
 pub use load::{FileId, MAX_SOURCE_LEN};
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};

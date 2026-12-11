@@ -175,3 +175,68 @@ fn a_root_that_does_not_exist_is_not_found() {
         Err(LoadError::NotFound)
     ));
 }
+
+fn list(
+    loader: &DiskLoader,
+    root: &ImportRoot,
+    dir: Option<&str>,
+) -> Result<Vec<String>, LoadError> {
+    let dir = dir.map(|d| RelPath::new(d).expect("the path is relative"));
+    loader.list(root, dir.as_ref())
+}
+
+#[test]
+fn lists_a_directory_and_the_root_in_order() {
+    let tree = Tree::new("list");
+    fs::create_dir_all(tree.base.join("root/packages/b")).expect("the tree is writable");
+    fs::create_dir_all(tree.base.join("root/packages/a")).expect("the tree is writable");
+    tree.write("root/packages/c.stav", "");
+    let loader = DiskLoader::default();
+    assert_eq!(
+        list(&loader, &tree.root(), Some("packages")).expect("the directory is listed"),
+        ["a", "b", "c.stav"]
+    );
+    assert_eq!(
+        list(&loader, &tree.root(), None).expect("the root is listed"),
+        ["packages"]
+    );
+}
+
+#[test]
+fn listing_a_missing_directory_or_a_file_fails() {
+    let tree = Tree::new("list-missing");
+    tree.write("root/lib.stav", "");
+    let loader = DiskLoader::default();
+    assert_eq!(
+        list(&loader, &tree.root(), Some("nope")),
+        Err(LoadError::NotFound)
+    );
+    assert!(matches!(
+        list(&loader, &tree.root(), Some("lib.stav")),
+        Err(LoadError::Other(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_outside_the_root_is_not_listed() {
+    let tree = Tree::new("list-outside");
+    std::os::unix::fs::symlink(tree.base.join("outside"), tree.base.join("root/out"))
+        .expect("the link is created");
+    let loader = DiskLoader::default();
+    assert_eq!(
+        list(&loader, &tree.root(), Some("out")),
+        Err(LoadError::OutsideRoot)
+    );
+}
+
+#[test]
+fn a_directory_inside_git_is_not_listed() {
+    let tree = Tree::new("list-git");
+    fs::create_dir_all(tree.base.join("root/.git/refs")).expect("the tree is writable");
+    let loader = DiskLoader::default();
+    assert!(matches!(
+        list(&loader, &tree.root(), Some(".git")),
+        Err(LoadError::Other(_))
+    ));
+}

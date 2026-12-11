@@ -1667,6 +1667,7 @@ fn a_dynamic_symbol_argument_the_host_rejects_is_e0824() {
         parse: package,
         values: Vec::new(),
         complete: false,
+        values_from: None,
     });
     let host = builder.build().expect("the host is valid");
     let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);

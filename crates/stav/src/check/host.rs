@@ -1,7 +1,7 @@
 //! The interface between the checker and the program that embeds it.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -33,6 +33,25 @@ pub trait Loader {
     /// none.
     fn std_names(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Returns the names of the entries of the directory `dir` inside the
+    /// import root `root`, or of the import root itself when `dir` is
+    /// `None`, in any order. A loader that reads from disk applies the
+    /// rules of [`Loader::read`]: the real path of the directory must stay
+    /// inside the import root. A reader of a host interface lists
+    /// directories for a `#! values-from` directive with a `paths` source.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LoadError`] when the directory does not exist, is no
+    /// directory, leaves the import root or cannot be listed. The default
+    /// lists nothing and returns [`LoadError::Other`].
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        let _ = (root, dir);
+        Err(LoadError::Other(
+            "this loader cannot list directories".to_owned(),
+        ))
     }
 }
 
@@ -181,6 +200,42 @@ pub struct SymbolType {
     /// `E0450` when the program is checked, and any other value is `E0613`
     /// when it is evaluated, before `parse` runs.
     pub complete: bool,
+    /// Where an interface reader finds `values`, instead of a copy of them
+    /// in the interface, `None` by default. The host itself supplies
+    /// `values` as always: this only tells [`Host::interface`] to write
+    /// the place rather than the list, so that the interface does not
+    /// change when the place gains a value. A reader collects the values
+    /// from the place every time it reads the interface with
+    /// [`Host::from_interface_at`].
+    pub values_from: Option<ValueSource>,
+}
+
+/// Where the values of a symbol type live, for a tool that reads a host
+/// interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValueSource {
+    /// The labels of the top-level blocks of kind `kind` in the file
+    /// `file`, such as the ids of `maintainer <id> { ... }` blocks. A label
+    /// written as a word or as a plain string counts, and an interpolated
+    /// one does not.
+    Labels {
+        /// The file, relative to the interface file, with `/` between
+        /// components. It must not contain whitespace.
+        file: String,
+        /// The block kind, which must not contain whitespace.
+        kind: String,
+    },
+    /// The names that the one `*` of `pattern` matches among the paths
+    /// that exist, such as the directories of `../packages/*/package.stav`
+    /// that hold a `package.stav`. The `*` is a whole component of the
+    /// path, and no other component holds one. Names that start with `.`
+    /// are left out.
+    Paths {
+        /// The pattern, relative to the interface file, with `/` between
+        /// components. It must not contain whitespace.
+        pattern: String,
+    },
 }
 
 /// A module whose source the host supplies for one evaluation, imported as
@@ -502,5 +557,25 @@ impl Loader for MemoryLoader {
             .get(&root.path().join(rel.to_path()))
             .cloned()
             .ok_or(LoadError::NotFound)
+    }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        let base = match dir {
+            Some(dir) => root.path().join(dir.to_path()),
+            None => root.path().to_path_buf(),
+        };
+        if self.files.contains_key(&base) {
+            return Err(LoadError::Other("not a directory".to_owned()));
+        }
+        let names: BTreeSet<String> = self
+            .files
+            .keys()
+            .filter_map(|path| path.strip_prefix(&base).ok()?.components().next())
+            .filter_map(|first| first.as_os_str().to_str().map(str::to_owned))
+            .collect();
+        if names.is_empty() {
+            return Err(LoadError::NotFound);
+        }
+        Ok(names.into_iter().collect())
     }
 }

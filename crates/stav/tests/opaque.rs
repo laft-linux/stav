@@ -88,6 +88,7 @@ impl<'a> Root<'a> {
             parse: |text| Ok(text.to_owned()),
             values: Vec::new(),
             complete: false,
+            values_from: None,
         });
         self
     }

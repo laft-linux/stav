@@ -99,11 +99,20 @@ error[E0401]: expected `Str`, found `Int`
 
 The file has a header and sections:
 
-- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! unique-attributes` when a body may not set one attribute twice ([E0310](/reference/error-codes#e0310)), `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings] [complete]` for each symbol type, where `complete` says that its values are all there are ([E0450](/reference/error-codes#e0450)), `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, and `#! package-module <path>` for each host module that packages may import.
+- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! unique-attributes` when a body may not set one attribute twice ([E0310](/reference/error-codes#e0310)), `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings] [complete]` for each symbol type, where `complete` says that its values are all there are ([E0450](/reference/error-codes#e0450)), `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, or one `#! values-from <Name> <source>` that says where the values live, and `#! package-module <path>` for each host module that packages may import.
 - **Prelude.** What follows the header, up to the first `#! module`, is the prelude: declarations in scope in every file.
 - **Modules.** Each `#! module <path>` starts the source of one module, a host module such as `editor/ui` or a standard module such as `std/strings`.
 
 A module section holds declarations, and two forms that only an interface may hold. A **host function** is a `fn` without `=` and a body, whose parameters are only types, such as `fn width(Str) -> Int`. An **opaque type** is declared with `opaque <Name>`, and its methods are host functions named by the type, a dot and the method, such as `fn Buffer.line(Int) -> Option<Str>`. Anywhere else, both forms are [E0728](/reference/error-codes#e0728). As in the application, a function whose signature names a type of a module that the file does not import cannot be called. The standard modules are those of the interface alone, so `--std` does not apply.
+
+A `#! values-from` line keeps a list that grows, such as the people of a repository, out of the interface, so the interface does not change when the list does. Its source takes one of two forms, with paths relative to the interface file:
+
+| Source | Example | The values |
+| --- | --- | --- |
+| `labels <file> <kind>` | `labels ../maintainers.stav maintainer` | The labels of the top-level blocks of kind `<kind>` in the file, written as a word or a plain string. An interpolated label is left out. |
+| `paths <pattern>` | `paths ../packages/*/package.stav` | The names that the one `*` of the pattern matches among the paths that exist. The `*` stands for a whole name, and names that start with `.` are left out. |
+
+A tool reads the source again every time it checks a file, so a new block or directory counts at once. The file or directory must lie inside the import root of the file being checked, so an interface installed by name or fetched from a URL cannot use it. A source that is missing, leaves the import root or does not parse is [E0727](/reference/error-codes#e0727) at its line.
 
 `stav check host.stav` checks an interface itself and reports its errors in full, and so does the editor.
 

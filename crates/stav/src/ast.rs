@@ -301,7 +301,7 @@ fn writes(statement: Stmt<'_>, prefix: &[Step], out: &mut Vec<(Vec<Step>, Span)>
 }
 
 /// Returns the text of a key, or `None` when it interpolates.
-fn static_key(key: Key<'_>) -> Option<String> {
+pub(crate) fn static_key(key: Key<'_>) -> Option<String> {
     match key {
         Key::Name(token) => Some(token.text().to_owned()),
         Key::Str(string) => string.value(),

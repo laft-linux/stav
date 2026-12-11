@@ -391,9 +391,9 @@ fn main() {
 | `symbols` | Domain types such as package names, whose values the host validates after evaluation. |
 | `host_modules` | Modules whose source the host generates for one evaluation, imported as `"<namespace>/<module>"`. |
 | `implicit_refs` | Labels that `Ref<T>` values may name although no block declares them, derived from the merged value. |
-| `loader` | Reads every other source file, and serves `std/<name>`. |
+| `loader` | Reads every other source file, and serves `std/<name>`. A loader that can list directories implements `Loader::list` too, which a host interface with a `paths` source of values needs. |
 
-The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid, unless `complete` says that they are every package there is. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
+The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid, unless `complete` says that they are every package there is. `values_from` writes where the values live into the [host interface](#host-interfaces) instead of the list: `ValueSource::Labels` names the block labels of a file, and `ValueSource::Paths` a pattern of paths. The host still supplies `values` itself. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:
 
 ```rust,no_run
 use std::process::ExitCode;
@@ -456,6 +456,7 @@ fn build(arch: &str) -> Result<String, Diagnostics> {
         parse: parse_pkg,
         values: KNOWN.iter().map(|known| (*known).to_owned()).collect(),
         complete: false,
+        values_from: None,
     });
     host.host_modules.push(HostModule {
         path: "build/target".to_owned(),
@@ -579,7 +580,7 @@ The interface holds the header of the root, the prelude, and a section for every
 
 The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
 
-`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, though not for standard modules, which come from the interface alone. It returns the `E0727` errors of an interface that cannot be used, including a root struct or an opaque field that the interface does not declare. Its host functions have no body, so evaluating a call of one fails.
+`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, though not for standard modules, which come from the interface alone. It returns the `E0727` errors of an interface that cannot be used, including a root struct or an opaque field that the interface does not declare. Its host functions have no body, so evaluating a call of one fails. `Host::from_interface_at` does the same for an interface file at a known path inside an import root, and reads the files that its `#! values-from` lines name, relative to that path.
 
 ## The API documentation
 

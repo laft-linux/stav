@@ -651,7 +651,8 @@ impl Server {
     /// errors in full.
     fn interface_analysis(&self, path: &Path, text: &str) -> Analysis {
         let index = LineIndex::new(text, self.encoding);
-        let errors = match Host::from_interface(&path.display().to_string(), text, self.overlay()) {
+        let root = interface::import_root(path);
+        let errors = match interface::read_host(path, text, self.overlay(), &root) {
             Ok(_) => Vec::new(),
             Err(errors) => errors
                 .iter()
@@ -729,7 +730,8 @@ impl Server {
         loaded: &interface::Loaded,
     ) -> Analysis {
         let name = loaded.origin.display().to_string();
-        match Host::from_interface(&name, &loaded.text, self.overlay()) {
+        let dir = interface::import_root(entry);
+        match interface::read_host(&loaded.origin, &loaded.text, self.overlay(), &dir) {
             Ok((host, root)) => {
                 let mut sections: BTreeSet<String> = loaded
                     .text
@@ -1186,6 +1188,10 @@ impl Loader for Overlay {
             Some(text) => Ok(text.clone()),
             None => self.disk.read(root, rel),
         }
+    }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        self.disk.list(root, dir)
     }
 }
 

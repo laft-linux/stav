@@ -3006,7 +3006,7 @@ With `kit` in the cache and in the lock, `stav check` reports `kit` and names `d
 
 ### E0727
 
-A file names a [host interface](/guide/host-interfaces), and the interface cannot be used: it cannot be found, read or fetched, it is no interface of a format the tool reads, a directive in it is unknown or misplaced, or one of its sections has an error of its own. The file is not checked further, because every name of the application would be reported as unknown.
+A file names a [host interface](/guide/host-interfaces), and the interface cannot be used: it cannot be found, read or fetched, it is no interface of a format the tool reads, a directive in it is unknown or misplaced, the file or directory that a `#! values-from` line names cannot be read, or one of its sections has an error of its own. The file is not checked further, because every name of the application would be reported as unknown.
 
 <!-- file: e0727.stav -->
 

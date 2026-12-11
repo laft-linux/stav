@@ -56,6 +56,7 @@ fn host(input: &str) -> Host {
         parse,
         values: Vec::new(),
         complete: false,
+        values_from: None,
     }];
     host
 }

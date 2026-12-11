@@ -271,6 +271,7 @@ fn a_symbol_type_of_the_host_is_a_builtin() {
         parse: |text| Ok(text.to_owned()),
         values: Vec::new(),
         complete: false,
+        values_from: None,
     });
     let (checked, found) = analyzed(&host, main);
     assert!(checked.errors().is_none(), "{:?}", checked.errors());

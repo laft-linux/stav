@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{Checked, Diagnostic, Host, ImportRoot, Span};
+use stav::{Checked, Diagnostic, ImportRoot, Span};
 use stav_caps::DiskLoader;
 use stav_lsp::interface::{self, Named, NamingError, Reference, Site, Store};
 
@@ -71,7 +71,8 @@ pub(crate) fn check_interface(args: &SourceArgs, emitter: &Emitter) -> io::Resul
         return Ok(None);
     }
     let loader = DiskLoader { std_dir: None };
-    match Host::from_interface(&args.entry.display().to_string(), &text, loader) {
+    let root = interface::import_root(&args.entry);
+    match interface::read_host(&args.entry, &text, loader, &root) {
         Ok(_) => Ok(Some(Status::Success)),
         Err(errors) => {
             emitter.diagnostics(&errors)?;
@@ -172,18 +173,18 @@ pub(crate) fn checked(
         }
     };
     let loader = DiskLoader { std_dir: None };
-    let origin = loaded.origin.display().to_string();
-    let (host, mut root) = match Host::from_interface(&origin, &loaded.text, loader) {
-        Ok(read) => read,
-        Err(errors) => {
-            report(interface::invalid(named, &loaded.text, &errors))?;
-            return Ok(None);
-        }
-    };
     let (entry, import_root) = match args.root_dir {
         Some(_) => source_of(args)?,
         None => repository_source(&args.entry)?,
     };
+    let (host, mut root) =
+        match interface::read_host(&loaded.origin, &loaded.text, loader, &import_root) {
+            Ok(read) => read,
+            Err(errors) => {
+                report(interface::invalid(named, &loaded.text, &errors))?;
+                return Ok(None);
+            }
+        };
     root.entries.push(entry);
     root.import_roots.push(ImportRoot::new(&import_root));
     if !enable_packages(&mut root, &import_root, emitter)? {

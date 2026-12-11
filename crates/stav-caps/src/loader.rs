@@ -31,16 +31,37 @@ impl Loader for DiskLoader {
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
         read(root.path(), rel)
     }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        let real = confined(root.path(), dir.map(RelPath::to_path))?;
+        if !fs::metadata(&real).map_err(load_error)?.is_dir() {
+            return Err(LoadError::Other("not a directory".to_owned()));
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&real).map_err(load_error)? {
+            if let Some(name) = entry.map_err(load_error)?.file_name().to_str() {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
 }
 
-fn read(root: &Path, rel: &RelPath) -> Result<String, LoadError> {
+/// Returns the real path of `rel` inside the import root `root`, or of the
+/// root itself without `rel`, refusing a path whose real path leaves the
+/// root or lies inside `.git` or `.jj`.
+fn confined(root: &Path, rel: Option<PathBuf>) -> Result<PathBuf, LoadError> {
     let root = if root.as_os_str().is_empty() {
         Path::new(".")
     } else {
         root
     };
     let base = fs::canonicalize(root).map_err(load_error)?;
-    let real = fs::canonicalize(base.join(rel.to_path())).map_err(load_error)?;
+    let real = match rel {
+        Some(rel) => fs::canonicalize(base.join(rel)).map_err(load_error)?,
+        None => base.clone(),
+    };
     if !real.starts_with(&base) {
         return Err(LoadError::OutsideRoot);
     }
@@ -54,6 +75,11 @@ fn read(root: &Path, rel: &RelPath) -> Result<String, LoadError> {
             "a file inside `.git` or `.jj` is never read".to_owned(),
         ));
     }
+    Ok(real)
+}
+
+fn read(root: &Path, rel: &RelPath) -> Result<String, LoadError> {
+    let real = confined(root, Some(rel.to_path()))?;
     let metadata = fs::metadata(&real).map_err(load_error)?;
     if !metadata.is_file() {
         return Err(LoadError::NotAFile);

@@ -486,4 +486,8 @@ impl Loader for SessionLoader {
         }
         self.disk.read(root, rel)
     }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        self.disk.list(root, dir)
+    }
 }

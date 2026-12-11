@@ -18,7 +18,7 @@ use std::{env, process};
 
 use serde_json::{Value, json};
 use stav::ast::{Expr, Item, Key, Stmt};
-use stav::{Diagnostic, Span, TokenKind};
+use stav::{Diagnostic, Diagnostics, Host, ImportRoot, Loader, RelPath, RootSpec, Span, TokenKind};
 
 /// The largest interface that is read or downloaded, in bytes.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
@@ -447,6 +447,36 @@ fn repository(dir: &Path) -> Option<&Path> {
 /// Returns whether `dir` is the root of a repository.
 fn is_repository(dir: &Path) -> bool {
     dir.join(".git").exists() || dir.join(".jj").exists()
+}
+
+/// Reads the interface `text` from the file `origin` for files under the
+/// import root `root`. When `origin` lies inside `root`, the files that its
+/// `#! values-from` directives name are read with `loader`, relative to it.
+///
+/// # Errors
+///
+/// Returns the errors of the interface, as [`Host::from_interface_at`]
+/// reports them.
+pub fn read_host(
+    origin: &Path,
+    text: &str,
+    loader: impl Loader + 'static,
+    root: &Path,
+) -> Result<(Host, RootSpec), Diagnostics> {
+    let name = origin.display().to_string();
+    match place(origin, root) {
+        Some(path) => Host::from_interface_at(&name, text, loader, &ImportRoot::new(root), &path),
+        None => Host::from_interface(&name, text, loader),
+    }
+}
+
+/// Returns the path of `file` inside the directory `root`, or `None` when
+/// it lies outside.
+fn place(file: &Path, root: &Path) -> Option<RelPath> {
+    let cwd = env::current_dir().ok()?;
+    let file = normalize(&cwd.join(file));
+    let root = normalize(&cwd.join(root));
+    RelPath::new(file.strip_prefix(&root).ok()?)
 }
 
 /// Resolves the `.` and `..` components of `path` without reading the

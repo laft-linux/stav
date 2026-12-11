@@ -386,3 +386,66 @@ fn a_document_opened_through_a_linked_directory_is_checked() {
     open(&mut server, &path, text);
     assert_eq!(codes(&published(&mut server, &path)), ["E0401"]);
 }
+
+const PEOPLE_HOST: &str = "#! interface 1 stav 0.1.0
+#! root Config
+#! symbol Person person words strings complete
+#! values-from Person labels ../people.stav person
+#! symbol Pkg pkg words strings complete
+#! values-from Pkg paths ../packages/*/package.stav
+
+struct Config {
+  owners: Set<Person> = []
+  needs: Set<Pkg> = []
+}
+";
+
+fn notify(server: &mut Server, method: &str) {
+    let replies =
+        server.handle(&json!({"jsonrpc": "2.0", "method": method, "params": {"changes": []}}));
+    assert!(replies.is_empty());
+}
+
+#[test]
+fn values_from_files_follow_edits_and_new_directories() {
+    let dir = Dir::new();
+    for sub in ["repo/interface", "repo/packages/gh"] {
+        fs::create_dir_all(dir.0.join(sub)).expect("the directory is created");
+    }
+    dir.file("repo/interface/host.stav", PEOPLE_HOST);
+    dir.file("repo/packages/gh/package.stav", "");
+    let people = dir.file("repo/people.stav", "person ada { }\n");
+    let text = "#! host ./interface/host.stav\nowners = [ada]\nneeds = [gh, zed]\n";
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+    let offered = request(&mut server, "textDocument/completion", &path, text, "ada]");
+    let labels: Vec<&str> = offered["items"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"ada"), "{labels:?}");
+
+    fs::create_dir_all(dir.0.join("repo/packages/zed")).expect("the directory is created");
+    dir.file("repo/packages/zed/package.stav", "");
+    notify(&mut server, "workspace/didChangeWatchedFiles");
+    assert_eq!(published(&mut server, &path), json!([]));
+
+    open(&mut server, &people, "person grace { }\n");
+    let offered = request(&mut server, "textDocument/completion", &path, text, "ada]");
+    let labels: Vec<&str> = offered["items"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"grace") && !labels.contains(&"ada"),
+        "{labels:?}"
+    );
+    notify(&mut server, "textDocument/didSave");
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+}

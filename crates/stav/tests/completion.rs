@@ -530,6 +530,7 @@ fn offered_symbols(main: &str, words: bool, values: &[&str]) -> Vec<Completion> 
         parse: |text| Ok(text.to_owned()),
         values: values.iter().map(|v| (*v).to_owned()).collect(),
         complete: false,
+        values_from: None,
     });
     let root = RootSpec::new(
         "Root",

@@ -3,7 +3,8 @@
 
 use stav::{
     Capability, Diagnostics, Host, HostBuilder, HostError, HostFn, HostValue, ImportRoot,
-    MemoryLoader, RootSpec, Source, StavTy, StavType, SymbolType, Value, analyze, check,
+    MemoryLoader, RelPath, RootSpec, Source, StavTy, StavType, SymbolType, Value, ValueSource,
+    analyze, check,
 };
 
 #[derive(Debug)]
@@ -80,6 +81,7 @@ fn editor() -> Host {
         parse: accept,
         values: Vec::new(),
         complete: false,
+        values_from: None,
     });
     host
 }
@@ -670,4 +672,233 @@ fn a_complete_symbol_type_is_written_read_and_enforced() {
     let errors = check_against(&text, "key = space\n").expect_err("`space` is not listed");
     assert_eq!(codes(&errors), ["E0450"]);
     assert!(check_against(&interface(), "key = space\n").is_ok());
+}
+
+/// An interface whose symbol type `Person` takes its values from `source`
+/// and lists every value.
+fn people_interface(source: &str) -> String {
+    format!(
+        "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Person person words strings complete\n#! values-from Person {source}\n\nstruct Config {{ owners: Set<Person> = [] }}\n"
+    )
+}
+
+/// Reads `interface` as the file `repo/interface/host.stav` with the files
+/// `files`, and checks `source` as the entry `repo/conf.stav`.
+fn check_people(
+    interface: &str,
+    files: &[(&str, &str)],
+    source: &str,
+) -> Result<stav::Checked, Diagnostics> {
+    let mut loader = MemoryLoader::new().with_file("repo/conf.stav", source);
+    for (path, text) in files {
+        loader = loader.with_file(*path, *text);
+    }
+    let place = RelPath::new("interface/host.stav").expect("the path is relative");
+    let (host, mut root) = Host::from_interface_at(
+        "host.stav",
+        interface,
+        loader,
+        &ImportRoot::new("repo"),
+        &place,
+    )?;
+    root.entries.push("repo/conf.stav".into());
+    root.import_roots.push(ImportRoot::new("repo"));
+    check(&host, &root)
+}
+
+/// Returns the values that reading `interface` gives `Person`, with the
+/// files `files`.
+fn people(interface: &str, files: &[(&str, &str)]) -> Result<Vec<String>, Diagnostics> {
+    let mut loader = MemoryLoader::new();
+    for (path, text) in files {
+        loader = loader.with_file(*path, *text);
+    }
+    let place = RelPath::new("interface/host.stav").expect("the path is relative");
+    let (host, _) = Host::from_interface_at(
+        "host.stav",
+        interface,
+        loader,
+        &ImportRoot::new("repo"),
+        &place,
+    )?;
+    Ok(host.symbols[0].values.clone())
+}
+
+const PEOPLE: &str = "person ada { }\nperson \"grace\" { }\nlet n = \"x\"\nperson \"#{n}\" { }\nteam core { person linus { } }\nperson ada { }\n";
+
+#[test]
+fn a_values_source_is_written_instead_of_the_values() {
+    let mut host = editor();
+    host.symbols[0].values = vec!["tab".to_owned()];
+    host.symbols[0].values_from = Some(ValueSource::Labels {
+        file: "../people.stav".to_owned(),
+        kind: "person".to_owned(),
+    });
+    let text = host
+        .interface(&config_root())
+        .expect("the interface is written");
+    assert!(text.contains("#! values-from Key labels ../people.stav person\n"));
+    assert!(!text.contains("#! values Key"));
+    host.symbols[0].values_from = Some(ValueSource::Paths {
+        pattern: "../packages/*/package.stav".to_owned(),
+    });
+    let text = host
+        .interface(&config_root())
+        .expect("the interface is written");
+    assert!(text.contains("#! values-from Key paths ../packages/*/package.stav\n"));
+    host.symbols[0].values_from = Some(ValueSource::Paths {
+        pattern: "../packages/a*".to_owned(),
+    });
+    assert!(matches!(
+        host.interface(&config_root()),
+        Err(HostError::InvalidSymbolValue { .. })
+    ));
+}
+
+#[test]
+fn labels_are_the_values_of_a_symbol_type() {
+    let interface = people_interface("labels ../people.stav person");
+    let values =
+        people(&interface, &[("repo/people.stav", PEOPLE)]).expect("the interface is read");
+    assert_eq!(values, ["ada", "grace"]);
+    let files = [("repo/people.stav", PEOPLE)];
+    assert!(check_people(&interface, &files, "owners = [ada, \"grace\"]\n").is_ok());
+    let errors = check_people(&interface, &files, "owners = [linus]\n").expect_err("not listed");
+    assert_eq!(codes(&errors), ["E0450"]);
+}
+
+#[test]
+fn values_from_labels_are_offered_by_completion() {
+    let interface = people_interface("labels ../people.stav person");
+    let source = "owners = []\n";
+    let loader = MemoryLoader::new()
+        .with_file("repo/conf.stav", source)
+        .with_file("repo/people.stav", PEOPLE);
+    let place = RelPath::new("interface/host.stav").expect("the path is relative");
+    let (host, mut root) = Host::from_interface_at(
+        "host.stav",
+        &interface,
+        loader,
+        &ImportRoot::new("repo"),
+        &place,
+    )
+    .expect("the interface is read");
+    root.entries.push("repo/conf.stav".into());
+    root.import_roots.push(ImportRoot::new("repo"));
+    let analyzed = analyze(&host, &root);
+    let file = analyzed
+        .files()
+        .find(|(_, name)| *name == "repo/conf.stav")
+        .expect("the entry")
+        .0;
+    let labels: Vec<String> = analyzed
+        .complete(file, "owners = [".len())
+        .into_iter()
+        .map(|c| c.label)
+        .collect();
+    assert!(labels.contains(&"ada".to_owned()) && labels.contains(&"grace".to_owned()));
+}
+
+#[test]
+fn paths_are_the_values_of_a_symbol_type() {
+    let interface = people_interface("paths ../packages/*/package.stav");
+    let files = [
+        ("repo/packages/zed/package.stav", ""),
+        ("repo/packages/gh/package.stav", ""),
+        ("repo/packages/half/1.0.pin.stav", ""),
+        ("repo/packages/.hidden/package.stav", ""),
+    ];
+    assert_eq!(
+        people(&interface, &files).expect("the interface is read"),
+        ["gh", "zed"]
+    );
+    let names = people(&people_interface("paths ../packages/*"), &files).expect("read");
+    assert_eq!(names, ["gh", "half", "zed"]);
+    let at_root = people(&people_interface("paths ../*/gh/package.stav"), &files).expect("read");
+    assert_eq!(at_root, ["packages"]);
+}
+
+#[test]
+fn a_values_source_that_cannot_be_read_is_reported_at_its_directive() {
+    let directive_line = |interface: &str, errors: &Diagnostics| {
+        let start = interface.find("#! values-from").expect("the directive");
+        let item = errors.iter().next().expect("an error");
+        assert_eq!(item.diagnostic.code, "E0727");
+        assert_eq!(item.diagnostic.span.start, start);
+        item.diagnostic.message.clone()
+    };
+    let interface = people_interface("labels ../people.stav person");
+    let errors = people(&interface, &[]).expect_err("the file is missing");
+    assert!(directive_line(&interface, &errors).contains("cannot be read"));
+    let errors = people(&interface, &[("repo/people.stav", "person {")]).expect_err("broken");
+    assert!(directive_line(&interface, &errors).contains("does not parse"));
+    let interface = people_interface("paths ../packages/*/package.stav");
+    let errors = people(&interface, &[]).expect_err("the directory is missing");
+    assert!(directive_line(&interface, &errors).contains("cannot be listed"));
+    let interface = people_interface("labels ../../people.stav person");
+    let errors = people(&interface, &[]).expect_err("the file leaves the root");
+    assert!(directive_line(&interface, &errors).contains("leaves the import root"));
+    let interface = people_interface("labels ../people.stav person");
+    let errors = Host::from_interface("host.stav", &interface, MemoryLoader::new())
+        .expect_err("the place of the interface is unknown");
+    assert!(directive_line(&interface, &errors).contains("not read from a known place"));
+}
+
+#[test]
+fn a_malformed_values_source_is_refused() {
+    let head = "#! interface 1 stav 0.1.0\n#! root Config\n";
+    let symbol = "#! symbol Person person words\n";
+    for (directives, message) in [
+        (
+            "#! values-from Person labels a.stav\n",
+            "`labels` takes a file and a block kind",
+        ),
+        (
+            "#! values-from Person paths a*b/c\n",
+            "`paths` takes one pattern with one `*` component",
+        ),
+        (
+            "#! values-from Person paths **/c\n",
+            "`paths` takes one pattern with one `*` component",
+        ),
+        (
+            "#! values-from Person paths */*\n",
+            "`paths` takes one pattern with one `*` component",
+        ),
+        (
+            "#! values-from Person paths a/b\n",
+            "`paths` takes one pattern with one `*` component",
+        ),
+        (
+            "#! values-from Person files a\n",
+            "`files` is no source of values",
+        ),
+        ("#! values-from Person\n", "`#! values-from` needs a source"),
+        (
+            "#! values Person a\n#! values-from Person paths */x\n",
+            "the values of `Person` are given more than once",
+        ),
+        (
+            "#! values-from Person paths */x\n#! values Person a\n",
+            "the values of `Person` are given more than once",
+        ),
+    ] {
+        let text = format!("{head}{symbol}{directives}\nstruct Config {{}}\n");
+        let errors = interface_errors(&text);
+        assert_eq!(
+            errors.iter().next().unwrap().diagnostic.message,
+            message,
+            "{directives}"
+        );
+    }
+    let early = format!("{head}#! values-from Person paths */x\n{symbol}\nstruct Config {{}}\n");
+    assert_eq!(
+        interface_errors(&early)
+            .iter()
+            .next()
+            .unwrap()
+            .diagnostic
+            .message,
+        "`#! values-from` names `Person`, which no earlier `#! symbol` declares"
+    );
 }

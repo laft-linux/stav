@@ -2075,6 +2075,50 @@ fn check_refuses_a_symbol_outside_a_complete_set_of_an_interface() {
 }
 
 #[test]
+fn check_reads_symbol_values_from_the_files_an_interface_names() {
+    let dir = fixture(
+        "check_reads_symbol_values_from_the_files_an_interface_names",
+        &[
+            ("repo/.jj/repo", ""),
+            (
+                "repo/conf.stav",
+                "#! host ./interface/host.stav\nowners = [ada]\nneeds = [gh]\n",
+            ),
+            ("repo/people.stav", "person ada { }\n"),
+            ("repo/packages/gh/package.stav", ""),
+            (
+                "repo/interface/host.stav",
+                "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Person person words complete\n#! values-from Person labels ../people.stav person\n#! symbol Pkg pkg words complete\n#! values-from Pkg paths ../packages/*/package.stav\nstruct Config {\n  owners: Set<Person> = []\n  needs: Set<Pkg> = []\n}\n",
+            ),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["check", "repo/conf.stav"], ""), @r"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    std::fs::write(dir.join("repo/people.stav"), "person grace { }\n").expect("written");
+    std::fs::remove_file(dir.join("repo/packages/gh/package.stav")).expect("removed");
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/conf.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0450]: `ada` is not one of the values of `Person`
+      ┌─ repo/conf.stav:2:11
+      │
+    2 │ owners = [ada]
+      │           ^^^
+
+    error[E0450]: `gh` is not one of the values of `Pkg`
+      ┌─ repo/conf.stav:3:10
+      │
+    3 │ needs = [gh]
+      │          ^^
+
+    ");
+}
+
+#[test]
 fn check_reports_the_errors_of_an_interface_behind_a_path_tersely() {
     let dir = fixture(
         "check_reports_the_errors_of_an_interface_behind_a_path_tersely",

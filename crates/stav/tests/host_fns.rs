@@ -121,6 +121,7 @@ fn a_host_that_registers_nothing_builds_like_host_new() {
         parse: |s: &str| Ok(s.to_owned()),
         values: Vec::new(),
         complete: false,
+        values_from: None,
     });
     builder.host_modules.push(HostModule {
         path: "ns/plain".to_owned(),

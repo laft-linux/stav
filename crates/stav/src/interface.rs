@@ -15,7 +15,7 @@ use crate::span::Span;
 use crate::token::TokenKind;
 use crate::{
     FieldName, FileId, Host, HostModule, ImportRoot, LoadError, Loader, Profile, RelPath, RootSpec,
-    Source, SymbolType,
+    Source, SymbolType, ValueSource,
 };
 
 /// The version of the interface format that this crate reads and writes.
@@ -103,18 +103,39 @@ impl Host {
                 out.push_str(" complete");
             }
             out.push('\n');
-            if let Some(value) = symbol
-                .values
+            let written: Vec<&String> = match &symbol.values_from {
+                Some(ValueSource::Labels { file, kind }) => vec![file, kind],
+                Some(ValueSource::Paths { pattern }) => vec![pattern],
+                None => symbol.values.iter().collect(),
+            };
+            let bad_pattern = match &symbol.values_from {
+                Some(ValueSource::Paths { pattern }) => split_pattern(pattern).is_none(),
+                _ => false,
+            };
+            if let Some(value) = written
                 .iter()
-                .find(|v| v.is_empty() || v.contains(char::is_whitespace))
+                .find(|v| v.is_empty() || v.contains(char::is_whitespace) || bad_pattern)
             {
                 return Err(HostError::InvalidSymbolValue {
                     symbol: symbol.name.clone(),
-                    value: value.clone(),
+                    value: (*value).clone(),
                 });
             }
-            for chunk in symbol.values.chunks(VALUES_PER_LINE) {
-                out.push_str(&format!("#! values {} {}\n", symbol.name, chunk.join(" ")));
+            match &symbol.values_from {
+                Some(ValueSource::Labels { file, kind }) => {
+                    out.push_str(&format!(
+                        "#! values-from {} labels {file} {kind}\n",
+                        symbol.name
+                    ));
+                }
+                Some(ValueSource::Paths { pattern }) => {
+                    out.push_str(&format!("#! values-from {} paths {pattern}\n", symbol.name));
+                }
+                None => {
+                    for chunk in symbol.values.chunks(VALUES_PER_LINE) {
+                        out.push_str(&format!("#! values {} {}\n", symbol.name, chunk.join(" ")));
+                    }
+                }
             }
         }
         let allowed = root
@@ -273,6 +294,56 @@ impl Host {
         text: &str,
         loader: impl Loader + 'static,
     ) -> Result<(Host, RootSpec), Diagnostics> {
+        Self::read_interface(name, text, Rc::new(loader), None)
+    }
+
+    /// Reads the interface `text` as [`Host::from_interface`] does, for an
+    /// interface file at `path` inside the import root `root`. The file
+    /// that a `#! values-from` directive names is found relative to `path`
+    /// and read with `loader`, on every call, so a tool that reads the
+    /// interface again sees the file as it is now.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Host::from_interface`], and `E0727` at a
+    /// `#! values-from` directive whose file leaves `root`, cannot be read
+    /// or does not parse.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Host, ImportRoot, MemoryLoader, RelPath};
+    ///
+    /// let interface = "#! interface 1 stav 0.1.0\n#! root Config\n\
+    ///                  #! symbol Person person words\n\
+    ///                  #! values-from Person labels ../people.stav person\n\n\
+    ///                  struct Config { owner: Option<Person> }\n";
+    /// let loader = MemoryLoader::new().with_file("repo/people.stav", "person ada {}\n");
+    /// let path = RelPath::new("interface/config.stav").unwrap();
+    /// let (host, _) =
+    ///     Host::from_interface_at("config.stav", interface, loader, &ImportRoot::new("repo"), &path)
+    ///         .unwrap();
+    /// assert_eq!(host.symbols[0].values, ["ada"]);
+    /// ```
+    pub fn from_interface_at(
+        name: &str,
+        text: &str,
+        loader: impl Loader + 'static,
+        root: &ImportRoot,
+        path: &RelPath,
+    ) -> Result<(Host, RootSpec), Diagnostics> {
+        Self::read_interface(name, text, Rc::new(loader), Some((root, path)))
+    }
+
+    /// Reads an interface for [`Host::from_interface`] and
+    /// [`Host::from_interface_at`], with the place of its file when it is
+    /// known.
+    fn read_interface(
+        name: &str,
+        text: &str,
+        inner: Rc<dyn Loader>,
+        at: Option<(&ImportRoot, &RelPath)>,
+    ) -> Result<(Host, RootSpec), Diagnostics> {
         let fail = |items: Vec<Diagnostic>| Diagnostics {
             files: vec![NamedSource {
                 name: name.to_owned(),
@@ -286,8 +357,11 @@ impl Host {
                 })
                 .collect(),
         };
-        let interface = Interface::read(text).map_err(fail)?;
-        let inner: Rc<dyn Loader> = Rc::new(loader);
+        let mut interface = Interface::read(text).map_err(fail)?;
+        let errors = interface.read_values(&*inner, at);
+        if !errors.is_empty() {
+            return Err(fail(errors));
+        }
         let std = Rc::new(interface.std_sections(text));
         let mut entries = Vec::new();
         for (index, section) in interface.modules.iter().enumerate() {
@@ -477,6 +551,8 @@ struct Symbol {
     strings: bool,
     complete: bool,
     values: Vec<String>,
+    /// Where the values live, with the span of the directive that says so.
+    values_from: Option<(ValueSource, Span)>,
 }
 
 /// What the header and the sections of an interface say.
@@ -627,19 +703,69 @@ impl Interface {
                         strings: flags.contains(&"strings"),
                         complete: flags.contains(&"complete"),
                         values: Vec::new(),
+                        values_from: None,
                     });
                 }
-                ["values", name, values @ ..] => {
-                    match interface.symbols.iter_mut().find(|s| s.name == *name) {
-                        Some(symbol) => {
-                            symbol.values.extend(values.iter().map(|v| (*v).to_owned()))
-                        }
-                        None => errors.push(error(
+                [keyword @ ("values" | "values-from"), name, rest @ ..] => {
+                    let Some(symbol) = interface.symbols.iter_mut().find(|s| s.name == *name)
+                    else {
+                        errors.push(error(
                             span,
                             format!(
-                                "`#! values` names `{name}`, which no earlier `#! symbol` declares"
+                                "`#! {keyword}` names `{name}`, which no earlier `#! symbol` declares"
                             ),
-                        )),
+                        ));
+                        continue;
+                    };
+                    if symbol.values_from.is_some()
+                        || (*keyword == "values-from" && !symbol.values.is_empty())
+                    {
+                        errors.push(
+                            error(
+                                span,
+                                format!("the values of `{name}` are given more than once"),
+                            )
+                            .with_help(
+                                "give them with `#! values` lines or one `#! values-from` line",
+                            ),
+                        );
+                        continue;
+                    }
+                    match (*keyword, rest) {
+                        ("values", values) => {
+                            symbol.values.extend(values.iter().map(|v| (*v).to_owned()));
+                        }
+                        ("values-from", ["labels", file, kind]) => {
+                            let source = ValueSource::Labels {
+                                file: (*file).to_owned(),
+                                kind: (*kind).to_owned(),
+                            };
+                            symbol.values_from = Some((source, span));
+                        }
+                        ("values-from", ["paths", pattern]) if split_pattern(pattern).is_some() => {
+                            let source = ValueSource::Paths {
+                                pattern: (*pattern).to_owned(),
+                            };
+                            symbol.values_from = Some((source, span));
+                        }
+                        ("values-from", ["paths", ..]) => errors.push(
+                            error(span, "`paths` takes one pattern with one `*` component".to_owned())
+                                .with_help(format!(
+                                    "write `#! values-from {name} paths <dir>/*/<file>`, where `*` stands for a whole name"
+                                )),
+                        ),
+                        ("values-from", ["labels", ..]) => errors.push(
+                            error(span, "`labels` takes a file and a block kind".to_owned())
+                                .with_help(format!("write `#! values-from {name} labels <file> <kind>`")),
+                        ),
+                        (_, [source, ..]) => errors.push(
+                            error(span, format!("`{source}` is no source of values"))
+                                .with_help("the sources are `labels <file> <kind>` and `paths <pattern>`"),
+                        ),
+                        (_, []) => errors.push(
+                            error(span, "`#! values-from` needs a source".to_owned())
+                                .with_help(format!("write `#! values-from {name} labels <file> <kind>`")),
+                        ),
                     }
                 }
                 ["package-module", path] => interface.package_modules.push((*path).to_owned()),
@@ -698,6 +824,43 @@ impl Interface {
 
     /// Returns a host with the sections of the interface, which reads every
     /// other file through `loader`.
+    /// Fills the values of every symbol type whose `#! values-from`
+    /// directive names a place, read with `loader` relative to the file at
+    /// `at`, and returns an error for each place that cannot be read.
+    fn read_values(
+        &mut self,
+        loader: &dyn Loader,
+        at: Option<(&ImportRoot, &RelPath)>,
+    ) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        for symbol in &mut self.symbols {
+            let Some((source, span)) = &symbol.values_from else {
+                continue;
+            };
+            let error = |message: String| Diagnostic::error("E0727", *span, message);
+            let Some((root, path)) = at else {
+                errors.push(
+                    error(
+                        "the values of the directive are found next to the interface, which is not read from a known place"
+                            .to_owned(),
+                    )
+                    .with_help("check the file from inside the import root that holds the interface"),
+                );
+                continue;
+            };
+            let dir: PathBuf = path.dir().into_iter().collect();
+            let found = match source {
+                ValueSource::Labels { file, kind } => labels(loader, root, &dir, file, kind),
+                ValueSource::Paths { pattern } => paths(loader, root, &dir, pattern),
+            };
+            match found {
+                Ok(values) => symbol.values = values,
+                Err(message) => errors.push(error(message)),
+            }
+        }
+        errors
+    }
+
     fn host(&self, name: &str, text: &str, loader: InterfaceLoader) -> Host {
         let mut host = Host::new(loader);
         let (start, end) = self.prelude;
@@ -723,6 +886,7 @@ impl Interface {
                 parse: accept,
                 values: s.values.clone(),
                 complete: s.complete,
+                values_from: s.values_from.as_ref().map(|(source, _)| source.clone()),
             })
             .collect();
         host.registry = Registry {
@@ -743,6 +907,105 @@ impl Interface {
         root.opaque = self.opaque.clone();
         root.unique_attributes = self.unique_attributes;
         root
+    }
+}
+
+/// Returns the labels of the top-level blocks of kind `kind` in `file`,
+/// relative to the directory `dir` of the import root `root`, in order and
+/// without repeats, or the message of an error.
+fn labels(
+    loader: &dyn Loader,
+    root: &ImportRoot,
+    dir: &std::path::Path,
+    file: &str,
+    kind: &str,
+) -> Result<Vec<String>, String> {
+    let rel = RelPath::new(dir.join(file))
+        .ok_or_else(|| format!("`{file}` leaves the import root of the interface"))?;
+    let source = loader
+        .read(root, &rel)
+        .map_err(|reason| format!("`{file}` cannot be read: {}", load_reason(&reason)))?;
+    let parsed = crate::parse(&source);
+    if parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == crate::Severity::Error)
+    {
+        return Err(format!(
+            "`{file}` does not parse, so its labels are unknown"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    Ok(parsed
+        .file()
+        .items()
+        .filter_map(|item| match item {
+            crate::ast::Item::Stmt(crate::ast::Stmt::Block(block)) => Some(block),
+            _ => None,
+        })
+        .filter(|block| block.kind().is_some_and(|k| k.text() == kind))
+        .filter_map(|block| crate::ast::static_key(block.label()?))
+        .filter(|label| seen.insert(label.clone()))
+        .collect())
+}
+
+/// Returns the names that the `*` of `pattern`, relative to the directory
+/// `dir` of the import root `root`, matches among the paths that exist, in
+/// order, or the message of an error.
+fn paths(
+    loader: &dyn Loader,
+    root: &ImportRoot,
+    dir: &std::path::Path,
+    pattern: &str,
+) -> Result<Vec<String>, String> {
+    let leaves = || format!("`{pattern}` leaves the import root of the interface");
+    let (before, after) =
+        split_pattern(pattern).ok_or_else(|| format!("`{pattern}` is no pattern"))?;
+    let probe = RelPath::new(dir.join(before).join("*")).ok_or_else(leaves)?;
+    let listed = RelPath::from_parts(probe.dir());
+    let names = loader.list(root, listed.as_ref()).map_err(|reason| {
+        format!(
+            "the directory of `{pattern}` cannot be listed: {}",
+            load_reason(&reason)
+        )
+    })?;
+    let base = listed.map(|rel| rel.to_path()).unwrap_or_default();
+    let mut values: Vec<String> = names
+        .into_iter()
+        .filter(|name| !name.starts_with('.'))
+        .filter(|name| {
+            after.is_empty()
+                || RelPath::new(base.join(name).join(after))
+                    .is_some_and(|rel| loader.read(root, &rel).is_ok())
+        })
+        .collect();
+    values.sort_unstable();
+    Ok(values)
+}
+
+/// Splits a pattern of `paths` at its `*` component, into the path before
+/// it and the path after it, either of which may be empty. Returns `None`
+/// unless exactly one component is `*` and no other holds one.
+fn split_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let parts: Vec<&str> = pattern.split('/').collect();
+    let star = parts.iter().position(|part| *part == "*")?;
+    if parts.iter().filter(|part| part.contains('*')).count() != 1 {
+        return None;
+    }
+    let before = parts[..star].join("/").len();
+    let after_start = parts[..=star].join("/").len();
+    let after = pattern.get(after_start..)?.trim_start_matches('/');
+    Some((&pattern[..before], after))
+}
+
+/// Returns why a file could not be read, as a clause of a message.
+fn load_reason(error: &LoadError) -> String {
+    match error {
+        LoadError::NotFound => "it does not exist".to_owned(),
+        LoadError::NotAFile => "it is not a regular file".to_owned(),
+        LoadError::OutsideRoot => "it leaves the import root once links are resolved".to_owned(),
+        LoadError::TooLarge => format!("it is larger than {} MiB", crate::MAX_SOURCE_LEN >> 20),
+        LoadError::Other(reason) => reason.clone(),
     }
 }
 
@@ -825,6 +1088,10 @@ impl Loader for InterfaceLoader {
 
     fn std_names(&self) -> Vec<String> {
         self.std.keys().cloned().collect()
+    }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        self.inner.list(root, dir)
     }
 }
 

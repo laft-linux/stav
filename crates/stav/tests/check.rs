@@ -80,6 +80,7 @@ fn fixture(text: &str) -> Fixture {
                         parse: accept,
                         values: Vec::new(),
                         complete: false,
+                        values_from: None,
                     }),
                     _ => panic!("unknown option {option:?}"),
                 }
@@ -1066,6 +1067,7 @@ fn category_errors(main: &str, complete: bool) -> Vec<(String, Option<String>)> 
         parse: accept,
         values: vec!["Utility".to_owned(), "2DGraphics".to_owned()],
         complete,
+        values_from: None,
     });
     match check(&host, &app_root()) {
         Ok(_) => Vec::new(),
@@ -1102,4 +1104,38 @@ fn a_complete_symbol_type_accepts_its_listed_values() {
 fn an_incomplete_symbol_type_accepts_any_literal() {
     let main = format!("{CATEGORIES}c = [Bogus, \"other\"]\n");
     assert!(category_errors(&main, false).is_empty());
+}
+
+fn list(loader: &dyn stav::Loader, dir: Option<&str>) -> Result<Vec<String>, stav::LoadError> {
+    let dir = dir.map(|d| stav::RelPath::new(d).expect("the path is relative"));
+    loader.list(&ImportRoot::new("repo"), dir.as_ref())
+}
+
+#[test]
+fn a_memory_loader_lists_the_entries_of_a_directory() {
+    let loader = MemoryLoader::new()
+        .with_file("repo/packages/b/package.stav", "")
+        .with_file("repo/packages/a/package.stav", "")
+        .with_file("repo/packages/a/notes.stav", "")
+        .with_file("repo/top.stav", "")
+        .with_file("other/packages/z/package.stav", "");
+    assert_eq!(list(&loader, Some("packages")).expect("listed"), ["a", "b"]);
+    assert_eq!(
+        list(&loader, None).expect("listed"),
+        ["packages", "top.stav"]
+    );
+    assert_eq!(list(&loader, Some("nope")), Err(stav::LoadError::NotFound));
+    assert!(matches!(
+        list(&loader, Some("top.stav")),
+        Err(stav::LoadError::Other(_))
+    ));
+}
+
+#[test]
+fn a_loader_lists_nothing_by_default() {
+    let loader = Failing(stav::LoadError::NotFound);
+    assert!(matches!(
+        list(&loader, None),
+        Err(stav::LoadError::Other(_))
+    ));
 }
