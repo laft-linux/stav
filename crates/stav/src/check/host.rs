@@ -270,9 +270,8 @@ pub struct ImplicitRefs {
     /// The name of the struct the labels are targets for, for example
     /// `Group`.
     pub target: String,
-    /// Returns the labels, given the value of the root as every output
-    /// shows it: a field with a key is under that key, and a hidden field
-    /// is missing.
+    /// Returns the labels from the evaluated root. Its visible fields use
+    /// their output keys, and hidden fields are absent.
     pub labels: fn(&Value) -> Vec<String>,
 }
 
@@ -292,7 +291,7 @@ pub struct Host {
     /// Reads every other source file.
     pub loader: Box<dyn Loader>,
     /// The functions and types the host registered through a builder.
-    pub(crate) registry: Registry,
+    pub(crate) registry: std::sync::Arc<Registry>,
 }
 
 impl Host {
@@ -307,7 +306,7 @@ impl Host {
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
             loader: Box::new(loader),
-            registry: Registry::default(),
+            registry: Default::default(),
         }
     }
 }

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: the root `Root` must be declared in the prelude
+  --> app/input.stav:1:8
+  help: declare the root in the prelude

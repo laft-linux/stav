@@ -1,4 +1,4 @@
-//! Fields that the output writes under another key, or not at all.
+//! Fields that have a different key in the evaluated struct or are hidden.
 
 use serde::Deserialize;
 use stav::{

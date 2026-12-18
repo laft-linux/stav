@@ -92,13 +92,12 @@ pub struct Checked {
     pub(crate) prelude: decls::FileScope,
     pub(crate) type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     pub(crate) field_refs: Vec<(FileId, usize, model::FieldRef)>,
+    registry: std::sync::Arc<crate::host_builder::Registry>,
     pub(crate) symbols: Vec<SymbolType>,
     /// The implicit references of the host, each with the structs its
     /// target names.
     pub(crate) implicit_refs: Vec<(Vec<StructId>, ImplicitRefs)>,
-    pub(crate) import_roots: Vec<ImportRoot>,
-    /// The import paths of the host modules.
-    pub(crate) host_modules: Vec<String>,
+    pub(crate) spec: RootSpec,
     /// Whether the program names a host function that is not deterministic.
     pub(crate) nondeterministic: bool,
     /// The host functions of those modules, with their signatures.
@@ -106,6 +105,22 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Rechecks a generated entry against the original sources and host registrations.
+    pub(crate) fn check_rendered_entry(&self, entry: load::File) -> Self {
+        let host = Host {
+            symbols: self.symbols.clone(),
+            implicit_refs: self
+                .implicit_refs
+                .iter()
+                .map(|(_, refs)| refs.clone())
+                .collect(),
+            registry: self.registry.clone(),
+            ..Host::new(MemoryLoader::new())
+        };
+        let (program, found) = load::load_captured_entry(&host, &self.spec, entry, &self.program);
+        check_loaded(&host, &self.spec, program, found, false)
+    }
+
     /// Returns the profile this root was checked under.
     pub fn profile(&self) -> crate::check::host::Profile {
         self.profile
@@ -468,7 +483,18 @@ pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
 /// such a program is not checked, because its checker diagnostics would not
 /// be reported.
 fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
-    let (program, mut found) = load::load(host, root);
+    let (program, found) = load::load(host, root);
+    check_loaded(host, root, program, found, tolerant)
+}
+
+/// Checks a loaded file graph, including any diagnostics recorded while loading it.
+fn check_loaded(
+    host: &Host,
+    root: &RootSpec,
+    program: Program,
+    mut found: Vec<FileDiagnostic>,
+    tolerant: bool,
+) -> Checked {
     for (i, file) in program.files.iter().enumerate() {
         let id = Some(FileId::new(i));
         let syntax = file
@@ -536,14 +562,14 @@ fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
         warnings,
         errors,
         inputs,
+        registry: host.registry.clone(),
         symbols: host.symbols.clone(),
         implicit_refs: parts
             .implicit_targets
             .into_iter()
             .zip(host.implicit_refs.iter().cloned())
             .collect(),
-        import_roots: root.import_roots.clone(),
-        host_modules: host.host_modules.iter().map(|m| m.path.clone()).collect(),
+        spec: root.clone(),
         nondeterministic: parts.nondeterministic,
         host_fns: parts.host_fns,
         aliases: parts.aliases,

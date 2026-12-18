@@ -10,8 +10,8 @@ Every Stav expression has a type, and the whole program is type checked before a
 | `Int` | signed 64-bit integers | overflow is [E0601](/reference/error-codes#e0601) |
 | `Float` | finite binary64 numbers | a result that is not finite is [E0602](/reference/error-codes#e0602) |
 | `Str` | UTF-8 strings | |
-| `Path` | paths inside an import root | rendered as `./` and the path inside the root, see [path literals](/reference/lexical-structure#path-literals) |
-| `Data` | any value that can be rendered | see [`Data`](#data) |
+| `Path` | paths inside an import root | see the spelling in source and output under [path literals](/reference/lexical-structure#path-literals) |
+| `Data` | any data value | see [`Data`](#data) |
 | `List<T>` | ordered sequences | |
 | `Set<T>` | sets in a canonical order | `T` must be a [key type](#key-types) |
 | `Map<K, V>` | maps in a canonical key order | `K` must be `Str` or a sum type without payloads |
@@ -241,7 +241,7 @@ error[E0806]: a check of `Service` fails
 
 ### Keys and hidden fields
 
-A field is output under its name. `as` gives it another key, and `hidden` takes it out of every output.
+An evaluated struct stores each visible field under its declared name unless `as` supplies another key. It omits hidden fields.
 
 <!-- file: keys.stav -->
 
@@ -274,7 +274,7 @@ struct Root { headers: Headers = Headers {} }
 - `hidden` is a modifier only at the start of a field. A field may still be named `hidden`.
 - A hidden field is an ordinary field for everything but the output: it is merged, defaulted, refined and checked, and `self`, the checks and the other defaults read it. It is in no value, so a path that names it is [E0805](/reference/error-codes#e0805). A field that your program reads is therefore not hidden.
 - A path names a field by its name, whatever its key. `stav eval --path headers.content_type keys.stav` prints `"text/plain"`.
-- Every format writes the key where it writes a name, quoted as it quotes a map key, so TOML writes `Content-Type = "text/plain"`. A host reads the key too, so a Rust struct renames the field as it renames a map key, with `#[serde(rename = "Content-Type")]`.
+- JSON, TOML and YAML write the output key, quoting it like a map key. Stav source writes the declared field name. For example, TOML writes `Content-Type = "text/plain"`. A host reads the key too, so a Rust struct renames the field as it renames a map key, with `#[serde(rename = "Content-Type")]`.
 
 ## Sum types
 
@@ -337,7 +337,7 @@ services:
 - A variant without payload is written as a bare name, such as `info`, where a value of its sum type is expected.
 - A variant with payload is constructed with call syntax. Arguments may be positional, in the order of the declaration, or named. Payload fields with defaults may be left out. The call eagerly builds a complete plain value, evaluating omitted defaults like function parameter defaults. Higher merge contributions can replace the resulting fields, but do not suppress any part of a participating call.
 - The qualified forms `Level.info` and `Ready.notify(fd = 3)` work everywhere, and so does `alias.Ready.notify(fd = 3)` for a type imported as `alias`.
-- A variant without payload renders as its name. A variant with payload renders as a map from the variant name to its payload fields.
+- JSON, TOML and YAML represent a variant without payload by its name and a variant with payload by a map from its name to its fields. `Checked::render_stav` writes the constructor name and includes named arguments for a payload, as in `notify(fd = 3)`. It qualifies the name when the bare constructor would resolve differently or produce a warning.
 
 ## Type aliases
 
@@ -493,7 +493,7 @@ A value changes its type implicitly only where an expected type asks for it, and
 | an identifier or a symbol word | a symbol type | a symbol literal |
 | an identifier or a string literal | `Ref<T>` | a reference to that label |
 | a string literal | a symbol type | only when the host allows strings for that type |
-| any value that can be rendered | `Data` | see [`Data`](#data) |
+| any data value | `Data` | see [`Data`](#data) |
 | an identifier or `alias.name` naming a top-level function | `FnName<F>` | the function's name |
 
 There are no other conversions. An `Int` never becomes a `Str`, and arithmetic never mixes `Int` and `Float` ([E0431](/reference/error-codes#e0431)). Use [`toFloat`, `toInt` and `toStr`](/reference/builtins) to convert explicitly.
@@ -639,7 +639,7 @@ warning[W0302]: `warn` is the variant of `Level`, not the binding of type `Int`
 
 - When the program is checked, Stav finds the target map of `T`: the one field of type `Map<Str, T>` with a `block` clause that can be reached from the root struct through struct fields. If there is no such field, or more than one, every use of `Ref<T>` is [E0414](/reference/error-codes#e0414).
 - After merging, every reference is checked against the keys of the target map, and against any extra labels the host declares. A label that names no block is [E0802](/reference/error-codes#e0802).
-- A reference renders as its label.
+- JSON, TOML and YAML write a reference as its label. `Checked::render_stav` refuses a reference type with [E0807](/reference/error-codes#e0807).
 
 <!-- file: refs.stav -->
 
@@ -674,9 +674,9 @@ error[E0802]: `units.api.after` refers to `cahce`, which is not a declared `unit
 
 ## Data
 
-`Data` is the type of any value that can be rendered. It lets a schema accept arbitrary structured content, such as the settings of another program.
+`Data` accepts values of any data type. It lets a schema accept arbitrary structured content, such as the settings of another program.
 
-- Every value whose type contains no function and no part fits `Data`.
+- Functions, parts and capabilities cannot be stored in `Data`. The [Stav source renderer](/guide/embedding#check-evaluate-read) supports plain values in a `Data` field and reports [E0807](/reference/error-codes#e0807) for unsupported shapes.
 - Where `Data` is expected, literals are checked element by element against `Data`, so lists and maps may mix types. The identifier keys of such a map literal are strings.
 - `none` is a valid `Data` value.
 - A `Data` value can be stored, merged, compared and rendered, and nothing else. It has no fields and no operators, and it cannot be matched.
@@ -737,7 +737,7 @@ labels = apply(label, [1, 2]) ++ [label(3)]
 
 ## Function names
 
-`FnName<F>` is the type of the name of a top-level function whose declared type is exactly `F`. Write the function name, bare or as `alias.name`, where an `FnName` is expected. The value is data: it can be stored in a field or in `Data`, compared and rendered as the function's address. Stav code cannot call it; only a host program can resolve it.
+`FnName<F>` is the type of the name of a top-level function whose declared type is exactly `F`. Write the function name, bare or as `alias.name`, where an `FnName` is expected. The value can be stored in a field or in `Data` and compared. JSON, TOML and YAML write the function's address. `Checked::render_stav` refuses a schema containing `FnName` with [E0807](/reference/error-codes#e0807). Only a host program can resolve the address.
 
 <!-- file: fn-names.stav -->
 
@@ -938,6 +938,6 @@ error[E0803]: value violates a refinement
 
 A host program that embeds Stav can register symbol types: domain values, such as package references, that Stav carries without understanding them. A symbol type has a name, a constructor builtin that converts a `Str`, and a check that the host runs on every literal. Where a symbol type is expected, an identifier is a literal of it, unless a binding of that name has a type that can be accepted there ([name resolution](#name-resolution)). Symbol words such as `name@1.2:static` and string literals are literals of it when the host allows them.
 
-A symbol value is its type and its canonical text. It renders as that text and interpolates as that text. Stav does not check that a symbol names anything real. The host receives every symbol of the final value, with the place that wrote it and the path of the value that holds it, and validates them itself.
+A symbol value is its type and its canonical text. Interpolation and JSON, TOML and YAML output use that text. `Checked::render_stav` refuses a symbol type with [E0807](/reference/error-codes#e0807). Stav does not check that a symbol names anything real. The host receives every symbol of the final value, with the place that wrote it and the path of the value that holds it, and validates them itself.
 
 The `stav` command registers no symbol types. See [Embedding in Rust](/guide/embedding) for how a host declares them.

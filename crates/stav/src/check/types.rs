@@ -128,7 +128,7 @@ pub(crate) struct FieldDef {
     /// Whether the root leaves the field opaque, so that its type, default
     /// and refinement are not checked.
     pub(crate) opaque: bool,
-    /// The key the field is output under, when the field declares `as`.
+    /// The key declared with `as` for this field in the evaluated struct.
     pub(crate) key: Option<String>,
     /// Whether the field is declared `hidden`, so that it is in no output.
     pub(crate) hidden: bool,
@@ -141,8 +141,7 @@ impl FieldDef {
         self.default.is_none() && !matches!(types.get(types.peel(self.ty)), Type::Option(_))
     }
 
-    /// Returns the key the field is output under, or `None` when it is
-    /// hidden.
+    /// Returns the field's key in the evaluated struct, or `None` for a hidden field.
     pub(crate) fn output_key(&self) -> Option<&str> {
         (!self.hidden).then(|| self.key.as_deref().unwrap_or(&self.name))
     }

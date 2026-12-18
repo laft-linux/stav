@@ -98,6 +98,10 @@ pub(crate) struct Program {
     pub(crate) prelude: Vec<FileId>,
     pub(crate) implicit_parts: Vec<FileId>,
     pub(crate) entries: Vec<FileId>,
+    /// Host module paths registered when the files were loaded.
+    pub(crate) host_modules: Vec<String>,
+    /// Host modules the registry makes available to packages.
+    package_modules: Vec<String>,
 }
 
 impl Program {
@@ -108,7 +112,10 @@ impl Program {
 
 struct Loader<'h> {
     host: &'h Host,
+    captured: Option<BTreeMap<(Origin, Role), &'h File>>,
     packages: Option<&'h Packages>,
+    host_modules: &'h [String],
+    package_modules: &'h [String],
     files: Vec<File>,
     keys: BTreeMap<(Origin, Role), FileId>,
     queue: Vec<FileId>,
@@ -125,8 +132,48 @@ struct Loader<'h> {
 /// be loaded, unsupported import paths, syntax errors, items that do not
 /// belong in their file and cycles of imports and part files.
 pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic>) {
+    load_entries(host, spec, None, None)
+}
+
+/// Resolves the supplied entry using only sources in the checked program.
+pub(crate) fn load_captured_entry(
+    host: &Host,
+    spec: &RootSpec,
+    entry: File,
+    captured: &Program,
+) -> (Program, Vec<FileDiagnostic>) {
+    load_entries(host, spec, Some(entry), Some(captured))
+}
+
+fn load_entries(
+    host: &Host,
+    spec: &RootSpec,
+    supplied: Option<File>,
+    captured: Option<&Program>,
+) -> (Program, Vec<FileDiagnostic>) {
+    let host_modules = captured.map_or_else(
+        || {
+            host.host_modules
+                .iter()
+                .map(|module| module.path.clone())
+                .collect()
+        },
+        |program| program.host_modules.clone(),
+    );
+    let package_modules = captured.map_or(&host.registry.package_modules, |program| {
+        &program.package_modules
+    });
     let mut loader = Loader {
         host,
+        host_modules: &host_modules,
+        package_modules,
+        captured: captured.map(|program| {
+            program
+                .files
+                .iter()
+                .map(|f| ((f.origin.clone(), f.role), f))
+                .collect()
+        }),
         packages: spec.packages.as_ref(),
         files: Vec::new(),
         keys: BTreeMap::new(),
@@ -135,15 +182,21 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
         signature_imports: Vec::new(),
         diagnostics: Vec::new(),
     };
-    let prelude = (0..host.prelude.len())
+    let prelude = (0..captured.map_or(host.prelude.len(), |p| p.prelude.len()))
         .filter_map(|i| loader.open(Origin::Host(i), Role::Prelude, None))
         .collect();
-    let implicit_parts = (0..host.implicit_parts.len())
+    let implicit_parts = (0..captured
+        .map_or(host.implicit_parts.len(), |p| p.implicit_parts.len()))
         .filter_map(|i| loader.open(Origin::Host(i), Role::Part, None))
         .collect();
     let mut entries = Vec::new();
     let mut listed = BTreeMap::new();
-    for entry in &spec.entries {
+    let paths = if supplied.is_some() {
+        &[][..]
+    } else {
+        &spec.entries
+    };
+    for entry in paths {
         match locate(&spec.import_roots, entry) {
             Some((root, rel)) => {
                 let origin = Origin::Path { root, rel };
@@ -180,6 +233,13 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
             }),
         }
     }
+    if let Some(entry) = supplied {
+        let id = FileId::new(loader.files.len());
+        loader.files.push(entry);
+        loader.edges.push(Vec::new());
+        loader.queue.push(id);
+        entries.push(id);
+    }
     while let Some(file) = loader.queue.pop() {
         loader.scan(file, &spec.import_roots);
     }
@@ -188,20 +248,23 @@ pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic
             loader.keys.get(&(origin, Role::Module)).copied();
     }
     loader.report_cycles();
+    let diagnostics = loader.diagnostics;
     let program = Program {
         files: loader.files,
         prelude,
         implicit_parts,
         entries,
+        host_modules,
+        package_modules: package_modules.clone(),
     };
-    (program, loader.diagnostics)
+    (program, diagnostics)
 }
 
 /// Returns the import root that contains `path`, the innermost one when
 /// several do, and the path relative to it. A root that `path` only
 /// reaches by leaving it, such as `.` for `../main.stav`, does not contain
 /// it.
-fn locate(roots: &[ImportRoot], path: &Path) -> Option<(usize, RelPath)> {
+pub(crate) fn locate(roots: &[ImportRoot], path: &Path) -> Option<(usize, RelPath)> {
     let path = normalize(path)?;
     roots
         .iter()
@@ -288,7 +351,7 @@ impl Loader<'_> {
         if let Some(&id) = self.keys.get(&(origin.clone(), role)) {
             return Some(id);
         }
-        let (name, text) = match self.read(&origin, role, roots) {
+        let file = match self.parsed_file(&origin, role, roots) {
             Ok(found) => found,
             Err(diagnostic) => {
                 let (file, span) =
@@ -304,41 +367,51 @@ impl Loader<'_> {
             }
         };
         let id = FileId::new(self.files.len());
-        if text.len() > MAX_SOURCE_LEN {
-            let (file, span) =
-                site.map_or((None, Span { start: 0, end: 0 }), |(f, s)| (Some(f), s));
-            self.diagnostics.push(FileDiagnostic {
-                file,
-                diagnostic: Diagnostic {
-                    span,
-                    ..too_large(&name)
-                },
-            });
-            return None;
-        }
-        let parsed = parse(&text);
-        self.files.push(File {
-            name,
-            origin: origin.clone(),
-            role,
-            parsed,
-            imports: Vec::new(),
-            includes: BTreeMap::new(),
-        });
+        self.files.push(file);
         self.edges.push(Vec::new());
         self.keys.insert((origin, role), id);
         self.queue.push(id);
         Some(id)
     }
 
-    fn read(
+    fn parsed_file(
         &self,
         origin: &Origin,
         role: Role,
         roots: &[ImportRoot],
-    ) -> Result<(String, String), Box<Diagnostic>> {
+    ) -> Result<File, Box<Diagnostic>> {
         let span = Span { start: 0, end: 0 };
-        match origin {
+        let file = |name, parsed| File {
+            name,
+            parsed,
+            origin: origin.clone(),
+            role,
+            imports: Vec::new(),
+            includes: BTreeMap::new(),
+        };
+        if let Some(captured) = &self.captured {
+            return captured
+                .get(&(origin.clone(), role))
+                .map(|f| file(f.name.clone(), f.parsed.clone()))
+                .ok_or_else(|| {
+                    let name = match origin {
+                        Origin::Path { rel, .. } => rel.to_string(),
+                        Origin::Std(name) => format!("std/{name}"),
+                        Origin::Package { name, rel } => format!("pkg/{name}/{rel}"),
+                        Origin::HostModule(path) => path.clone(),
+                        Origin::Host(index) => format!("host source {index}"),
+                    };
+                    Box::new(
+                        Diagnostic::error(
+                            "E0807",
+                            span,
+                            format!("the checked schema did not capture `{name}`"),
+                        )
+                        .with_help("check the schema with this dependency in scope"),
+                    )
+                });
+        }
+        let (name, text) = match origin {
             Origin::Host(index) => self
                 .host_source(role, *index)
                 .ok_or_else(|| Box::new(Diagnostic::error("E0701", span, "missing host source"))),
@@ -390,7 +463,11 @@ impl Loader<'_> {
                     Err(error) => Err(Box::new(load_error(&name, error))),
                 }
             }
+        }?;
+        if text.len() > MAX_SOURCE_LEN {
+            return Err(Box::new(too_large(&name)));
         }
+        Ok(file(name, parse(&text)))
     }
 
     /// Resolves the imports and part file includes of `file` and queues the
@@ -613,15 +690,14 @@ impl Loader<'_> {
             return self.package(from, path, module, valid_module, span);
         }
         let registered = !matches!(namespace, "std" | "pkg")
-            && self.host.host_modules.iter().any(|m| {
-                m.path
-                    .split_once('/')
-                    .is_some_and(|(ns, _)| ns == namespace)
-            });
+            && self
+                .host_modules
+                .iter()
+                .any(|path| path.split_once('/').is_some_and(|(ns, _)| ns == namespace));
         if registered && valid_module && role == Role::Module {
             if let Origin::Package { .. } = from
                 && !self.packages.is_some_and(|p| p.host_module_allowed(path))
-                && !self.host.registry.package_modules.iter().any(|m| m == path)
+                && !self.package_modules.iter().any(|m| m == path)
             {
                 return Err(Box::new(
                     Diagnostic::error(
@@ -780,3 +856,7 @@ pub(crate) fn file_kind(role: Role) -> FileKind {
         Role::Part => FileKind::Part,
     }
 }
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod tests;

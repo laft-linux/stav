@@ -60,11 +60,23 @@ const MAX_ALIGNED_KEY: usize = 24;
 /// );
 /// ```
 pub fn format(source: &str) -> Result<String, Vec<Diagnostic>> {
+    format_bounded(source, usize::MAX).map(|output| output.expect("a String length fits in usize"))
+}
+
+/// Formats `source`, returning `None` if printing would exceed `limit` bytes.
+///
+/// # Errors
+///
+/// Returns the lexical and syntax errors of `source` before printing.
+pub(crate) fn format_bounded(
+    source: &str,
+    limit: usize,
+) -> Result<Option<String>, Vec<Diagnostic>> {
     let parsed = parse(source);
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }
-    Ok(doc::print(&file(parsed.tree.root())))
+    Ok(doc::print(&file(parsed.tree.root()), limit))
 }
 
 /// A child of a node that the layout cares about. Whitespace and line feeds

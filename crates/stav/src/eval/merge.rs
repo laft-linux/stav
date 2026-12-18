@@ -2315,7 +2315,7 @@ impl<'c> Eval<'c> {
             .to_owned();
         }
         value
-            .to_value(&self.c.types, &self.c.import_roots)
+            .to_value(&self.c.types, &self.c.spec.import_roots)
             .describe()
     }
 

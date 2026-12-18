@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the list exceeds the source file limits
+  --> schema.stav:1:8
+  help: reduce the size or nesting depth of this value

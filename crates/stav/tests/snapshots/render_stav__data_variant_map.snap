@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the map in Data requires unique keys in string order
+  --> schema.stav:3:8
+  help: supply unique keys in string order

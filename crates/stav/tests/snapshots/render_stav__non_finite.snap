@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: a non-finite float has no literal
+  --> schema.stav:1:8
+  help: supply a finite float

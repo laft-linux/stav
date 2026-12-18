@@ -893,7 +893,8 @@ impl Interface {
             interface: true,
             package_modules: self.package_modules.clone(),
             ..Registry::default()
-        };
+        }
+        .into();
         host
     }
 

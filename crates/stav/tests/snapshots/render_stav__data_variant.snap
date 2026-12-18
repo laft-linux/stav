@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the variant in Data requires a declared type
+  --> schema.stav:3:8
+  help: declare the concrete struct or sum type in the schema

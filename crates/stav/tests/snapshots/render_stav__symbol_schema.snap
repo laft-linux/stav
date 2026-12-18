@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 385
+expression: errors
+---
+error[E0807]: host symbol `Token` has no data literal
+  --> schema.stav:1:15
+  help: use a data type with a Stav literal in the schema

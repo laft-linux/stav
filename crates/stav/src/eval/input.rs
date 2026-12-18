@@ -119,7 +119,7 @@ impl Eval<'_> {
         for ((module, name), value) in &values.values {
             let files = self.c.host_module_files(module);
             if files.is_empty() {
-                if !self.c.host_modules.contains(module) {
+                if !self.c.program.host_modules.contains(module) {
                     self.input_error(
                         None,
                         Span { start: 0, end: 0 },
@@ -423,6 +423,7 @@ impl Eval<'_> {
                 (Type::Path, Val::Path(p)) => Value::Path {
                     root: self
                         .c
+                        .spec
                         .import_roots
                         .get(p.root)
                         .map(|r| r.path().to_path_buf())
@@ -488,7 +489,7 @@ impl Eval<'_> {
                         fields: Some(out),
                     }
                 }
-                (Type::Data, _) => value.to_value(&self.c.types, &self.c.import_roots),
+                (Type::Data, _) => value.to_value(&self.c.types, &self.c.spec.import_roots),
                 _ => return Err(wrong()),
             };
             Ok(value)
@@ -667,6 +668,7 @@ impl Eval<'_> {
     /// of the import roots.
     pub(super) fn path_input(&self, path: &std::path::Path) -> Option<Val> {
         self.c
+            .spec
             .import_roots
             .iter()
             .enumerate()

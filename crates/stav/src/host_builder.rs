@@ -158,7 +158,7 @@ impl HostBuilder {
             host_modules,
             implicit_refs,
             loader,
-            registry,
+            registry: registry.into(),
         })
     }
 }
@@ -423,6 +423,15 @@ pub(crate) struct Registry {
     pub interface: bool,
     /// The host modules that an interface lets packages import.
     pub package_modules: Vec<String>,
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registry")
+            .field("functions", &self.functions.len())
+            .field("types", &self.types.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// A function of a built host.

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the path is outside the destination import root or is not normalized
+  --> schema.stav:1:8
+  help: use a normalized path inside the destination import root

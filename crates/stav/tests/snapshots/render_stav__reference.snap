@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: a reference requires a target
+  --> schema.stav:1:8
+  help: represent the reference with a data literal

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: a reference to `Unit` requires a target
+  --> schema.stav:2:54
+  help: use a data type with a Stav literal in the schema

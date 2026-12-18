@@ -119,8 +119,8 @@ fn text_width(text: &str) -> usize {
 
 /// Prints `doc`. The result has no trailing whitespace on any line outside
 /// of multi-line text, and ends with exactly one line feed unless it is
-/// empty.
-pub(super) fn print(doc: &Doc<'_>) -> String {
+/// empty. Returns `None` before an emission would exceed `limit` bytes.
+pub(super) fn print(doc: &Doc<'_>, limit: usize) -> Option<String> {
     let mut out = String::new();
     let mut pos = 0;
     let mut line_indent = 0;
@@ -129,27 +129,27 @@ pub(super) fn print(doc: &Doc<'_>) -> String {
     while let Some((indentation, mode, doc)) = commands.pop() {
         match doc {
             Doc::Text(text) => {
-                out.push_str(text);
+                push_text(&mut out, text, limit)?;
                 pos = match text.rfind('\n') {
                     Some(at) => text_width(&text[at + 1..]),
                     None => pos + text_width(text),
                 };
             }
             Doc::Spaces(n) => {
-                out.extend(std::iter::repeat_n(' ', *n));
+                push_spaces(&mut out, *n, limit)?;
                 pos += n;
             }
             Doc::Line if mode == Mode::Flat => {
-                out.push(' ');
+                push_text(&mut out, " ", limit)?;
                 pos += 1;
             }
             Doc::SoftLine if mode == Mode::Flat => {}
             Doc::Line | Doc::SoftLine | Doc::HardLine => {
                 let comment_indent = line_indent.max(indentation);
-                flush_suffixes(&mut out, &mut suffixes, comment_indent);
+                flush_suffixes(&mut out, &mut suffixes, comment_indent, limit)?;
                 trim_line_end(&mut out);
-                out.push('\n');
-                out.extend(std::iter::repeat_n(' ', indentation));
+                push_text(&mut out, "\n", limit)?;
+                push_spaces(&mut out, indentation, limit)?;
                 pos = indentation;
                 line_indent = indentation;
             }
@@ -172,28 +172,50 @@ pub(super) fn print(doc: &Doc<'_>) -> String {
             }
         }
     }
-    flush_suffixes(&mut out, &mut suffixes, line_indent);
+    flush_suffixes(&mut out, &mut suffixes, line_indent, limit)?;
     out.truncate(out.trim_end().len());
     if !out.is_empty() {
-        out.push('\n');
+        push_text(&mut out, "\n", limit)?;
     }
-    out
+    Some(out)
+}
+
+fn push_text(out: &mut String, text: &str, limit: usize) -> Option<()> {
+    if text.len() > limit - out.len() {
+        return None;
+    }
+    out.push_str(text);
+    Some(())
+}
+
+fn push_spaces(out: &mut String, count: usize, limit: usize) -> Option<()> {
+    if count > limit - out.len() {
+        return None;
+    }
+    out.extend(std::iter::repeat_n(' ', count));
+    Some(())
 }
 
 /// Prints the comments waiting for the end of the line: the first one at
 /// the end of the current line and each further one on a line of its own
 /// at `indentation`, because two comments on one line would read as one.
-fn flush_suffixes(out: &mut String, suffixes: &mut Vec<&str>, indentation: usize) {
+fn flush_suffixes(
+    out: &mut String,
+    suffixes: &mut Vec<&str>,
+    indentation: usize,
+    limit: usize,
+) -> Option<()> {
     for (index, comment) in suffixes.drain(..).enumerate() {
         trim_line_end(out);
         if index > 0 {
-            out.push('\n');
-            out.extend(std::iter::repeat_n(' ', indentation));
+            push_text(out, "\n", limit)?;
+            push_spaces(out, indentation, limit)?;
         } else if !out.is_empty() && !out.ends_with('\n') {
-            out.push(' ');
+            push_text(out, " ", limit)?;
         }
-        out.push_str(comment);
+        push_text(out, comment, limit)?;
     }
+    Some(())
 }
 
 fn trim_line_end(out: &mut String) {

@@ -1,4 +1,8 @@
-use super::{Doc, WIDTH, column, group, indent, print};
+use super::{Doc, WIDTH, column, group, indent, print as print_bounded};
+
+fn print(doc: &Doc<'_>) -> String {
+    print_bounded(doc, usize::MAX).unwrap()
+}
 
 fn text(width: usize, c: &str) -> String {
     c.repeat(width)
@@ -86,4 +90,35 @@ fn output_ends_with_exactly_one_line_feed_unless_empty() {
     assert_eq!(print(&doc), "a\n");
     assert_eq!(print(&Doc::Text("a")), "a\n");
     assert_eq!(print(&Doc::Concat(vec![Doc::HardLine, Doc::Spaces(2)])), "");
+}
+
+#[test]
+fn bounded_print_stops_before_oversized_padding() {
+    let doc = Doc::Concat(vec![
+        Doc::Text("x"),
+        Doc::Spaces(128),
+        Doc::HardLine,
+        Doc::Text("y"),
+    ]);
+    assert_eq!(print(&doc), "x\ny\n");
+    assert_eq!(print_bounded(&doc, 4), None);
+}
+
+#[test]
+fn bounded_print_counts_suffix_bytes_and_the_final_newline() {
+    let doc = indent(vec![
+        Doc::Text("é"),
+        Doc::LineSuffix("# α"),
+        Doc::LineSuffix("# β"),
+        Doc::HardLine,
+        Doc::Text("z"),
+    ]);
+    let expected = "é # α\n  # β\n  z\n";
+    assert_eq!(
+        print_bounded(&doc, expected.len()).as_deref(),
+        Some(expected)
+    );
+    for limit in 0..expected.len() {
+        assert_eq!(print_bounded(&doc, limit), None);
+    }
 }

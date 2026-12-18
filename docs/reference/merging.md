@@ -1020,7 +1020,7 @@ Both calls to `make` run. `same.build` keeps `bins = ["tool"]` from the matching
 
 Unlike statically typed structs and maps, `Data` keeps whole-value priorities. A literal assigned to `Data` is not split into independently prioritized child contributions. If the whole deferred value loses, none of it runs.
 
-`Data` holds any renderable value, so its merge follows the shape of the winning values at run time. Maps merge key by key, lists concatenate, sets take the union, and anything else merges as a scalar. Map keys come out in canonical order.
+A `Data` field may hold values of different types, so its merge follows the shape of the winning values at run time. Maps merge key by key, lists concatenate, sets take the union, and anything else merges as a scalar. Map keys come out in canonical order.
 
 <!-- file: data.stav -->
 

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: host symbol `Token` has no data literal
+  --> schema.stav:1:8
+  help: represent the symbol with a data literal

@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: hidden field `Item.token` has no default
+  --> schema.stav:1:22
+  help: give `Item.token` a default

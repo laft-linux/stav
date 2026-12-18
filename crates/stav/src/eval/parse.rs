@@ -658,7 +658,7 @@ fn from_toml(
 
 type Entries = Vec<(String, Value)>;
 
-/// The entries of an object, as a document or an output writes it.
+/// The entries of a decoded map or struct.
 fn entries(value: &mut Value) -> Option<&mut Entries> {
     match value {
         Value::Map(entries)

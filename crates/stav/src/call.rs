@@ -1128,7 +1128,7 @@ impl FunctionDyn<'_> {
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         // The result is the value the language produces: each struct field
         // under its key, and no hidden field.
-        let value = raw.to_value(&checked.types, &checked.import_roots);
+        let value = raw.to_value(&checked.types, &checked.spec.import_roots);
         let record = self.program.finish(&mut eval, at)?;
         Ok((value, record))
     }

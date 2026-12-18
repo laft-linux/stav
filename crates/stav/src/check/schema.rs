@@ -41,9 +41,8 @@ pub struct SchemaField {
     pub required: bool,
     /// The block kind of a `block kind` clause.
     pub block: Option<String>,
-    /// The key the field is output under, when the field declares `as`.
-    /// A field without one is output under its name, and a hidden field
-    /// has no key.
+    /// The key declared with `as`. The evaluated struct uses the declared
+    /// field name when `as` is absent and omits hidden fields.
     pub key: Option<String>,
     /// Whether the field is declared `hidden`, so that it is in no value
     /// and no output.

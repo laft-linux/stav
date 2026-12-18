@@ -14,9 +14,8 @@ use crate::render::{self, Format, RenderError};
 /// because the type checker keeps those out of everything a program
 /// produces. Every collection is ordered: maps and sets in their canonical
 /// order, struct fields in declaration order, so that the same program
-/// always produces the same value. The value is what every output shows:
-/// a struct holds each field under its key, which is its name unless the
-/// field declares `as "Key"`, and holds no field declared `hidden`.
+/// always produces the same value. A struct holds each visible field under its key,
+/// which is its name unless the field declares `as "Key"`. It omits hidden fields.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// The absence of a value: `none`, or an `Option` that nothing set.
@@ -31,9 +30,10 @@ pub enum Value {
     Str(String),
     /// A `Path`: a path inside the import root of the file that wrote it.
     ///
-    /// It renders as the path relative to its import root, such as
-    /// `./files/x.conf`, so that the rendering never depends on where the
-    /// import root lies. It converts through serde into the import root's
+    /// JSON, TOML and YAML represent it relative to its import root.
+    /// [`crate::Checked::render_stav`] writes it relative to the destination
+    /// file's parent directory, which must be in the same import root.
+    /// It converts through serde into the import root's
     /// directory joined with the relative path, which is what a host needs
     /// to read the file.
     Path {
@@ -85,7 +85,7 @@ pub enum Value {
 pub(crate) enum Key<'a> {
     /// The key of the path step itself.
     Named(&'a str),
-    /// Another key, under which the field is output.
+    /// The field's key in the evaluated struct.
     Under(&'a str),
     /// A field that is in no value.
     Hidden,
@@ -109,13 +109,11 @@ impl Value {
 
     /// Returns the value at `path` inside this one.
     ///
-    /// Each key names a struct field under the key it is output with, or
-    /// a map key. [`Evaluated::value_at`](crate::Evaluated::value_at)
-    /// takes the name a field is written with in the source. A key that names the
-    /// variant of a value with payload steps into its payload fields, the
-    /// way the variant is rendered: `build.native.features`. In a list or
-    /// a set, a key is the position of an element, counted from zero and
-    /// written in decimal without leading zeros: `packages.3`.
+    /// A struct step uses the field's key in the value. A map step uses the map key.
+    /// [`Evaluated::value_at`](crate::Evaluated::value_at) takes the field's
+    /// declared name. A variant step names the variant before a payload field,
+    /// as in `build.native.features`. A list or set step uses the element's
+    /// zero-based position in decimal without leading zeros, as in `packages.3`.
     pub fn at(&self, path: &AttrPath) -> Option<&Value> {
         self.walk(path, |_, key| Key::Named(key))
     }
@@ -359,7 +357,7 @@ fn describe(value: &Value, out: &mut String) {
 ///
 /// A position is written as a key in decimal, counted from zero, so the
 /// fourth element of `packages` is `packages.3`. A payload field of a
-/// variant follows the name of the variant, the way the variant renders,
+/// variant follows the name of the variant,
 /// so the field `cmd` of `ready = check(cmd = ["probe"])` is
 /// `ready.check.cmd`.
 ///
@@ -424,23 +422,33 @@ impl fmt::Display for AttrPath {
                 f.write_str(key)?;
                 continue;
             }
-            f.write_str("\"")?;
-            let mut chars = key.chars().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    '\\' => f.write_str("\\\\")?,
-                    '"' => f.write_str("\\\"")?,
-                    '\n' => f.write_str("\\n")?,
-                    '\t' => f.write_str("\\t")?,
-                    '\r' => f.write_str("\\r")?,
-                    '\0' => f.write_str("\\0")?,
-                    '#' if chars.peek() == Some(&'{') => f.write_str("\\#")?,
-                    c if c.is_control() => write!(f, "\\u{{{:x}}}", u32::from(c))?,
-                    c => write!(f, "{c}")?,
-                }
-            }
-            f.write_str("\"")?;
+            write!(f, "{}", Quoted(key))?;
         }
+        Ok(())
+    }
+}
+
+/// Text written as a quoted Stav string literal.
+pub(crate) struct Quoted<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"")?;
+        let mut chars = self.0.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => f.write_str("\\\\")?,
+                '"' => f.write_str("\\\"")?,
+                '\n' => f.write_str("\\n")?,
+                '\t' => f.write_str("\\t")?,
+                '\r' => f.write_str("\\r")?,
+                '\0' => f.write_str("\\0")?,
+                '#' if chars.peek() == Some(&'{') => f.write_str("\\#")?,
+                c if c.is_control() => write!(f, "\\u{{{:x}}}", u32::from(c))?,
+                c => write!(f, "{c}")?,
+            }
+        }
+        f.write_str("\"")?;
         Ok(())
     }
 }

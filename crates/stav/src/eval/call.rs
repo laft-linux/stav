@@ -186,6 +186,20 @@ impl<'c> Eval<'c> {
     /// `E0618` and a panic in the host, which is caught here, is `E0615`.
     fn host_call(&mut self, id: HostId, args: Vec<HostValue>, at: SourceSpan) -> R<Val> {
         let function = self.c.host_fns.function(id);
+        if self.require_determinism && !function.deterministic {
+            return Err(self.stop(
+                at,
+                Diagnostic::error(
+                    "E0807",
+                    at.span,
+                    format!(
+                        "verification would call the nondeterministic host function `{}::{}`",
+                        function.module, function.name
+                    ),
+                )
+                .with_help("use a deterministic function in the verified document"),
+            ));
+        }
         let (module, name, result, callable) = (
             function.module.clone(),
             function.name.clone(),

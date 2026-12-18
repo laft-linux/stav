@@ -57,7 +57,7 @@ The first digits of a code name the area it belongs to.
 | [E0305](#e0305) | a binding used in its own definition or before it |
 | [E0306](#e0306) | a name, field or key given more than once |
 | [E0307](#e0307) | a call of a priority marker while a binding of that name is in scope |
-| [E0308](#e0308) | two fields of a struct that are output under the same key |
+| [E0308](#e0308) | two struct fields with the same output key |
 | [E0309](#e0309) | a field key that interpolates an expression |
 | [E0310](#e0310) | an attribute set twice in one body, where the host asks for unique attributes |
 | [E0401](#e0401) | a type mismatch |
@@ -137,9 +137,10 @@ The first digits of a code name the area it belongs to.
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
-| [E0804](#e0804) | a value that cannot be rendered in the requested format |
+| [E0804](#e0804) | a value that cannot be rendered in the requested JSON, TOML or YAML format |
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
 | [E0806](#e0806) | a value that fails a `check` of its struct |
+| [E0807](#e0807) | a value or schema that cannot be written as Stav data |
 | [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [E0825](#e0825) | a persisted continuation that no longer names a function of the expected type |
@@ -1060,7 +1061,7 @@ Rename the binding. The binding itself stays usable as a value, so only the call
 
 ### E0308
 
-Two fields of one struct are output under the same key. A field without `as` is output under its name, so `accept: Str` takes the key `accept` as much as `accept: Str as "accept"` does. A `hidden` field takes no key and cannot cause this.
+Two fields of one struct have the same key in the evaluated value. A field without `as` uses its declared name, so `accept: Str` takes the key `accept` as much as `accept: Str as "accept"` does. A `hidden` field takes no key and cannot cause this.
 
 <!-- file: e0308.stav -->
 
@@ -1091,7 +1092,7 @@ Give one of the two fields another key with `as`, or rename it.
 
 ### E0309
 
-The key of a field, the string after `as`, interpolates an expression. A key must be known without evaluating anything, since it decides where the value of the field is written in every output.
+The key of a field, the string after `as`, interpolates an expression. A key must be known without evaluating anything, because the evaluated struct stores the field under that key. JSON, TOML and YAML use the key. Stav source uses the declared field name.
 
 <!-- file: e0309.stav -->
 
@@ -3141,7 +3142,7 @@ Give a value that meets the constraint.
 
 ### E0804
 
-A value cannot be expressed in the requested output format. TOML needs a table at the top, so a list or a scalar cannot be rendered on its own, and a list cannot mix tables and other values.
+The JSON, TOML or YAML renderer cannot express the value in the requested format. TOML needs a table at the top, so a list or a scalar cannot be rendered on its own, and a list cannot mix tables and other values.
 
 <!-- file: e0804.stav -->
 
@@ -3213,6 +3214,10 @@ error[E0806]: a check of `Service` fails
 ```
 
 Change the value so that `c` holds, change the rule, or give the field a default that keeps it. A rule that needs what the root does not hold, such as a package index, belongs to the host.
+
+### E0807
+
+The value cannot be written as a Stav document of the checked root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. Host symbol types, references and `FnName` types are unsupported. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The generated document must evaluate to the supplied value with hidden defaults and the host’s implicit parts.
 
 ### E0821
 

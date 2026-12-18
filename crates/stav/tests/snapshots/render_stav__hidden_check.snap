@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 163
+expression: diagnostics
+---
+error[E0806]: a check of `Root` fails
+  --> app/generated/out.stav:1:1
+  label: app/generated/out.stav:1:1: token required
+  label: schema.stav:1:43: check declared here

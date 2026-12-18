@@ -1,6 +1,7 @@
-//! Rendering values as JSON, TOML and YAML.
+//! Rendering values as Stav, JSON, TOML and YAML.
 
 pub(crate) mod json;
+mod stav;
 pub(crate) mod toml;
 pub(crate) mod yaml;
 
@@ -8,7 +9,7 @@ use std::fmt;
 
 use crate::value::{AttrPath, Value};
 
-/// A text format that values render to.
+/// A text format for [`Value::render`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     /// JSON, pretty printed.
@@ -51,8 +52,8 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// The text of a value that renders as a string in every format: a string,
-/// a symbol, a reference, a path or a variant without payload.
+/// The string representation of a string, symbol, reference, path or nullary
+/// variant in JSON, TOML and YAML.
 pub(crate) fn text(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
     Some(match value {
         Value::Str(s) | Value::Ref(s) | Value::Symbol { text: s, .. } => s.as_str().into(),
@@ -64,7 +65,7 @@ pub(crate) fn text(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
     })
 }
 
-/// Returns the text a path renders as: `./` and the path relative to its
+/// Returns the spelling used in JSON, TOML and YAML, with `./` before the path relative to its
 /// import root, or `.` for the import root itself.
 pub(crate) fn path_text(rel: &str) -> String {
     if rel.is_empty() {
@@ -74,9 +75,8 @@ pub(crate) fn path_text(rel: &str) -> String {
     }
 }
 
-/// The entries of a value that renders as an object, a table or a
-/// mapping: a struct, a map, or a variant with payload as an object with
-/// the variant name as its one key.
+/// The entries of a struct, map or variant payload in JSON, TOML and YAML.
+/// A variant with payload has its name as its one key.
 pub(crate) enum Entries<'a> {
     Fields(&'a [(String, Value)]),
     Variant(&'a str, &'a [(String, Value)]),

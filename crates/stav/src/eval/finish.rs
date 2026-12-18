@@ -38,7 +38,7 @@ impl<'c> Eval<'c> {
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
             self.check_capabilities(root)?;
-            let value = root.to_value(&self.c.types, &self.c.import_roots);
+            let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, &value);
             self.collect_symbols(root, &mut Vec::new(), &mut symbols);
             return Ok((value, self.walk_spans(&[NodeId::ROOT]), symbols));
@@ -112,7 +112,7 @@ impl<'c> Eval<'c> {
             if let Some(End::Value(value)) = at_field(|e| matches!(e, End::Value(_))) {
                 fields.push((
                     key.clone(),
-                    value.to_value(&self.c.types, &self.c.import_roots),
+                    value.to_value(&self.c.types, &self.c.spec.import_roots),
                 ));
                 continue;
             }
@@ -386,7 +386,7 @@ impl<'c> Eval<'c> {
     ) -> R<Option<String>> {
         let shown = || {
             value
-                .to_value(&self.c.types, &self.c.import_roots)
+                .to_value(&self.c.types, &self.c.spec.import_roots)
                 .describe()
         };
         match predicate {

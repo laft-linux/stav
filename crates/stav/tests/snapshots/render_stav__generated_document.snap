@@ -1,0 +1,13 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 484
+expression: source
+---
+request = exact(
+  {
+    headers = { content_type = "text/plain" },
+    choice  = Choice.path(n = 2),
+    lines   = { "a" = ["one\ntwo", "a\"b\\c"] },
+    file    = path("./x"),
+  },
+)

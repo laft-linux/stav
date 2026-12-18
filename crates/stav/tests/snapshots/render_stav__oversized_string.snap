@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the quoted text exceeds the source file size limit
+  --> schema.stav:1:8
+  help: shorten the text or its relative path spelling

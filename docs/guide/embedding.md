@@ -151,13 +151,23 @@ primary: https://a.example.org (weight 90)
 | `Ref<T>`, symbol types | `String`, or a type of your own that deserializes from a string |
 | `Data` | any type that matches its shape |
 
-A `Path` renders as its path relative to its import root, such as `./files/x.conf`, so the rendering is the same wherever the files lie. A host that needs to read the file converts the path with `get`, or reads the import root and the relative path from `Value::Path`, which holds both. A `Value::Path` that a host passes where a `Data` value is expected, such as a host value for a `Data` field, becomes its rendered text `./...` and loses its import root, so pass a path where a `Path` is expected when the program or the host needs the file.
+JSON, TOML and YAML represent a `Path` relative to its import root. For example, with import root `app`, the path `app/files/x.conf` renders as `./files/x.conf`. For a destination of `app/sub/out.stav`, `Checked::render_stav` writes `path("../files/x.conf")` because the path is relative to the destination file's parent directory. Both files must be in the same import root.
 
-`AttrPath::root()` names the whole value, and `AttrPath::new(["upstreams", "primary"])` names an attribute inside it. An element of a list or set is named by its position, counted from zero, so `AttrPath::new(["servers", "0"])` is the first element of `servers`. A payload field of a variant follows the name of the variant, the way the variant renders, so the field `cmd` of `ready = check(cmd = ["probe"])` is `ready.check.cmd`. A path that names no attribute, or a value that does not convert, is the error `E0805`.
+A host that needs to read the file converts the path with `get`, or reads the import root and the relative path from `Value::Path`, which holds both. A `Value::Path` that a host passes where a `Data` value is expected, such as a host value for a `Data` field, becomes its import-root-relative text and loses its import root, so pass a path where a `Path` is expected when the program or the host needs the file.
+
+`AttrPath::root()` names the whole value, and `AttrPath::new(["upstreams", "primary"])` names an attribute inside it. An element of a list or set is named by its position, counted from zero, so `AttrPath::new(["servers", "0"])` is the first element of `servers`. A payload field of a variant follows the name of the variant, so the field `cmd` of `ready = check(cmd = ["probe"])` is `ready.check.cmd`. A path that names no attribute, or a value that does not convert, is the error `E0805`.
 
 `Evaluated` can also render the value with `render(Format::Json)`, `Format::Toml` or `Format::Yaml`, give its canonical JSON with `to_canonical_json`, or hand out the `Value` tree itself with `value()`.
 
-The value is what any output shows. A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
+Use `checked.render_stav(destination, value, &limits)` to write a root value as a formatted Stav document. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
+
+Declare the root under its configured name in the host prelude. The document contains only assignments, using declared field names and leaving hidden fields to their defaults. After unwrapping `Option`, a top-level field declared as a scalar or an all-nullary sum uses a plain assignment. Composite types and `Data` use `exact(...)` for every value, including scalars and `none`. When a bare variant name would resolve to another meaning or produce a warning, the renderer writes `Type.variant`. A shadowed type qualifier prevents rendering when the variant needs it.
+
+In a `Data` field, the renderer accepts plain scalars, paths, lists, sets and maps whose keys are in string order. A local `let` with a built-in element type distinguishes a set from a list, even when empty, as in `(let items: Set<Int> = [] in items)`. A struct or variant requires a statically typed field. The public `Value::Map` stores variant keys as strings. Inside `Data`, a map with those keys in string order renders as a string-keyed map.
+
+A missing hidden default, a host symbol, a reference, a `FnName` type or a path from another import root produces [E0807](/reference/error-codes#e0807).
+
+A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
 
 ## Call a function
 

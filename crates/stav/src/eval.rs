@@ -205,7 +205,7 @@ impl Drop for Evaluated {
 }
 
 /// The fields of each struct that has a renamed or a hidden field: from
-/// the name of every field to the key it is output under, or to `None`
+/// the name of every field to its key in the value, or to `None`
 /// when it is hidden. A path names a field by its name, and the public
 /// value holds keys, so the table translates one into the other. A field
 /// whose key is its name is looked up as written.
@@ -216,10 +216,9 @@ struct FieldKeys(BTreeMap<String, BTreeMap<String, Option<String>>>);
 /// hidden field.
 #[derive(Clone, Copy)]
 enum Step<'k> {
-    /// The field is output under its name, as every field of a struct
-    /// outside the table is.
+    /// The field uses its declared name as its key, as fields outside the table do.
     Written,
-    /// The field is output under another key.
+    /// The field has a different key in the value.
     Key(&'k str),
     /// The field is hidden.
     Hidden,
@@ -261,8 +260,8 @@ impl FieldKeys {
                     e.insert(fields);
                 }
                 // A second struct of the same name: nothing in the value
-                // tells the two apart, so a field that they output
-                // differently is looked up as written.
+                // tells the two apart, so a field with different keys
+                // in the two structs is looked up as written.
                 Entry::Occupied(mut e) => {
                     let known = e.get_mut();
                     let names: BTreeSet<String> =
@@ -278,7 +277,7 @@ impl FieldKeys {
         Self(table)
     }
 
-    /// Returns how the field `name` of the struct value `value` is output.
+    /// Returns how to look up the declared field `name` in `value`.
     fn step<'k>(&'k self, value: &Value, name: &str) -> Step<'k> {
         let Value::Struct { name: struct_, .. } = value else {
             return Step::Written;
@@ -309,8 +308,8 @@ impl Evaluated {
 
     /// Returns the value of the attribute at `path`.
     ///
-    /// A path names a field as it is written in the source, whatever key
-    /// the field is output under.
+    /// A path names a field as it is written in the source, whatever its key
+    /// in the value.
     ///
     /// # Errors
     ///
@@ -393,8 +392,7 @@ impl Evaluated {
     /// of a set returns the spans of every element equal to it.
     ///
     /// A payload field of a variant is named through the name of the
-    /// variant, the way [`Value::at`] steps into it and the variant
-    /// renders, as in `ready.check.cmd` for the field `cmd` of
+    /// variant, as in [`Value::at`]. For example, use `ready.check.cmd` for the field `cmd` of
     /// `ready = check(cmd = ["probe"])`. The variant returns the span of
     /// the call that wrote it, and a payload field the span of its
     /// argument. Inside a value, the fields and keys that a struct or map
@@ -409,7 +407,7 @@ impl Evaluated {
     /// returns no spans, except the path of an entry that `absent`
     /// deleted, which returns what wrote the entry and the `absent`. A
     /// path names a field as it is written in the
-    /// source, whatever key the field is output under, and a hidden
+    /// source, whatever the field's key in the value, and a hidden
     /// field has spans although it is in no value.
     ///
     /// # Examples
@@ -753,6 +751,21 @@ impl Checked {
         values: &HostValues,
         paths: &[AttrPath],
     ) -> Result<Evaluated, Diagnostics> {
+        self.evaluate_paths(limits, values, paths, false)
+    }
+
+    /// Evaluates the generated document, stopping before any nondeterministic host call.
+    pub(crate) fn verify_rendered_value(&self, limits: &Limits) -> Result<Evaluated, Diagnostics> {
+        self.evaluate_paths(limits, &HostValues::new(), &[AttrPath::root()], true)
+    }
+
+    fn evaluate_paths(
+        &self,
+        limits: &Limits,
+        values: &HostValues,
+        paths: &[AttrPath],
+        require_determinism: bool,
+    ) -> Result<Evaluated, Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
         }
@@ -791,6 +804,7 @@ impl Checked {
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
         let mut eval = Eval::new(self, *limits, Some((root, root_ty)), None, None);
+        eval.require_determinism = require_determinism;
         eval.selection.paths = paths;
         eval.selection.listed = listed;
         let inputs = eval.host_inputs(values);
@@ -933,6 +947,7 @@ pub(crate) struct Eval<'c> {
     limits: Limits,
     /// The depth limit in force, clamped where a stack cannot grow.
     depth: u32,
+    require_determinism: bool,
     steps: u64,
     bytes: u64,
     pub(crate) nesting: u32,
@@ -1016,6 +1031,7 @@ impl<'c> Eval<'c> {
             depth,
             deadline,
             cancel,
+            require_determinism: false,
             steps: 0,
             bytes: 0,
             nesting: 0,

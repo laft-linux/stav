@@ -1,0 +1,8 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 229
+expression: diagnostics
+---
+error[E0807]: field `Root.item`: the set in Data requires distinct elements of one type in canonical order
+  --> schema.stav:1:8
+  help: supply distinct elements of one type in canonical order

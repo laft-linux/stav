@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/render_stav.rs
+assertion_line: 454
+expression: errors
+---
+error[E0807]: the written `Root.n` evaluates to a different value
+  --> schema.stav:1:8
+  label: implicit.stav:1:11: winning contribution
+  help: make the supplied value and the winning contribution agree

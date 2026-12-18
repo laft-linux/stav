@@ -144,7 +144,7 @@ impl<'c> Eval<'c> {
                 Err(self.bug(at.file, at.span, "a parse reached the first-order builtins"))
             }
             Builtin::ToJson => {
-                let value = a.to_value(&self.c.types, &self.c.import_roots);
+                let value = a.to_value(&self.c.types, &self.c.spec.import_roots);
                 let json = value.to_canonical_json();
                 value.drop_deep();
                 self.new_str(json, at)
