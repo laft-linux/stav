@@ -15,6 +15,7 @@ workspace = true
 
 [features]
 default = []
+test-support = []
 http = ["dep:ureq"]
 
 [dependencies]

@@ -6,10 +6,11 @@
 //! definition, completion, formatting and the outline of a document. The
 //! `stav lsp` command runs it.
 //!
-//! A document that declares a struct named `Root` is checked as the entry
+//! The server checks a package manifest against its data schema.
+//! A program that declares a struct named `Root` is checked as the entry
 //! of a configuration root, and evaluated for its evaluation errors. Any
 //! other document is checked as a library. The document's directory is the
-//! import root, its `stav.pkg` enables packages, and the open documents are
+//! import root, its `stav.pkg.stav` enables packages, and the open documents are
 //! read from the editor while every other file is read from disk.
 //!
 //! # Examples

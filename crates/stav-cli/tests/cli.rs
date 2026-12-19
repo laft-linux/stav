@@ -7,6 +7,7 @@ use std::process::Command;
 
 mod support;
 
+use stav_caps::test_support::supports_exclusive_rename;
 use support::{fixture, stav};
 
 use insta::assert_snapshot;
@@ -1147,9 +1148,2398 @@ fn profile_script_applies_to_check_and_eval() {
 
 const MANIFEST: &str = "name = \"app\"\nversion = \"1.0.0\"\n";
 
+const CACHE_TREE: &str =
+    "cache/stav/pkgs/b3-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn fetch_refuses_cached_directories_before_migration_or_lock_writes() {
+    let dir = fixture("fetch_cache_root", &[]);
+    let nested = format!("{CACHE_TREE}/nested");
+    fs::create_dir_all(dir.join(&nested)).unwrap();
+    fs::write(dir.join(CACHE_TREE).join("stav.pkg"), MANIFEST).unwrap();
+    fs::write(dir.join(&nested).join("stav.pkg.stav"), MANIFEST).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(CACHE_TREE, dir.join("alias")).unwrap();
+    for target in [
+        CACHE_TREE,
+        &nested,
+        #[cfg(unix)]
+        "alias",
+        #[cfg(unix)]
+        "alias/nested",
+    ] {
+        let output = stav(&dir, &["fetch", target], "");
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains("cannot fetch into the package cache"),
+            "{output}"
+        );
+        assert!(!dir.join(target).join("stav.lock").exists());
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join(CACHE_TREE).join("stav.pkg")).unwrap(),
+        MANIFEST
+    );
+    assert!(!dir.join(CACHE_TREE).join("stav.pkg.stav").exists());
+    let output = stav(&dir, &["check", CACHE_TREE], "");
+    assert!(
+        output.contains("cannot migrate a cached package"),
+        "{output}"
+    );
+    assert!(!dir.join("cache/stav/tmp").exists());
+
+    let local = "cache/stav/pkgs/../pkgs-local";
+    fs::create_dir_all(dir.join(local)).unwrap();
+    fs::write(dir.join(local).join("stav.pkg.stav"), MANIFEST).unwrap();
+    let output = stav(&dir, &["fetch", local], "");
+    assert!(
+        output.starts_with("status: 0") && dir.join(local).join("stav.lock").is_file(),
+        "{output}"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join(local), dir.join(CACHE_TREE).join("link")).unwrap();
+        let output = stav(&dir, &["fetch", "alias/link"], "");
+        assert!(
+            output.contains("cannot fetch into the package cache"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn linked_cache_tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = fixture(name, files);
+    let tree = dir.join(CACHE_TREE);
+    let parent = tree.parent().expect("cache tree path has a parent");
+    fs::create_dir_all(parent).expect("cache tree parent can be created");
+    std::os::unix::fs::symlink(dir.join("external"), tree)
+        .expect("cache tree can be linked to the external directory");
+    std::os::unix::fs::symlink(CACHE_TREE, dir.join("local"))
+        .expect("local path can be linked to the cache tree");
+    dir
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_preserves_manifests_and_locks_through_a_linked_cache_tree() {
+    for filename in ["stav.pkg", "stav.pkg.stav"] {
+        let dir = linked_cache_tree(
+            "fetch_linked_cache_tree",
+            &[(&format!("external/{filename}"), MANIFEST)],
+        );
+        let output = stav(&dir, &["fetch", "local"], "");
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains("cannot fetch into the package cache"),
+            "{output}"
+        );
+        let external = dir.join("external");
+        assert_eq!(
+            fs::read_to_string(external.join(filename)).unwrap(),
+            MANIFEST
+        );
+        assert_eq!(fs::read_dir(external).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_rejects_path_dependencies_through_a_linked_cache_tree() {
+    let dir = linked_cache_tree(
+        "check_linked_cache_tree",
+        &[(
+            "external/stav.pkg.stav",
+            &format!("{MANIFEST}deps.dep.path = \"../dep\"\n"),
+        )],
+    );
+    let output = stav(&dir, &["check", "local"], "");
+    assert!(
+        !output.starts_with("status: 0")
+            && output.contains("E0726")
+            && output.contains("local/stav.pkg.stav:3:"),
+        "{output}"
+    );
+}
+
+#[test]
+fn downloaded_manifests_apply_the_package_schema_at_cli_entry_points() {
+    let dir = fixture("check_cache_manifest", &[]);
+    let manifest = format!("{CACHE_TREE}/stav.pkg.stav");
+    let main = format!("{CACHE_TREE}/main.stav");
+    let text = format!("{MANIFEST}deps.b.path = \"../b\"\n");
+    fs::create_dir_all(dir.join(CACHE_TREE)).unwrap();
+    fs::write(dir.join(&manifest), &text).unwrap();
+    fs::write(dir.join(&main), "struct Root {}\n").unwrap();
+    #[cfg(unix)]
+    {
+        fs::rename(dir.join(&manifest), dir.join(CACHE_TREE).join("data")).unwrap();
+        std::os::unix::fs::symlink("data", dir.join(&manifest)).unwrap();
+        std::os::unix::fs::symlink(CACHE_TREE, dir.join("alias")).unwrap();
+        std::os::unix::fs::symlink(&manifest, dir.join("alias.stav")).unwrap();
+        fs::create_dir(dir.join("local")).unwrap();
+        std::os::unix::fs::symlink(dir.join(&manifest), dir.join("local/stav.pkg.stav")).unwrap();
+        fs::write(dir.join("local/main.stav"), "struct Root {}\n").unwrap();
+    }
+    for args in [
+        vec!["check", CACHE_TREE],
+        vec!["check", &manifest],
+        vec!["check", &main],
+        vec!["eval", &main],
+        vec!["call", &main, "f"],
+        vec!["why", &main, "value"],
+        vec!["repl", "--root-dir", CACHE_TREE],
+        vec!["check", "--root-dir", ".", &manifest],
+        #[cfg(unix)]
+        vec!["check", "alias"],
+        #[cfg(unix)]
+        vec!["check", "alias/stav.pkg.stav"],
+        #[cfg(unix)]
+        vec!["check", "alias.stav"],
+        #[cfg(unix)]
+        vec!["check", "--root-dir", ".", "alias.stav"],
+        #[cfg(unix)]
+        vec!["check", "local/main.stav"],
+        #[cfg(unix)]
+        vec!["fetch", "local"],
+    ] {
+        let output = stav(&dir, &args, if args[0] == "repl" { "1\n" } else { "" });
+        assert!(
+            !output.starts_with("status: 0") && output.contains("E0726") && output.contains(":3:"),
+            "{args:?} {output}"
+        );
+    }
+
+    let local = CACHE_TREE.strip_prefix("cache/").unwrap();
+    for root in [
+        local,
+        "cache/stav/pkgs/b3-short",
+        &format!("{CACHE_TREE}/nested"),
+    ] {
+        fs::create_dir_all(dir.join(root)).unwrap();
+        fs::write(dir.join(root).join("stav.pkg.stav"), &text).unwrap();
+        fs::write(dir.join(root).join("main.stav"), "struct Root {}\n").unwrap();
+        for entry in [root.to_owned(), format!("{root}/stav.pkg.stav")] {
+            let output = stav(&dir, &["check", &entry], "");
+            assert!(output.starts_with("status: 0"), "{entry}: {output}");
+        }
+        let output = stav(&dir, &["check", &format!("{root}/main.stav")], "");
+        assert!(
+            output.contains("E0723") && output.contains("stav.lock"),
+            "{root}: {output}"
+        );
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_stav"))
+        .args(["check", local])
+        .current_dir(&dir)
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn cache_lock_errors_direct_the_reader_to_the_consuming_project() {
+    let dir = fixture("cache_lock_guidance", &[]);
+    for root in [CACHE_TREE, "local"] {
+        let package = dir.join(root);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("stav.pkg.stav"), MANIFEST).unwrap();
+        fs::write(package.join("main.stav"), "struct Root {}\n").unwrap();
+        for (lock, local_help) in [
+            (None, "run `stav fetch`"),
+            (Some("invalid"), "run `stav fetch --update`"),
+            (
+                Some(r#"{"format":1,"packages":{"a":{"version":"1","path":"../a"}}}"#),
+                "run `stav fetch --update`",
+            ),
+        ] {
+            if let Some(lock) = lock {
+                fs::write(package.join("stav.lock"), lock).unwrap();
+            }
+            let output = stav(&dir, &["check", &format!("{root}/main.stav")], "");
+            assert!(output.contains("E0723"), "{output}");
+            if root == CACHE_TREE {
+                assert!(
+                    output.contains("consuming project") && !output.contains(local_help),
+                    "{output}"
+                );
+            } else {
+                assert!(output.contains(local_help), "{output}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn checks_report_a_broken_legacy_manifest_until_the_current_name_exists() {
+    let dir = fixture(
+        "broken_legacy_manifest",
+        &[("main.stav", "struct Root {}\n")],
+    );
+    std::os::unix::fs::symlink("missing", dir.join("stav.pkg")).unwrap();
+    for entry in [".", "main.stav"] {
+        let output = stav(&dir, &["check", entry], "");
+        assert!(
+            output.contains("stav.pkg`")
+                && output.contains("stav.pkg.stav")
+                && output.contains("repair the broken symbolic link"),
+            "{output}"
+        );
+    }
+    fs::write(dir.join("stav.pkg.stav"), MANIFEST).unwrap();
+    let output = stav(&dir, &["check", "."], "");
+    assert!(output.starts_with("status: 0"), "{output}");
+    let output = stav(&dir, &["check", "main.stav"], "");
+    assert!(
+        output.contains("E0723") && output.contains("stav.lock"),
+        "{output}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fmt_checks_piped_text_through_dev_stdin() {
+    let output = stav(
+        &fixture("fmt_dev_stdin", &[]),
+        &["fmt", "--check", "/dev/stdin"],
+        "x = 1\n",
+    );
+    assert_eq!(output, "status: 0\n--- stdout\n--- stderr\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fmt_checks_an_unlinked_stdin_file_through_descriptor_paths() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let dir = fixture(
+        "fmt_unlinked_stdin",
+        &[("input", "struct Root {}\n"), ("cache/stav.pkg", "")],
+    );
+    let path = dir.join("input");
+    let input = fs::File::open(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(input.metadata().unwrap().nlink(), 0);
+    symlink("/dev/stdin", dir.join("alias.stav")).unwrap();
+    symlink("/dev/stdin", dir.join("stav.pkg")).unwrap();
+    symlink("stav.pkg", dir.join("legacy.stav")).unwrap();
+
+    let check = |entry| {
+        Command::new(env!("CARGO_BIN_EXE_stav"))
+            .current_dir(&dir)
+            .args(["fmt", "--check", entry])
+            .stdin(input.try_clone().unwrap())
+            .output()
+            .unwrap()
+    };
+    for entry in ["/dev/stdin", "/proc/self/fd/0"] {
+        let output = check(entry);
+        assert!(output.status.success(), "{entry}: {output:?}");
+    }
+    // The descriptor description can also name an unrelated entry.
+    symlink("cache/stav.pkg", dir.join("input (deleted)")).unwrap();
+    let descriptor = PathBuf::from(format!("/proc/self/fd/{}", input.as_raw_fd()));
+    assert!(!stav::packages::in_package_cache(
+        &descriptor,
+        &dir.join("cache")
+    ));
+    let output = check("./alias.stav");
+    assert!(output.status.success(), "{output:?}");
+    let output = check("legacy.stav");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("renamed"),
+        "{output:?}"
+    );
+}
+
+fn assert_manual_migration(output: &str, dir: &Path, source: &str) {
+    assert!(
+        !output.starts_with("status: 0")
+            && output.contains("Before renaming manually")
+            && output.contains("stored source name is exactly `stav.pkg`")
+            && output.contains("destination is unused, including by a dangling symbolic link")
+            && output.contains("run `stav fetch`"),
+        "{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("stav.pkg")).expect("the legacy manifest remains readable"),
+        source
+    );
+    assert_eq!(
+        dir.join("stav.pkg.stav")
+            .symlink_metadata()
+            .expect_err("the destination remains unused")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn fetch_migrates_only_the_local_manifest_and_is_repeatable() {
+    let source = "name=\"app\"\nversion=\"1\"\n";
+    let dir = fixture(
+        "migrate_local_manifest",
+        &[
+            ("stav.pkg", source),
+            ("demo.config.stav", "struct Root {}\n"),
+        ],
+    );
+    let platform_supports_rename = cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    ));
+    let guidance = if platform_supports_rename {
+        "run `stav fetch` in its directory to migrate it"
+    } else {
+        "verify the destination is unused, rename the manifest manually, then run `stav fetch`"
+    };
+    for entry in [".", "stav.pkg", "demo.config.stav"] {
+        let output = stav(&dir, &["check", entry], "");
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains("renamed")
+                && output.contains("stav.pkg.stav")
+                && output.contains(guidance),
+            "{output}"
+        );
+    }
+    assert!(stav(&dir, &["fmt", "."], "").starts_with("status: 0"));
+    assert_eq!(fs::read_to_string(dir.join("stav.pkg")).unwrap(), source);
+    assert!(!dir.join("stav.pkg.stav").exists());
+    if !supports_exclusive_rename(&dir) {
+        for _ in 0..2 {
+            let output = stav(&dir, &["fetch", "."], "");
+            assert_manual_migration(&output, &dir, source);
+            if !platform_supports_rename {
+                assert!(
+                    output.contains("atomic migration is unavailable"),
+                    "{output}"
+                );
+            }
+        }
+        return;
+    }
+    for _ in 0..2 {
+        let output = stav(&dir, &["fetch", "."], "");
+        assert!(output.starts_with("status: 0"), "{output}");
+        assert_eq!(
+            fs::read_to_string(dir.join("stav.pkg.stav")).unwrap(),
+            source
+        );
+        assert!(!dir.join("stav.pkg").exists());
+    }
+    assert!(stav(&dir, &["fmt", "."], "").starts_with("status: 0"));
+    assert_eq!(
+        fs::read_to_string(dir.join("stav.pkg.stav")).unwrap(),
+        "name    = \"app\"\nversion = \"1\"\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_migrates_a_relative_manifest_link_in_place() {
+    let dir = fixture("relative_manifest_link", &[("data/manifest", MANIFEST)]);
+    let target = Path::new("data/manifest");
+    let legacy = dir.join("stav.pkg");
+    let destination = dir.join("stav.pkg.stav");
+    std::os::unix::fs::symlink(target, &legacy).unwrap();
+    let supported = supports_exclusive_rename(&dir);
+    for _ in 0..2 {
+        let output = stav(&dir, &["fetch", "."], "");
+        if !supported {
+            assert_manual_migration(&output, &dir, MANIFEST);
+            assert_eq!(fs::read_link(&legacy).unwrap(), target);
+            continue;
+        }
+        assert!(output.starts_with("status: 0"), "{output}");
+        assert_eq!(
+            fs::symlink_metadata(&legacy).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_link(&destination).unwrap(), target);
+        assert_eq!(fs::read_to_string(&destination).unwrap(), MANIFEST);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_preserves_a_manifest_link_with_an_invalid_target() {
+    let dir = fixture("invalid_manifest_link", &[("data/invalid", "name = 3\n")]);
+    let legacy = dir.join("stav.pkg");
+    for target in ["missing", "data", "data/invalid"] {
+        std::os::unix::fs::symlink(target, &legacy).unwrap();
+        let output = stav(&dir, &["fetch", "."], "");
+        assert!(
+            !output.starts_with("status: 0") && output.contains("stav.pkg"),
+            "{output}"
+        );
+        if target == "data/invalid" {
+            assert!(
+                output.starts_with("status: 1")
+                    && output.contains("error[E")
+                    && !output.contains("renamed to"),
+                "{output}"
+            );
+        }
+        assert_eq!(fs::read_link(&legacy).unwrap(), Path::new(target));
+        assert_eq!(
+            dir.join("stav.pkg.stav")
+                .symlink_metadata()
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        fs::remove_file(&legacy).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("data/invalid")).unwrap(),
+        "name = 3\n"
+    );
+}
+
+#[test]
+fn check_reads_the_child_manifest_of_a_directory_named_like_a_manifest() {
+    let dir = fixture(
+        "reserved_directory",
+        &[("stav.pkg.stav/stav.pkg.stav", MANIFEST)],
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("stav.pkg.stav", dir.join("alias")).unwrap();
+    for entry in [
+        "stav.pkg.stav",
+        #[cfg(unix)]
+        "alias",
+    ] {
+        let child = dir.join(entry).join("stav.pkg.stav");
+        fs::write(&child, MANIFEST).unwrap();
+        let output = stav(&dir, &["check", entry], "");
+        assert!(output.starts_with("status: 0"), "{output}");
+        fs::write(&child, "name = \"app\"\n").unwrap();
+        let output = stav(&dir, &["check", entry], "");
+        assert!(
+            output.contains("E0801") && output.contains(&format!("{entry}/stav.pkg.stav:1:1")),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn manifest_checks_respect_the_explicit_root() {
+    let dir = fixture(
+        "manifest_checks_respect_the_explicit_root",
+        &[
+            ("allowed/stav.pkg.stav", MANIFEST),
+            ("outside/stav.pkg.stav", "name = \"app\"\n"),
+            ("allowed/.git/stav.pkg.stav", "name = \"app\"\n"),
+        ],
+    );
+    let check = |root, entry| stav(&dir, &["check", "--root-dir", root, entry], "");
+    for entry in ["allowed", "allowed/stav.pkg.stav"] {
+        let output = check("allowed", entry);
+        assert!(output.starts_with("status: 0"), "{entry}: {output}");
+    }
+    for entry in ["outside", "outside/stav.pkg.stav"] {
+        let output = check("allowed", entry);
+        assert!(
+            output.starts_with("status: 1")
+                && output.contains("E0702")
+                && !output.contains("E0801"),
+            "{entry}: {output}"
+        );
+    }
+    let output = check("allowed", "allowed/.git");
+    assert!(
+        output.contains("E0701") && output.contains("never read"),
+        "{output}"
+    );
+    for (root, reason) in [
+        (
+            "missing",
+            "cannot read `missing`: no such file or directory",
+        ),
+        (
+            "allowed/stav.pkg.stav",
+            "`allowed/stav.pkg.stav` is not a directory",
+        ),
+    ] {
+        let output = check(root, "outside");
+        assert!(
+            output.starts_with("status: 3") && output.contains(reason),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn explicit_roots_precede_manifest_checks_and_program_refusals() {
+    let dir = fixture(
+        "outside_manifest_commands",
+        &[
+            ("allowed/data", MANIFEST),
+            ("new/stav.pkg.stav", MANIFEST),
+            ("old/stav.pkg", MANIFEST),
+        ],
+    );
+    for (folder, name) in [("new", "stav.pkg.stav"), ("old", "stav.pkg")] {
+        let entry = format!("{folder}/{name}");
+        assert_manifest_boundary(&dir, &entry, "E0702");
+        let output = stav(&dir, &["check", "--root-dir", "allowed", folder], "");
+        assert!(
+            output.contains("E0702") && output.contains(folder) && output.contains(name),
+            "{output}"
+        );
+    }
+}
+
+fn assert_manifest_boundary(dir: &Path, entry: &str, code: &str) {
+    let load = format!(":load ../{entry}\n");
+    for (args, input) in [
+        (&["check", "--root-dir", "allowed", entry][..], ""),
+        (&["eval", "--root-dir", "allowed", entry], ""),
+        (&["call", "--root-dir", "allowed", entry, "f"], ""),
+        (&["why", "--root-dir", "allowed", entry, "n"], ""),
+        (&["repl", "--root-dir", "allowed"], load.as_str()),
+    ] {
+        let human = stav(dir, args, input);
+        assert!(
+            human.starts_with("status: 1")
+                && human.contains(code)
+                && human.contains(entry)
+                && !human.contains("was renamed"),
+            "{args:?} {input} {human}"
+        );
+        let mut json_args = vec!["--message-format", "json"];
+        json_args.extend_from_slice(args);
+        let json = stav(dir, &json_args, input);
+        let stderr = json
+            .strip_prefix("status: 1\n--- stdout\n--- stderr\n")
+            .expect(&json);
+        let diagnostic: serde_json::Value = serde_json::from_str(stderr).expect(stderr);
+        assert_eq!(diagnostic["code"], code);
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(entry)),
+            "{json}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_roots_confine_the_path_supplying_the_manifest_role() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture("manifest_role_locations", &[("allowed/data", MANIFEST)]);
+    fs::create_dir(dir.join("outside")).unwrap();
+    fs::create_dir(dir.join("allowed/.jj")).unwrap();
+    symlink("../outside", dir.join("allowed/external")).unwrap();
+    for name in ["stav.pkg.stav", "stav.pkg"] {
+        symlink("../allowed/data", dir.join("outside").join(name)).unwrap();
+        symlink("../data", dir.join("allowed/.jj").join(name)).unwrap();
+        for (location, target, code) in [
+            ("outside", "../outside", "E0702"),
+            ("directory-link", "external", "E0702"),
+            ("vcs", ".jj", "E0701"),
+        ] {
+            let entry = format!("allowed/{location}-{name}");
+            symlink(format!("{target}/{name}"), dir.join(&entry)).unwrap();
+            assert_manifest_boundary(&dir, &entry, code);
+        }
+    }
+    fs::remove_file(dir.join("allowed/data")).unwrap();
+    for name in ["stav.pkg.stav", "stav.pkg"] {
+        assert_manifest_boundary(&dir, &format!("allowed/outside-{name}"), "E0702");
+    }
+    let old = dir.join("outside/stav.pkg");
+    fs::remove_file(&old).unwrap();
+    symlink("../allowed/stav.pkg.stav", &old).unwrap();
+    let entry = "allowed/outside-stav.pkg";
+    assert_manifest_boundary(&dir, entry, "E0702");
+    let output = stav(&dir, &["check", "--root-dir", ".", entry], "");
+    assert!(
+        output.contains(&format!("cannot read `{entry}`: no such file or directory")),
+        "{output}"
+    );
+    assert_manifest_conflict(&output);
+    fs::write(dir.join("allowed/data"), MANIFEST).unwrap();
+    fs::remove_file(&old).unwrap();
+    symlink("../allowed/data/child", &old).unwrap();
+    assert_manifest_boundary(&dir, "allowed/outside-stav.pkg", "E0702");
+    let output = stav(
+        &dir,
+        &["check", "--root-dir", ".", "allowed/outside-stav.pkg"],
+        "",
+    );
+    assert!(
+        output.contains("not a directory")
+            && output.contains("is occupied")
+            && output.contains("allowed/outside-stav.pkg"),
+        "{output}"
+    );
+}
+
+#[test]
+fn manifest_checks_compare_stored_directory_names_for_the_explicit_root() {
+    let program = "struct Root {}\n";
+    let dir = fixture(
+        "manifest_explicit_root_spelling",
+        &[("lower/stav.pkg.stav", program)],
+    );
+    let same_root = dir.join("LOWER").is_dir();
+    if !same_root {
+        fs::create_dir(dir.join("LOWER")).unwrap();
+        fs::write(dir.join("LOWER/stav.pkg.stav"), program).unwrap();
+    }
+    for (root, entry) in [
+        ("LOWER", "lower/stav.pkg.stav"),
+        ("lower", "LOWER/stav.pkg.stav"),
+    ] {
+        let output = stav(&dir, &["check", "--root-dir", root, entry], "");
+        let code = if same_root { "E0724" } else { "E0702" };
+        assert!(
+            output.starts_with("status: 1") && output.contains(code) && output.contains(entry),
+            "{root}, {entry}: {output}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let verbatim = dir.canonicalize().unwrap();
+        let mut components = verbatim.components();
+        let Some(std::path::Component::Prefix(prefix)) = components.next() else {
+            return;
+        };
+        let std::path::Prefix::VerbatimDisk(drive) = prefix.kind() else {
+            return;
+        };
+        let ordinary = PathBuf::from(format!("{}:", char::from(drive.to_ascii_lowercase())))
+            .join(components.as_path());
+        fs::create_dir(dir.join("outside")).unwrap();
+        fs::create_dir(dir.join("lower").join(".git")).unwrap();
+        fs::write(
+            dir.join("lower").join(".git").join("stav.pkg.stav"),
+            program,
+        )
+        .unwrap();
+        for (root, selected) in [(&verbatim, &ordinary), (&ordinary, &verbatim)] {
+            for (directory, parent, code) in [
+                ("lower", "lower", "E0724"),
+                ("outside", "lower", "E0702"),
+                ("lower", r"lower\.git", "E0701"),
+            ] {
+                let root = root.join(directory);
+                let entry = selected.join(parent).join("stav.pkg.stav");
+                let entry = entry.to_str().unwrap();
+                let output = stav(
+                    &dir,
+                    &["check", "--root-dir", root.to_str().unwrap(), entry],
+                    "",
+                );
+                assert!(
+                    output.starts_with("status: 1")
+                        && output.contains(code)
+                        && output.contains(entry),
+                    "{root:?}, {entry}: {output}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_manifest_root_checks_preserve_search_only_directory_boundaries() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = fixture(
+        "search_only_manifest_root",
+        &[("parent/App/inside/stav.pkg.stav", "struct Root {}\n")],
+    );
+    let parent = dir.join("parent");
+    let same = parent.join("app").is_dir();
+    if !same {
+        fs::create_dir_all(parent.join("app/inside")).unwrap();
+        fs::write(parent.join("app/inside/stav.pkg.stav"), "struct Root {}\n").unwrap();
+    }
+    for link in ["selected", "outside"] {
+        symlink("App", parent.join(link)).unwrap();
+    }
+    let mode = parent.metadata().unwrap().permissions();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
+    let cases = [
+        (
+            "parent/App",
+            "parent/app/inside/stav.pkg.stav",
+            if same { "E0724" } else { "E0702" },
+        ),
+        (
+            "parent/selected/inside",
+            "parent/selected/inside/stav.pkg.stav",
+            "E0724",
+        ),
+        (
+            "parent/selected/inside",
+            "parent/outside/inside/stav.pkg.stav",
+            "E0702",
+        ),
+        (
+            "parent/selected",
+            "parent/outside/inside/stav.pkg.stav",
+            "E0702",
+        ),
+    ];
+    let results =
+        cases.map(|(root, entry, _)| stav(&dir, &["check", "--root-dir", root, entry], ""));
+    fs::set_permissions(parent, mode).unwrap();
+    for ((root, entry, code), output) in cases.into_iter().zip(results) {
+        assert!(
+            output.starts_with("status: 1") && output.contains(code) && output.contains(entry),
+            "{root}, {entry}: {output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_manifest_parent_steps_select_the_physical_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture(
+        "confined_manifest_parent_steps",
+        &[
+            ("root/stav.pkg.stav", MANIFEST),
+            ("root/a/stav.pkg.stav", "struct Root {}\n"),
+            ("root/a/.git/stav.pkg.stav", MANIFEST),
+            ("other/stav.pkg.stav", MANIFEST),
+        ],
+    );
+    fs::create_dir(dir.join("root/a/b")).unwrap();
+    symlink("a/b", dir.join("root/down")).unwrap();
+    symlink("../root/a/b", dir.join("other/link")).unwrap();
+    symlink("root", dir.join("selected")).unwrap();
+    symlink("root", dir.join("separate")).unwrap();
+    for (root, entry, expected) in [
+        ("root", "root/down/../../stav.pkg.stav", "status: 0"),
+        ("root", "root/down/../stav.pkg.stav", "E0724"),
+        ("root", "root/down/../.git/stav.pkg.stav", "E0701"),
+        ("root", "root/down/../..", "status: 0"),
+        ("root", "./root/a/b/../../stav.pkg.stav", "status: 0"),
+        ("other/../root", "other/../root/stav.pkg.stav", "status: 0"),
+        ("root/down/..", "root/a/stav.pkg.stav", "E0724"),
+        ("root/down/..", "root/down/../stav.pkg.stav", "E0724"),
+        ("root/down/..", "root/stav.pkg.stav", "E0702"),
+        (
+            "root/down/../..",
+            "root/down/../../stav.pkg.stav",
+            "status: 0",
+        ),
+        ("selected", "selected/down/../../stav.pkg.stav", "status: 0"),
+        ("selected/a/..", "selected/stav.pkg.stav", "status: 0"),
+        ("selected/a/..", "separate/stav.pkg.stav", "E0702"),
+        ("root", "other/link/../../stav.pkg.stav", "E0702"),
+    ] {
+        let output = stav(&dir, &["check", "--root-dir", root, entry], "");
+        assert!(output.contains(expected), "{root}, {entry}: {output}");
+    }
+    let output = stav(
+        &dir.join("other"),
+        &["check", "--root-dir", "../root", "../root/stav.pkg.stav"],
+        "",
+    );
+    assert!(output.starts_with("status: 0"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_manifest_read_errors_name_the_selected_file() {
+    let dir = fixture("confined_manifest_read_errors", &[]);
+    fs::create_dir_all(dir.join("root/bad")).unwrap();
+    let entry = "root/bad/stav.pkg.stav";
+    let data = dir.join("root/bytes");
+    std::os::unix::fs::symlink("../bytes", dir.join(entry)).unwrap();
+    let check = |reason| {
+        let output = stav(&dir, &["check", "--root-dir", "root", entry], "");
+        assert!(
+            output.starts_with("status: 3")
+                && output.contains(&format!("cannot read `{entry}`: {reason}")),
+            "{output}"
+        );
+    };
+    fs::write(&data, [0xff]).unwrap();
+    check("not valid UTF-8");
+    fs::File::create(&data)
+        .unwrap()
+        .set_len(stav::MAX_SOURCE_LEN as u64 + 1)
+        .unwrap();
+    check("it is larger than");
+    fs::remove_file(&data).unwrap();
+    check("no such file or directory");
+    fs::rename(dir.join("root/bad"), dir.join("root/moved")).unwrap();
+    check("no such file or directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_links_respect_the_explicit_root() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture(
+        "manifest_links_respect_the_explicit_root",
+        &[
+            ("allowed/inside/stav.pkg.stav", "name = \"app\"\n"),
+            ("outside/stav.pkg.stav", "name = \"app\"\n"),
+        ],
+    );
+    symlink("../outside/stav.pkg.stav", dir.join("allowed/link.stav")).unwrap();
+    symlink(
+        "../allowed/inside/stav.pkg.stav",
+        dir.join("outside/link.stav"),
+    )
+    .unwrap();
+    symlink("../allowed/inside", dir.join("outside/package")).unwrap();
+    symlink("../outside", dir.join("allowed/external")).unwrap();
+    symlink("link.stav", dir.join("allowed/stav.pkg.stav")).unwrap();
+    symlink("inside/stav.pkg.stav", dir.join("allowed/inside.stav")).unwrap();
+    for entry in [
+        "allowed/link.stav",
+        "outside/link.stav",
+        "outside/package",
+        "outside/package/stav.pkg.stav",
+        "allowed/external/link.stav",
+        "allowed",
+    ] {
+        let output = stav(&dir, &["check", "--root-dir", "allowed", entry], "");
+        assert!(
+            output.starts_with("status: 1")
+                && output.contains("E0702")
+                && !output.contains("E0801"),
+            "{entry}: {output}"
+        );
+    }
+    let output = stav(
+        &dir,
+        &["check", "--root-dir", "allowed", "allowed/inside.stav"],
+        "",
+    );
+    assert!(
+        output.contains("E0801") && output.contains("allowed/inside.stav:1:1"),
+        "{output}"
+    );
+}
+
+#[test]
+fn check_validates_the_manifest_before_host_or_lock_discovery() {
+    let dir = fixture(
+        "check_manifest",
+        &[
+            ("sub/stav.pkg.stav", MANIFEST),
+            ("sub/stav.host", "invalid"),
+        ],
+    );
+    for entry in ["sub", "sub/stav.pkg.stav"] {
+        let output = stav(&dir, &["check", entry], "");
+        assert!(output.starts_with("status: 0"), "{output}");
+    }
+    for (source, code, location) in [
+        ("name = \"app\"\n", "E0801", "1:1"),
+        (
+            "#! interface 1 stav 0.1.0\nfn f() -> Int = 1\n",
+            "E0724",
+            "2:1",
+        ),
+    ] {
+        fs::write(dir.join("sub/stav.pkg.stav"), source).unwrap();
+        for entry in ["sub", "sub/stav.pkg.stav"] {
+            let output = stav(&dir, &["check", entry], "");
+            assert!(
+                output.contains(code) && output.contains(&format!("sub/stav.pkg.stav:{location}")),
+                "{output}"
+            );
+        }
+    }
+}
+
+#[test]
+fn program_commands_reject_the_manifest_as_source() {
+    let dir = fixture(
+        "manifest_program_commands",
+        &[("sub/stav.pkg.stav", "fn secret() -> Int = 42\n")],
+    );
+    assert_manifest_refusal(&dir, "./sub/stav.pkg.stav");
+}
+
+fn assert_manifest_refusal(dir: &Path, entry: &str) {
+    let load = format!(":load {entry}\n");
+    let eval = "a package manifest cannot be evaluated as a program";
+    for (command, stdin, status, message) in [
+        (&["call", entry, "secret"][..], "", 2, eval),
+        (&["eval", entry], "", 2, eval),
+        (&["why", entry, "value"], "", 2, eval),
+        (
+            &["repl"],
+            load.as_str(),
+            1,
+            "a package manifest cannot be loaded as program source",
+        ),
+    ] {
+        let prefix = format!("status: {status}\n--- stdout\n--- stderr\n");
+        let human = stav(dir, command, stdin);
+        assert!(
+            human.starts_with(&prefix)
+                && human.contains("error[E0704]")
+                && human.contains(message)
+                && human.contains(entry),
+            "{command:?} {human}"
+        );
+        let mut args = vec!["--message-format", "json"];
+        args.extend_from_slice(command);
+        let output = stav(dir, &args, stdin);
+        let stderr = output.strip_prefix(&prefix).expect(&output);
+        let diagnostic: serde_json::Value =
+            serde_json::from_str(stderr).expect("manifest refusal must emit valid JSON on stderr");
+        assert_eq!(diagnostic["code"], "E0704");
+        let reason = diagnostic["message"]
+            .as_str()
+            .expect("manifest refusal diagnostic must contain a string message");
+        assert!(
+            reason.contains(message) && reason.contains(entry),
+            "{args:?} {reason}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_aliases_are_data_at_cli_entry_points() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture(
+        "manifest_alias_entries",
+        &[
+            ("sub/stav.pkg.stav", MANIFEST),
+            ("demo.config.stav", "struct Root { n: Int = 4 }\n"),
+        ],
+    );
+    symlink("sub/stav.pkg.stav", dir.join("alias.stav")).unwrap();
+    symlink("demo.config.stav", dir.join("second.stav")).unwrap();
+    symlink("second.stav", dir.join("ordinary.stav")).unwrap();
+    let output = stav(&dir, &["eval", "ordinary.stav"], "");
+    assert!(
+        output.starts_with("status: 0") && output.contains("\"n\": 4"),
+        "{output}"
+    );
+
+    let output = stav(&dir, &["check", "alias.stav"], "");
+    assert!(output.starts_with("status: 0"), "{output}");
+    fs::write(dir.join("sub/stav.pkg.stav"), EDITOR).unwrap();
+    let output = stav(&dir, &["check", "alias.stav"], "");
+    assert!(
+        output.contains("E0724") && output.contains("alias.stav:"),
+        "{output}"
+    );
+    fs::remove_file(dir.join("sub/stav.pkg.stav")).unwrap();
+    symlink("../demo.config.stav", dir.join("sub/stav.pkg.stav")).unwrap();
+    let output = stav(&dir, &["check", "alias.stav"], "");
+    assert!(
+        output.contains("E0724") && output.contains("alias.stav:"),
+        "{output}"
+    );
+    let output = stav(&dir, &["check", "sub/stav.pkg.stav"], "");
+    assert!(output.contains("E0724"), "{output}");
+    let output = stav(&dir, &["eval", "sub/stav.pkg.stav"], "");
+    assert!(output.contains("package manifest"), "{output}");
+    fs::write(dir.join("demo.config.stav"), [0xff]).unwrap();
+    assert_manifest_refusal(&dir, "./alias.stav");
+}
+
+#[cfg(unix)]
+fn check_manifest_alias_reference(dir: &Path, statement: &str) -> String {
+    fs::write(
+        dir.join("main.stav"),
+        format!("{statement}\nstruct Root {{}}\n"),
+    )
+    .expect("the fixture program must be writable");
+    let output = stav(dir, &["check", "main.stav"], "");
+    assert!(output.starts_with("status: 1\n"), "{statement} {output}");
+    assert_eq!(output.matches("error[").count(), 1, "{statement} {output}");
+    assert!(output.contains("error[E0701]"), "{statement} {output}");
+    output
+}
+
+#[cfg(unix)]
+#[test]
+fn imports_and_includes_reject_a_manifest_alias() {
+    let dir = fixture(
+        "manifest_alias_import",
+        &[("sub/demo.config.stav", "let n = 1\n")],
+    );
+    std::os::unix::fs::symlink("demo.config.stav", dir.join("sub/stav.pkg.stav")).unwrap();
+    std::os::unix::fs::symlink("sub/stav.pkg.stav", dir.join("alias.stav")).unwrap();
+    for statement in ["import \"./alias.stav\" as lib", "include \"./alias.stav\""] {
+        let output = check_manifest_alias_reference(&dir, statement);
+        assert!(
+            output.contains("cannot read `alias.stav`") && output.contains("package manifest"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_aliases_get_migration_guidance_before_program_reads() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture(
+        "legacy_alias_program",
+        &[("old/program.stav", "struct Root {}\n")],
+    );
+    symlink("program.stav", dir.join("old/stav.pkg")).unwrap();
+    symlink("old/stav.pkg", dir.join("alias.stav")).unwrap();
+    for (args, input) in [
+        (&["check", "alias.stav"][..], ""),
+        (&["eval", "alias.stav"], ""),
+        (&["why", "alias.stav", "n"], ""),
+        (&["call", "alias.stav", "f"], ""),
+        (&["fmt", "--check", "alias.stav"], ""),
+        (&["repl"], ":load alias.stav\n"),
+    ] {
+        let output = stav(&dir, args, input);
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains("old/stav.pkg")
+                && output.contains("stav fetch"),
+            "{args:?} {output}"
+        );
+    }
+    for statement in ["import \"./alias.stav\" as p", "include \"./alias.stav\""] {
+        let output = check_manifest_alias_reference(&dir, statement);
+        assert!(
+            output.contains("cannot read `alias.stav`")
+                && output.contains("old/stav.pkg` was renamed to `stav.pkg.stav`"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn fmt_descends_into_explicit_directories_with_manifest_names() {
+    let dir = fixture("fmt_reserved_directory", &[]);
+    for name in ["stav.pkg", "stav.pkg.stav"] {
+        let child = dir.join(name).join("demo.config.stav");
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(&child, "n=1\n").unwrap();
+        let output = stav(&dir, &["fmt", name], "");
+        assert!(output.starts_with("status: 0"), "{output}");
+        assert_eq!(fs::read_to_string(child).unwrap(), "n = 1\n");
+    }
+}
+
+#[test]
+fn package_discovery_ignores_uppercase_manifest_names() {
+    let dir = fixture("uppercase_manifest_names", &[]);
+    for (folder, name) in [("legacy", "STAV.PKG"), ("current", "STAV.PKG.stav")] {
+        let package = dir.join(folder);
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join(name), MANIFEST).unwrap();
+        fs::write(package.join("main.stav"), "struct Root {}\n").unwrap();
+
+        let check = stav(&package, &["check", "."], "");
+        assert!(
+            !check.starts_with("status: 0") && !check.contains("was renamed"),
+            "{check}"
+        );
+        let check = stav(&package, &["check", "main.stav"], "");
+        assert!(check.starts_with("status: 0"), "{check}");
+        let fetch = stav(&dir, &["fetch", folder], "");
+        assert!(!fetch.starts_with("status: 0"), "{fetch}");
+        let mut names: Vec<_> = fs::read_dir(&package)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, [name, "main.stav"]);
+        assert_eq!(fs::read(package.join(name)).unwrap(), MANIFEST.as_bytes());
+    }
+    let source = "current/STAV.PKG.stav";
+    fs::write(dir.join(source), "struct Root { n: Int = 42 }\n").unwrap();
+    for path in [source, "current/stav.pkg.stav"] {
+        if dir.join(path).is_file() {
+            let result = stav(&dir, &["eval", path], "");
+            assert!(
+                result.starts_with("status: 0") && result.contains("\"n\": 42"),
+                "{result}"
+            );
+        }
+    }
+}
+
+#[test]
+fn program_diagnostics_keep_the_selected_entry_spelling() {
+    let dir = fixture(
+        "selected_entry_spelling",
+        &[("current/STAV.PKG.stav", "struct Root { n: Int = false }\n")],
+    );
+    for name in ["STAV.PKG.stav", "stav.pkg.stav"] {
+        let requested = format!("current/{name}");
+        if !dir.join(&requested).is_file() {
+            continue;
+        }
+        let path = requested.as_str();
+        let shown = Path::new("current").join(name);
+        for args in [
+            vec!["check", path],
+            vec!["eval", path],
+            vec!["why", path, "n"],
+            vec!["call", path, "f"],
+        ] {
+            let output = stav(&dir, &args, "");
+            assert!(output.starts_with("status: 1\n"), "{args:?} {output}");
+            assert!(output.contains("error[E0401]"), "{args:?} {output}");
+            assert!(
+                output.contains(&format!("{}:1:24", shown.display())),
+                "{args:?} {output}"
+            );
+        }
+    }
+}
+
+#[test]
+fn oversized_program_reports_the_selected_entry_spelling() {
+    let dir = fixture(
+        "oversized_entry_spelling",
+        &[(
+            "current/STAV.PKG.stav",
+            &" ".repeat(stav::MAX_SOURCE_LEN + 1),
+        )],
+    );
+    for name in ["STAV.PKG.stav", "stav.pkg.stav"] {
+        let requested = format!("current/{name}");
+        if !dir.join(&requested).is_file() {
+            continue;
+        }
+        let shown = Path::new("current").join(name);
+        let message = format!("`{}` is larger than 4 MiB", shown.display());
+        let human = stav(&dir, &["check", &requested], "");
+        assert!(human.starts_with("status: 1\n"), "{human}");
+        assert!(
+            human.contains(&format!("error[E0706]: {message}")),
+            "{human}"
+        );
+        let json = stav(&dir, &["check", "--message-format", "json", &requested], "");
+        assert!(json.starts_with("status: 1\n"), "{json}");
+        let diagnostic: serde_json::Value =
+            serde_json::from_str(json.split_once("--- stderr\n").unwrap().1).unwrap();
+        assert_eq!(diagnostic["code"], "E0706");
+        assert_eq!(diagnostic["message"], message);
+        assert_eq!(diagnostic["labels"].as_array().unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn why_shows_the_selected_entry_spelling_for_a_contribution() {
+    let dir = fixture(
+        "why_entry_spelling",
+        &[("current/STAV.PKG.stav", "struct Root { n: Int = 1 }\n")],
+    );
+    for name in ["STAV.PKG.stav", "stav.pkg.stav"] {
+        let requested = format!("current/{name}");
+        if !dir.join(&requested).is_file() {
+            continue;
+        }
+        let output = stav(&dir, &["why", &requested, "n"], "");
+        assert!(output.starts_with("status: 0\n"), "{output}");
+        let shown = Path::new("current").join(name);
+        assert!(
+            output.contains(&format!("{}:1:", shown.display())),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn json_labels_keep_the_selected_entry_and_imported_file_spellings() {
+    let duplicates = "let n = 1\nlet n = 2\n";
+    let dir = fixture(
+        "selected_label_spelling",
+        &[
+            (
+                "STAV.PKG.stav",
+                &format!("import \"./lib/STAV.PKG.stav\" as lib\nstruct Root {{}}\n{duplicates}"),
+            ),
+            ("lib/STAV.PKG.stav", duplicates),
+        ],
+    );
+    for entry in ["STAV.PKG.stav", "stav.pkg.stav"] {
+        if !dir.join(entry).is_file() {
+            continue;
+        }
+        let output = stav(&dir, &["check", "--message-format", "json", entry], "");
+        assert!(output.starts_with("status: 1\n"), "{output}");
+        let mut files = Vec::new();
+        for line in output.lines().filter(|line| line.starts_with('{')) {
+            let diagnostic: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(diagnostic["code"], "E0306", "{output}");
+            let labels = diagnostic["labels"].as_array().unwrap();
+            assert_eq!(labels.len(), 2, "{output}");
+            assert_eq!(labels[0]["primary"], true);
+            assert_eq!(labels[1]["primary"], false);
+            assert_eq!(labels[0]["file"], labels[1]["file"]);
+            files.push(PathBuf::from(labels[0]["file"].as_str().unwrap()));
+        }
+        files.sort();
+        let mut expected = [PathBuf::from(entry), Path::new("lib").join("STAV.PKG.stav")];
+        expected.sort();
+        assert_eq!(files, expected, "{output}");
+    }
+}
+
+#[test]
+fn fetch_preserves_an_occupied_case_alias_of_the_destination() {
+    let dir = fixture(
+        "occupied_case_alias",
+        &[("stav.pkg", MANIFEST), ("STAV.PKG.stav", "ordinary source")],
+    );
+    if !dir.join("stav.pkg.stav").is_file() {
+        return;
+    }
+    let output = stav(&dir, &["fetch", "."], "");
+    assert_manifest_conflict(&output);
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    for name in ["stav.pkg", "STAV.PKG.stav"] {
+        assert!(names.iter().any(|stored| stored == name), "{names:?}");
+    }
+    assert!(!dir.join("stav.lock").exists());
+    assert_eq!(fs::read_to_string(dir.join("stav.pkg")).unwrap(), MANIFEST);
+    assert_eq!(
+        fs::read_to_string(dir.join("STAV.PKG.stav")).unwrap(),
+        "ordinary source"
+    );
+}
+
+#[cfg(unix)]
+fn link_case_variants(path: &Path) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("the fixture has an ASCII entry name");
+    let mut variants = vec![name.to_ascii_uppercase()];
+    for (i, byte) in name.bytes().enumerate() {
+        if byte.is_ascii_lowercase() {
+            let mut variant = name.to_owned();
+            variant[i..=i].make_ascii_uppercase();
+            variants.push(variant);
+        }
+    }
+    for variant in variants {
+        let alias = path.with_file_name(variant);
+        if alias.symlink_metadata().is_err() {
+            fs::hard_link(path, alias).expect("the fixture supports hard links");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ambiguous_manifest_spellings_refuse_check_eval_and_formatting() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let source = "struct Root { n: Int =  42 }\n";
+    let dir = fixture(
+        "ambiguous_manifest_selections",
+        &[
+            ("sub/stav.pkg.stav", source),
+            (
+                "main.stav",
+                "import \"./linked.stav\" as lib\nstruct Root {}\n",
+            ),
+        ],
+    );
+    let sub = dir.join("sub");
+    let exact = sub.join("stav.pkg.stav");
+    let upper = "sub/STAV.PKG.STAV";
+    if dir.join(upper).exists() {
+        return;
+    }
+    link_case_variants(&exact);
+    let unicode = "sub/ſtav.pkg.stav";
+    fs::hard_link(&exact, dir.join(unicode)).unwrap();
+    fs::hard_link(&exact, sub.join("demo.config.stav")).unwrap();
+    symlink(upper, dir.join("linked.stav")).unwrap();
+
+    let check = |path| stav(&dir, &["check", "--root-dir", ".", path], "");
+    for path in [upper, unicode] {
+        assert!(check(path).starts_with("status: 0"));
+    }
+    let permissions = sub.metadata().unwrap().permissions();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o111)).unwrap();
+    let denied = fs::read_dir(&sub).is_err();
+    let outputs = denied.then(|| {
+        [upper, unicode, "linked.stav"].map(|path| {
+            [
+                check(path),
+                stav(&dir, &["eval", path], ""),
+                stav(&dir, &["fmt", path], ""),
+            ]
+        })
+    });
+    let imported = check("main.stav");
+    let ordinary = check("sub/demo.config.stav");
+    let manifest = check("sub/stav.pkg.stav");
+    fs::set_permissions(&sub, permissions).unwrap();
+    if let Some(outputs) = outputs {
+        for (commands, selected) in outputs.into_iter().zip([upper, unicode, upper]) {
+            for output in commands {
+                assert!(
+                    !output.starts_with("status: 0")
+                        && output.contains(selected)
+                        && output.contains("ambiguous")
+                        && output.contains("exact name `stav.pkg.stav`")
+                        && output.contains("allow directory listing"),
+                    "{output}"
+                );
+            }
+        }
+        assert!(
+            imported.contains("E0701") && imported.contains("ambiguous"),
+            "{imported}"
+        );
+    }
+    assert!(ordinary.starts_with("status: 0"), "{ordinary}");
+    assert!(manifest.contains("E0724"), "{manifest}");
+    assert_eq!(fs::read_to_string(exact).unwrap(), source);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_ambiguous_cached_manifest_cannot_select_the_local_schema() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = fixture("ambiguous_cached_manifest", &[]);
+    let tree = dir.join("cache/stav/pkgs").join(format!("b3-{A_HASH}"));
+    fs::create_dir_all(&tree).unwrap();
+    let cached = tree.join("stav.pkg.stav");
+    let upper = tree.join("STAV.PKG.STAV");
+    fs::write(
+        &cached,
+        "name = \"app\"\nversion = \"1\"\ndeps.b.path = \"../b\"\n",
+    )
+    .unwrap();
+    if upper.exists() {
+        return;
+    }
+    link_case_variants(&cached);
+    symlink(&upper, dir.join("stav.pkg.stav")).unwrap();
+    let permissions = tree.metadata().unwrap().permissions();
+    fs::set_permissions(&tree, fs::Permissions::from_mode(0o111)).unwrap();
+    let denied = fs::read_dir(&tree).is_err();
+    let output = stav(&dir, &["check", "."], "");
+    fs::set_permissions(&tree, permissions).unwrap();
+    if denied {
+        assert!(
+            output.contains("E0701")
+                && output.contains("ambiguous")
+                && output.contains("STAV.PKG.STAV"),
+            "{output}"
+        );
+    }
+    let output = stav(&dir, &["check", "."], "");
+    assert!(output.starts_with("status: 0"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unverified_legacy_name_requires_manual_verification() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture(
+        "unverified_legacy",
+        &[
+            ("app/stav.pkg", MANIFEST),
+            ("app/main.stav", "struct Root {}\n"),
+        ],
+    );
+    let app = dir.join("app");
+    let legacy = app.join("stav.pkg");
+    link_case_variants(&legacy);
+    let permissions = app.metadata().unwrap().permissions();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o311)).unwrap();
+    let denied = fs::read_dir(&app).is_err();
+    let results = denied.then(|| {
+        [
+            ["check", "app"],
+            ["check", "app/main.stav"],
+            ["check", "app/stav.pkg"],
+            ["fetch", "app"],
+        ]
+        .map(|args| stav(&dir, &args, ""))
+    });
+    fs::set_permissions(&app, permissions).unwrap();
+    if let Some(results) = results {
+        for output in results {
+            assert!(
+                !output.starts_with("status: 0")
+                    && output.contains("Verify the stored name")
+                    && output.contains("stav.pkg.stav"),
+                "{output}"
+            );
+            assert!(
+                !output.contains("move the conflicting") && !output.contains("move this entry"),
+                "{output}"
+            );
+        }
+        assert_eq!(fs::read_to_string(legacy).unwrap(), MANIFEST);
+        assert!(!app.join("stav.pkg.stav").exists());
+        assert!(!app.join("stav.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn locked_cache_reads_work_without_directory_listings() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for legacy in [false, true] {
+        let dir = package_project(
+            &format!("unlisted_cache_{legacy}"),
+            true,
+            &a_lock("https://example.com/a.tar.gz"),
+        );
+        let cache = dir.join("cache/stav/pkgs");
+        let tree = cache.join(format!("b3-{A_HASH}"));
+        let storage = dir.join("storage");
+        fs::rename(&tree, &storage).unwrap();
+        symlink(&storage, &tree).unwrap();
+        // Directory entries cannot be hard linked. All spellings point to the same symlink.
+        link_case_variants(&tree);
+        let current = storage.join("stav.pkg.stav");
+        if legacy {
+            let old = storage.join("stav.pkg");
+            fs::rename(&current, &old).unwrap();
+            link_case_variants(&old);
+        } else {
+            link_case_variants(&current);
+        }
+        let permissions = [&cache, &storage].map(|dir| dir.metadata().unwrap().permissions());
+        for dir in [&cache, &storage] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o111)).unwrap();
+        }
+        let results = [["check", "main.stav"], ["fetch", "."]].map(|args| stav(&dir, &args, ""));
+        for (dir, mode) in [&cache, &storage].into_iter().zip(permissions) {
+            fs::set_permissions(dir, mode).unwrap();
+        }
+        for output in results {
+            if legacy {
+                assert!(
+                    output.contains("E0721") && output.contains("stav fetch --update a"),
+                    "{output}"
+                );
+                assert!(!output.contains("remove `"), "{output}");
+            } else {
+                assert!(output.starts_with("status: 0"), "{output}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_locked_tree_lookup_error_is_reported_by_check_and_fetch() {
+    let dir = package_project(
+        "cache_tree_lookup_error",
+        false,
+        &a_lock("https://example.com/a.tar.gz"),
+    );
+    let cache = dir.join("cache/stav/pkgs");
+    fs::create_dir_all(&cache).unwrap();
+    let name = format!("b3-{A_HASH}");
+    std::os::unix::fs::symlink(&name, cache.join(&name)).unwrap();
+    for args in [["check", "main.stav"], ["fetch", "."]] {
+        let output = stav(&dir, &args, "");
+        assert!(
+            !output.starts_with("status: 0") && output.contains(&name) && !output.contains("E0721"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_reads_a_package_in_a_search_only_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture(
+        "search_only_package",
+        &[
+            ("app/stav.pkg.stav", MANIFEST),
+            ("app/main.stav", "struct Root {}\n"),
+            ("app/stav.lock", r#"{"format":1,"packages":{}}"#),
+        ],
+    );
+    let app = dir.join("app");
+    let uppercase = app.join("STAV.PKG.STAV");
+    if uppercase.exists() {
+        return;
+    }
+    let permissions = app.metadata().unwrap().permissions();
+    for with_uppercase in [false, true] {
+        if with_uppercase {
+            fs::write(&uppercase, "ordinary source").unwrap();
+        }
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o111)).unwrap();
+        let results = ["app", "app/stav.pkg.stav", "app/main.stav"]
+            .map(|entry| stav(&dir, &["check", entry], ""));
+        fs::set_permissions(&app, permissions.clone()).unwrap();
+        for output in results {
+            assert!(output.starts_with("status: 0"), "{output}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_reads_and_migrates_exact_names_without_listing_the_package() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture(
+        "write_search_package",
+        &[("app/stav.pkg", MANIFEST), ("app/stav.lock", "invalid")],
+    );
+    let app = dir.join("app");
+    if app.join("STAV.PKG").exists() {
+        return;
+    }
+    for name in ["STAV.PKG", "STAV.PKG.STAV"] {
+        fs::write(app.join(name), "ordinary source").unwrap();
+    }
+    let supported = supports_exclusive_rename(&app);
+    let permissions = app.metadata().unwrap().permissions();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o311)).unwrap();
+    // The invalid lock reports when each fetch has finished reading the manifest.
+    let results = [(); 2].map(|()| stav(&dir, &["fetch", "app"], ""));
+    fs::set_permissions(&app, permissions).unwrap();
+    for output in results {
+        if !supported {
+            assert_manual_migration(&output, &app, MANIFEST);
+            continue;
+        }
+        assert!(
+            output.contains("E0723") && output.contains("stav.lock"),
+            "{output}"
+        );
+    }
+    if supported {
+        assert!(!app.join("stav.pkg").exists());
+        assert_eq!(
+            fs::read_to_string(app.join("stav.pkg.stav")).unwrap(),
+            MANIFEST
+        );
+    }
+    for name in ["STAV.PKG", "STAV.PKG.STAV"] {
+        assert_eq!(
+            fs::read_to_string(app.join(name)).unwrap(),
+            "ordinary source"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn distinct_uppercase_source_in_a_search_only_directory_evaluates_and_imports() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture(
+        "search_only_manifest_directory",
+        &[
+            ("sub/stav.pkg.stav", MANIFEST),
+            (
+                "main.stav",
+                "import \"./sub/STAV.PKG.stav\" as lib\nstruct Root { n: Int = lib.answer }\n",
+            ),
+        ],
+    );
+    let sub = dir.join("sub");
+    let entry = "sub/STAV.PKG.stav";
+    if dir.join(entry).is_file() {
+        return;
+    }
+    fs::write(
+        dir.join(entry),
+        "let answer = 42\nstruct Root { n: Int = answer }\n",
+    )
+    .unwrap();
+    let permissions = sub.metadata().unwrap().permissions();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o111)).unwrap();
+    let results =
+        [entry, "main.stav"].map(|path| stav(&dir, &["eval", "--root-dir", ".", path], ""));
+    fs::set_permissions(sub, permissions).unwrap();
+    assert!(
+        results
+            .iter()
+            .all(|output| output.starts_with("status: 0") && output.contains("\"n\": 42")),
+        "direct evaluation:\n{}\nimport:\n{}",
+        results[0],
+        results[1]
+    );
+}
+
+#[test]
+fn check_uses_the_manifest_schema_for_filesystem_case_aliases() {
+    let program = "struct Root {}\n";
+    let dir = fixture(
+        "manifest_case_alias",
+        &[
+            ("sub/stav.pkg.stav", program),
+            ("sub/demo.config.stav", program),
+        ],
+    );
+    let check = |name| stav(&dir, &["check", "--root-dir", ".", name], "");
+    assert!(check("sub/demo.config.stav").starts_with("status: 0"));
+    let variant = "sub/STAV.PKG.stav";
+    if dir.join(variant).exists() {
+        let output = check(variant);
+        assert!(
+            output.contains("E0724") && output.contains(variant),
+            "{output}"
+        );
+    } else {
+        fs::write(dir.join(variant), program).unwrap();
+        let output = check(variant);
+        assert!(output.starts_with("status: 0"), "{output}");
+    }
+    let output = check("sub/stav.pkg.stav");
+    assert!(output.contains("E0724"), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_lookup_errors_preserve_the_cause_and_rename() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = fixture(
+        "legacy_lookup_errors",
+        &[
+            ("pkg/main.stav", "struct Root {}\n"),
+            ("pkg/private/data", MANIFEST),
+        ],
+    );
+    let package = dir.join("pkg");
+    let old = package.join("stav.pkg");
+    symlink("loop", package.join("loop")).unwrap();
+    symlink("pkg/stav.pkg", dir.join("alias.stav")).unwrap();
+    for target in ["loop", "main.stav/child", "private/data"] {
+        symlink(target, &old).unwrap();
+        let private = package.join("private");
+        let permissions = private.metadata().unwrap().permissions();
+        if target == "private/data" {
+            fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        if let Err(error) = old.metadata() {
+            let cause = error.kind().to_string();
+            let os_cause = error.to_string();
+            for (args, input) in [
+                (&["check", "pkg/stav.pkg"][..], ""),
+                (&["check", "alias.stav"], ""),
+                (&["fmt", "--check", "pkg/stav.pkg"], ""),
+                (&["fmt", "alias.stav"], ""),
+                (&["eval", "pkg/stav.pkg"], ""),
+                (&["why", "pkg/stav.pkg", "n"], ""),
+                (&["call", "pkg/stav.pkg", "f"], ""),
+                (&["repl"], ":load pkg/stav.pkg\n"),
+                (&["check", "pkg"], ""),
+                (&["check", "pkg/main.stav"], ""),
+                (&["fetch", "pkg"], ""),
+            ] {
+                let output = stav(&dir, args, input);
+                assert!(
+                    !output.starts_with("status: 0")
+                        && (output.contains(&cause) || output.contains(&os_cause))
+                        && output.contains("pkg/stav.pkg` was renamed to `stav.pkg.stav`")
+                        && !output.contains("broken symbolic link")
+                        && !output.contains("move this entry aside"),
+                    "{target} {args:?} {output}"
+                );
+            }
+        } else {
+            assert_eq!(target, "private/data");
+        }
+        fs::set_permissions(private, permissions).unwrap();
+        assert_eq!(fs::read_link(&old).unwrap(), Path::new(target));
+        assert!(!package.join("stav.pkg.stav").try_exists().unwrap());
+        fs::remove_file(&old).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_lookup_errors_preserve_cache_and_conflict_diagnostics() {
+    let dir = fixture(
+        "legacy_lookup_conflicts",
+        &[("local/stav.pkg.stav", MANIFEST)],
+    );
+    fs::create_dir_all(dir.join(CACHE_TREE)).unwrap();
+    for (parent, guidance) in [
+        ("local", "is occupied"),
+        (CACHE_TREE, "cannot migrate a cached package"),
+    ] {
+        let selected = format!("{parent}/stav.pkg");
+        let old = dir.join(&selected);
+        std::os::unix::fs::symlink("stav.pkg", &old).unwrap();
+        let cause = old.metadata().unwrap_err().kind().to_string();
+        let output = stav(&dir, &["check", &selected], "");
+        assert!(
+            output.contains(&cause) && output.contains("was renamed") && output.contains(guidance),
+            "{output}"
+        );
+        if parent == "local" {
+            assert_manifest_conflict(&output);
+            let output = stav(&dir, &["fetch", parent], "");
+            assert!(
+                output.contains(&cause) && output.contains(&selected),
+                "{output}"
+            );
+            assert_manifest_conflict(&output);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_lookup_errors_keep_unverified_spelling_and_conflict_guidance() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = fixture("legacy_unverified_loop", &[]);
+    let package = dir.join("pkg");
+    fs::create_dir(&package).unwrap();
+    let old = package.join("stav.pkg");
+    symlink("stav.pkg", &old).unwrap();
+    link_case_variants(&old);
+    symlink("pkg/stav.pkg", dir.join("alias.stav")).unwrap();
+    let cause = old.metadata().unwrap_err().kind().to_string();
+    let destination = package.join("stav.pkg.stav");
+    let permissions = package.metadata().unwrap().permissions();
+    for occupied in [false, true] {
+        if occupied {
+            symlink("missing", &destination).unwrap();
+        }
+        fs::set_permissions(&package, fs::Permissions::from_mode(0o311)).unwrap();
+        let results = fs::read_dir(&package).is_err().then(|| {
+            [
+                (["check", "pkg/stav.pkg"], "pkg/stav.pkg"),
+                (["check", "alias.stav"], "alias.stav"),
+                (["fetch", "pkg"], "pkg/stav.pkg"),
+                (["check", "pkg"], "pkg/stav.pkg"),
+            ]
+            .into_iter()
+            .filter(|(args, _)| !occupied || *args != ["check", "pkg"])
+            .map(|(args, path)| (stav(&dir, &args, ""), path))
+            .collect::<Vec<_>>()
+        });
+        fs::set_permissions(&package, permissions.clone()).unwrap();
+        if let Some(results) = results {
+            for (output, path) in results {
+                assert!(
+                    !output.starts_with("status: 0")
+                        && output.contains(&format!("cannot read `{path}`: {cause}"))
+                        && output.contains("permission denied")
+                        && output.contains("Verify the stored name is exactly `stav.pkg`")
+                        && !output.contains("was renamed"),
+                    "{output}"
+                );
+                if occupied {
+                    assert_manifest_conflict(&output);
+                }
+            }
+        }
+        assert_eq!(fs::read_link(&old).unwrap(), Path::new("stav.pkg"));
+        if occupied {
+            assert_eq!(fs::read_link(&destination).unwrap(), Path::new("missing"));
+        } else {
+            assert!(destination.symlink_metadata().is_err());
+        }
+        assert!(!package.join("stav.lock").exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn legacy_lookup_errors_keep_an_inaccessible_destination() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = fixture("legacy_destination_lookup", &[]);
+    let package = dir.join("pkg");
+    fs::create_dir(&package).unwrap();
+    let old = package.join("stav.pkg");
+    symlink("stav.pkg", &old).unwrap();
+    link_case_variants(&old);
+    // Both names use the same parent. Only the longer name exceeds the lookup limit.
+    let padding = nix::libc::PATH_MAX as usize - dir.as_os_str().len() - "/pkg/stav.pkg".len() - 1;
+    let parent = format!("{}/{}pkg", dir.display(), "/".repeat(padding));
+    let selected = format!("{parent}/stav.pkg");
+    let destination = format!("{parent}/stav.pkg.stav");
+    let cause = Path::new(&selected).metadata().unwrap_err().kind();
+    let dest_error = Path::new(&destination).symlink_metadata().unwrap_err();
+    assert_eq!(dest_error.raw_os_error(), Some(nix::libc::ENAMETOOLONG));
+    let permissions = package.metadata().unwrap().permissions();
+    for search_only in [false, true] {
+        if search_only {
+            fs::set_permissions(&package, fs::Permissions::from_mode(0o311)).unwrap();
+        }
+        let unverified = fs::read_dir(&package).is_err();
+        let [check, fetch] = [["check", selected.as_str()], ["fetch", parent.as_str()]]
+            .map(|args| stav(&dir, &args, ""));
+        fs::set_permissions(&package, permissions.clone()).unwrap();
+        assert!(
+            fetch.starts_with(if unverified { "status: 1" } else { "status: 3" }),
+            "{fetch}"
+        );
+        for output in [check, fetch] {
+            assert!(
+                output.contains(&format!("cannot read `{selected}`: {cause}"))
+                    && output.contains(&format!(
+                        "cannot read `{destination}`: {}",
+                        dest_error.kind()
+                    )),
+                "{output}"
+            );
+            if unverified {
+                assert!(
+                    output.contains("permission denied")
+                        && output.contains("Verify the stored name is exactly `stav.pkg`")
+                        && !output.contains("was renamed"),
+                    "{output}"
+                );
+            } else {
+                assert!(
+                    output.contains("was renamed to `stav.pkg.stav`"),
+                    "{output}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        fs::read_link(dir.join("pkg/stav.pkg")).unwrap(),
+        Path::new("stav.pkg")
+    );
+    assert!(!dir.join("pkg/stav.pkg.stav").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn denied_lookups_without_a_visible_legacy_entry_only_report_the_cause() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture("denied_package_lookup", &[("pkg/STAV.PKG", MANIFEST)]);
+    let package = dir.join("pkg");
+    let permissions = package.metadata().unwrap().permissions();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o000)).unwrap();
+    let results = package
+        .join("stav.pkg")
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        .then(|| {
+            [
+                ["check", "pkg/stav.pkg"],
+                ["fmt", "pkg/stav.pkg"],
+                ["fetch", "pkg"],
+            ]
+            .map(|args| stav(&dir, &args, ""))
+        });
+    fs::set_permissions(package, permissions).unwrap();
+    if let Some(results) = results {
+        for output in results {
+            assert!(
+                output.to_ascii_lowercase().contains("permission denied")
+                    && !output.contains("stav.pkg.stav"),
+                "{output}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_legacy_lookup_through_an_extra_link_preserves_the_selected_path_error() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture("legacy_alias_limit", &[("pkg/src", MANIFEST)]);
+    symlink("src", dir.join("pkg/stav.pkg")).unwrap();
+    symlink(dir.join("pkg/stav.pkg"), dir.join("alias")).unwrap();
+    symlink(".", dir.join("hop")).unwrap();
+    let Some((entry, cause)) = (0..64).find_map(|hops| {
+        let path = dir.join(format!("{}alias", "hop/".repeat(hops)));
+        path.symlink_metadata().ok()?;
+        let cause = path.metadata().err()?.kind().to_string();
+        Some((path.display().to_string(), cause))
+    }) else {
+        return;
+    };
+    for args in [&["check", &entry][..], &["fmt", "--check", &entry]] {
+        let output = stav(&dir, args, "");
+        assert!(
+            output.contains(&format!("cannot read `{entry}`: {cause}"))
+                && output.contains("pkg/stav.pkg` was renamed to `stav.pkg.stav`"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_ordinary_case_variant_lookups_keep_the_read_error() {
+    let dir = fixture("ordinary_lookup_error", &[]);
+    let entry = "STAV.PKG";
+    std::os::unix::fs::symlink(entry, dir.join(entry)).unwrap();
+    let cause = dir.join(entry).metadata().unwrap_err().kind().to_string();
+    for args in [&["check", entry][..], &["fmt", "--check", entry]] {
+        let output = stav(&dir, args, "");
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains(&cause)
+                && !output.contains("was renamed"),
+            "{args:?} {output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_commands_report_the_selected_missing_path_and_only_verified_renames() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture("missing_manifest_targets", &[]);
+    fs::create_dir(dir.join("old")).unwrap();
+    symlink("old/stav.pkg", dir.join("alias.stav")).unwrap();
+    symlink("old/stav.pkg.stav", dir.join("current.stav")).unwrap();
+    for (legacy, current) in [(false, false), (true, false), (true, true)] {
+        if current {
+            symlink("missing", dir.join("old/stav.pkg.stav")).unwrap();
+        } else if legacy {
+            symlink("stav.pkg.stav", dir.join("old/stav.pkg")).unwrap();
+        }
+        for entry in [
+            "old/stav.pkg",
+            "alias.stav",
+            "old/stav.pkg.stav",
+            "current.stav",
+        ] {
+            let load = format!(":load {entry}\n");
+            for (args, stdin) in [
+                (&["check", entry][..], ""),
+                (&["eval", entry], ""),
+                (&["call", entry, "f"], ""),
+                (&["why", entry, "n"], ""),
+                (&["check", "--root-dir", ".", entry], ""),
+                (&["eval", "--root-dir", ".", entry], ""),
+                (&["call", "--root-dir", ".", entry, "f"], ""),
+                (&["why", "--root-dir", ".", entry, "n"], ""),
+                (&["repl", "--root-dir", "."], load.as_str()),
+                (&["fmt", "--check", entry], ""),
+                (&["repl"], load.as_str()),
+            ] {
+                let output = stav(&dir, args, stdin);
+                let verified =
+                    legacy && (entry == "old/stav.pkg" || (entry == "alias.stav" && !current));
+                assert!(
+                    !output.starts_with("status: 0")
+                        && output
+                            .contains(&format!("cannot read `{entry}`: no such file or directory"))
+                        && output.contains("was renamed") == verified
+                        && output.contains("repair the broken symbolic link")
+                            == (verified && !current),
+                    "{args:?} {stdin} {output}"
+                );
+                if verified && current {
+                    assert_manifest_conflict(&output);
+                }
+            }
+        }
+        for statement in ["import \"./alias.stav\" as p", "include \"./alias.stav\""] {
+            let output = check_manifest_alias_reference(&dir, statement);
+            if current {
+                let cause = dir.join("alias.stav").metadata().unwrap_err();
+                assert!(
+                    output.contains(&format!("cannot read `alias.stav`: {cause}"))
+                        && output.contains("a package manifest cannot be used as program source")
+                        && !output.contains("was renamed"),
+                    "{statement} {output}"
+                );
+            } else if legacy {
+                let cause = dir.join("alias.stav").metadata().unwrap_err();
+                assert!(
+                    output.contains(&format!("cannot read `alias.stav`: {cause}"))
+                        && output.contains("old/stav.pkg` was renamed to `stav.pkg.stav`"),
+                    "{statement} {output}"
+                );
+            } else {
+                assert!(
+                    output.contains("`alias.stav` does not exist")
+                        && !output.contains("was renamed"),
+                    "{statement} {output}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn current_manifest_wins_in_a_chain_unless_the_legacy_name_is_selected() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture("mixed_manifest_links", &[("data", MANIFEST)]);
+    symlink("data", dir.join("stav.pkg")).unwrap();
+    symlink("stav.pkg", dir.join("stav.pkg.stav")).unwrap();
+    symlink("stav.pkg.stav", dir.join("alias.stav")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    symlink("../stav.pkg.stav", dir.join("old/stav.pkg")).unwrap();
+    symlink("old/stav.pkg", dir.join("through-old.stav")).unwrap();
+    for entry in ["stav.pkg.stav", "alias.stav", "through-old.stav"] {
+        let output = stav(&dir, &["check", entry], "");
+        assert!(output.starts_with("status: 0"), "{output}");
+    }
+    let output = stav(&dir, &["check", "stav.pkg"], "");
+    assert_manifest_conflict(&output);
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_checks_reject_manifest_aliases() {
+    let dir = fixture(
+        "manifest_alias_interface",
+        &[
+            ("data/stav/hosts/nested/demo.config.stav", EDITOR),
+            ("main.stav", "#! host editor\nname = \"demo\"\n"),
+        ],
+    );
+    std::os::unix::fs::symlink(
+        "demo.config.stav",
+        dir.join("data/stav/hosts/nested/stav.pkg.stav"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        "nested/stav.pkg.stav",
+        dir.join("data/stav/hosts/editor.stav"),
+    )
+    .unwrap();
+    let output = stav(&dir, &["check", "main.stav"], "");
+    assert!(
+        output.contains("package manifest") && !output.starts_with("status: 0"),
+        "{output}"
+    );
+    let hosts = dir.join("data/stav/hosts");
+    fs::rename(
+        hosts.join("nested/stav.pkg.stav"),
+        hosts.join("nested/stav.pkg"),
+    )
+    .unwrap();
+    fs::remove_file(hosts.join("editor.stav")).unwrap();
+    std::os::unix::fs::symlink("nested/stav.pkg", hosts.join("editor.stav")).unwrap();
+    for (reference, code) in [
+        ("editor", "E0727"),
+        ("./data/stav/hosts/editor.stav", "E0729"),
+    ] {
+        fs::write(
+            dir.join("main.stav"),
+            format!("#! host {reference}\nname = \"demo\"\n"),
+        )
+        .unwrap();
+        let output = stav(&dir, &["check", "main.stav"], "");
+        assert!(
+            !output.starts_with("status: 0")
+                && output.contains(code)
+                && output.contains("`stav.pkg` was renamed to `stav.pkg.stav`"),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_fmt_and_fetch_refuse_manifest_fifos() {
+    let dir = fixture("manifest_fifo", &[]);
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
+            .args(args)
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        if args[0] == "repl" {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b":load stav.pkg\n")
+                .unwrap();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{args:?} blocked on a FIFO");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let path = dir.join("stav.pkg.stav");
+    nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    std::os::unix::fs::symlink("stav.pkg.stav", dir.join("alias.stav")).unwrap();
+    for args in [
+        ["check", "stav.pkg.stav"],
+        ["check", "."],
+        ["fmt", "stav.pkg.stav"],
+        ["fetch", "."],
+    ] {
+        let output = run(&args);
+        assert!(
+            output.contains("regular file") && output.contains("stav.pkg.stav"),
+            "{output}"
+        );
+    }
+    fs::rename(&path, dir.join("pipe")).unwrap();
+    std::os::unix::fs::symlink("pipe", &path).unwrap();
+    let output = run(&["check", "--root-dir", ".", "stav.pkg.stav"]);
+    assert!(
+        output.contains("cannot read `stav.pkg.stav`: expected a regular file"),
+        "{output}"
+    );
+    let output = run(&["fmt", "alias.stav"]);
+    assert!(
+        output.contains("regular file") && output.contains("alias.stav"),
+        "{output}"
+    );
+    fs::remove_file(&path).unwrap();
+    fs::rename(dir.join("pipe"), dir.join("stav.pkg")).unwrap();
+    fs::write(dir.join("stav.host"), "host = \"missing\"\n").unwrap();
+    for args in [
+        &["check", "stav.pkg"][..],
+        &["eval", "stav.pkg"],
+        &["why", "stav.pkg", "n"],
+        &["call", "stav.pkg", "f"],
+        &["repl"],
+        &["fmt", "--check", "stav.pkg"],
+    ] {
+        let output = run(args);
+        assert!(
+            output.contains("renamed") && output.contains("move this entry aside"),
+            "{args:?} {output}"
+        );
+    }
+    fs::write(&path, MANIFEST).unwrap();
+    let output = run(&["check", "stav.pkg"]);
+    assert_manifest_conflict(&output);
+    fs::remove_file(&path).unwrap();
+    let output = run(&["fetch", "."]);
+    assert!(
+        output.contains("regular file")
+            && output.contains("renamed to `stav.pkg.stav`")
+            && !path.exists(),
+        "{output}"
+    );
+    fs::create_dir(dir.join("dep")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::rename(dir.join("stav.pkg"), dir.join("old/stav.pkg")).unwrap();
+    std::os::unix::fs::symlink("old/stav.pkg", dir.join("legacy.stav")).unwrap();
+    for args in [["check", "legacy.stav"], ["fmt", "legacy.stav"]] {
+        let output = run(&args);
+        assert!(
+            output.contains("old/stav.pkg") && output.contains("move this entry aside"),
+            "{output}"
+        );
+    }
+    fs::rename(dir.join("old/stav.pkg"), dir.join("dep/stav.pkg.stav")).unwrap();
+    fs::write(path, format!("{MANIFEST}deps.dep.path = \"dep\"\n")).unwrap();
+    let output = run(&["fetch", "."]);
+    assert!(
+        output.contains("regular file") && output.contains("dep/stav.pkg.stav"),
+        "{output}"
+    );
+}
+
+#[test]
+fn manifest_reads_reject_oversize_and_invalid_utf8_before_migration() {
+    let dir = fixture("manifest_read_limits", &[]);
+    let legacy = dir.join("stav.pkg");
+    let path = dir.join("stav.pkg.stav");
+    for (size, reason) in [(1, "UTF-8"), (stav::MAX_SOURCE_LEN + 1, "larger than")] {
+        fs::write(&legacy, [0xff]).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy)
+            .unwrap()
+            .set_len(size as u64)
+            .unwrap();
+        let output = stav(&dir, &["fetch", "."], "");
+        assert!(
+            output.contains(reason)
+                && output.contains("renamed to `stav.pkg.stav`")
+                && legacy.is_file()
+                && !path.exists(),
+            "{output}"
+        );
+        fs::rename(&legacy, &path).unwrap();
+        for args in [["check", "stav.pkg.stav"], ["fetch", "."]] {
+            let output = stav(&dir, &args, "");
+            assert!(
+                output.contains(reason) && output.contains("stav.pkg.stav"),
+                "{output}"
+            );
+        }
+        fs::create_dir_all(dir.join("dep")).unwrap();
+        fs::rename(&path, dir.join("dep/stav.pkg.stav")).unwrap();
+        fs::write(&path, format!("{MANIFEST}deps.dep.path = \"dep\"\n")).unwrap();
+        let output = stav(&dir, &["fetch", "."], "");
+        assert!(
+            output.contains(reason) && output.contains("dep/stav.pkg.stav"),
+            "{output}"
+        );
+        fs::remove_file(dir.join("dep/stav.pkg.stav")).unwrap();
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_names_the_rename_when_a_verified_legacy_manifest_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture("unreadable_legacy_manifest", &[("pkg/stav.pkg", MANIFEST)]);
+    let legacy = dir.join("pkg/stav.pkg");
+    let permissions = legacy.metadata().unwrap().permissions();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::File::open(&legacy)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let output = denied.then(|| stav(&dir, &["fetch", "pkg"], ""));
+    fs::set_permissions(&legacy, permissions).unwrap();
+    if let Some(output) = output {
+        assert_eq!(
+            output,
+            "status: 3\n--- stdout\n--- stderr\nerror: cannot read `pkg/stav.pkg`: permission denied (manifest renamed to `stav.pkg.stav`)\n"
+        );
+        assert_eq!(fs::read_to_string(legacy).unwrap(), MANIFEST);
+        assert!(!dir.join("pkg/stav.pkg.stav").exists());
+        assert!(!dir.join("pkg/stav.lock").exists());
+    }
+}
+
+#[test]
+fn fetch_leaves_a_legacy_dependency_in_place() {
+    let dir = fixture(
+        "legacy_dependency",
+        &[
+            (
+                "stav.pkg.stav",
+                "name = \"app\"\nversion = \"1\"\ndeps.util.path = \"util\"\n",
+            ),
+            ("util/stav.pkg", MANIFEST),
+        ],
+    );
+    let output = stav(&dir, &["fetch", "."], "");
+    assert!(
+        !output.starts_with("status: 0") && output.contains("util/stav.pkg.stav"),
+        "{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("util/stav.pkg")).unwrap(),
+        MANIFEST
+    );
+    assert!(!dir.join("util/stav.pkg.stav").exists());
+}
+
+fn assert_manifest_conflict(output: &str) {
+    assert!(
+        !output.starts_with("status: 0")
+            && output
+                .contains("Preserve the contents of both entries and any symbolic link targets")
+            && output.contains("Before removing the legacy name")
+            && output.contains("works as `stav.pkg.stav` independently of `stav.pkg`"),
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_conflict_guidance_preserves_working_links() {
+    use std::os::unix::fs::symlink;
+
+    for (link, file) in [("stav.pkg.stav", "stav.pkg"), ("stav.pkg", "stav.pkg.stav")] {
+        for indirect in [false, true] {
+            let dir = fixture("working_manifest_conflict", &[(file, MANIFEST)]);
+            let target = if indirect { "backing" } else { file };
+            if indirect {
+                symlink(file, dir.join(target)).unwrap();
+            }
+            symlink(target, dir.join(link)).unwrap();
+            for args in [["check", "stav.pkg"], ["fetch", "."]] {
+                assert_manifest_conflict(&stav(&dir, &args, ""));
+                assert_eq!(fs::read_link(dir.join(link)).unwrap(), Path::new(target));
+                if indirect {
+                    assert_eq!(fs::read_link(dir.join(target)).unwrap(), Path::new(file));
+                }
+                assert_eq!(
+                    fs::read_to_string(dir.join("stav.pkg.stav")).unwrap(),
+                    MANIFEST
+                );
+                let output = stav(&dir, &["check", "stav.pkg.stav"], "");
+                assert!(output.starts_with("status: 0"), "{output}");
+                assert!(!dir.join("stav.lock").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn fetch_preserves_conflicting_manifest_files() {
+    let dir = fixture(
+        "manifest_conflict",
+        &[("stav.pkg", MANIFEST), ("stav.pkg.stav", "other contents")],
+    );
+    for source in [MANIFEST, "name = 3\n"] {
+        fs::write(dir.join("stav.pkg"), source).unwrap();
+        let output = stav(&dir, &["fetch", "."], "");
+        assert_manifest_conflict(&output);
+        assert_eq!(
+            fs::read_to_string(dir.join("stav.pkg.stav")).unwrap(),
+            "other contents"
+        );
+        assert_eq!(fs::read_to_string(dir.join("stav.pkg")).unwrap(), source);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_preserves_a_dangling_manifest_symlink() {
+    let source = "name = 3\n";
+    let dir = fixture("manifest_link_conflict", &[("stav.pkg", source)]);
+    let destination = dir.join("stav.pkg.stav");
+    std::os::unix::fs::symlink("missing", &destination).unwrap();
+    let output = stav(&dir, &["fetch", "."], "");
+    assert_manifest_conflict(&output);
+    assert_eq!(fs::read_link(destination).unwrap(), Path::new("missing"));
+    assert_eq!(fs::read_to_string(dir.join("stav.pkg")).unwrap(), source);
+    assert!(!dir.join("missing").exists());
+}
+
 #[test]
 fn fetch_writes_the_lock() {
-    let dir = fixture("fetch_writes_the_lock", &[("stav.pkg", MANIFEST)]);
+    let dir = fixture("fetch_writes_the_lock", &[("stav.pkg.stav", MANIFEST)]);
     let output = stav(&dir, &["fetch"], "");
     let lock = fs::read_to_string(dir.join("stav.lock")).expect("the lock is written");
     assert_snapshot!(
@@ -1163,7 +3553,7 @@ fn fetch_refuses_another_lock_format() {
     let dir = fixture(
         "fetch_refuses_another_lock_format",
         &[
-            ("stav.pkg", MANIFEST),
+            ("stav.pkg.stav", MANIFEST),
             ("stav.lock", "{\"format\": 2, \"packages\": {}}"),
         ],
     );
@@ -1193,7 +3583,7 @@ fn package_project(name: &str, cached: bool, lock: &str) -> PathBuf {
     let tree = format!("cache/stav/pkgs/b3-{A_HASH}");
     let mut files = vec![
         (
-            "stav.pkg".to_owned(),
+            "stav.pkg.stav".to_owned(),
             "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.a.url = \"https://example.com/a.tar.gz\"\n".to_owned(),
         ),
         ("stav.lock".to_owned(), lock.to_owned()),
@@ -1203,7 +3593,7 @@ fn package_project(name: &str, cached: bool, lock: &str) -> PathBuf {
         ),
     ];
     if cached {
-        files.push((format!("{tree}/stav.pkg"), A_MANIFEST.to_owned()));
+        files.push((format!("{tree}/stav.pkg.stav"), A_MANIFEST.to_owned()));
         files.push((
             format!("{tree}/lib.stav"),
             "fn twice(n: Int) -> Int = n * 2\n".to_owned(),
@@ -1228,6 +3618,10 @@ fn check_imports_a_locked_package() {
         "check_imports_a_locked_package_eval",
         stav(&dir, &["eval", "main.stav"], "")
     );
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::rename(dir.join("main.stav"), dir.join("sub/main.stav")).unwrap();
+    let output = stav(&dir, &["check", "--root-dir", ".", "sub/main.stav"], "");
+    assert!(output.starts_with("status: 0"), "{output}");
 }
 
 #[test]

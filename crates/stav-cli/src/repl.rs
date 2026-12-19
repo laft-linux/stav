@@ -10,13 +10,12 @@ use std::borrow::Cow;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{
-    Checked, Host, ImportRoot, Limits, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec, Value,
-};
+use stav::{Checked, Host, ImportRoot, Limits, LoadError, Loader, RelPath, RootSpec, Value};
 
 use crate::Status;
 use crate::report::Emitter;
 use crate::run::{Output, ProfileArg, enable_packages, format_of};
+use crate::source::SourceError;
 
 /// The name of the file the session is.
 const SESSION: &str = "repl.stav";
@@ -38,7 +37,7 @@ const HELP: &str = "  <declaration>  struct, type, fn, import or let, kept for l
 #[derive(Debug, clap::Args)]
 pub(crate) struct ReplArgs {
     /// The directory that imports and includes cannot leave, and whose
-    /// `stav.pkg` enables its packages. Defaults to the current directory.
+    /// `stav.pkg.stav` enables its packages. Defaults to the current directory.
     #[arg(long, value_name = "DIR")]
     pub(crate) root_dir: Option<PathBuf>,
     /// Serves the module `std/<name>` from the file `<DIR>/<name>.stav`.
@@ -78,8 +77,8 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
     }
     let mut session = Session {
         chunks: Vec::new(),
-        dir: root_dir.clone(),
-        root_dir: root_dir.clone(),
+        dir: root_dir,
+        explicit_root: args.root_dir.clone(),
         profile: args.profile,
         limits: {
             let mut limits = Limits::default();
@@ -152,8 +151,8 @@ struct Session {
     chunks: Vec<String>,
     /// The directory the session file is in.
     dir: PathBuf,
-    /// The import root of the session.
-    root_dir: PathBuf,
+    /// The root supplied with `--root-dir`, when present.
+    explicit_root: Option<PathBuf>,
     /// The profile the session is checked under.
     profile: ProfileArg,
     /// The limits of each line.
@@ -214,15 +213,19 @@ impl Session {
                 Ok(Flow::Continue)
             }
             "load" if !argument.is_empty() => {
-                let path = if self.root_dir == Path::new(".") {
+                let path = if self.dir == Path::new(".") {
                     PathBuf::from(argument)
                 } else {
-                    self.root_dir.join(argument)
+                    self.dir.join(argument)
                 };
-                match read_source(&path) {
-                    Ok(text) => self.declare(&text, emitter),
-                    Err(reason) => {
-                        self.report(&reason)?;
+                match read_source(&path, self.explicit_root.as_deref(), emitter) {
+                    Ok(Some(text)) => self.declare(&text, emitter),
+                    Ok(None) => {
+                        self.failed = true;
+                        Ok(Flow::Continue)
+                    }
+                    Err(error) => {
+                        self.report(&error.to_string())?;
                         Ok(Flow::Continue)
                     }
                 }
@@ -376,12 +379,12 @@ impl Session {
             self.dir.join(SESSION)
         };
         let mut root = if config {
-            RootSpec::new("Repl", vec![entry], vec![ImportRoot::new(&self.root_dir)])
+            RootSpec::new("Repl", vec![entry], vec![ImportRoot::new(&self.dir)])
         } else {
-            RootSpec::library(vec![entry], vec![ImportRoot::new(&self.root_dir)])
+            RootSpec::library(vec![entry], vec![ImportRoot::new(&self.dir)])
         };
         root.profile = self.profile.into();
-        if !enable_packages(&mut root, &self.root_dir, emitter)? {
+        if !enable_packages(&mut root, &self.dir, emitter)? {
             return Ok(Candidate::Reported);
         }
         Ok(match stav::check(&host, &root) {
@@ -427,20 +430,33 @@ fn only_unknown_data(diagnostics: &stav::Diagnostics) -> bool {
     })
 }
 
-/// Reads the file at `path` as source text, giving why it cannot be read.
-fn read_source(path: &Path) -> Result<String, String> {
-    let error = |e: io::Error| crate::read_error(path, &e).to_string();
-    let metadata = std::fs::metadata(path).map_err(error)?;
-    if !metadata.is_file() {
-        return Err(format!("`{}` is not a file", path.display()));
+/// Reads program source, returning `None` for a package manifest.
+fn read_source(path: &Path, root: Option<&Path>, emitter: &Emitter) -> io::Result<Option<String>> {
+    if crate::run::manifest_command(
+        path,
+        root,
+        crate::run::ManifestAction::Refuse("loaded as program source"),
+        emitter,
+    )?
+    .is_some()
+    {
+        return Ok(None);
     }
-    if metadata.len() > MAX_SOURCE_LEN as u64 {
-        return Err(format!(
-            "`{}` is larger than {MAX_SOURCE_LEN} bytes",
-            path.display()
-        ));
-    }
-    std::fs::read_to_string(path).map_err(error)
+    crate::source::read_regular_file(path)
+        .map(Some)
+        .map_err(|error| match error {
+            SourceError::NotFile => io::Error::other(format!("`{}` is not a file", path.display())),
+            SourceError::TooLarge => io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "`{}` is larger than {} bytes",
+                    path.display(),
+                    stav::MAX_SOURCE_LEN
+                ),
+            ),
+            SourceError::InvalidUtf8 => crate::read_error(path, &io::ErrorKind::InvalidData.into()),
+            SourceError::Io(error) => crate::read_error(path, &error),
+        })
 }
 
 /// Returns whether `line` is a declaration rather than an expression.
@@ -478,6 +494,10 @@ struct SessionLoader {
 impl Loader for SessionLoader {
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
         self.disk.std_module(name)
+    }
+
+    fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.disk.read_std_module(name)
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {

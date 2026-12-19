@@ -924,7 +924,7 @@ fn labels(
     let rel = RelPath::new(dir.join(file))
         .ok_or_else(|| format!("`{file}` leaves the import root of the interface"))?;
     let source = loader
-        .read(root, &rel)
+        .read_label_source(root, &rel)
         .map_err(|reason| format!("`{file}` cannot be read: {}", load_reason(&reason)))?;
     let parsed = crate::parse(&source);
     if parsed
@@ -977,7 +977,7 @@ fn paths(
         .filter(|name| {
             after.is_empty()
                 || RelPath::new(base.join(name).join(after))
-                    .is_some_and(|rel| loader.read(root, &rel).is_ok())
+                    .is_some_and(|rel| loader.is_file(root, &rel))
         })
         .collect();
     values.sort_unstable();
@@ -1085,6 +1085,14 @@ impl Loader for InterfaceLoader {
             Some(text) if root.path() == std::path::Path::new(PROBE_ROOT) => Ok(text.clone()),
             _ => self.inner.read(root, rel),
         }
+    }
+
+    fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.inner.read_label_source(root, rel)
+    }
+
+    fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
+        self.inner.is_file(root, rel)
     }
 
     fn std_names(&self) -> Vec<String> {

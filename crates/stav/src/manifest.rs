@@ -1,4 +1,4 @@
-//! The package manifest, `stav.pkg`.
+//! The package manifest, `stav.pkg.stav`.
 //!
 //! A manifest is data only: attribute statements with literal values, checked
 //! against the [`SCHEMA`] root struct. It declares the package's name, its
@@ -11,7 +11,48 @@ use std::path::Path;
 use crate::ast::{self, Expr, Item, Key, LiteralKind, Stmt};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::span::Span;
-use crate::{FileId, HostBuilder, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+use crate::{
+    AttrPath, FileId, Highlight, HighlightKind, HostBuilder, ImportRoot, Limits, MemoryLoader,
+    NodeKind, RootSpec, Source, TokenKind, Value,
+};
+
+/// The reserved filename of the package manifest.
+pub const FILE_NAME: &str = "stav.pkg.stav";
+
+/// Returns whether the final path component names the package manifest.
+pub fn is_manifest(path: &Path) -> bool {
+    path.ends_with(FILE_NAME)
+}
+
+/// Highlights bare assignment keys as fields and classifies the remaining
+/// tokens by spelling. Uses the recovered syntax even for incomplete input.
+/// Returns no tokens for sources larger than [`crate::MAX_SOURCE_LEN`].
+pub fn highlight(source: &str) -> Vec<Highlight> {
+    if source.len() > crate::MAX_SOURCE_LEN {
+        return Vec::new();
+    }
+    crate::parse(source)
+        .tree
+        .tokens()
+        .filter_map(|token| {
+            if matches!(token.kind(), TokenKind::Ident | TokenKind::TypeIdent)
+                && matches!(
+                    token.parent().kind(),
+                    NodeKind::AttrPath | NodeKind::MapEntry
+                )
+            {
+                Some(Highlight {
+                    span: token.span(),
+                    kind: HighlightKind::Field,
+                    declaration: false,
+                    builtin: false,
+                })
+            } else {
+                Highlight::lexical(token.kind(), token.span())
+            }
+        })
+        .collect()
+}
 
 /// The Stav source of the `Package` root struct and its `Dep` dependency
 /// struct.
@@ -90,7 +131,16 @@ pub struct Manifest {
 /// assert_eq!(manifest.name, "issue-links");
 /// ```
 pub fn check(source: &str) -> Result<Manifest, Diagnostics> {
-    check_source("stav.pkg", source, false)
+    check_root(FILE_NAME, source)
+}
+
+/// Checks the local root manifest and names its path in diagnostics.
+///
+/// # Errors
+///
+/// Returns the same diagnostics as [`check`].
+pub fn check_root(path: &str, source: &str) -> Result<Manifest, Diagnostics> {
+    check_source(path, source, false)
 }
 
 /// Checks `source` as the manifest of a package at `path`, downloaded or
@@ -108,11 +158,22 @@ pub fn check_package(path: &str, source: &str) -> Result<Manifest, Diagnostics> 
 }
 
 fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Diagnostics> {
+    let files = |text: &str| {
+        vec![NamedSource {
+            name: path.to_owned(),
+            text: text.to_owned(),
+        }]
+    };
+    if source.len() > crate::MAX_SOURCE_LEN {
+        return Err(Diagnostics {
+            files: files(""),
+            items: vec![FileDiagnostic {
+                file: Some(FileId::new(0)),
+                diagnostic: crate::check::load::too_large(path),
+            }],
+        });
+    }
     let parsed = crate::parse(source);
-    let files = vec![NamedSource {
-        name: path.to_owned(),
-        text: source.to_owned(),
-    }];
     let mut errors = Vec::new();
     for item in parsed.file().items() {
         match item {
@@ -152,17 +213,20 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
     if !errors.is_empty() {
         errors.extend(parse_errors);
         return Err(Diagnostics {
-            files,
+            files: files(source),
             items: errors,
         });
     }
     if !parse_errors.is_empty() {
         return Err(Diagnostics {
-            files,
+            files: files(source),
             items: parse_errors,
         });
     }
-    let loader = MemoryLoader::new().with_file(path, source);
+    // Only the literal body reaches the schema checker. Give this in-memory entry
+    // a private name so ordinary program loading always rejects the reserved name.
+    const BODY: &str = "package-data.stav";
+    let loader = MemoryLoader::new().with_file(BODY, source);
     let mut builder = HostBuilder::new(loader);
     builder
         .prelude
@@ -174,14 +238,31 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
             &format!("the manifest schema is invalid: {error}"),
         )
     })?;
-    let directory = Path::new(path).parent().unwrap_or(Path::new(""));
-    let root = RootSpec::new(
-        "Package",
-        vec![path.into()],
-        vec![ImportRoot::new(directory)],
-    );
-    let checked = crate::check(&host, &root)?;
-    let evaluated = checked.eval(&Limits::default())?;
+    let root = RootSpec::new("Package", vec![BODY.into()], vec![ImportRoot::new("")]);
+    let manifest_diagnostics = |mut diagnostics: Diagnostics| {
+        for file in &mut diagnostics.files {
+            if file.name == BODY {
+                file.name = path.to_owned();
+            }
+        }
+        for item in &mut diagnostics.items {
+            let diagnostic = &mut item.diagnostic;
+            let help = match diagnostic.code {
+                "E0501" => "keep a single value for the conflicting field",
+                "E0801" => "set the required fields in the manifest",
+                "E0401" | "E0430" if diagnostic.help.is_some() => {
+                    "use a literal value of the type required by the manifest field"
+                }
+                _ => continue,
+            };
+            diagnostic.help = Some(help.to_owned());
+        }
+        diagnostics
+    };
+    let checked = crate::check(&host, &root).map_err(manifest_diagnostics)?;
+    let evaluated = checked
+        .eval(&Limits::default())
+        .map_err(manifest_diagnostics)?;
     let value = evaluated.value();
     let Value::Struct { fields, .. } = value else {
         return Err(internal(path, source, "the manifest root is not a struct"));
@@ -202,14 +283,18 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
         Some(Value::Map(entries)) => entries,
         _ => return Err(internal(path, source, "the manifest has no `deps`")),
     };
-    let (key_spans, string_spans) = spans(&parsed);
+    let spans = spans(&parsed);
     let mut deps = BTreeMap::new();
     let mut errors = Vec::new();
     for (key, dep) in entries {
-        let key_span = key_spans.get(key).copied();
+        let dep_path = AttrPath::new(["deps", key]);
+        let key_span = spans
+            .get(&dep_path)
+            .copied()
+            .unwrap_or_else(|| whole(source));
         if !valid_name(key) {
             errors.push(entry(
-                key_span.unwrap_or_else(|| whole(source)),
+                key_span,
                 &format!("`{key}` is not a dependency name: use `[a-z][a-z0-9-]{{0,63}}`"),
             ));
             continue;
@@ -232,18 +317,23 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
         };
         let url = string("url")?;
         let path = string("path")?;
-        let at = || key_span.unwrap_or_else(|| whole(source));
+        let field_span = |field: &str| {
+            spans
+                .get(&dep_path.join(field))
+                .copied()
+                .unwrap_or(key_span)
+        };
         let dep = match (url.is_empty(), path.is_empty()) {
             (true, true) => {
                 errors.push(entry(
-                    at(),
+                    key_span,
                     &format!("`{key}` has neither a `url` nor a `path`: give exactly one"),
                 ));
                 continue;
             }
             (false, false) => {
                 errors.push(entry(
-                    at(),
+                    key_span,
                     &format!("`{key}` has both a `url` and a `path`: give exactly one"),
                 ));
                 continue;
@@ -251,7 +341,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
             (false, true) => {
                 if !valid_url(url) {
                     errors.push(entry(
-                        string_spans.get(url).copied().unwrap_or_else(|| whole(source)),
+                        field_span("url"),
                         &format!(
                             "`{key}` has a URL that is not an `https://` `.tar.gz` or `.tar.xz` URL: `{url}`"
                         ),
@@ -266,7 +356,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
                         file: Some(FileId::new(0)),
                         diagnostic: Diagnostic::error(
                             "E0726",
-                            at(),
+                            field_span("path"),
                             format!(
                                 "`{name}` depends on `{key}` by path, which only the root manifest may"
                             ),
@@ -284,7 +374,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
     }
     if !errors.is_empty() {
         return Err(Diagnostics {
-            files,
+            files: files(source),
             items: errors,
         });
     }
@@ -335,77 +425,46 @@ fn forbidden_key(key: Key<'_>) -> Option<Span> {
     }
 }
 
-/// Returns the spans of the keys and of the string values in the source.
-fn spans(parsed: &crate::Parsed) -> (BTreeMap<String, Span>, BTreeMap<String, Span>) {
-    let mut keys = BTreeMap::new();
-    let mut strings = BTreeMap::new();
+/// Indexes keys by their full path. String fields point to the literal itself.
+fn spans(parsed: &crate::Parsed) -> BTreeMap<AttrPath, Span> {
+    let mut spans = BTreeMap::new();
     for item in parsed.file().items() {
         let Item::Stmt(Stmt::Attr(attr)) = item else {
             continue;
         };
-        if let Some(path) = attr.path() {
-            for key in path.keys() {
+        if let (Some(keys), Some(value)) = (attr.path(), attr.value()) {
+            let mut path = AttrPath::root();
+            for key in keys.keys() {
                 if let Some(text) = key_text(key) {
-                    keys.entry(text).or_insert_with(|| key.span());
+                    path = path.join(text);
+                    spans.entry(path.clone()).or_insert_with(|| key.span());
                 }
             }
-        }
-        if let Some(value) = attr.value() {
-            collect(value, &mut keys, &mut strings);
+            collect(value, path, &mut spans);
         }
     }
-    (keys, strings)
+    spans
 }
 
-fn collect(
-    expression: Expr<'_>,
-    keys: &mut BTreeMap<String, Span>,
-    strings: &mut BTreeMap<String, Span>,
-) {
+fn collect(expression: Expr<'_>, path: AttrPath, spans: &mut BTreeMap<AttrPath, Span>) {
+    let entry = |entry: ast::MapEntry<'_>| {
+        if let (Some(key), Some(value)) = (entry.key(), entry.value())
+            && let Some(text) = key_text(key)
+        {
+            let child = path.join(text);
+            spans.entry(child.clone()).or_insert_with(|| key.span());
+            collect(value, child, spans);
+        }
+    };
     match expression {
         Expr::Str(string) => {
-            if !string
-                .parts()
-                .any(|part| matches!(part, ast::StrPart::Interp(_)))
-                && let Some(value) = string.value()
-            {
-                strings
-                    .entry(value)
-                    .or_insert_with(|| string.syntax().span());
-            }
+            spans.insert(path, string.syntax().span());
         }
-        Expr::List(list) => {
-            for item in list.items() {
-                collect(item, keys, strings);
-            }
-        }
-        Expr::Map(map) => {
-            for entry in map.entries() {
-                if let Some(key) = entry.key()
-                    && let Some(text) = key_text(key)
-                {
-                    keys.entry(text).or_insert_with(|| key.span());
-                }
-                if let Some(value) = entry.value() {
-                    collect(value, keys, strings);
-                }
-            }
-        }
-        Expr::StructLit(lit) => {
-            for entry in lit.entries() {
-                if let Some(key) = entry.key()
-                    && let Some(text) = key_text(key)
-                {
-                    keys.entry(text).or_insert_with(|| key.span());
-                }
-                if let Some(value) = entry.value() {
-                    collect(value, keys, strings);
-                }
-            }
-        }
+        Expr::Map(map) => map.entries().for_each(entry),
+        Expr::StructLit(lit) => lit.entries().for_each(entry),
         Expr::Paren(paren) => {
             if let Some(inner) = paren.expr() {
-                collect(inner, keys, strings);
+                collect(inner, path, spans);
             }
         }
         _ => {}

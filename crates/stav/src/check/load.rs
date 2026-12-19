@@ -197,19 +197,33 @@ fn load_entries(
         &spec.entries
     };
     for entry in paths {
+        let display_path = spec.entry_display_paths.get(entry);
+        let selected = display_path.unwrap_or(entry);
         match locate(&spec.import_roots, entry) {
             Some((root, rel)) => {
                 let origin = Origin::Path { root, rel };
-                if let Some(first) = listed.insert(origin.clone(), entry) {
+                if let Some(first) = listed.insert(origin.clone(), selected) {
                     loader.diagnostics.push(FileDiagnostic {
                         file: None,
                         diagnostic: Diagnostic::error(
                             "E0708",
                             Span { start: 0, end: 0 },
-                            format!("entry file `{}` is listed more than once", entry.display()),
+                            format!(
+                                "entry file `{}` is listed more than once",
+                                selected.display()
+                            ),
                         )
                         .with_note(format!("it is the same file as `{}`", first.display()))
                         .with_help("list every entry file once"),
+                    });
+                    continue;
+                }
+                if let Some(diagnostic) =
+                    manifest_source_error(&origin, selected, Span { start: 0, end: 0 })
+                {
+                    loader.diagnostics.push(FileDiagnostic {
+                        file: None,
+                        diagnostic,
                     });
                     continue;
                 }
@@ -217,7 +231,13 @@ fn load_entries(
                     Some(_) => Role::Entry,
                     None => Role::Module,
                 };
-                entries.extend(loader.open_root_file(origin, role, &spec.import_roots, None));
+                entries.extend(loader.open_root_file(
+                    origin,
+                    role,
+                    &spec.import_roots,
+                    None,
+                    display_path.map(|path| path.as_path()),
+                ));
             }
             None => loader.diagnostics.push(FileDiagnostic {
                 file: None,
@@ -226,7 +246,7 @@ fn load_entries(
                     Span { start: 0, end: 0 },
                     format!(
                         "entry file `{}` is not inside an import root",
-                        entry.display()
+                        selected.display()
                     ),
                 )
                 .with_help("add the directory that contains it to the import roots"),
@@ -234,11 +254,22 @@ fn load_entries(
         }
     }
     if let Some(entry) = supplied {
-        let id = FileId::new(loader.files.len());
-        loader.files.push(entry);
-        loader.edges.push(Vec::new());
-        loader.queue.push(id);
-        entries.push(id);
+        if let Some(diagnostic) = manifest_source_error(
+            &entry.origin,
+            Path::new(&entry.name),
+            Span { start: 0, end: 0 },
+        ) {
+            loader.diagnostics.push(FileDiagnostic {
+                file: None,
+                diagnostic,
+            });
+        } else {
+            let id = FileId::new(loader.files.len());
+            loader.files.push(entry);
+            loader.edges.push(Vec::new());
+            loader.queue.push(id);
+            entries.push(id);
+        }
     }
     while let Some(file) = loader.queue.pop() {
         loader.scan(file, &spec.import_roots);
@@ -326,6 +357,24 @@ pub(crate) fn is_relative(path: &str) -> bool {
     path.starts_with("./") || path.starts_with("../")
 }
 
+fn manifest_source_error(origin: &Origin, selected: &Path, span: Span) -> Option<Diagnostic> {
+    let (Origin::Path { rel, .. } | Origin::Package { rel, .. }) = origin else {
+        return None;
+    };
+    crate::manifest::is_manifest(Path::new(rel.as_str())).then(|| {
+        Diagnostic::error(
+            "E0704",
+            span,
+            format!(
+                "`{}` cannot be used as program source because it selects the package manifest `{}`",
+                selected.display(),
+                crate::manifest::FILE_NAME
+            ),
+        )
+        .with_help("choose a program, module or part file")
+    })
+}
+
 impl Loader<'_> {
     fn host_source(&self, role: Role, index: usize) -> Option<(String, String)> {
         let sources = match role {
@@ -338,7 +387,7 @@ impl Loader<'_> {
     /// Returns the file for `origin` in `role`, loading it if needed.
     /// `site` is the file and span of the reference, for diagnostics.
     fn open(&mut self, origin: Origin, role: Role, site: Option<(FileId, Span)>) -> Option<FileId> {
-        self.open_root_file(origin, role, &[], site)
+        self.open_root_file(origin, role, &[], site, None)
     }
 
     fn open_root_file(
@@ -347,11 +396,12 @@ impl Loader<'_> {
         role: Role,
         roots: &[ImportRoot],
         site: Option<(FileId, Span)>,
+        display_path: Option<&Path>,
     ) -> Option<FileId> {
         if let Some(&id) = self.keys.get(&(origin.clone(), role)) {
             return Some(id);
         }
-        let file = match self.parsed_file(&origin, role, roots) {
+        let file = match self.parsed_file(&origin, role, roots, display_path) {
             Ok(found) => found,
             Err(diagnostic) => {
                 let (file, span) =
@@ -379,6 +429,7 @@ impl Loader<'_> {
         origin: &Origin,
         role: Role,
         roots: &[ImportRoot],
+        display_path: Option<&Path>,
     ) -> Result<File, Box<Diagnostic>> {
         let span = Span { start: 0, end: 0 };
         let file = |name, parsed| File {
@@ -427,13 +478,17 @@ impl Loader<'_> {
             }
             Origin::Std(name) => {
                 let full = format!("std/{name}");
-                match self.host.loader.std_module(name) {
-                    Some(text) => Ok((full, text.into_owned())),
-                    None => Err(Box::new(Diagnostic::error(
+                match self.host.loader.read_std_module(name) {
+                    Ok(text) => Ok((full, text.into_owned())),
+                    Err(LoadError::NotFound) => Err(Box::new(Diagnostic::error(
                         "E0701",
                         span,
                         format!("there is no module `{full}`"),
                     ))),
+                    Err(error) => Err(Box::new(
+                        load_error(&full, error)
+                            .with_help("choose a program module available under `std/`"),
+                    )),
                 }
             }
             Origin::HostModule(path) => self
@@ -457,7 +512,8 @@ impl Loader<'_> {
                         "missing import root",
                     )));
                 };
-                let name = import_root.path().join(rel.to_path()).display().to_string();
+                let path = import_root.path().join(rel.to_path());
+                let name = display_path.unwrap_or(&path).display().to_string();
                 match self.host.loader.read(import_root, rel) {
                     Ok(text) => Ok((name, text)),
                     Err(error) => Err(Box::new(load_error(&name, error))),
@@ -593,7 +649,7 @@ impl Loader<'_> {
     ) -> Option<FileId> {
         let from = self.files[file.index()].origin.clone();
         match self.resolve(&from, path, role, span) {
-            Ok(origin) => self.open_root_file(origin, role, roots, Some((file, span))),
+            Ok(origin) => self.open_root_file(origin, role, roots, Some((file, span)), None),
             Err(diagnostic) => {
                 self.error(file, *diagnostic);
                 None
@@ -630,13 +686,24 @@ impl Loader<'_> {
                 _ => return Err(host_source()),
             };
             if !path.ends_with(".stav") {
+                let candidate = format!("{path}.stav");
+                let (kind, action) = if role == Role::Part {
+                    ("part file", "included")
+                } else {
+                    ("program module", "imported")
+                };
+                let help = if crate::manifest::is_manifest(Path::new(&candidate)) {
+                    format!("choose a `.stav` {kind} (package manifests cannot be {action})")
+                } else {
+                    format!("write `{candidate}` if it names a {kind}")
+                };
                 return Err(Box::new(
                     Diagnostic::error(
                         "E0704",
                         span,
                         format!("the relative {what} path `{path}` does not end in `.stav`"),
                     )
-                    .with_help(format!("write `{path}.stav`")),
+                    .with_help(help),
                 ));
             }
             let parts = join_relative(base, path)
@@ -648,14 +715,18 @@ impl Loader<'_> {
                     format!("the {what} path `{path}` leaves its {home}"),
                 )));
             };
-            return Ok(match from {
+            let origin = match from {
                 Origin::Package { name, .. } => Origin::Package {
                     name: name.clone(),
                     rel,
                 },
                 Origin::Path { root, .. } => Origin::Path { root: *root, rel },
                 _ => return Err(host_source()),
-            });
+            };
+            if let Some(diagnostic) = manifest_source_error(&origin, Path::new(path), span) {
+                return Err(Box::new(diagnostic));
+            }
+            return Ok(origin);
         }
         let (namespace, module) = path.split_once('/').unwrap_or((path, ""));
         let valid_module = !module.is_empty()
@@ -732,22 +803,41 @@ impl Loader<'_> {
                     .with_help("write `pkg/<name>` or `pkg/<name>/<module>`, without an extension"),
             )
         };
-        if !valid || module.ends_with(".stav") {
+        if !valid {
             return Err(unsupported());
         }
-        let Some(packages) = self.packages else {
-            return Err(unsupported());
-        };
         let (name, rest) = module.split_once('/').unwrap_or((module, ""));
         let importer = match from {
             Origin::Package { name, .. } => Some(name.as_str()),
             _ => None,
         };
-        if !packages.may_import(importer, name) {
+        let may_import = self.packages.is_some_and(|p| p.may_import(importer, name));
+        let file = rest.rsplit('/').next().unwrap_or(rest);
+        let manifest = crate::manifest::FILE_NAME;
+        if file == manifest || Some(file) == manifest.strip_suffix(".stav") {
+            let help = if may_import {
+                format!("import `pkg/{name}` or choose a program module in that package")
+            } else {
+                "choose an available program module such as `./lib.stav` or a `std/...` module"
+                    .to_owned()
+            };
+            return Err(Box::new(
+                Diagnostic::error(
+                    "E0704",
+                    span,
+                    format!("the import path `{path}` names the package manifest `{manifest}`"),
+                )
+                .with_help(help),
+            ));
+        }
+        if self.packages.is_none() || module.ends_with(".stav") {
+            return Err(unsupported());
+        }
+        if !may_import {
             let owner = if importer.is_some() {
                 "the manifest of the package that imports it"
             } else {
-                "`stav.pkg`"
+                "`stav.pkg.stav`"
             };
             return Err(Box::new(
                 Diagnostic::error(
@@ -821,7 +911,7 @@ fn include_path(node: SyntaxNode<'_>) -> Option<(String, Span, Span)> {
     Some((value, string.syntax().span(), node.span()))
 }
 
-fn too_large(name: &str) -> Diagnostic {
+pub(crate) fn too_large(name: &str) -> Diagnostic {
     Diagnostic::error(
         "E0706",
         Span { start: 0, end: 0 },

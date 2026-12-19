@@ -32,7 +32,7 @@ vim.filetype.add({ extension = { stav = "stav" } })
 vim.lsp.config("stav", {
   cmd = { "stav", "lsp" },
   filetypes = { "stav" },
-  root_markers = { "stav.pkg", ".git" },
+  root_markers = { "stav.pkg.stav", ".git" },
 })
 vim.lsp.enable("stav")
 ```
@@ -73,7 +73,7 @@ args = ["lsp"]
 name = "stav"
 scope = "source.stav"
 file-types = ["stav"]
-roots = ["stav.pkg"]
+roots = ["stav.pkg.stav"]
 comment-token = "#"
 indent = { tab-width = 2, unit = "  " }
 language-servers = ["stav"]
@@ -117,7 +117,7 @@ Any client for the Language Server Protocol works. The server needs:
 | Command | `stav lsp`, speaking over standard input and output |
 | Language identifier | `stav` |
 | Files | `*.stav` |
-| Root markers | `stav.pkg`, or the root of the repository |
+| Root markers | `stav.pkg.stav`, or the root of the repository |
 
 It counts positions in UTF-16 code units, the protocol's default, and in UTF-8 bytes when the client offers them. It needs no initialization options.
 

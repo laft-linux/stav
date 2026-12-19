@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 
 use stav::{
     Arg, AttrPath, CallOptions, Checked, Diagnostic, Diagnostics, Evaluated, FileDiagnostic,
-    Format, Host, ImportRoot, Limits, LookupError, RootSpec, Span, Value,
+    Format, Host, ImportRoot, Limits, LoadError, LookupError, RootSpec, Span, Value,
 };
 
 use crate::report::Emitter;
 use crate::{Status, read_error};
 use crate::{exchange, hosted};
 use stav_caps::DiskLoader;
+use stav_caps::loader::relative_to_root;
 
 /// The profile a root is checked under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -117,6 +118,29 @@ pub(crate) struct EvalArgs {
 /// Returns an error when the entry file cannot be read or a diagnostic
 /// cannot be written.
 pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
+    let entry = &args.root.source.entry;
+    let selected = if entry.is_dir() {
+        if crate::cache::has_manifest(entry)? {
+            Some(entry.join(stav::manifest::FILE_NAME))
+        } else {
+            let old = entry.join("stav.pkg");
+            stav::packages::read_entry_metadata(&old, false)
+                .map_err(|error| read_error(&old, &error))?
+                .map(|_| old)
+        }
+    } else {
+        Some(entry.clone())
+    };
+    if let Some(path) = selected
+        && let Some(status) = manifest_command(
+            &path,
+            args.root.source.root_dir.as_deref(),
+            ManifestAction::Check,
+            emitter,
+        )?
+    {
+        return Ok(status);
+    }
     if let Some(status) = hosted::check_interface(&args.root.source, emitter)? {
         return Ok(status);
     }
@@ -134,6 +158,150 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
     }
 }
 
+/// How a command handles a current manifest after checking its location.
+pub(crate) enum ManifestAction {
+    /// Check the selected text against the package schema.
+    Check,
+    /// Report that a manifest cannot supply program source for this action.
+    Refuse(&'static str),
+}
+
+/// Handles a manifest before a command reads its entry as program source.
+pub(crate) fn manifest_command(
+    path: &Path,
+    dir: Option<&Path>,
+    action: ManifestAction,
+    emitter: &Emitter,
+) -> io::Result<Option<Status>> {
+    let Some(role) = crate::source::manifest_path(path).transpose() else {
+        return Ok(None);
+    };
+    let resolved = if let Some(dir) = dir {
+        let resolved = path.canonicalize();
+        if !confined_manifest(
+            dir,
+            path,
+            role.as_deref().ok(),
+            resolved.as_deref().ok(),
+            emitter,
+        )? {
+            return Ok(Some(Status::Failure));
+        }
+        Some(resolved)
+    } else {
+        None
+    };
+    crate::source::verify_manifest(path, &role?)?;
+    let resolved = resolved
+        .transpose()
+        .map_err(|error| read_error(path, &error))?;
+    if let ManifestAction::Refuse(action) = action {
+        emitter.manifest_refusal(path, action)?;
+        return Ok(Some(Status::Usage));
+    }
+    let text = crate::source::read_file_as(resolved.as_deref().unwrap_or(path), path)?;
+    let cache = crate::cache::Cache::discover()
+        .ok()
+        .map(|cache| cache.pkgs());
+    Ok(Some(
+        match stav::packages::check_manifest(path, &text, cache.as_deref()) {
+            Ok(_) => Status::Success,
+            Err(errors) => {
+                emitter.diagnostics(&errors)?;
+                Status::Failure
+            }
+        },
+    ))
+}
+
+/// Checks the requested entry, the path supplying its role and the final file.
+fn confined_manifest(
+    dir: &Path,
+    path: &Path,
+    role: Option<&Path>,
+    resolved: Option<&Path>,
+    emitter: &Emitter,
+) -> io::Result<bool> {
+    let root = canonical_root(dir)?;
+    let (root_name, root_links) = absolute_spelling(dir)?;
+    let check = || -> Result<(), LoadError> {
+        // An unresolved chain can still have passed through a legacy manifest.
+        let legacy = if role.is_none() {
+            crate::source::legacy_link(path)
+        } else {
+            None
+        };
+        for entry in
+            std::iter::once(path).chain(role.or(legacy.as_deref()).filter(|role| *role != path))
+        {
+            let (requested, links) =
+                absolute_spelling(entry).map_err(|error| LoadError::Other(error.to_string()))?;
+            // Parent steps shared with the explicit root are part of its spelling.
+            let shared = links
+                .iter()
+                .zip(&root_links)
+                .take_while(|(a, b)| relative_to_root(a, b).is_ok_and(|p| p.as_os_str().is_empty()))
+                .count();
+            for name in links[shared..].iter().chain([&requested]) {
+                match relative_to_root(name, &root_name) {
+                    Err(LoadError::OutsideRoot) => relative_to_root(name, &root)?,
+                    result => result?,
+                };
+            }
+            match entry_location(entry) {
+                Ok(location) => {
+                    relative_to_root(&location, &root)?;
+                }
+                // A failed target lookup is reported with its role-specific context.
+                Err(_) if resolved.is_none() => {}
+                Err((_, error)) => return Err(LoadError::Other(error.to_string())),
+            }
+        }
+        if let Some(real) = resolved {
+            relative_to_root(real, &root)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = check() {
+        let span = Span { start: 0, end: 0 };
+        let diagnostic = match error {
+            LoadError::Other(message) => Diagnostic::error(
+                "E0701",
+                span,
+                format!("cannot read `{}`: {message}", path.display()),
+            ),
+            _ => Diagnostic::error(
+                "E0702",
+                span,
+                format!("entry file `{}` is outside its import root", path.display()),
+            )
+            .with_help("choose a root directory that contains the entry and its target"),
+        };
+        emitter.diagnostic(&diagnostic)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Removes parent steps, retaining the names of links crossed by those steps
+/// so a directory link outside the root cannot serve as an entry into it.
+fn absolute_spelling(path: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
+    let mut result = PathBuf::new();
+    let mut links = Vec::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == std::path::Component::ParentDir {
+            if result.is_symlink() {
+                let target = fs::canonicalize(&result).map_err(|e| read_error(path, &e))?;
+                links.push(std::mem::replace(&mut result, target));
+            }
+            result.pop();
+        } else {
+            result.push(part);
+        }
+    }
+    Ok((result, links))
+}
+
 /// Type checks and evaluates the program, and prints its value or the
 /// value of one attribute on standard output.
 ///
@@ -142,7 +310,7 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.root.source.entry, emitter)? {
+    if let Some(status) = hosted::refuse(&args.root.source, emitter)? {
         return Ok(status);
     }
     let Some(checked) = checked(&args.root, emitter)? else {
@@ -223,7 +391,7 @@ pub(crate) struct CallArgs {
 /// be read, a diagnostic cannot be written, or standard output cannot be
 /// written.
 pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.source.entry, emitter)? {
+    if let Some(status) = hosted::refuse(&args.source, emitter)? {
         return Ok(status);
     }
     let Some(checked) = checked_library(&args.source, emitter)? else {
@@ -333,7 +501,7 @@ pub(crate) fn format_of(output: Output) -> Format {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.root.source.entry, emitter)? {
+    if let Some(status) = hosted::refuse(&args.root.source, emitter)? {
         return Ok(status);
     }
     let Some(checked) = checked(&args.root, emitter)? else {
@@ -397,7 +565,7 @@ fn checked_library(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Ch
     check_root(&host_of(args), root, emitter)
 }
 
-/// Enables the packages of a root whose import root holds `stav.pkg`, or
+/// Enables the packages of a root whose import root holds `stav.pkg.stav`, or
 /// reports why they cannot be used.
 pub(crate) fn enable_packages(
     root: &mut RootSpec,
@@ -457,9 +625,19 @@ fn host_of(args: &SourceArgs) -> Host {
 /// Type checks the program at `root` and reports its diagnostics.
 pub(crate) fn check_root(
     host: &Host,
-    root: RootSpec,
+    mut root: RootSpec,
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
+    for entry in &mut root.entries {
+        if stav::manifest::is_manifest(entry) {
+            let stored = stav::packages::manifest_spelling(entry.clone());
+            if stored != *entry {
+                let selected = stored.with_file_name(stav::manifest::FILE_NAME);
+                root.entry_display_paths.insert(stored.clone(), selected);
+                *entry = stored;
+            }
+        }
+    }
     match stav::check(host, &root) {
         Ok(checked) => Ok(Some(checked)),
         Err(diagnostics) => {
@@ -479,6 +657,18 @@ pub(crate) fn check_root(
 ///
 /// Returns an error when `dir` does not exist or is not a directory.
 fn entry_in(dir: &Path, entry: &Path) -> io::Result<PathBuf> {
+    let real_dir = canonical_root(dir)?;
+    if entry.file_name().is_none() {
+        return Ok(entry.to_owned());
+    }
+    let location = entry_location(entry).map_err(|(path, error)| read_error(path, &error))?;
+    Ok(match location.strip_prefix(real_dir) {
+        Ok(rest) if !rest.as_os_str().is_empty() => dir.join(rest),
+        _ => entry.to_owned(),
+    })
+}
+
+fn canonical_root(dir: &Path) -> io::Result<PathBuf> {
     let real_dir = fs::canonicalize(dir).map_err(|e| read_error(dir, &e))?;
     if !real_dir.is_dir() {
         return Err(io::Error::new(
@@ -486,19 +676,21 @@ fn entry_in(dir: &Path, entry: &Path) -> io::Result<PathBuf> {
             format!("`{}` is not a directory", dir.display()),
         ));
     }
+    Ok(real_dir)
+}
+
+/// Resolves the parent directory while retaining a final symlink as the requested entry.
+fn entry_location(entry: &Path) -> Result<PathBuf, (&Path, io::Error)> {
     let (Some(parent), Some(name)) = (entry.parent(), entry.file_name()) else {
-        return Ok(entry.to_owned());
+        return fs::canonicalize(entry).map_err(|e| (entry, e));
     };
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
-    let real_parent = fs::canonicalize(parent).map_err(|e| read_error(parent, &e))?;
-    Ok(match real_parent.strip_prefix(&real_dir) {
-        Ok(rest) => dir.join(rest).join(name),
-        Err(_) => entry.to_owned(),
-    })
+    let real_parent = fs::canonicalize(parent).map_err(|e| (parent, e))?;
+    Ok(real_parent.join(name))
 }
 
 /// Returns the text `eval` prints: the value at the selected path in the

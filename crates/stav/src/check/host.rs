@@ -19,6 +19,17 @@ pub trait Loader {
     /// has no such module.
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>>;
 
+    /// Reads the source of `std/<name>`, preserving the reason a read failed.
+    /// The default uses the host's existing standard module catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoadError::NotFound`] for an absent module. File-backed
+    /// loaders can also report why a selected file cannot supply source.
+    fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.std_module(name).ok_or(LoadError::NotFound)
+    }
+
     /// Reads the file `rel` inside the import root `root`.
     ///
     /// # Errors
@@ -27,6 +38,37 @@ pub trait Loader {
     /// regular file, leaves the import root once symbolic links are
     /// resolved, or cannot be read.
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError>;
+
+    /// Reads program text for a host interface's `values-from ... labels` directive.
+    /// The default checks the literal filename. Loaders that resolve filesystem
+    /// aliases must check the selected entry's stored name before serving its text.
+    ///
+    /// # Errors
+    ///
+    /// Returns a load error for a current or legacy package manifest, or when
+    /// [`Loader::read`] cannot read the source.
+    fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        let selected = Path::new(rel.as_str());
+        if crate::manifest::is_manifest(selected) {
+            return Err(LoadError::Other(
+                "a package manifest cannot be loaded as program source".to_owned(),
+            ));
+        }
+        if selected.ends_with("stav.pkg") {
+            return Err(LoadError::Other(format!(
+                "the package manifest `stav.pkg` was renamed to `{}`. Choose a program source file",
+                crate::manifest::FILE_NAME
+            )));
+        }
+        self.read(root, rel)
+    }
+
+    /// Returns whether `rel` names a regular file inside `root` for a
+    /// host interface's `paths` pattern. The default probes with [`Loader::read`].
+    /// Disk loaders can match a package manifest without serving it as source.
+    fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
+        self.read(root, rel).is_ok()
+    }
 
     /// Returns the names of the standard modules the loader serves, which
     /// [`Host::interface`] writes into an interface. The default lists
@@ -367,6 +409,10 @@ pub struct RootSpec {
     /// modules when there is no root struct. Each must lie inside one of the
     /// import roots.
     pub entries: Vec<PathBuf>,
+    /// The paths to show in diagnostics for entries selected under another
+    /// spelling, keyed by their path in `entries`. Loading and import
+    /// resolution always use the entry path.
+    pub entry_display_paths: BTreeMap<PathBuf, PathBuf>,
     /// The directories that files of the root may reference.
     pub import_roots: Vec<ImportRoot>,
     /// The fields whose types the check leaves open, empty by default.
@@ -427,6 +473,7 @@ impl RootSpec {
         Self {
             root_struct: Some(root_struct.into()),
             entries,
+            entry_display_paths: BTreeMap::new(),
             import_roots,
             opaque: Vec::new(),
             profile: Profile::Config,
@@ -458,6 +505,7 @@ impl RootSpec {
         Self {
             root_struct: None,
             entries,
+            entry_display_paths: BTreeMap::new(),
             import_roots,
             opaque: Vec::new(),
             profile: Profile::Config,

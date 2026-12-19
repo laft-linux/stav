@@ -361,6 +361,47 @@ fn repl_reports_a_file_it_cannot_load() {
 }
 
 #[test]
+fn repl_load_reports_ordinary_read_errors_at_the_selected_name() {
+    use std::fs;
+
+    let dir = fixture(
+        "repl_load_reports_ordinary_read_errors_at_the_selected_name",
+        &[],
+    );
+    fs::create_dir(dir.join("folder")).unwrap();
+    fs::File::create(dir.join("large.stav"))
+        .unwrap()
+        .set_len(stav::MAX_SOURCE_LEN as u64 + 1)
+        .unwrap();
+    fs::write(dir.join("invalid.stav"), [0xff]).unwrap();
+
+    let check = |prefix: &str| {
+        let script = format!(
+            ":load {prefix}folder\n:load {prefix}large.stav\n:load {prefix}invalid.stav\n:load {prefix}missing.stav\n"
+        );
+        assert_eq!(
+            stav(&dir, &["repl"], &script),
+            format!(
+                "status: 1\n--- stdout\n--- stderr\n\
+                 error: `{prefix}folder` is not a file\n\
+                 error: `{prefix}large.stav` is larger than {} bytes\n\
+                 error: cannot read `{prefix}invalid.stav`: invalid data\n\
+                 error: cannot read `{prefix}missing.stav`: no such file or directory\n",
+                stav::MAX_SOURCE_LEN
+            )
+        );
+    };
+    check("");
+    #[cfg(unix)]
+    {
+        for name in ["folder", "large.stav", "invalid.stav", "missing.stav"] {
+            std::os::unix::fs::symlink(name, dir.join(format!("link-{name}"))).unwrap();
+        }
+        check("link-");
+    }
+}
+
+#[test]
 fn repl_skips_a_comment_line() {
     assert_snapshot!(
         run(

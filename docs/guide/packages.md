@@ -1,17 +1,27 @@
 # Packages
 
-A **package** is a library with the files it needs, published as one archive. A program names the packages it uses in its `stav.pkg`, `stav fetch` downloads them and locks their contents, and the program imports them as `pkg/<name>`. A package runs nothing when it is read: a manifest is data only, and a check reads package files from the local cache and never from the network.
+A **package** is a library with the files it needs, published as one archive. A program names the packages it uses in its `stav.pkg.stav`, `stav fetch` downloads them and locks their contents, and the program imports them as `pkg/<name>`. A package runs nothing when it is read: a manifest is data only, and a check reads package files from the local cache and never from the network.
+
+Run `stav check <dir>` or `stav check <dir>/stav.pkg.stav` to validate the manifest without fetching dependencies. On Linux, Android, Apple platforms and Redox, `stav fetch <dir>` can rename a local `stav.pkg` and resolve the package dependencies. If `stav.pkg` is a symbolic link to a valid manifest, fetch renames the link and preserves its target.
+
+If both filenames exist, fetch reports a conflict and preserves both entries, even if one is a dangling symbolic link. Preserve the contents of both entries and their symbolic link targets. For example, `stav check stav.pkg.stav` can succeed when that name links to `stav.pkg` through another file. Before removing the legacy name, make sure the intended manifest works as `stav.pkg.stav` independently of `stav.pkg`. Then run `stav fetch <dir>` again.
+
+Automatic migration requires filesystem support for an atomic rename that refuses an existing destination. On platforms or filesystems without this operation, verify that the stored source name is exactly `stav.pkg` and that no entry occupies `stav.pkg.stav`. A dangling symbolic link or an existing entry reached through another spelling occupies the destination. Only when the destination is unused, rename the manifest manually and run `stav fetch <dir>`.
+
+If only the old name exists and it is a broken symbolic link, repair its target before running fetch. Fetch refuses to migrate any directory inside the active package cache. This also applies when a directory link leads through a cache entry to external storage. To update a cached package, migrate the manifest in its source and publish a new archive.
+
+The CLI and editor check a downloaded manifest with the package schema even when you open it directly or check a program beside it. This applies to `pkgs/b3-<hash>/stav.pkg.stav` in the active cache, where `<hash>` is 64 lowercase hexadecimal digits, and to symbolic links to that manifest. A file reached through the reserved manifest name remains a manifest even if a further symbolic link points to an ordinary filename. A local root elsewhere may declare path dependencies. To check a program in a downloaded package, check the program that imports it from the consuming project, or fetch and check a local copy of the package.
 
 ## Writing a package
 
-A package is a directory with a `stav.pkg` at its top. The manifest names the package and the packages it uses. This page follows a package `greet`:
+A package is a directory with a `stav.pkg.stav` at its top. The manifest names the package and the packages it uses. This page follows a package `greet`:
 
-`greet/stav.pkg`:
+`greet/stav.pkg.stav`:
 
 <!-- The files of the package are written where the cache keeps them, so that -->
 <!-- the program at the end of this page runs without a fetch. -->
 
-<!-- file: cache/stav/pkgs/b3-ee886be78cd104ae367710ec02a0457059f618c793396fb255b6097d76f9d3f3/stav.pkg -->
+<!-- file: cache/stav/pkgs/b3-05c61ad944f9b7a5eddc8dbcb8a0de71956901a3fa876968159a0501f8aa8e12/stav.pkg.stav -->
 
 ```stav
 name    = "greet"
@@ -24,18 +34,20 @@ The file `lib.stav` next to the manifest is what `pkg/greet` imports. It is a li
 
 `greet/lib.stav`:
 
-<!-- file: cache/stav/pkgs/b3-ee886be78cd104ae367710ec02a0457059f618c793396fb255b6097d76f9d3f3/lib.stav -->
+<!-- file: cache/stav/pkgs/b3-05c61ad944f9b7a5eddc8dbcb8a0de71956901a3fa876968159a0501f8aa8e12/lib.stav -->
 
 ```stav
 ## The greeting for `name`.
 fn hello(name: Str) -> Str = "hello, #{name}"
 ```
 
-Every other `.stav` file of the package is a module, imported by its path below the package:
+A module can have a dotted filename, such as `demo.config.stav`. Stav uses the form `<name>.<role>.stav` for reserved filenames. A file stored as `stav.pkg.stav` is the package manifest. A file stored as `STAV.PKG.stav` is an ordinary source file, even on case-insensitive filesystems. Use the stored case in imports and includes, such as `./STAV.PKG.stav`, because Stav reserves the exact filename `stav.pkg.stav` before looking up the path on disk.
+
+If a directory permits lookup but denies listing, Stav can sometimes verify a different spelling of the manifest. If it cannot distinguish that spelling from a separate hard link, use the exact reserved name or allow directory listing.
 
 `greet/shout.stav`, imported as `pkg/greet/shout`:
 
-<!-- file: cache/stav/pkgs/b3-ee886be78cd104ae367710ec02a0457059f618c793396fb255b6097d76f9d3f3/shout.stav -->
+<!-- file: cache/stav/pkgs/b3-05c61ad944f9b7a5eddc8dbcb8a0de71956901a3fa876968159a0501f8aa8e12/shout.stav -->
 
 ```stav
 import "./lib.stav" as greet
@@ -52,11 +64,11 @@ Inside a package, the rules of the program's own files hold with these changes:
 
 ## Using a package
 
-A program names its packages in its own `stav.pkg`, with the `https://` URL of their archives:
+A program names its packages in its own `stav.pkg.stav`, with the `https://` URL of their archives:
 
-`stav.pkg` in the program's directory:
+`stav.pkg.stav` in the program's directory:
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name    = "app"
@@ -74,13 +86,15 @@ deps.greet.url = "https://example.org/download/greet-1.0.0.tar.gz"
   "format": 1,
   "packages": {
     "greet": {
-      "hash": "b3:ee886be78cd104ae367710ec02a0457059f618c793396fb255b6097d76f9d3f3",
+      "hash": "b3:05c61ad944f9b7a5eddc8dbcb8a0de71956901a3fa876968159a0501f8aa8e12",
       "url": "https://example.org/download/greet-1.0.0.tar.gz",
       "version": "1.0.0"
     }
   }
 }
 ```
+
+<!-- run: check . -->
 
 The program then imports the package, or one module of it:
 
@@ -111,13 +125,14 @@ struct Root {
 
 - No `stav.lock` next to the manifest is [`E0723`](/reference/error-codes#e0723). Run `stav fetch`.
 - A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0721). Run `stav fetch`, which downloads only what the cache lacks.
+- A locked package whose cached tree has only the legacy manifest `stav.pkg` also gives [`E0721`](/reference/error-codes#e0721). Once an archive containing `stav.pkg.stav` is available, run `stav fetch --update <name>` from the consuming package. Renaming the manifest changes the tree hash, even at the same URL. Fetch records the new hash and preserves the old tree.
 - A file edited in the cache is not noticed: a check trusts the cache, and `stav fetch` leaves a tree that the cache already holds. To check a tree against the lock again, remove it from `cache/stav/pkgs/` and run `stav fetch`, which downloads it again and refuses a differing archive with [`E0722`](/reference/error-codes#e0722).
-- A dependency whose URL in `stav.pkg` differs from the lock is [`E0723`](/reference/error-codes#e0723), after the URL was changed. Run `stav fetch --update`, or `stav fetch --update greet` for one package, to download the new archive and rewrite the lock.
+- A dependency whose URL in `stav.pkg.stav` differs from the lock is [`E0723`](/reference/error-codes#e0723), after the URL was changed. Run `stav fetch --update`, or `stav fetch --update greet` for one package, to download the new archive and rewrite the lock.
 - An archive whose files differ from the locked hash is [`E0722`](/reference/error-codes#e0722). The fetch stops and leaves the lock as it was.
 
 Commit `stav.lock` with the program. Every check of the program then reads the same trees from the cache, on every machine, as long as the cache holds what the lock names.
 
-Two packages may depend on one name at different URLs. The program's manifest settles it: add the name to the program's `stav.pkg` with the URL to use, and `stav fetch` gives that package to both. Without an entry, it is [`E0720`](/reference/error-codes#e0720).
+Two packages may depend on one name at different URLs. The program's manifest settles it: add the name to the program's `stav.pkg.stav` with the URL to use, and `stav fetch` gives that package to both. Without an entry, it is [`E0720`](/reference/error-codes#e0720).
 
 ## A package on this machine
 
@@ -125,9 +140,9 @@ Two packages may depend on one name at different URLs. The program's manifest se
 
 While a package is being written, keep it in a directory next to the program and declare it by `path` instead of `url`. The path is relative to the directory of the manifest, or absolute:
 
-`stav.pkg` in the program's directory:
+`stav.pkg.stav` in the program's directory:
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name    = "app"
@@ -136,9 +151,9 @@ version = "1.0.0"
 deps.greet.path = "vendor/greet"
 ```
 
-The package is an ordinary package directory. `vendor/greet/stav.pkg`:
+The package is an ordinary package directory. `vendor/greet/stav.pkg.stav`:
 
-<!-- file: vendor/greet/stav.pkg -->
+<!-- file: vendor/greet/stav.pkg.stav -->
 
 ```stav
 name    = "greet"
@@ -216,16 +231,16 @@ The lock is committed with the program like any lock. On a machine where the dir
 
 ## Publishing a package
 
-Pack the package directory as a `.tar.gz` or `.tar.xz` archive and serve it over `https://`. The package root is the directory that holds `stav.pkg`, and the archive may hold that directory or its contents:
+Pack the package directory as a `.tar.gz` or `.tar.xz` archive and serve it over `https://`. The package root is the directory that holds `stav.pkg.stav`, and the archive may hold that directory or its contents:
 
 ```sh
 tar -C greet -czf greet-1.0.0.tar.gz .      # the files of greet at the top level
 tar -czf greet-1.0.0.tar.gz greet          # greet as the single top-level directory
 ```
 
-Both give the same package, because it is identified by the hash of its files. An archive whose top level has no `stav.pkg` and is not a single directory that holds it has no package root and is [`E0725`](/reference/error-codes#e0725).
+Both give the same package, because it is identified by the hash of its files. An archive whose top level has no `stav.pkg.stav` and is not a single directory that holds it has no package root and is [`E0725`](/reference/error-codes#e0725).
 
-A tag archive of a GitHub repository works as it is. When the package is the repository itself, with `stav.pkg` at its root, GitHub packs the repository into one directory, which becomes the package root. The package of this page is published this way, as `laft-linux/greet` tagged `v1.0.0`: `https://github.com/laft-linux/greet/archive/refs/tags/v1.0.0.tar.gz` holds the files under `greet-1.0.0/`, and locks to the hash of the lock above.
+To migrate a published package that contains only `stav.pkg`, rename the manifest in the package source and publish a new archive. The new filename changes the package tree hash.
 
 The URL of the archive ends in `.tar.gz` or `.tar.xz`. The archive holds regular files and directories only: links, device files and paths that leave the archive are refused. It is at most 64 MiB, and expands to at most 256 MiB in 20 000 entries.
 

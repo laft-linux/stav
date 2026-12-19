@@ -154,6 +154,93 @@ fn fixtures() -> Vec<PathBuf> {
 }
 
 #[test]
+fn missing_relative_extensions_explain_which_file_to_choose() {
+    for (path, candidate) in [
+        ("./lib", Some("./lib.stav")),
+        ("./nested/demo.config", Some("./nested/demo.config.stav")),
+        ("./stav.pkg", None),
+        ("./nested/stav.pkg", None),
+    ] {
+        let literal = format!("\"{path}\"");
+        for (text, kind, manifest_help) in [
+            (
+                format!("import {literal} as p\nstruct Root {{}}\n"),
+                "program module",
+                "choose a `.stav` program module (package manifests cannot be imported)",
+            ),
+            (
+                format!("struct Root {{}}\ninclude {literal}\n"),
+                "part file",
+                "choose a `.stav` part file (package manifests cannot be included)",
+            ),
+        ] {
+            let fixture = fixture(&text);
+            let diagnostics = check(&fixture.host, &fixture.root)
+                .expect_err("relative paths need the .stav extension");
+            let errors: Vec<_> = diagnostics.iter().collect();
+            assert_eq!(errors.len(), 1, "{diagnostics}");
+            let error = &errors[0].diagnostic;
+            assert_eq!(error.code, "E0704", "{text}");
+            assert_eq!(&text[error.span.range()], literal, "{text}");
+            let help = match candidate {
+                Some(name) => format!("write `{name}` if it names a {kind}"),
+                None => manifest_help.to_owned(),
+            };
+            assert_eq!(error.help.as_deref(), Some(help.as_str()), "{text}");
+        }
+    }
+}
+
+#[test]
+fn standard_imports_keep_the_literal_names_of_embedded_modules() {
+    for name in ["stav.pkg", "stav.pkg.stav"] {
+        let source = format!("import \"std/{name}\" as m\nstruct Root {{ n: Int = m.n }}\n");
+        let supplied = fixture(&format!(
+            "#- file main.stav\n{source}#- std {name}\nlet n = 1\n"
+        ));
+        check(&supplied.host, &supplied.root).unwrap();
+
+        let missing = fixture(&source);
+        let errors = check(&missing.host, &missing.root).unwrap_err();
+        let diagnostic = &errors.iter().next().unwrap().diagnostic;
+        assert_eq!(diagnostic.code, "E0701");
+        assert_eq!(
+            diagnostic.message,
+            format!("there is no module `std/{name}`")
+        );
+        assert_eq!(&source[diagnostic.span.range()], format!("\"std/{name}\""));
+    }
+}
+
+#[test]
+fn package_manifest_imports_without_packages_point_to_available_modules() {
+    for path in [
+        "pkg/util/stav.pkg.stav",
+        "pkg/util/stav.pkg",
+        "pkg/util/nested/stav.pkg.stav",
+        "pkg/util/nested/stav.pkg",
+    ] {
+        let literal = format!("\"{path}\"");
+        let source = format!("import {literal} as u\nstruct Root {{}}\n");
+        let fixture = fixture(&source);
+        let diagnostics = check(&fixture.host, &fixture.root).expect_err("a manifest is data");
+        let errors: Vec<_> = diagnostics.iter().collect();
+        assert_eq!(errors.len(), 1, "{diagnostics}");
+        let error = &errors[0].diagnostic;
+        assert_eq!(error.code, "E0704");
+        assert_eq!(&source[error.span.range()], literal);
+        assert_eq!(
+            error.message,
+            format!("the import path `{path}` names the package manifest `stav.pkg.stav`")
+        );
+        assert_eq!(
+            error.help.as_deref(),
+            Some("choose an available program module such as `./lib.stav` or a `std/...` module")
+        );
+    }
+}
+
+#[test]
 fn fixtures_check_to_their_snapshots() {
     let mut unexpected = Vec::new();
     for path in fixtures() {

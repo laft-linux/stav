@@ -8,7 +8,7 @@ error[E0704]: unsupported import path `lib.stav`
   help: write a relative path such as `./lib.stav`, a `std/...` path or a host module path
 error[E0704]: the relative import path `./lib` does not end in `.stav`
   --> app/main.stav:2:8
-  help: write `./lib.stav`
+  help: write `./lib.stav` if it names a program module
 error[E0704]: unsupported import path `/abs/lib.stav`
   --> app/main.stav:3:8
   help: write a relative path such as `./lib.stav`, a `std/...` path or a host module path

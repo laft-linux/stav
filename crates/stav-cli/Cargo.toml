@@ -34,5 +34,6 @@ tar.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+stav-caps = { workspace = true, features = ["test-support"] }
 blake3.workspace = true
 insta.workspace = true

@@ -1,12 +1,17 @@
 //! The state of the server and its answer to each message.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use stav::packages::{
+    exact_entry_metadata, file_link_paths, file_target_until, manifest_path, manifest_spelling,
+    read_entry_metadata, requested_file_link_paths, spelled_parent, stored_path,
+};
 use stav::{
     Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
     ImportRoot, Limits, LoadError, Loader, NodeKind, PackageError, Packages, Profile, RelPath,
@@ -80,6 +85,10 @@ pub struct Server {
     encoding: Encoding,
     documents: BTreeMap<String, Document>,
     stale: BTreeSet<String>,
+    /// Missing markers share their open-buffer lookup until analyses are invalidated.
+    /// Scanning buffers for each root took 0.45 s for a 24-document debug refresh
+    /// and 1.59 s for 48 documents in the same directory.
+    unsaved_manifests: RefCell<BTreeMap<OsString, bool>>,
     initialized: bool,
     shutdown: bool,
     /// Whether the editor can watch files for the server.
@@ -113,11 +122,111 @@ struct Fetches {
 
 struct Document {
     path: Option<PathBuf>,
+    buffer_key: OnceCell<Option<PathBuf>>,
+    /// Rewalking every open document for each missing marker took 1.188 s
+    /// to refresh 48 documents with distinct directory spellings in a debug
+    /// build, compared with 0.209 s for one spelling.
+    manifest_paths: OnceCell<Option<ManifestBufferPaths>>,
     text: String,
     analysis: Option<Analysis>,
+    /// Manifest links from the last selected analysis survive unrelated buffer edits.
+    manifest_targets: BTreeSet<PathBuf>,
+}
+
+/// The logical entry selected by the editor and the file links through which
+/// its text can supply a manifest. A reserved entry ends the matching chain.
+struct ManifestBufferPaths {
+    selected: PathBuf,
+    links: Vec<PathBuf>,
+}
+
+impl Document {
+    fn manifest_paths(&self) -> Option<&ManifestBufferPaths> {
+        self.manifest_paths
+            .get_or_init(|| {
+                let path = self.file_path()?;
+                let manifest = manifest_path(path).ok()?;
+                Some(ManifestBufferPaths {
+                    selected: logical_path(path),
+                    links: buffer_link_paths(path, manifest.as_deref()).collect(),
+                })
+            })
+            .as_ref()
+    }
+
+    fn buffer_key(&self) -> Option<&Path> {
+        self.buffer_key
+            .get_or_init(|| buffer_key(self.path.as_deref()?))
+            .as_deref()
+    }
+
+    fn file_path(&self) -> Option<&Path> {
+        self.buffer_key()?;
+        self.path.as_deref()
+    }
+
+    fn manifest(&self) -> std::io::Result<Option<PathBuf>> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(None);
+        };
+        if let Some(manifest) = manifest_path(path)? {
+            if path.is_file() {
+                return Ok(Some(manifest));
+            }
+            let current = stav::manifest::is_manifest(&manifest);
+            let target = file_target_until(path, |hop| {
+                // A stored manifest link is editable at its own name even if broken.
+                (!current
+                    || (hop == path
+                        && hop.is_symlink()
+                        && hop
+                            .metadata()
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))
+                    && manifest_spelling(hop.to_owned()) == manifest
+            });
+            if target.is_some() {
+                return Ok(Some(manifest));
+            }
+        } else if path.is_file()
+            || !file_link_paths(path)
+                .any(|hop| stav::manifest::is_manifest(&hop) || hop.ends_with("stav.pkg"))
+        {
+            return Ok(None);
+        }
+        let cause = path
+            .metadata()
+            .err()
+            .unwrap_or_else(|| std::io::Error::other("not a regular file"));
+        Err(std::io::Error::new(
+            cause.kind(),
+            format!("cannot read `{}`: {cause}", path.display()),
+        ))
+    }
+
+    fn skip_syntax_queries(&self) -> bool {
+        match self.manifest() {
+            Ok(Some(path)) => {
+                !stav::manifest::is_manifest(&path) || self.text.len() > stav::MAX_SOURCE_LEN
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+}
+
+/// An open program can have a stored filename used for loading and a
+/// different spelling selected by the editor.
+#[derive(Clone, Copy)]
+struct OpenProgram<'a> {
+    stored: &'a Path,
+    selected: &'a Path,
+    uri: &'a str,
+    text: &'a str,
 }
 
 struct Analysis {
+    document_uri: String,
+    manifest_targets: BTreeSet<PathBuf>,
     checked: Checked,
     file: Option<FileId>,
     /// Whether the root is a configuration root, which has a value.
@@ -159,6 +268,7 @@ impl Server {
             encoding: Encoding::Utf16,
             documents: BTreeMap::new(),
             stale: BTreeSet::new(),
+            unsaved_manifests: RefCell::default(),
             initialized: false,
             shutdown: false,
             watch: false,
@@ -204,8 +314,7 @@ impl Server {
         };
         drop(fetches);
         if recheck {
-            self.forget_analyses();
-            self.stale.extend(self.documents.keys().cloned());
+            self.refresh_all();
         }
     }
 
@@ -310,8 +419,7 @@ impl Server {
         match method {
             "initialized" if self.watch => return vec![watch_files()],
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
-                self.forget_analyses();
-                self.stale.extend(self.documents.keys().cloned());
+                self.refresh_all();
                 return Vec::new();
             }
             _ => {}
@@ -326,11 +434,14 @@ impl Server {
                     uri.clone(),
                     Document {
                         path: uri::to_path(&uri),
+                        buffer_key: OnceCell::new(),
+                        manifest_paths: OnceCell::new(),
                         text: text.to_owned(),
                         analysis: None,
+                        manifest_targets: BTreeSet::new(),
                     },
                 );
-                self.changed(uri);
+                self.changed(uri, true);
             }
             "textDocument/didChange" => {
                 let text = params["contentChanges"]
@@ -339,28 +450,67 @@ impl Server {
                     .and_then(|change| change["text"].as_str());
                 if let (Some(text), Some(document)) = (text, self.documents.get_mut(&uri)) {
                     document.text = text.to_owned();
-                    self.changed(uri);
+                    document.manifest_targets.clear();
+                    self.changed(uri, false);
                 }
             }
             "textDocument/didClose" => {
                 self.documents.remove(&uri);
-                self.forget_analyses();
-                self.stale.insert(uri);
+                self.changed(uri, true);
             }
             _ => {}
         }
         Vec::new()
     }
 
-    /// Marks `uri` for new diagnostics. Every analysis is dropped, because
-    /// any of them may read the document through an import.
-    fn changed(&mut self, uri: String) {
-        self.forget_analyses();
+    /// Imports can use any open buffer, so queries always need fresh analyses.
+    /// Republish other documents when package data can change, or when opening
+    /// or closing an unsaved file can change a host interface's path markers.
+    /// With 24 independent programs open, a full refresh on one edit would
+    /// check and publish all 24 again.
+    fn changed(&mut self, uri: String, opened_or_closed: bool) {
+        if uri::to_path(&uri)
+            .filter(|path| buffer_target(path).is_some())
+            .is_some_and(|path| {
+                let Ok(manifest) = manifest_path(&path) else {
+                    return false;
+                };
+                manifest.as_deref().is_some_and(stav::manifest::is_manifest)
+                    || (opened_or_closed
+                        && manifest
+                            .as_deref()
+                            .unwrap_or(&path)
+                            .metadata()
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
+                    || (self
+                        .documents
+                        .values()
+                        .any(|doc| !doc.manifest_targets.is_empty())
+                        && buffer_link_paths(&path, manifest.as_deref()).any(|hop| {
+                            self.documents
+                                .values()
+                                .flat_map(|doc| &doc.manifest_targets)
+                                .any(|target| same_logical_entry(target, &hop))
+                        }))
+            })
+        {
+            self.refresh_all();
+        } else {
+            self.forget_analyses();
+        }
         self.stale.insert(uri);
     }
 
+    fn refresh_all(&mut self) {
+        self.forget_analyses();
+        self.stale.extend(self.documents.keys().cloned());
+    }
+
     fn forget_analyses(&mut self) {
+        self.unsaved_manifests.get_mut().clear();
         for document in self.documents.values_mut() {
+            document.buffer_key.take();
+            document.manifest_paths.take();
             document.analysis = None;
         }
     }
@@ -473,6 +623,9 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return Value::Null;
         };
+        if document.skip_syntax_queries() {
+            return json!([]);
+        }
         let Ok(formatted) = stav::format(&document.text) else {
             return json!([]);
         };
@@ -490,6 +643,9 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return Value::Null;
         };
+        if document.skip_syntax_queries() {
+            return json!([]);
+        }
         let parsed = stav::parse(&document.text);
         let index = LineIndex::new(&document.text, self.encoding);
         Value::Array(symbols::outline(parsed.tree.root(), &index))
@@ -504,18 +660,29 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return json!({"data": data});
         };
-        let Some((analysis, file)) = document
+        let Ok(manifest) = document.manifest() else {
+            return json!({"data": data});
+        };
+        let highlights = if let Some(manifest) = manifest {
+            if !stav::manifest::is_manifest(&manifest) || document.text.len() > stav::MAX_SOURCE_LEN
+            {
+                return json!({"data": data});
+            }
+            stav::manifest::highlight(&document.text)
+        } else if let Some((analysis, file)) = document
             .analysis
             .as_ref()
             .and_then(|analysis| Some((analysis, analysis.file?)))
-        else {
+        {
+            analysis.checked.highlight(file)
+        } else {
             return json!({"data": data});
         };
         let text = &document.text;
         let index = LineIndex::new(text, self.encoding);
         let mut cursor = Cursor::new(&index);
         let (mut last_line, mut last_start) = (0, 0);
-        for highlight in analysis.checked.highlight(file) {
+        for highlight in highlights {
             let (kind, modifiers) = token_type(&highlight);
             let Some(written) = text.get(highlight.span.range()) else {
                 continue;
@@ -554,16 +721,27 @@ impl Server {
         if document.analysis.is_some() {
             return;
         }
-        let Some(path) = document.path.clone() else {
-            return;
-        };
-        let analysis = self.analysis_of(&path, &document.text);
+        let mut analysis = document
+            .file_path()
+            .filter(|path| matches!(manifest_path(path), Ok(None)))
+            .map(|path| {
+                self.analysis_of(OpenProgram {
+                    stored: &manifest_spelling(path.to_owned()),
+                    selected: path,
+                    uri,
+                    text: &document.text,
+                })
+            });
         if let Some(document) = self.documents.get_mut(uri) {
-            document.analysis = Some(analysis);
+            document.manifest_targets = analysis
+                .as_mut()
+                .map(|analysis| std::mem::take(&mut analysis.manifest_targets))
+                .unwrap_or_default();
+            document.analysis = analysis;
         }
     }
 
-    /// Checks the document at `path`. A host interface is checked as one.
+    /// Checks the open document. A host interface is checked as one.
     /// A document that names an interface is checked against it, as an
     /// entry of its root or through an entry that includes it. Otherwise,
     /// a document that declares `Root` is the entry of a configuration
@@ -571,13 +749,16 @@ impl Server {
     /// statements is no library: it is checked through the entry that
     /// includes it, when [`Server::includer`] finds one. So is a document
     /// that does not parse, which may be a part being typed.
-    fn analysis_of(&self, path: &Path, text: &str) -> Analysis {
+    fn analysis_of(&self, document: OpenProgram<'_>) -> Analysis {
+        let OpenProgram {
+            stored: path, text, ..
+        } = document;
         if text.starts_with("#! interface ") {
-            return self.interface_analysis(path, text);
+            return self.interface_analysis(document);
         }
         match interface::find(path, text) {
             Ok(None) => {}
-            Ok(Some(named)) => return self.hosted_analysis(path, text, &named),
+            Ok(Some(named)) => return self.hosted_analysis(document, &named),
             Err(error) => {
                 let index = LineIndex::new(text, self.encoding);
                 let value = match &error.site {
@@ -601,11 +782,11 @@ impl Server {
                         value
                     }
                 };
-                return self.blocked(path, text, vec![value]);
+                return self.blocked(document, vec![value]);
             }
         }
         let config = declares_root(text);
-        let mut analysis = self.root_analysis(path, text, path, config);
+        let mut analysis = self.root_analysis(path, document, config);
         let broken = stav::parse(text)
             .diagnostics
             .iter()
@@ -615,9 +796,9 @@ impl Server {
         }
         let found = self.includer(path, |candidate, source| {
             if let Ok(Some(named)) = interface::find(candidate, source) {
-                return self.hosted_part(candidate, text, path, &named);
+                return self.hosted_part(candidate, document, &named);
             }
-            declares_root(source).then(|| self.root_analysis(candidate, text, path, true))
+            declares_root(source).then(|| self.root_analysis(candidate, document, true))
         });
         if let Some(found) = found {
             return found;
@@ -640,40 +821,48 @@ impl Server {
     /// Returns the analysis of a document that is not checked, whose
     /// diagnostics are `extra` alone. The plain check of the document still
     /// serves the outline and highlighting.
-    fn blocked(&self, path: &Path, text: &str, extra: Vec<Value>) -> Analysis {
-        let mut analysis = self.root_analysis(path, text, path, declares_root(text));
+    fn blocked(&self, document: OpenProgram<'_>, extra: Vec<Value>) -> Analysis {
+        let mut analysis =
+            self.root_analysis(document.stored, document, declares_root(document.text));
         analysis.blocked = true;
+        analysis.manifest_targets.clear();
         analysis.extra = extra;
         analysis
     }
 
     /// Checks a host interface that the editor has open, and reports its
     /// errors in full.
-    fn interface_analysis(&self, path: &Path, text: &str) -> Analysis {
+    fn interface_analysis(&self, document: OpenProgram<'_>) -> Analysis {
+        let OpenProgram {
+            stored: path, text, ..
+        } = document;
         let index = LineIndex::new(text, self.encoding);
         let root = interface::import_root(path);
-        let errors = match interface::read_host(path, text, self.overlay(), &root) {
+        let errors = match interface::read_host(path, text, self.overlay(document), &root) {
             Ok(_) => Vec::new(),
             Err(errors) => errors
                 .iter()
                 .map(|item| plain_diagnostic(&index, &item.diagnostic))
                 .collect(),
         };
-        self.blocked(path, text, errors)
+        self.blocked(document, errors)
     }
 
-    /// Checks the document at `path` against the interface `named`: as an
+    /// Checks the open document against the interface `named`, as an
     /// entry of the interface's root, or through an entry that names the
     /// same interface and includes it, when the document has errors as an
     /// entry.
-    fn hosted_analysis(&self, path: &Path, text: &str, named: &Named) -> Analysis {
+    fn hosted_analysis(&self, document: OpenProgram<'_>, named: &Named) -> Analysis {
+        let OpenProgram {
+            stored: path, text, ..
+        } = document;
         let index = LineIndex::new(text, self.encoding);
         let Some(store) = &self.store else {
             let error = interface::unusable(
                 named,
                 "no data or cache directory is known, because `HOME` is not set",
             );
-            return self.blocked(path, text, vec![plain_diagnostic(&index, &error)]);
+            return self.blocked(document, vec![plain_diagnostic(&index, &error)]);
         };
         let loaded = match &named.reference {
             Reference::Url(url) => self.cached(store, named, url),
@@ -687,17 +876,17 @@ impl Server {
                 if value["range"].is_null() {
                     value["range"] = range(&index, site_span(named));
                 }
-                return self.blocked(path, text, vec![value]);
+                return self.blocked(document, vec![value]);
             }
         };
-        let analysis = self.hosted_root(path, text, path, named, &loaded);
+        let analysis = self.hosted_root(path, document, named, &loaded);
         if analysis.blocked || !analysis.checked.errors().is_some_and(|e| !e.is_empty()) {
             return analysis;
         }
         let found = self.includer(path, |candidate, source| {
             match interface::find(candidate, source) {
                 Ok(Some(other)) if other.reference == named.reference => {
-                    Some(self.hosted_root(candidate, text, path, named, &loaded))
+                    Some(self.hosted_root(candidate, document, named, &loaded))
                 }
                 _ => None,
             }
@@ -711,12 +900,11 @@ impl Server {
     fn hosted_part(
         &self,
         entry: &Path,
-        text: &str,
-        document: &Path,
+        document: OpenProgram<'_>,
         named: &Named,
     ) -> Option<Analysis> {
         let loaded = self.store.as_ref()?.read(&named.reference).ok()?;
-        Some(self.hosted_root(entry, text, document, named, &loaded)).filter(|a| !a.blocked)
+        Some(self.hosted_root(entry, document, named, &loaded)).filter(|a| !a.blocked)
     }
 
     /// Checks the root of the interface `loaded`, which `named` names, with
@@ -724,14 +912,13 @@ impl Server {
     fn hosted_root(
         &self,
         entry: &Path,
-        text: &str,
-        document: &Path,
+        document: OpenProgram<'_>,
         named: &Named,
         loaded: &interface::Loaded,
     ) -> Analysis {
         let name = loaded.origin.display().to_string();
         let dir = interface::import_root(entry);
-        match interface::read_host(&loaded.origin, &loaded.text, self.overlay(), &dir) {
+        match interface::read_host(&loaded.origin, &loaded.text, self.overlay(document), &dir) {
             Ok((host, root)) => {
                 let mut sections: BTreeSet<String> = loaded
                     .text
@@ -747,15 +934,15 @@ impl Server {
                     sections,
                 };
                 let dir = interface::import_root(entry);
-                let mut analysis = self.check_root(host, root, entry, &dir, text, document);
+                let mut analysis = self.check_root(host, root, entry, &dir, document);
                 analysis.config = false;
                 analysis.interface = Some(file);
                 analysis
             }
             Err(errors) => {
-                let index = LineIndex::new(text, self.encoding);
+                let index = LineIndex::new(document.text, self.encoding);
                 let error = interface::invalid(named, &loaded.text, &errors);
-                self.blocked(document, text, vec![plain_diagnostic(&index, &error)])
+                self.blocked(document, vec![plain_diagnostic(&index, &error)])
             }
         }
     }
@@ -781,11 +968,12 @@ impl Server {
                 "message": message,
             })
         };
-        if self.options.offline {
-            let error = interface::unusable(
-                named,
-                format!("no copy of `{url}` is cached, and the server is offline"),
-            );
+        if let Some(reason) = store.checked_cache_path(url).err().or_else(|| {
+            self.options
+                .offline
+                .then(|| format!("no copy of `{url}` is cached, and the server is offline"))
+        }) {
+            let error = interface::unusable(named, reason);
             let index = LineIndex::new("", self.encoding);
             let mut value = plain_diagnostic(&index, &error);
             value["range"] = Value::Null;
@@ -846,8 +1034,7 @@ impl Server {
             fetches.queued.insert(url);
         }
         drop(fetches);
-        self.forget_analyses();
-        self.stale.extend(self.documents.keys().cloned());
+        self.refresh_all();
     }
 
     /// Returns the analysis of the entry that includes the document at
@@ -855,19 +1042,23 @@ impl Server {
     /// its path and text, or `None` when it is no candidate. The candidates
     /// are the other `.stav` files of the document's directory, then of
     /// each directory above it. The search ends at the first directory
-    /// that has a candidate, or at one that holds `stav.pkg`, `.git` or
-    /// `.jj`.
+    /// that has a candidate, a current or legacy manifest, or a repository root.
     fn includer(
         &self,
         path: &Path,
         check: impl Fn(&Path, &str) -> Option<Analysis>,
     ) -> Option<Analysis> {
-        for dir in path.ancestors().skip(1) {
+        let parent = spelled_parent(path)?;
+        for dir in parent.ancestors() {
             let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
                 .into_iter()
                 .flatten()
                 .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|p| p.extension().is_some_and(|e| e == "stav") && p != path)
+                .filter(|p| {
+                    p.extension().is_some_and(|e| e == "stav")
+                        && p != path
+                        && matches!(manifest_path(p), Ok(None))
+                })
                 .collect();
             candidates.sort();
             let mut found_entry = false;
@@ -883,14 +1074,85 @@ impl Server {
                     return Some(analysis);
                 }
             }
-            let boundary = ["stav.pkg", ".git", ".jj"]
-                .iter()
-                .any(|name| dir.join(name).exists());
+            let boundary = self.has_manifest(&dir.join(stav::manifest::FILE_NAME))
+                || self.has_manifest(&dir.join("stav.pkg"))
+                || [".git", ".jj"].iter().any(|name| dir.join(name).exists());
             if found_entry || boundary {
                 return None;
             }
         }
         None
+    }
+
+    fn has_manifest(&self, path: &Path) -> bool {
+        match read_entry_metadata(path, false) {
+            Ok(None) => self.has_unsaved_manifest(path),
+            Ok(Some(_)) | Err(_) => true,
+        }
+    }
+
+    fn has_unsaved_manifest(&self, path: &Path) -> bool {
+        *self
+            .unsaved_manifests
+            .borrow_mut()
+            .entry(path.as_os_str().to_owned())
+            .or_insert_with(|| !present(path) && self.open_manifest(path, |_| {}).is_some())
+    }
+
+    fn open_manifest(&self, path: &Path, mut on_target: impl FnMut(&Path)) -> Option<(&str, &str)> {
+        buffer_target(path)?;
+        let exact = |path: &Path| {
+            self.documents
+                .iter()
+                .filter(|(_, doc)| doc.path.as_deref() == Some(path) && doc.file_path().is_some())
+                // Path equality ignores interior dots and repeated separators.
+                .min_by_key(|(_, doc)| {
+                    doc.path.as_ref().map(|p| p.as_os_str()) != Some(path.as_os_str())
+                })
+        };
+        if let Some((uri, doc)) = exact(path) {
+            return Some((uri, &doc.text));
+        }
+        requested_file_link_paths(path)
+            .enumerate()
+            .find_map(|(index, requested)| {
+                let selected = if index == 0 {
+                    None
+                } else {
+                    self.documents.iter().find(|(_, doc)| {
+                        doc.path.as_deref().map(Path::as_os_str) == Some(requested.as_os_str())
+                            && doc.file_path().is_some()
+                    })
+                };
+                let hop = manifest_spelling(requested);
+                let logical = logical_path(&hop);
+                if hop != path {
+                    on_target(&logical);
+                }
+                let exists = OnceCell::new();
+                let matches = |candidate: &Path| {
+                    // Differently named entries can only alias if both exist.
+                    (candidate.file_name() == logical.file_name()
+                        || *exists.get_or_init(|| logical.symlink_metadata().is_ok()))
+                        && same_logical_entry(candidate, &logical)
+                };
+                selected
+                    .or_else(|| exact(&hop))
+                    .or_else(|| normalized_alias(&hop, &logical).and_then(|path| exact(&path)))
+                    .or_else(|| exact(&logical))
+                    .or_else(|| {
+                        self.documents.iter().find(|(_, doc)| {
+                            doc.manifest_paths().is_some_and(|p| matches(&p.selected))
+                        })
+                    })
+                    .or_else(|| {
+                        self.documents.iter().find(|(_, doc)| {
+                            doc.manifest_paths()
+                                .is_some_and(|p| p.links.iter().any(|hop| matches(hop)))
+                        })
+                    })
+                    .map(|(uri, doc)| (uri.as_str(), doc.text.as_str()))
+            })
     }
 
     /// Returns the text of the file at `path`: the editor's when it is
@@ -900,7 +1162,7 @@ impl Server {
         if let Some(document) = self
             .documents
             .values()
-            .find(|d| d.path.as_deref() == Some(path))
+            .find(|d| d.file_path() == Some(path))
         {
             return Some(document.text.clone());
         }
@@ -914,11 +1176,13 @@ impl Server {
 
     /// Returns the loader of a root: the open documents from the editor,
     /// and every other file from disk.
-    fn overlay(&self) -> Overlay {
+    fn overlay(&self, document: OpenProgram<'_>) -> Overlay {
         let open = self
             .documents
-            .values()
-            .filter_map(|d| Some((real(d.path.as_deref()?), d.text.clone())))
+            .iter()
+            .filter(|(uri, _)| uri.as_str() != document.uri)
+            .filter_map(|(_, doc)| Some((doc.buffer_key()?.to_owned(), doc.text.clone())))
+            .chain(buffer_key(document.stored).map(|key| (key, document.text.to_owned())))
             .collect();
         Overlay {
             disk: DiskLoader {
@@ -928,68 +1192,101 @@ impl Server {
         }
     }
 
-    /// Checks the plain root whose entry is `entry`, and finds `document`,
-    /// whose text is `text`, among its files.
-    fn root_analysis(&self, entry: &Path, text: &str, document: &Path, config: bool) -> Analysis {
+    /// Checks the plain root whose entry is `entry`, and finds `document`
+    /// among its files.
+    fn root_analysis(&self, entry: &Path, document: OpenProgram<'_>, config: bool) -> Analysis {
         let mut root = match config {
             true => RootSpec::new("Root", Vec::new(), Vec::new()),
             false => RootSpec::library(Vec::new(), Vec::new()),
         };
         root.profile = self.options.profile;
         let dir = entry.parent().unwrap_or(Path::new("/"));
-        self.check_root(Host::new(self.overlay()), root, entry, dir, text, document)
+        self.check_root(
+            Host::new(self.overlay(document)),
+            root,
+            entry,
+            dir,
+            document,
+        )
     }
 
     /// Checks `root` with `host`, with `entry` as its entry under the
-    /// import root `dir`, and finds `document`, whose text is `text`, among
-    /// its files.
+    /// import root `dir`, and finds the open document among its files.
     fn check_root(
         &self,
         host: Host,
         mut root: RootSpec,
         entry: &Path,
         dir: &Path,
-        text: &str,
-        document: &Path,
+        document: OpenProgram<'_>,
     ) -> Analysis {
+        let displayed = if entry == document.stored {
+            if entry != document.selected {
+                root.entry_display_paths
+                    .insert(entry.to_owned(), document.selected.to_owned());
+            }
+            document.selected
+        } else {
+            document.stored
+        };
         root.entries = vec![entry.to_owned()];
         root.import_roots = vec![ImportRoot::new(dir)];
         let mut extra = Vec::new();
-        if dir.join("stav.pkg").is_file() {
-            match package_cache().map(|cache| Packages::from_lock(dir, cache)) {
+        let index = LineIndex::new(document.text, self.encoding);
+        let problem = |message: String| {
+            json!({
+                "range": range(&index, Span { start: 0, end: 0 }),
+                "severity": 1,
+                "source": "stav",
+                "message": message,
+            })
+        };
+        let targets = RefCell::new(BTreeSet::new());
+        let spelled = spelled_parent(entry).filter(|parent| parent == dir);
+        let dir = spelled.as_deref().unwrap_or(dir);
+        if self.has_manifest(&dir.join(stav::manifest::FILE_NAME)) {
+            match package_cache().map(|cache| {
+                Packages::from_lock_with_manifests(dir, cache, |path| {
+                    self.open_manifest(path, |target| {
+                        targets.borrow_mut().insert(target.to_owned());
+                    })
+                    .map(|(_, source)| source.to_owned())
+                })
+            }) {
                 Some(Ok(packages)) => root.packages = Some(packages),
-                Some(Err(error)) => extra.extend(package_errors(&error)),
-                None => extra.push((
-                    None,
+                Some(Err(PackageError::Manifest(errors))) => {
+                    extra = self.manifest_diagnostics(&errors, None);
+                }
+                Some(Err(PackageError::Lock(mut diagnostic))) => {
+                    diagnostic.message =
+                        format!("the packages cannot be used: {}", diagnostic.message);
+                    extra.push(plain_diagnostic(&index, &diagnostic));
+                }
+                Some(Err(error)) => {
+                    extra.push(problem(format!("the packages cannot be used: {error}")))
+                }
+                None => extra.push(problem(
                     "there is no package cache: set XDG_CACHE_HOME or HOME to an absolute path"
                         .to_owned(),
                 )),
             }
+        } else if self.has_manifest(&dir.join("stav.pkg")) {
+            let legacy = dir.join("stav.pkg");
+            extra.push(plain_diagnostic(
+                &index,
+                &self.legacy_diagnostic(&legacy, &legacy),
+            ));
         }
         let packages = root.packages.clone();
         let config = root.root_struct.is_some();
         let checked = stav::analyze(&host, &root);
         let file = checked
             .files()
-            .find(|(_, name)| Path::new(name) == document)
+            .find(|(_, name)| Path::new(name) == displayed)
             .map(|(file, _)| file);
-        let index = LineIndex::new(text, self.encoding);
-        let extra = extra
-            .into_iter()
-            .map(|(code, message)| {
-                let mut value = json!({
-                    "range": range(&index, Span { start: 0, end: 0 }),
-                    "severity": 1,
-                    "source": "stav",
-                    "message": message,
-                });
-                if let Some(code) = code {
-                    value["code"] = json!(code);
-                }
-                value
-            })
-            .collect();
         Analysis {
+            document_uri: document.uri.to_owned(),
+            manifest_targets: targets.into_inner(),
             checked,
             file,
             config,
@@ -1001,11 +1298,115 @@ impl Server {
         }
     }
 
+    fn legacy_diagnostic(&self, path: &Path, selected: &Path) -> stav::Diagnostic {
+        use std::io::{Error, ErrorKind};
+
+        let error = |message| stav::Diagnostic::error("E0701", Span { start: 0, end: 0 }, message);
+        let read_error =
+            |path: &Path, cause: &Error| format!("cannot read `{}`: {cause}", path.display());
+        let entry = match read_entry_metadata(path, false) {
+            Ok(None) if !self.has_unsaved_manifest(path) => {
+                return error(match selected.metadata() {
+                    Err(cause) => read_error(selected, &cause),
+                    Ok(_) => format!("no package manifest is stored at `{}`", path.display()),
+                });
+            }
+            Ok(entry) => entry,
+            Err(cause) => return error(read_error(path, &cause)),
+        };
+        let mut diagnostic = error(format!(
+            "`{}` was renamed to `stav.pkg.stav`",
+            path.display()
+        ));
+        let mut guidance = match selected.metadata() {
+            Ok(target) if target.is_file() => Some(stav_caps::LEGACY_MANIFEST_HELP),
+            Ok(_) => Some("move the old entry aside and create the package manifest"),
+            Err(cause) if cause.kind() == ErrorKind::NotFound && entry.is_none() => {
+                Some("save the manifest as `stav.pkg.stav`")
+            }
+            Err(cause)
+                if cause.kind() == ErrorKind::NotFound
+                    && entry.as_ref().is_some_and(|entry| entry.is_symlink())
+                    && (selected == path || matches!(path.try_exists(), Ok(false))) =>
+            {
+                diagnostic = diagnostic.with_note(read_error(selected, &cause));
+                Some("repair the broken symbolic link before migrating the manifest")
+            }
+            Err(cause) => {
+                diagnostic = diagnostic.with_note(read_error(selected, &cause));
+                None
+            }
+        };
+
+        let dir = spelled_parent(path).unwrap_or_else(|| PathBuf::from("."));
+        if package_cache().is_some_and(|cache| stav_caps::in_package_cache(&dir.join("."), &cache))
+        {
+            return diagnostic.with_help(
+                "cannot migrate a cached package. Rename the manifest in the package source and publish a new archive",
+            );
+        }
+        if entry.is_some()
+            && let Err(cause) = exact_entry_metadata(path)
+        {
+            diagnostic =
+                diagnostic.with_note(format!("cannot verify the stored filename: {cause}"));
+            guidance = Some(
+                "verify the stored name is exactly `stav.pkg` and that `stav.pkg.stav` is unused before renaming the manifest manually",
+            );
+        }
+        let current = dir.join(stav::manifest::FILE_NAME);
+        let guidance = match read_entry_metadata(&current, false) {
+            Ok(None) if !present(&current) && self.open_manifest(&current, |_| {}).is_none() => {
+                guidance
+            }
+            Ok(_) => Some(
+                "review both entries and preserve their contents and any symbolic link targets before changing either",
+            ),
+            Err(cause) => return diagnostic.with_note(read_error(&current, &cause)),
+        };
+        if let Some(help) = guidance {
+            diagnostic.with_help(help)
+        } else {
+            diagnostic
+        }
+    }
+
     fn document_diagnostics(&mut self, uri: &str) -> Vec<Value> {
         self.analyze(uri);
         let Some(document) = self.documents.get(uri) else {
             return Vec::new();
         };
+        let manifest = match document.manifest() {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                let diagnostic =
+                    stav::Diagnostic::error("E0701", Span { start: 0, end: 0 }, error.to_string());
+                return vec![plain_diagnostic(
+                    &LineIndex::new("", self.encoding),
+                    &diagnostic,
+                )];
+            }
+        };
+        if let Some(path) = document.path.as_deref()
+            && let Some(manifest) = manifest
+        {
+            if !stav::manifest::is_manifest(&manifest) {
+                let diagnostic = self.legacy_diagnostic(&manifest, path);
+                return vec![plain_diagnostic(
+                    &LineIndex::new("", self.encoding),
+                    &diagnostic,
+                )];
+            }
+            let name = path.display().to_string();
+            return match stav::packages::check_manifest(
+                path,
+                &document.text,
+                package_cache().as_deref(),
+            ) {
+                Ok(_) => Vec::new(),
+                Err(errors) => self.manifest_diagnostics(&errors, Some((&name, uri))),
+            };
+        }
         let Some(analysis) = &document.analysis else {
             let parsed = stav::parse(&document.text);
             let index = LineIndex::new(&document.text, self.encoding);
@@ -1021,6 +1422,17 @@ impl Server {
         let checked = &analysis.checked;
         let mut found = analysis.extra.clone();
         let Some(file) = analysis.file else {
+            // Includers are selected only when they loaded the document.
+            // Here the selected entry itself may have failed before loading.
+            let start = LineIndex::new("", self.encoding);
+            found.extend(
+                checked
+                    .errors()
+                    .into_iter()
+                    .flat_map(Diagnostics::iter)
+                    .filter(|item| item.file.is_none())
+                    .map(|item| plain_diagnostic(&start, &item.diagnostic)),
+            );
             return found;
         };
         let evaluated = match checked.errors() {
@@ -1100,6 +1512,83 @@ impl Server {
         found
     }
 
+    /// Renders manifest spans against the source retained by the checker. A
+    /// consuming program links to the primary span as well as the labels.
+    fn manifest_diagnostics(
+        &self,
+        errors: &Diagnostics,
+        document: Option<(&str, &str)>,
+    ) -> Vec<Value> {
+        let Some((file, name)) = errors.files().find(|(_, name)| match document {
+            Some((path, _)) => *name == path,
+            None => stav::manifest::is_manifest(Path::new(name)),
+        }) else {
+            let index = LineIndex::new("", self.encoding);
+            return errors
+                .iter()
+                .map(|item| plain_diagnostic(&index, &item.diagnostic))
+                .collect();
+        };
+        let path = Path::new(name);
+        let disk_path = if path.components().any(|part| part == Component::ParentDir) {
+            let logical = logical_path(path);
+            normalized_alias(path, &logical).unwrap_or(logical)
+        } else {
+            path.to_owned()
+        };
+        let uri = document
+            .map(|(_, uri)| uri)
+            .or_else(|| self.open_manifest(path, |_| {}).map(|(uri, _)| uri))
+            .map_or_else(|| uri::from_path(&disk_path), str::to_owned);
+        let name = self
+            .documents
+            .get(&uri)
+            .and_then(|doc| doc.path.as_deref())
+            .unwrap_or(&disk_path)
+            .display();
+        let index = LineIndex::new(errors.source(file).unwrap_or_default(), self.encoding);
+        let consumer = document.is_none();
+        errors
+            .iter()
+            .map(|item| {
+                let primary = item.file == Some(file);
+                let mut diagnostic = item.diagnostic.clone();
+                if consumer || !primary {
+                    diagnostic.span = Span { start: 0, end: 0 };
+                }
+                if consumer {
+                    diagnostic.message = format!(
+                        "the packages cannot be used: `{name}`: {}",
+                        diagnostic.message
+                    );
+                }
+                let mut value = plain_diagnostic(&index, &diagnostic);
+                let labels = diagnostic
+                    .labels
+                    .iter()
+                    .filter(|label| label.file.or(item.file) == Some(file))
+                    .map(|label| (label.span, label.message.as_str()));
+                let origin = (consumer && primary)
+                    .then_some((item.diagnostic.span, item.diagnostic.message.as_str()));
+                let mut seen = BTreeSet::new();
+                let related: Vec<_> = labels
+                    .chain(origin)
+                    .filter(|(span, _)| seen.insert(*span))
+                    .map(|(span, message)| {
+                        json!({
+                            "location": {"uri": uri, "range": range(&index, span)},
+                            "message": message,
+                        })
+                    })
+                    .collect();
+                if !related.is_empty() {
+                    value["relatedInformation"] = Value::Array(related);
+                }
+                value
+            })
+            .collect()
+    }
+
     /// Returns the protocol form of a diagnostic about `file`, with its
     /// labels as related information.
     fn diagnostic(
@@ -1135,6 +1624,10 @@ impl Server {
     /// file of a package.
     fn location(&self, analysis: &Analysis, at: SourceSpan) -> Option<Value> {
         let checked = &analysis.checked;
+        if Some(at.file) == analysis.file {
+            let index = LineIndex::new(checked.source(at.file)?, self.encoding);
+            return Some(json!({"uri": analysis.document_uri, "range": range(&index, at.span)}));
+        }
         let name = checked.files().find(|(f, _)| *f == at.file)?.1;
         if let Some(interface) = analysis
             .interface
@@ -1177,17 +1670,36 @@ struct Overlay {
     open: BTreeMap<PathBuf, String>,
 }
 
+impl Overlay {
+    fn buffer(&self, path: &Path) -> Option<&String> {
+        let key = buffer_key(path)?;
+        self.open.get(&key).or_else(|| {
+            self.open
+                .iter()
+                .find_map(|(other, text)| same_logical_entry(other, &key).then_some(text))
+        })
+    }
+}
+
 impl Loader for Overlay {
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
         self.disk.std_module(name)
     }
 
+    fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.disk.read_std_module(name)
+    }
+
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
-        match self.open.get(&real(&root.path().join(rel.as_str()))) {
-            Some(text) if text.len() > stav::MAX_SOURCE_LEN => Err(LoadError::TooLarge),
-            Some(text) => Ok(text.clone()),
-            None => self.disk.read(root, rel),
-        }
+        DiskLoader::read_with_buffer(root, rel, |path| self.buffer(path).map(String::as_str))
+    }
+
+    fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.read(root, rel)
+    }
+
+    fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
+        DiskLoader::is_file_with_buffer(root, rel, |path| self.buffer(path).is_some())
     }
 
     fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
@@ -1300,6 +1812,80 @@ fn package_cache() -> Option<PathBuf> {
     Some(base.join("stav").join("pkgs"))
 }
 
+/// Whether a directory entry exists, including a broken symbolic link.
+fn present(path: &Path) -> bool {
+    !path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Keeps a manifest buffer distinct from the program file it may link to.
+fn buffer_key(path: &Path) -> Option<PathBuf> {
+    Some(logical_path(&buffer_target(path)?))
+}
+
+/// A verified regular manifest can supply its own text even when expanding
+/// its symlink would exceed the platform's path length limit.
+fn buffer_target(path: &Path) -> Option<Cow<'_, Path>> {
+    if let Some(manifest) = manifest_path(path).ok()? {
+        return (path.is_file() || file_target_until(path, |_| false).is_some())
+            .then_some(Cow::Owned(manifest));
+    }
+    file_target_until(path, |_| false)
+}
+
+/// Uses stored path spellings and resolves links in the containing directory only.
+fn logical_path(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => stored_path(&real(dir).join(name)),
+        _ => path.to_owned(),
+    }
+}
+
+/// Removes `..` only when it does not cross a directory link to another entry.
+fn normalized_alias(path: &Path, logical: &Path) -> Option<PathBuf> {
+    let normalized = normalize(path);
+    (normalized != path && same_logical_entry(&logical_path(&normalized), logical))
+        .then_some(normalized)
+}
+
+/// A search-only directory can hide the stored spelling of an entry.
+fn same_logical_entry(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    if left == right {
+        return true;
+    }
+    #[cfg(unix)]
+    if left.file_name() != right.file_name() {
+        return stav::packages::same_entry_alias(left, right);
+    } else if let (Some(a), Some(b)) = (left.parent(), right.parent())
+        && let (Ok(a), Ok(b)) = (a.metadata(), b.metadata())
+    {
+        return a.is_dir() && b.is_dir() && (a.dev(), a.ino()) == (b.dev(), b.ino());
+    }
+    false
+}
+
+/// A manifest's open buffer represents that manifest, even when another
+/// manifest uses the same backing file.
+fn buffer_link_paths<'a>(
+    path: &'a Path,
+    manifest: Option<&'a Path>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let mut links = file_link_paths(path);
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let hop = links.next()?;
+        done = Some(hop.as_path()) == manifest;
+        Some(logical_path(&hop))
+    })
+}
+
 /// Returns `path` with its symbolic links resolved. A document that is not
 /// saved yet has no file, so only its directory is resolved then.
 fn real(path: &Path) -> PathBuf {
@@ -1311,32 +1897,6 @@ fn real(path: &Path) -> PathBuf {
             std::fs::canonicalize(dir).map_or_else(|_| path.to_owned(), |dir| dir.join(name))
         }
         _ => path.to_owned(),
-    }
-}
-
-/// Returns the code and message of each reason why the packages of a
-/// root cannot be used, each with its help.
-fn package_errors(error: &PackageError) -> Vec<(Option<String>, String)> {
-    let item = |file: Option<&str>, d: &stav::Diagnostic| {
-        let mut message = match file {
-            Some(file) => format!("the packages cannot be used: `{file}`: {}", d.message),
-            None => format!("the packages cannot be used: {}", d.message),
-        };
-        if let Some(help) = &d.help {
-            message.push_str(&format!("\nhelp: {help}"));
-        }
-        (Some(d.code.to_string()), message)
-    };
-    match error {
-        PackageError::Manifest(diagnostics) => diagnostics
-            .iter()
-            .map(|found| {
-                let file = found.file.and_then(|f| diagnostics.file_name(f));
-                item(file, &found.diagnostic)
-            })
-            .collect(),
-        PackageError::Lock(diagnostic) => vec![item(None, diagnostic)],
-        PackageError::Io { .. } => vec![(None, format!("the packages cannot be used: {error}"))],
     }
 }
 
@@ -1457,3 +2017,7 @@ fn completion_item(completion: Completion) -> Value {
     }
     item
 }
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod tests;

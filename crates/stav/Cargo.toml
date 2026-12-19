@@ -31,3 +31,12 @@ saphyr.workspace = true
 [[bench]]
 name = "call"
 harness = false
+
+[target."cfg(unix)".dependencies]
+libc.workspace = true
+
+[target."cfg(windows)".dependencies]
+normpath.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }

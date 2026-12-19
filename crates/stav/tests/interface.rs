@@ -768,6 +768,96 @@ fn labels_are_the_values_of_a_symbol_type() {
 }
 
 #[test]
+fn manifests_can_mark_paths_but_cannot_supply_labels() {
+    for (name, reason) in [
+        ("stav.pkg.stav", "cannot be loaded as program source"),
+        ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+    ] {
+        let path = format!("repo/packages/one/{name}");
+        let files = [(path.as_str(), "person ada {}\n")];
+        for suffix in ["", "/unused/.."] {
+            let source = format!("labels ../packages/one/{name}{suffix} person");
+            let interface = people_interface(&source);
+            let errors = people(&interface, &files).unwrap_err();
+            assert_eq!(codes(&errors), ["E0727"]);
+            let diagnostic = &errors.iter().next().unwrap().diagnostic;
+            assert_eq!(
+                &interface[diagnostic.span.range()],
+                format!("#! values-from Person {source}")
+            );
+            assert!(diagnostic.message.contains(reason), "{diagnostic:?}");
+        }
+        let marker = people_interface(&format!("paths ../packages/*/{name}"));
+        assert_eq!(people(&marker, &files).unwrap(), ["one"]);
+    }
+    let interface = people_interface("labels ../demo.config.stav person");
+    assert_eq!(
+        people(&interface, &[("repo/demo.config.stav", "person ada {}\n")]).unwrap(),
+        ["ada"]
+    );
+}
+
+#[test]
+fn labels_follow_the_name_selected_by_the_loader() {
+    struct CaseInsensitiveFile {
+        stored: RelPath,
+        files: MemoryLoader,
+    }
+
+    impl stav::Loader for CaseInsensitiveFile {
+        fn std_module(&self, _: &str) -> Option<std::borrow::Cow<'static, str>> {
+            None
+        }
+
+        fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, stav::LoadError> {
+            if !rel.as_str().eq_ignore_ascii_case(self.stored.as_str()) {
+                return Err(stav::LoadError::NotFound);
+            }
+            self.files.read_label_source(root, &self.stored)
+        }
+
+        fn read_label_source(
+            &self,
+            root: &ImportRoot,
+            rel: &RelPath,
+        ) -> Result<String, stav::LoadError> {
+            self.read(root, rel)
+        }
+    }
+
+    for (requested, stored, error) in [
+        ("stav.pkg", "STAV.PKG", None),
+        ("stav.pkg.stav", "STAV.PKG.stav", None),
+        (
+            "STAV.PKG",
+            "stav.pkg",
+            Some("was renamed to `stav.pkg.stav`"),
+        ),
+        ("STAV.PKG.stav", "stav.pkg.stav", Some("package manifest")),
+    ] {
+        let loader = CaseInsensitiveFile {
+            stored: RelPath::new(stored).unwrap(),
+            files: MemoryLoader::new().with_file(stored, "person ada {}\n"),
+        };
+        let result = Host::from_interface_at(
+            "host.stav",
+            &people_interface(&format!("labels ./{requested} person")),
+            loader,
+            &ImportRoot::new(""),
+            &RelPath::new("host.stav").unwrap(),
+        );
+        if let Some(reason) = error {
+            let diagnostics = result.unwrap_err();
+            assert_eq!(codes(&diagnostics), ["E0727"]);
+            let message = &diagnostics.iter().next().unwrap().diagnostic.message;
+            assert!(message.contains(reason), "{message}");
+        } else {
+            assert_eq!(result.unwrap().0.symbols[0].values, ["ada"]);
+        }
+    }
+}
+
+#[test]
 fn values_from_labels_are_offered_by_completion() {
     let interface = people_interface("labels ../people.stav person");
     let source = "owners = []\n";

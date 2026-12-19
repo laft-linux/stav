@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::DiskLoader;
+use super::{DiskLoader, relative_to_root};
 
 use stav::{ImportRoot, LoadError, Loader, RelPath};
 
@@ -66,6 +66,298 @@ fn a_missing_file_is_not_found() {
         read(&loader, &tree.root(), "none.stav"),
         Err(LoadError::NotFound)
     ));
+}
+
+#[test]
+fn case_variants_of_manifest_names_follow_the_stored_spelling() {
+    let tree = Tree::new("manifest-case");
+    let root = tree.root();
+    let loader = DiskLoader::default();
+    for (name, variant, diagnostic) in [
+        (
+            "stav.pkg.stav",
+            "STAV.PKG.STAV",
+            "cannot be used as program source",
+        ),
+        ("stav.pkg", "STAV.PKG", "was renamed"),
+    ] {
+        let lowercase = root.path().join(name);
+        let uppercase = root.path().join(variant);
+        fs::write(&uppercase, "ordinary").unwrap();
+        assert_eq!(read(&loader, &root, variant).unwrap(), "ordinary");
+        if lowercase.exists() {
+            assert_eq!(read(&loader, &root, name).unwrap(), "ordinary");
+        }
+        fs::remove_file(&uppercase).unwrap();
+        fs::write(&lowercase, "manifest").unwrap();
+        if uppercase.exists() {
+            let result = read(&loader, &root, variant);
+            assert!(
+                matches!(result, Err(LoadError::Other(message)) if message.contains(diagnostic))
+            );
+        } else {
+            assert_eq!(read(&loader, &root, variant), Err(LoadError::NotFound));
+            fs::write(&uppercase, "ordinary").unwrap();
+            assert_eq!(read(&loader, &root, variant).unwrap(), "ordinary");
+            fs::remove_file(&uppercase).unwrap();
+            fs::hard_link(&lowercase, &uppercase).unwrap();
+            assert_eq!(read(&loader, &root, variant).unwrap(), "manifest");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn search_only_directory_distinguishes_manifest_and_program_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tree = Tree::new("manifest-no-list");
+    let root = tree.root();
+    let dir = root.path().join("sub");
+    fs::create_dir(&dir).unwrap();
+    tree.write("root/lib.stav", "ordinary");
+    symlink("../lib.stav", dir.join("stav.pkg.stav")).unwrap();
+    if dir.join("STAV.PKG.stav").exists() {
+        return;
+    }
+    symlink("../lib.stav", dir.join("STAV.PKG.stav")).unwrap();
+    let permissions = dir.metadata().unwrap().permissions();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).unwrap();
+    let loader = DiskLoader::default();
+    let ordinary = read(&loader, &root, "sub/STAV.PKG.stav");
+    let manifest = read(&loader, &root, "sub/stav.pkg.stav");
+    fs::set_permissions(&dir, permissions).unwrap();
+    assert_eq!(ordinary.unwrap(), "ordinary");
+    assert!(
+        matches!(manifest, Err(LoadError::Other(message)) if message.contains("package manifest"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_links_preserve_confinement_and_ordinary_missing_file_errors() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("manifest-link-errors");
+    tree.write("outside/stav.pkg", "name = \"outside\"");
+    let root = tree.root();
+    symlink("../outside/stav.pkg", root.path().join("outside.stav")).unwrap();
+    symlink("missing.stav", root.path().join("ordinary.stav")).unwrap();
+    let loader = DiskLoader::default();
+    assert_eq!(
+        read(&loader, &root, "outside.stav"),
+        Err(LoadError::OutsideRoot)
+    );
+    assert_eq!(
+        read(&loader, &root, "ordinary.stav"),
+        Err(LoadError::NotFound)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_module_links_confine_manifest_locations_and_directory_links() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("missing-module-boundary");
+    let root = tree.root();
+    let base = root.path().canonicalize().unwrap();
+    let loader = DiskLoader::default();
+    fs::write(base.join("file"), "").unwrap();
+    symlink("loop", base.join("loop")).unwrap();
+    for (directory, outside, vcs) in [
+        ("sub", false, false),
+        ("../outside", true, false),
+        (".git", false, true),
+    ] {
+        let directory = base.join(directory);
+        fs::create_dir_all(&directory).unwrap();
+        let alias = base.join("linked");
+        symlink(&directory, &alias).unwrap();
+        let missing = RelPath::new("linked/absent/module.stav").unwrap();
+        let expected = if outside {
+            LoadError::OutsideRoot
+        } else if vcs {
+            LoadError::Other("a file inside `.git` or `.jj` is never read".to_owned())
+        } else {
+            LoadError::NotFound
+        };
+        assert_eq!(loader.read(&root, &missing), Err(expected.clone()));
+        assert_eq!(
+            DiskLoader::read_with_buffer(&root, &missing, |_| Some("editor source")),
+            Err(expected)
+        );
+        let marker = alias.join("stav.pkg");
+        let module = base.join("lib.stav");
+        symlink("linked/stav.pkg", &module).unwrap();
+        for target in [
+            alias.join("missing"),
+            alias.join("absent/missing"),
+            base.join("missing"),
+            base.join("file/child"),
+            base.join("loop"),
+        ] {
+            symlink(&target, &marker).unwrap();
+            let rel = RelPath::new("lib.stav").unwrap();
+            let cause = module.canonicalize().unwrap_err().to_string();
+            for result in [
+                loader.read(&root, &rel),
+                DiskLoader::read_with_buffer(&root, &rel, |_| Some("editor source")),
+            ] {
+                if outside {
+                    assert_eq!(result, Err(LoadError::OutsideRoot));
+                } else if vcs {
+                    assert_eq!(
+                        result,
+                        Err(LoadError::Other(
+                            "a file inside `.git` or `.jj` is never read".to_owned()
+                        ))
+                    );
+                } else {
+                    assert!(
+                        matches!(result, Err(LoadError::Other(message)) if message.contains("was renamed") && message.contains(&cause))
+                    );
+                }
+            }
+            fs::remove_file(&marker).unwrap();
+        }
+        fs::remove_file(module).unwrap();
+        fs::remove_file(alias).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_manifest_targets_keep_disk_errors_and_refuse_supplied_source() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("missing-manifest-targets");
+    let root = tree.root();
+    let sub = root.path().canonicalize().unwrap().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let loader = DiskLoader {
+        std_dir: Some(sub.clone()),
+    };
+    for (name, role) in [
+        ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+        ("stav.pkg.stav", "cannot be used as program source"),
+    ] {
+        let marker = sub.join(name);
+        let alias = sub.join("alias.stav");
+        symlink(name, &alias).unwrap();
+        for stored in [false, true] {
+            if stored {
+                symlink("missing", &marker).unwrap();
+            }
+            let cause = marker.canonicalize().unwrap_err().to_string();
+            for file in [name, "alias.stav"] {
+                let rel = RelPath::new(format!("sub/{file}")).unwrap();
+                let mut disk = vec![
+                    loader.read(&root, &rel),
+                    loader.read_label_source(&root, &rel),
+                    DiskLoader::read_with_buffer(&root, &rel, |_| None),
+                ];
+                if let Some(module) = file.strip_suffix(".stav") {
+                    disk.push(loader.read_std_module(module).map(|s| s.into_owned()));
+                }
+                for result in disk {
+                    if stored {
+                        let Err(LoadError::Other(message)) = result else {
+                            panic!("expected a failed lookup through {file}, got {result:?}");
+                        };
+                        assert!(
+                            message.contains(&cause) && message.contains(role),
+                            "{message}"
+                        );
+                        assert!(message.contains(marker.to_str().unwrap()), "{message}");
+                    } else {
+                        assert_eq!(result, Err(LoadError::NotFound), "{file}");
+                    }
+                }
+                let supplied = DiskLoader::read_with_buffer(&root, &rel, |_| Some("let n = 1"));
+                assert!(
+                    matches!(supplied, Err(LoadError::Other(ref message)) if message.contains(role)),
+                    "{supplied:?}"
+                );
+            }
+        }
+        fs::remove_file(alias).unwrap();
+        fs::remove_file(marker).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn long_import_roots_check_the_links_used_to_read_modules() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("long-import-root");
+    let dir = tree.root().path().canonicalize().unwrap();
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("stav.pkg.stav"), "manifest").unwrap();
+    fs::write(dir.join("demo.config.stav"), "ordinary").unwrap();
+    let alias = "module-alias.stav";
+    symlink("stav.pkg.stav", dir.join(alias)).unwrap();
+    let mut long = dir.clone();
+    while long.join(alias).symlink_metadata().is_ok() {
+        long.push("sub/..");
+    }
+    assert_eq!(long.canonicalize().unwrap(), dir);
+    let loader = DiskLoader {
+        std_dir: Some(long.clone()),
+    };
+    let root = ImportRoot::new(long);
+    let rel = RelPath::new(alias).unwrap();
+    for result in [
+        loader.read(&root, &rel),
+        loader.read_label_source(&root, &rel),
+        DiskLoader::read_with_buffer(&root, &rel, |_| Some("editor source")),
+    ] {
+        assert!(
+            matches!(result, Err(LoadError::Other(reason)) if reason.contains("package manifest"))
+        );
+    }
+    assert!(loader.std_module("module-alias").is_none());
+    assert!(loader.is_file(&root, &rel));
+    assert_eq!(
+        read(&loader, &root, "demo.config.stav").unwrap(),
+        "ordinary"
+    );
+    let rel = RelPath::new("demo.config.stav").unwrap();
+    let text = DiskLoader::read_with_buffer(&root, &rel, |path| {
+        (path == dir.join("demo.config.stav")).then_some("edit")
+    });
+    assert_eq!(text.unwrap(), "edit");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_module_link_loop_keeps_its_legacy_rename_guidance() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("legacy-loop");
+    let root = tree.root();
+    let sub = root.path().canonicalize().unwrap().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let legacy = sub.join("stav.pkg");
+    symlink("stav.pkg", &legacy).unwrap();
+    symlink("stav.pkg", sub.join("alias.stav")).unwrap();
+    let cause = legacy.canonicalize().unwrap_err().to_string();
+    let rename = format!("`{}` was renamed to `stav.pkg.stav`", legacy.display());
+    let rel = RelPath::new("sub/alias.stav").unwrap();
+    let loader = DiskLoader::default();
+    for result in [
+        loader.read(&root, &rel),
+        loader.read_label_source(&root, &rel),
+        DiskLoader::read_with_buffer(&root, &rel, |_| Some("editor source")),
+    ] {
+        let Err(LoadError::Other(message)) = result else {
+            panic!("expected a read error, got {result:?}");
+        };
+        assert!(
+            message.contains(&cause) && message.contains(&rename),
+            "{message}"
+        );
+    }
 }
 
 #[test]
@@ -146,6 +438,193 @@ fn a_link_to_a_file_inside_the_root_is_read() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn disk_links_compare_root_spellings_even_without_a_directory_listing() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tree = Tree::new("root-spelling");
+    let base = tree.base.canonicalize().unwrap();
+    let root = ImportRoot::new(base.join("root"));
+    let alternate = base.join("ROOT");
+    let same = alternate.is_dir();
+    if !same {
+        fs::create_dir(&alternate).unwrap();
+    }
+    fs::write(alternate.join("lib.stav"), "source").unwrap();
+    symlink(alternate.join("lib.stav"), root.path().join("alias.stav")).unwrap();
+    let alias = RelPath::new("alias.stav").unwrap();
+    let permissions = base.metadata().unwrap().permissions();
+    for mode in [0o755, 0o111] {
+        fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();
+        let read = DiskLoader::default().read(&root, &alias);
+        let metadata = DiskLoader::metadata(&root, Some(&alias)).map(|m| m.is_file());
+        let same_dir = relative_to_root(&alternate, root.path());
+        let stored = relative_to_root(&alternate.join("LIB.STAV"), root.path());
+        fs::set_permissions(&base, permissions.clone()).unwrap();
+        if same {
+            assert_eq!(read.as_deref(), Ok("source"));
+            assert_eq!(metadata, Ok(true));
+            assert_eq!(same_dir.unwrap(), Path::new(""));
+            assert_eq!(stored.unwrap(), Path::new("lib.stav"));
+        } else {
+            assert_eq!(read, Err(LoadError::OutsideRoot));
+            assert_eq!(metadata, Err(LoadError::OutsideRoot));
+            assert_eq!(same_dir, Err(LoadError::OutsideRoot));
+        }
+    }
+    assert_eq!(
+        relative_to_root(root.path(), root.path()).unwrap(),
+        Path::new("")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn search_only_root_lookups_follow_the_filesystems_spelling_rules() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tree = Tree::new("root-aliases");
+    let base = tree.base.canonicalize().unwrap();
+    fs::create_dir(base.join("caf\u{e9}")).unwrap();
+    symlink("root", base.join("link")).unwrap();
+    for (name, alternate) in [("caf\u{e9}", "cafe\u{301}"), ("link", "LINK")] {
+        let root = base.join(name);
+        let alternate = base.join(alternate);
+        let aliases = alternate.is_dir();
+        if !aliases {
+            symlink(&root, &alternate).unwrap();
+        }
+        let permissions = base.metadata().unwrap().permissions();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o111)).unwrap();
+        let relative = relative_to_root(&alternate.join("module.stav"), &root);
+        fs::set_permissions(&base, permissions).unwrap();
+        let expected = if aliases {
+            Ok(PathBuf::from("module.stav"))
+        } else {
+            Err(LoadError::OutsideRoot)
+        };
+        assert_eq!(relative, expected, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn distinct_directory_symlink_names_stay_outside_the_selected_root() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tree = Tree::new("root-link-identity");
+    let base = tree.base.canonicalize().unwrap();
+    let root = base.join("first");
+    let hard_link = base.join("second");
+    let distinct = base.join("third");
+    symlink("root", &root).unwrap();
+    fs::hard_link(&root, &hard_link).unwrap();
+    symlink("root", &distinct).unwrap();
+    let upper = base.join("FIRST");
+    let case_alias = upper.is_dir();
+    if !case_alias {
+        fs::hard_link(&root, &upper).unwrap();
+    }
+    let manifest = Path::new("stav.pkg.stav");
+    fs::write(root.join(manifest), "").unwrap();
+    let permissions = base.metadata().unwrap().permissions();
+    for mode in [0o755, 0o111] {
+        fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();
+        let direct = relative_to_root(&root.join(manifest), &root);
+        let linked = relative_to_root(&hard_link.join(manifest), &root);
+        let separate = relative_to_root(&distinct.join(manifest), &root);
+        let alternate = relative_to_root(&upper.join(manifest), &root);
+        fs::set_permissions(&base, permissions.clone()).unwrap();
+        assert_eq!(direct.unwrap(), manifest, "mode {mode:o}");
+        assert_eq!(linked, Err(LoadError::OutsideRoot), "mode {mode:o}");
+        assert_eq!(separate, Err(LoadError::OutsideRoot), "mode {mode:o}");
+        let expected = if case_alias {
+            Ok(manifest.to_owned())
+        } else {
+            Err(LoadError::OutsideRoot)
+        };
+        assert_eq!(alternate, expected, "mode {mode:o}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn requested_vcs_paths_cannot_link_back_to_program_sources() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tree = Tree::new("vcs-link");
+    tree.write("root/module.stav", "ordinary");
+    let root = tree.root();
+    for name in [".git", ".jj"] {
+        symlink(".", root.path().join(name)).unwrap();
+        let rel = RelPath::new(format!("{name}/module.stav")).unwrap();
+        let error = LoadError::Other("a file inside `.git` or `.jj` is never read".to_owned());
+        assert_eq!(DiskLoader::default().read(&root, &rel), Err(error.clone()));
+        assert_eq!(DiskLoader::metadata(&root, Some(&rel)).unwrap_err(), error);
+        let alternate = name.to_ascii_uppercase();
+        let same = root.path().join(&alternate).exists();
+        if !same {
+            fs::create_dir(root.path().join(&alternate)).unwrap();
+            fs::write(root.path().join(&alternate).join("module.stav"), "source").unwrap();
+        }
+        let permissions = root.path().metadata().unwrap().permissions();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o111)).unwrap();
+        let result = read(
+            &DiskLoader::default(),
+            &root,
+            &format!("{alternate}/module.stav"),
+        );
+        fs::set_permissions(root.path(), permissions).unwrap();
+        if same {
+            assert_eq!(result, Err(error));
+        } else {
+            assert_eq!(result.as_deref(), Ok("source"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn standard_modules_reject_both_names_of_a_manifest_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("std-manifest");
+    tree.write("root/lib.stav", "let n = 1");
+    fs::create_dir(tree.base.join("root/sub")).unwrap();
+    symlink("../lib.stav", tree.base.join("root/sub/stav.pkg.stav")).unwrap();
+    let dir = tree.base.join("root");
+    symlink("sub/stav.pkg.stav", dir.join("alias.stav")).unwrap();
+    symlink("lib.stav", dir.join("stav.pkg.stav")).unwrap();
+    symlink("lib.stav", dir.join("stav.pkg")).unwrap();
+    symlink("stav.pkg", dir.join("old.stav")).unwrap();
+    tree.write("outside/stav.pkg.stav", "outside");
+    symlink("../outside/stav.pkg.stav", dir.join("outside.stav")).unwrap();
+    symlink("lib.stav", dir.join("demo.config.stav")).unwrap();
+    let loader = DiskLoader { std_dir: Some(dir) };
+    assert!(loader.std_module("alias").is_none());
+    assert!(loader.std_module("stav.pkg").is_none());
+    for (module, manifest) in [
+        ("stav.pkg", "stav.pkg.stav"),
+        ("alias", "stav.pkg.stav"),
+        ("old", "stav.pkg"),
+    ] {
+        let Err(LoadError::Other(reason)) = loader.read_std_module(module) else {
+            panic!("expected a manifest refusal for std/{module}");
+        };
+        assert!(reason.contains(&format!("{manifest}`")), "{reason}");
+        assert_eq!(reason.contains("was renamed"), module == "old", "{reason}");
+    }
+    assert_eq!(
+        loader.read_std_module("outside"),
+        Err(LoadError::OutsideRoot)
+    );
+    assert_eq!(
+        loader.std_module("demo.config").as_deref(),
+        Some("let n = 1")
+    );
+}
+
 #[test]
 fn a_standard_module_is_served_from_its_directory() {
     let tree = Tree::new("std");
@@ -162,6 +641,8 @@ fn a_standard_module_is_served_from_its_directory() {
         "fn empty() -> Str = \"\"\n"
     );
     assert!(loader.std_module("none").is_none());
+    assert_eq!(loader.read_std_module("none"), Err(LoadError::NotFound));
+    assert_eq!(loader.read_std_module("stav.pkg"), Err(LoadError::NotFound));
     let without = DiskLoader::default();
     assert!(without.std_module("strings").is_none());
 }
@@ -239,4 +720,82 @@ fn a_directory_inside_git_is_not_listed() {
         list(&loader, &tree.root(), Some(".git")),
         Err(LoadError::Other(_))
     ));
+}
+
+#[test]
+fn interface_paths_match_regular_package_manifests() {
+    let tree = Tree::new("manifest-markers");
+    let dir = tree.base.join("root/packages");
+    fs::create_dir_all(dir.join("found")).unwrap();
+    fs::write(dir.join("found/stav.pkg.stav"), [0xff]).unwrap();
+    fs::create_dir_all(dir.join("directory/stav.pkg.stav")).unwrap();
+    fs::create_dir_all(dir.join("missing")).unwrap();
+    #[cfg(unix)]
+    {
+        tree.write("outside/stav.pkg.stav", "");
+        std::os::unix::fs::symlink(tree.base.join("outside"), dir.join("outside")).unwrap();
+    }
+    let interface = "#! interface 1 stav 1\n#! root Config\n#! symbol Person person words strings complete\n#! values-from Person paths ../packages/*/stav.pkg.stav\n\nstruct Config {}\n";
+    let (host, _) = stav::Host::from_interface_at(
+        "host.stav",
+        interface,
+        DiskLoader::default(),
+        &tree.root(),
+        &RelPath::new("interface/host.stav").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(host.symbols[0].values, ["found"]);
+    assert!(
+        read(
+            &DiskLoader::default(),
+            &tree.root(),
+            "packages/found/stav.pkg.stav"
+        )
+        .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn path_markers_can_link_to_a_manifest_without_loading_it() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("linked-markers");
+    let dir = tree.base.join("root/packages");
+    for name in [
+        "linked",
+        "legacy",
+        "binary",
+        "dangling",
+        "outside",
+        "directory",
+    ] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    tree.write("root/packages/linked/stav.pkg.stav", "name = \"pkg\"");
+    fs::write(dir.join("binary/marker"), [0xff]).unwrap();
+    tree.write("outside/stav.pkg.stav", "");
+    symlink("stav.pkg.stav", dir.join("linked/marker")).unwrap();
+    tree.write("root/packages/legacy/stav.pkg", "name = \"pkg\"");
+    symlink("stav.pkg", dir.join("legacy/marker")).unwrap();
+    symlink("missing", dir.join("dangling/marker")).unwrap();
+    symlink(
+        tree.base.join("outside/stav.pkg.stav"),
+        dir.join("outside/marker"),
+    )
+    .unwrap();
+    fs::create_dir(dir.join("directory/marker")).unwrap();
+    let interface = "#! interface 1 stav 1\n#! root Config\n#! symbol Pkg pkg words strings complete\n#! values-from Pkg paths packages/*/marker\n\nstruct Config {}\n";
+    let (host, _) = stav::Host::from_interface_at(
+        "host.stav",
+        interface,
+        DiskLoader::default(),
+        &tree.root(),
+        &RelPath::new("host.stav").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(host.symbols[0].values, ["binary", "legacy", "linked"]);
+    for marker in ["packages/legacy/marker", "packages/linked/marker"] {
+        assert!(read(&DiskLoader::default(), &tree.root(), marker).is_err());
+    }
 }

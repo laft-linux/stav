@@ -136,6 +136,20 @@ pub struct Diagnostics {
 }
 
 impl Diagnostics {
+    /// Returns one diagnostic whose span refers to `text` in the file named `name`.
+    pub fn single(name: String, text: &str, diagnostic: Diagnostic) -> Self {
+        Self {
+            files: vec![NamedSource {
+                name,
+                text: text.to_owned(),
+            }],
+            items: vec![FileDiagnostic {
+                file: Some(FileId::new(0)),
+                diagnostic,
+            }],
+        }
+    }
+
     /// Returns the diagnostics in the order they were found.
     pub fn iter(&self) -> impl Iterator<Item = &FileDiagnostic> {
         self.items.iter()

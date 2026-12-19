@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use stav_lsp::interface::Store;
+use stav::MemoryLoader;
+use stav_lsp::interface::{Store, read_host};
 use stav_lsp::{Options, Server};
 
 const EDITOR: &str = "#! interface 1 stav 0.1.0\n#! root Config\n\n\
@@ -116,6 +117,92 @@ fn codes(items: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn assert_manifest_origin(origin: &Path, root: &Path, reason: &str) {
+    let errors = read_host(origin, EDITOR, MemoryLoader::new(), root)
+        .expect_err("the manifest cannot supply host declarations");
+    assert_eq!(errors.len(), 1, "{errors}");
+    let item = errors.iter().next().expect("one diagnostic");
+    assert_eq!(item.diagnostic.code, "E0727");
+    assert!(item.diagnostic.message.contains(reason), "{errors}");
+    assert_eq!(item.diagnostic.span, stav::Span { start: 0, end: 0 });
+    let file = item.file.expect("the diagnostic identifies the origin");
+    assert_eq!(errors.file_name(file), origin.to_str());
+    assert_eq!(errors.source(file), Some(EDITOR));
+}
+
+#[test]
+fn standard_manifest_import_identifies_the_selected_module() {
+    let dir = Dir::new();
+    let std_dir = dir.0.join("std");
+    fs::create_dir(&std_dir).unwrap();
+    dir.file("std/stav.pkg.stav", "let n = 1\n");
+    let mut server = server(Options {
+        std_dir: Some(std_dir),
+        ..dir.options(true)
+    });
+    let path = dir.0.join("repo/app.stav");
+    let text = "import \"std/stav.pkg\" as data\nstruct Root {}\n";
+    open(&mut server, &path, text);
+    let diagnostics = published(&mut server, &path);
+    assert_eq!(codes(&diagnostics), ["E0701"], "{diagnostics}");
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    for detail in [
+        "`std/stav.pkg`",
+        "stav.pkg.stav`",
+        "help: choose a program module",
+    ] {
+        assert!(message.contains(detail), "{message}");
+    }
+    assert_eq!(
+        diagnostics[0]["range"],
+        json!({"start": {"line": 0, "character": 7}, "end": {"line": 0, "character": 21}})
+    );
+}
+
+#[test]
+fn supplied_host_text_respects_the_origin_inside_and_outside_the_root() {
+    let dir = Dir::new();
+    let root = dir.0.join("repo");
+    for parent in [&root, &dir.0] {
+        for (name, reason) in [
+            ("stav.pkg.stav", "cannot serve as a host interface"),
+            ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+        ] {
+            let origin = parent.join(name);
+            assert_manifest_origin(&origin, &root, reason);
+            fs::write(&origin, "").unwrap();
+            assert_manifest_origin(&origin, &root, reason);
+        }
+        let ordinary = parent.join("pkg.stav");
+        read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
+        fs::write(&ordinary, "").unwrap();
+        read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn supplied_host_text_follows_links_through_reserved_names() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let root = dir.0.join("repo");
+    let backing = root.join("demo.config.stav");
+    for (name, reason) in [
+        ("stav.pkg.stav", "cannot serve as a host interface"),
+        ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+    ] {
+        let origin = root.join(format!("{name}.link"));
+        symlink(&backing, root.join(name)).unwrap();
+        symlink(name, &origin).unwrap();
+        assert_manifest_origin(&origin, &root, reason);
+    }
+    read_host(&backing, EDITOR, MemoryLoader::new(), &root).unwrap();
+    let alias = root.join("ordinary.stav");
+    symlink(&backing, &alias).unwrap();
+    read_host(&alias, EDITOR, MemoryLoader::new(), &root).unwrap();
+}
+
 #[test]
 fn a_document_is_checked_against_its_installed_interface_without_evaluating() {
     let dir = Dir::new();
@@ -159,6 +246,57 @@ fn a_type_error_against_an_interface_is_published() {
     assert_eq!(codes(&published(&mut server, &path)), ["E0401"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_host_search_skips_absent_targets_and_refuses_stored_manifests() {
+    use std::os::unix::fs::symlink;
+
+    for (name, reason) in [
+        ("stav.pkg", "was renamed"),
+        ("stav.pkg.stav", "cannot serve as a host interface"),
+    ] {
+        let dir = Dir::new();
+        let unavailable = dir.file("unavailable", "");
+        let later = dir.0.join("later/stav/hosts");
+        fs::create_dir_all(&later).unwrap();
+        let selected = dir.0.join("data/stav/hosts/review.stav");
+        symlink(name, &selected).unwrap();
+        let cause = selected.metadata().unwrap_err().to_string();
+        let source = "#! host review\nname = \"editor\"\n";
+        let entry = dir.file("repo/main.stav", source);
+        let check = || {
+            let mut options = dir.options(true);
+            options.store = Some(Store::new(
+                vec![unavailable.clone(), dir.0.join("data"), dir.0.join("later")],
+                dir.0.join("cache/stav"),
+            ));
+            let mut server = server(options);
+            open(&mut server, &entry, source);
+            published(&mut server, &entry)
+        };
+        let failure = |reason: Option<&str>, missing: bool| {
+            let diagnostics = check();
+            assert_eq!(codes(&diagnostics), ["E0727"], "{diagnostics}");
+            let message = diagnostics[0]["message"].as_str().unwrap();
+            assert!(message.contains(selected.to_str().unwrap()), "{message}");
+            assert_eq!(message.contains(&cause), missing, "{message}");
+            if let Some(reason) = reason {
+                assert!(message.contains(reason), "{message}");
+            } else {
+                assert!(!message.contains("manifest"), "{message}");
+            }
+        };
+
+        failure(None, true);
+        fs::write(later.join("review.stav"), EDITOR).unwrap();
+        assert_eq!(check(), json!([]));
+        symlink("target", selected.with_file_name(name)).unwrap();
+        failure(Some(reason), true);
+        fs::write(selected.with_file_name("target"), EDITOR).unwrap();
+        failure(Some(reason), false);
+    }
+}
+
 #[test]
 fn an_interface_that_is_not_installed_is_e0727_at_the_directive() {
     let dir = Dir::new();
@@ -169,6 +307,67 @@ fn an_interface_that_is_not_installed_is_e0727_at_the_directive() {
     let items = published(&mut server, &path);
     assert_eq!(codes(&items), ["E0727"]);
     assert_eq!(items[0]["range"]["end"]["character"], 13);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unresolved_reference_does_not_read_a_lexically_matching_interface() {
+    let dir = Dir::new();
+    dir.file("repo/later.stav", EDITOR);
+    let written = "./missing/../later.stav";
+    let text = format!("#! host {written}\nname = \"editor\"\n");
+    let entry = dir.file("repo/main.stav", &text);
+    let mut server = server(dir.options(true));
+    open(&mut server, &entry, &text);
+    let items = published(&mut server, &entry);
+    assert_eq!(codes(&items), ["E0727"], "{items}");
+    assert!(
+        items[0]["message"].as_str().unwrap().contains(written),
+        "{items}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn relative_host_references_through_directory_links_reject_manifests() {
+    use std::os::unix::fs::symlink;
+
+    let written = "./outside/package/../inside.stav";
+    for (name, reason) in [
+        ("stav.pkg.stav", "cannot serve as a host interface"),
+        ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+    ] {
+        let dir = Dir::new();
+        let repo = dir.0.join("repo");
+        fs::create_dir_all(repo.join("allowed/inside/subdir")).unwrap();
+        fs::create_dir(repo.join("outside")).unwrap();
+        symlink("../allowed/inside/subdir", repo.join("outside/package")).unwrap();
+        dir.file(&format!("repo/allowed/inside/{name}"), EDITOR);
+        symlink(name, repo.join("allowed/inside/inside.stav")).unwrap();
+        let directive = format!("#! host {written}\n");
+        let entry = dir.file("repo/main.stav", &directive);
+        for (text, in_host_file) in [(directive.as_str(), false), ("", true)] {
+            if in_host_file {
+                dir.file("repo/stav.host", &format!("host = \"{written}\"\n"));
+            }
+            let mut server = server(dir.options(true));
+            open(&mut server, &entry, text);
+            let items = published(&mut server, &entry);
+            assert_eq!(codes(&items), ["E0729"], "{items}");
+            assert!(
+                items[0]["message"].as_str().unwrap().contains(reason),
+                "{items}"
+            );
+            if in_host_file {
+                let location = &items[0]["relatedInformation"][0]["location"];
+                assert_eq!(location["uri"], uri(&repo.join("stav.host")));
+                assert_eq!(location["range"]["start"]["character"], 7);
+            } else {
+                assert_eq!(items[0]["range"]["start"]["character"], 8);
+                assert_eq!(items[0]["range"]["end"]["character"], 8 + written.len());
+            }
+        }
+    }
 }
 
 #[test]
@@ -387,12 +586,46 @@ fn a_document_opened_through_a_linked_directory_is_checked() {
     assert_eq!(codes(&published(&mut server, &path)), ["E0401"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn imports_through_a_legacy_link_loop_report_the_rename_with_or_without_a_buffer() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let sub = dir.0.join("repo/sub");
+    fs::create_dir(&sub).unwrap();
+    let legacy = sub.join("stav.pkg");
+    let alias = sub.join("alias.stav");
+    symlink("stav.pkg", &legacy).unwrap();
+    symlink("stav.pkg", &alias).unwrap();
+    let reason = legacy.canonicalize().unwrap_err().to_string();
+    let rename = format!("`{}` was renamed to `stav.pkg.stav`", legacy.display());
+    let main = dir.0.join("repo/main.stav");
+    for with_buffer in [false, true] {
+        let mut server = server(dir.options(false));
+        if with_buffer {
+            open(&mut server, &alias, "let x = 1\n");
+        }
+        open(
+            &mut server,
+            &main,
+            "import \"./sub/alias.stav\" as lib\nstruct Root {}\n",
+        );
+        let items = published(&mut server, &main);
+        assert_eq!(codes(&items), ["E0701"], "{items}");
+        let message = items[0]["message"].as_str().unwrap();
+        for detail in ["sub/alias.stav", &reason, &rename] {
+            assert!(message.contains(detail), "{message}");
+        }
+    }
+}
+
 const PEOPLE_HOST: &str = "#! interface 1 stav 0.1.0
 #! root Config
 #! symbol Person person words strings complete
 #! values-from Person labels ../people.stav person
 #! symbol Pkg pkg words strings complete
-#! values-from Pkg paths ../packages/*/package.stav
+#! values-from Pkg paths ../packages/*/stav.pkg.stav
 
 struct Config {
   owners: Set<Person> = []
@@ -413,7 +646,7 @@ fn values_from_files_follow_edits_and_new_directories() {
         fs::create_dir_all(dir.0.join(sub)).expect("the directory is created");
     }
     dir.file("repo/interface/host.stav", PEOPLE_HOST);
-    dir.file("repo/packages/gh/package.stav", "");
+    dir.file("repo/packages/gh/stav.pkg.stav", "");
     let people = dir.file("repo/people.stav", "person ada { }\n");
     let text = "#! host ./interface/host.stav\nowners = [ada]\nneeds = [gh, zed]\n";
     let path = dir.file("repo/conf.stav", text);
@@ -429,8 +662,18 @@ fn values_from_files_follow_edits_and_new_directories() {
         .collect();
     assert!(labels.contains(&"ada"), "{labels:?}");
 
+    let offered = request(&mut server, "textDocument/completion", &path, text, "gh,");
+    assert!(
+        offered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "gh"),
+        "{offered}"
+    );
+
     fs::create_dir_all(dir.0.join("repo/packages/zed")).expect("the directory is created");
-    dir.file("repo/packages/zed/package.stav", "");
+    dir.file("repo/packages/zed/stav.pkg.stav", "");
     notify(&mut server, "workspace/didChangeWatchedFiles");
     assert_eq!(published(&mut server, &path), json!([]));
 
@@ -448,4 +691,267 @@ fn values_from_files_follow_edits_and_new_directories() {
     );
     notify(&mut server, "textDocument/didSave");
     assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn path_marker_completions_follow_manifest_links_and_open_buffers() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    for sub in [
+        "interface",
+        "packages/saved",
+        "packages/edited",
+        "packages/directory",
+        "packages/dangling",
+    ] {
+        fs::create_dir_all(dir.0.join("repo").join(sub)).unwrap();
+    }
+    dir.file("repo/people.stav", "");
+    let packages = dir.0.join("repo/packages");
+    fs::create_dir_all(dir.0.join("outside")).unwrap();
+    symlink(dir.0.join("outside"), packages.join("outside")).unwrap();
+    let manifest = "stav.pkg.stav";
+    fs::create_dir(packages.join("directory").join(manifest)).unwrap();
+    symlink("missing", packages.join("dangling").join(manifest)).unwrap();
+    let valid = "name = \"pkg\"\nversion = \"1\"\n";
+    dir.file("repo/packages/saved/stav.pkg.stav", valid);
+    symlink(manifest, packages.join("saved/marker")).unwrap();
+    let text = "#! host ./interface/host.stav\nneeds = [edited]\n";
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(false));
+    let check = |server: &mut Server, expected: &[&str]| {
+        let items = request(server, "textDocument/completion", &path, text, "edited]");
+        let labels: Vec<_> = items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect();
+        for label in ["saved", "edited", "outside", "dangling", "directory"] {
+            assert_eq!(
+                labels.contains(&label),
+                expected.contains(&label),
+                "{labels:?}"
+            );
+        }
+    };
+    dir.file(
+        "repo/interface/host.stav",
+        &PEOPLE_HOST.replace(manifest, "marker"),
+    );
+    open(&mut server, &path, text);
+    check(&mut server, &["saved"]);
+    let marker = packages.join("edited/marker");
+    open(&mut server, &marker, "");
+    assert_eq!(published(&mut server, &path), json!([]));
+    check(&mut server, &["saved", "edited"]);
+    server.handle(&json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri(&marker)}}}));
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+    check(&mut server, &["saved"]);
+    dir.file("repo/interface/host.stav", PEOPLE_HOST);
+    notify(&mut server, "workspace/didChangeWatchedFiles");
+    let edited = packages.join("edited").join(manifest);
+    for sub in ["outside", "dangling", "directory"] {
+        open(&mut server, &packages.join(sub).join(manifest), valid);
+    }
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+    check(&mut server, &["saved"]);
+    open(&mut server, &edited, valid);
+    assert_eq!(published(&mut server, &path), json!([]));
+    check(&mut server, &["saved", "edited"]);
+    server.handle(&json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri(&edited)}}}));
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+    check(&mut server, &["saved"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unsaved_manifest_markers_use_the_resolved_interface_root() {
+    let dir = Dir::new();
+    let repo = dir.0.join("repo");
+    let relative = Path::new("crates/alongpackagename/stav.pkg.stav");
+    let marker = repo.join(relative);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::create_dir(repo.join("sub")).unwrap();
+    let host = "#! interface 1 stav 0.1.0\n#! root Config\n\
+        #! symbol Pkg pkg words strings complete\n\
+        #! values-from Pkg paths crates/*/stav.pkg.stav\n\
+        struct Config { needs: Set<Pkg> = [alongpackagename] }\n";
+    dir.file("repo/host.stav", host);
+    let mut long = repo.clone();
+    while long.join(relative).symlink_metadata().unwrap_err().kind() == std::io::ErrorKind::NotFound
+    {
+        long.push("sub/..");
+    }
+    for root in [repo, long] {
+        let path = root.join("host.stav");
+        assert!(path.is_file());
+        let mut server = server(dir.options(false));
+        open(&mut server, &path, host);
+        assert_eq!(codes(&published(&mut server, &path)), ["E0727"]);
+        open(&mut server, &marker, "name = \"pkg\"\nversion = \"1\"\n");
+        assert_eq!(published(&mut server, &path), json!([]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unsaved_vcs_entries_cannot_supply_host_path_markers() {
+    let dir = Dir::new();
+    let repo = dir.0.join("repo");
+    fs::create_dir_all(repo.join("packages/demo")).unwrap();
+    fs::create_dir(repo.join("interface")).unwrap();
+    dir.file("repo/people.stav", "");
+    let text = "#! host ./interface/host.stav\nneeds = [demo]\n";
+    let path = dir.file("repo/conf.stav", text);
+    for marker in [".git", ".jj"] {
+        dir.file(
+            "repo/interface/host.stav",
+            &PEOPLE_HOST.replace("stav.pkg.stav", marker),
+        );
+        let mut server = server(dir.options(false));
+        open(&mut server, &repo.join("packages/demo").join(marker), "");
+        open(&mut server, &path, text);
+        assert_eq!(codes(&published(&mut server, &path)), ["E0450"], "{marker}");
+        let items = request(&mut server, "textDocument/completion", &path, text, "demo]");
+        assert!(
+            items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["label"] != "demo"),
+            "{marker}: {items}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_marker_directories_respect_disk_confinement_for_open_buffers() {
+    let dir = Dir::new();
+    let package = dir.0.join("repo/packages/demo");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir(dir.0.join("repo/interface")).unwrap();
+    dir.file("repo/people.stav", "");
+    let text = "#! host ./interface/host.stav\nneeds = [demo]\n";
+    let path = dir.file("repo/conf.stav", text);
+    fs::write(package.join("saved"), "").unwrap();
+    for parent in [".git", ".jj", "ordinary"] {
+        std::os::unix::fs::symlink(".", package.join(parent)).unwrap();
+        for marker in ["saved", "unsaved"] {
+            let suffix = format!("{parent}/{marker}");
+            dir.file(
+                "repo/interface/host.stav",
+                &PEOPLE_HOST.replace("stav.pkg.stav", &suffix),
+            );
+            let mut server = server(dir.options(false));
+            open(&mut server, &package.join(marker), "");
+            open(&mut server, &path, text);
+            let diagnostics = published(&mut server, &path);
+            let expected = parent == "ordinary";
+            if expected {
+                assert_eq!(diagnostics, json!([]), "{suffix}");
+            } else {
+                assert_eq!(codes(&diagnostics), ["E0450"], "{suffix}");
+            }
+            let items = request(&mut server, "textDocument/completion", &path, text, "demo]");
+            assert_eq!(
+                items["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["label"] == "demo"),
+                expected,
+                "{suffix}: {items}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unsaved_manifest_markers_complete_through_alternate_directory_spellings() {
+    let dir = Dir::new();
+    let repo = dir.0.join("repo");
+    fs::create_dir_all(repo.join("Packages/demo")).unwrap();
+    if !repo.join("packages").is_dir() {
+        std::os::unix::fs::symlink("Packages", repo.join("packages")).unwrap();
+    }
+    fs::create_dir(repo.join("interface")).unwrap();
+    dir.file("repo/people.stav", "");
+    let text = "#! host ./interface/host.stav\nneeds = [demo]\n";
+    let path = dir.file("repo/conf.stav", text);
+    for (lookup, opened) in [("packages", "Packages"), ("Packages", "packages")] {
+        dir.file(
+            "repo/interface/host.stav",
+            &PEOPLE_HOST.replace("packages", lookup),
+        );
+        let mut server = server(dir.options(false));
+        open(&mut server, &path, text);
+        assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+        let marker = repo.join(opened).join("demo/stav.pkg.stav");
+        open(&mut server, &marker, "name = \"demo\"\nversion = \"1\"\n");
+        assert_eq!(published(&mut server, &path), json!([]));
+        let items = request(&mut server, "textDocument/completion", &path, text, "demo]");
+        assert!(
+            items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "demo"),
+            "{items}"
+        );
+        server.handle(&json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri(&marker)}}}));
+        assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unsaved_manifest_completes_in_a_searchable_unlistable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new();
+    let package = dir.0.join("repo/packages/demo");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir(dir.0.join("repo/interface")).unwrap();
+    dir.file("repo/interface/host.stav", PEOPLE_HOST);
+    dir.file("repo/people.stav", "");
+    let text = "#! host ./interface/host.stav\nneeds = [demo]\n";
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    let permissions = package.metadata().unwrap().permissions();
+    fs::set_permissions(&package, fs::Permissions::from_mode(0o311)).unwrap();
+    let unlistable = fs::read_dir(&package)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let items = if unlistable {
+        open(
+            &mut server,
+            &package.join("stav.pkg.stav"),
+            "name = \"demo\"\nversion = \"1\"\n",
+        );
+        Some(request(
+            &mut server,
+            "textDocument/completion",
+            &path,
+            text,
+            "demo]",
+        ))
+    } else {
+        None
+    };
+    fs::set_permissions(&package, permissions).unwrap();
+    if let Some(items) = items {
+        assert!(
+            items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "demo"),
+            "{items}"
+        );
+    }
 }

@@ -150,6 +150,96 @@ fn diagnostics_are_published_for_a_changed_document() {
 }
 
 #[test]
+fn an_independent_edit_publishes_only_the_changed_document() {
+    let dir = Dir::new();
+    let mut server = initialized(json!({}));
+    let source = "struct Root {}\n";
+    for n in 0..24 {
+        open(&mut server, &dir.file(&format!("{n}.stav"), source), source);
+    }
+    assert_eq!(server.diagnostics().len(), 24);
+    let changed = dir.0.join("7.stav");
+    server.handle(&did_change(&changed, 2, "struct Root { x: Int = false }\n"));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["params"]["uri"], uri(&changed));
+    assert_eq!(messages[0]["params"]["diagnostics"][0]["code"], "E0401");
+}
+
+#[test]
+fn manifest_diagnostics_and_tokens_follow_the_open_buffer() {
+    let dir = Dir::new();
+    let path = dir.file("stav.pkg.stav", "name = \"disk\"\nversion = \"0\"\n");
+    dir.file("stav.host", "invalid");
+    let (mut server, types) = server_with_token_types();
+    let invalid = "name = \"app\"\nversion = 4\n";
+    open(&mut server, &path, invalid);
+    let found = server.diagnostics();
+    let item = &found[0]["params"]["diagnostics"][0];
+    assert_eq!(item["code"], "E0401");
+    assert_eq!(item["range"]["start"], position(invalid, "4"));
+    let valid = "name = \"app\"\nversion = \"1.2.3\"\ndeps.util.path = \"./lib\"\n";
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri(&path),"version":2}, "contentChanges":[{"text":valid}]}),
+    );
+    assert_eq!(server.diagnostics()[0]["params"]["diagnostics"], json!([]));
+    let tokens = decoded_tokens(&mut server, &path, valid, &types);
+    for (line, start, word, kind) in [
+        (0, 0, "name", "property"),
+        (0, 5, "=", "operator"),
+        (0, 8, "app", "string"),
+        (1, 0, "version", "property"),
+        (1, 11, "1.2.3", "string"),
+        (2, 0, "deps", "property"),
+        (2, 5, "util", "property"),
+        (2, 10, "path", "property"),
+        (2, 18, "./lib", "string"),
+    ] {
+        assert!(
+            tokens.contains(&(line, start, word.to_owned(), kind, 0)),
+            "{tokens:?}"
+        );
+    }
+    assert!(
+        request(
+            &mut server,
+            "textDocument/completion",
+            at(&path, valid, "version")
+        )
+        .is_null()
+    );
+}
+
+#[test]
+fn manifest_tokens_preserve_keys_and_literals_in_incomplete_input() {
+    let dir = Dir::new();
+    let text = "deps = { \"🦀\" = { path = unknown } } # edited\nversion =";
+    let path = dir.file("stav.pkg.stav", "");
+    let (mut server, types) = server_with_token_types();
+    open(&mut server, &path, text);
+    let tokens = decoded_tokens(&mut server, &path, text, &types);
+    let words: Vec<_> = tokens
+        .iter()
+        .filter(|(_, _, _, kind, _)| *kind != "operator")
+        .map(|(line, start, word, kind, _)| (*line, *start, word.as_str(), *kind))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            (0, 0, "deps", "property"),
+            (0, 9, "\"", "string"),
+            (0, 10, "🦀", "string"),
+            (0, 12, "\"", "string"),
+            (0, 18, "path", "property"),
+            (0, 37, "# edited", "comment"),
+            (1, 0, "version", "property"),
+        ]
+    );
+}
+
+#[test]
 fn an_evaluation_error_of_a_configuration_is_a_diagnostic() {
     let dir = Dir::new();
     let text = "struct Root { n: Int = 1 / 0 }\n";
@@ -554,27 +644,23 @@ fn an_error_in_an_imported_file_is_shown_at_the_import() {
     assert_eq!(related["uri"], uri(&lib));
 }
 
-#[test]
-fn semantic_tokens_classify_names_one_line_at_a_time() {
-    let dir = Dir::new();
-    let text = "type Level = debug | info\nstruct Root {\n  level: Level = info\n  \
-                t: Str = \"\"\"\n    é one\n    two\n    \"\"\"\n}\nlevel = debug\n";
-    let path = dir.file("main.stav", text);
-    let mut server = initialized(json!({}));
-    let legend = request(&mut server, "initialize", json!({"capabilities": {}}))["capabilities"]
-        ["semanticTokensProvider"]["legend"]
-        .clone();
-    let types: Vec<&str> = legend["tokenTypes"]
-        .as_array()
-        .expect("types")
-        .iter()
-        .map(|t| t.as_str().expect("a name"))
-        .collect();
-    open(&mut server, &path, text);
+fn server_with_token_types() -> (Server, Value) {
+    let mut server = Server::new(Options::default());
+    let result = request(&mut server, "initialize", json!({"capabilities": {}}));
+    let types = &result["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
+    (server, types.clone())
+}
+
+fn decoded_tokens<'a>(
+    server: &mut Server,
+    path: &Path,
+    text: &str,
+    types: &'a Value,
+) -> Vec<(usize, usize, String, &'a str, u64)> {
     let result = request(
-        &mut server,
+        server,
         "textDocument/semanticTokens/full",
-        json!({"textDocument": {"uri": uri(&path)}}),
+        json!({"textDocument": {"uri": uri(path)}}),
     );
     let data: Vec<u64> = result["data"]
         .as_array()
@@ -592,13 +678,26 @@ fn semantic_tokens_classify_names_one_line_at_a_time() {
         start += token[1] as usize;
         let units: Vec<u16> = lines[line].encode_utf16().collect();
         let word = String::from_utf16(&units[start..start + token[2] as usize]).expect("text");
-        decoded.push((line, word, types[token[3] as usize], token[4]));
+        let kind = types[token[3] as usize].as_str().expect("a token type");
+        decoded.push((line, start, word, kind, token[4]));
     }
+    decoded
+}
+
+#[test]
+fn semantic_tokens_classify_names_one_line_at_a_time() {
+    let dir = Dir::new();
+    let text = "type Level = debug | info\nstruct Root {\n  level: Level = info\n  \
+                t: Str = \"\"\"\n    é one\n    two\n    \"\"\"\n}\nlevel = debug\n";
+    let path = dir.file("main.stav", text);
+    let (mut server, types) = server_with_token_types();
+    open(&mut server, &path, text);
+    let decoded = decoded_tokens(&mut server, &path, text, &types);
     let find = |line: usize, word: &str| {
         decoded
             .iter()
-            .find(|(l, w, _, _)| *l == line && w == word)
-            .map(|(_, _, kind, modifiers)| (*kind, *modifiers))
+            .find(|(l, _, w, _, _)| *l == line && w == word)
+            .map(|(_, _, _, kind, modifiers)| (*kind, *modifiers))
             .unwrap_or_else(|| panic!("`{word}` on line {line} in {decoded:?}"))
     };
     assert_eq!(find(0, "Level"), ("enum", 1));
@@ -609,7 +708,11 @@ fn semantic_tokens_classify_names_one_line_at_a_time() {
     assert_eq!(find(4, "é one"), ("string", 0));
     assert_eq!(find(5, "two"), ("string", 0));
     assert_eq!(find(8, "level"), ("property", 0));
-    assert!(decoded.iter().all(|(_, word, _, _)| !word.contains('\n')));
+    assert!(
+        decoded
+            .iter()
+            .all(|(_, _, word, _, _)| !word.contains('\n'))
+    );
 }
 
 #[test]
@@ -776,6 +879,13 @@ fn a_change_on_disk_is_seen_after_the_editor_reports_it() {
     let registration =
         server.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     assert_eq!(registration[0]["method"], "client/registerCapability");
+    let watchers = &registration[0]["params"]["registrations"][0]["registerOptions"]["watchers"];
+    assert!(
+        watchers
+            .as_array()
+            .unwrap()
+            .contains(&json!({"globPattern": "**/stav.pkg"}))
+    );
     open(&mut server, &path, text);
     assert_eq!(published(&mut server, &path), json!([]));
     fs::write(&lib, "let base = \"ten\"\n").expect("the library changes");
@@ -800,10 +910,13 @@ fn definition_reaches_into_a_package_and_package_errors_have_codes() {
     let dir = Dir::new();
     fs::create_dir_all(dir.0.join("util")).expect("created");
     fs::create_dir_all(dir.0.join("app")).expect("created");
-    dir.file("util/stav.pkg", "name = \"util\"\nversion = \"1.0.0\"\n");
+    dir.file(
+        "util/stav.pkg.stav",
+        "name = \"util\"\nversion = \"1.0.0\"\n",
+    );
     let lib = dir.file("util/lib.stav", LIB);
     dir.file(
-        "app/stav.pkg",
+        "app/stav.pkg.stav",
         "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.util.path = \"../util\"\n",
     );
     dir.file(
@@ -850,4 +963,2812 @@ fn a_document_open_through_a_link_is_read_by_its_importers() {
     let path = dir.file("real/main.stav", text);
     open(&mut server, &path, text);
     assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn refused_entry_links_publish_the_checker_error_on_the_selected_uri() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("app")).unwrap();
+    fs::create_dir(dir.0.join("other")).unwrap();
+    let target = dir.file("other/secret.stav", "");
+    let entry = dir.0.join("app/lib.stav");
+    symlink(target, &entry).unwrap();
+    fs::create_dir(dir.0.join("app/.jj")).unwrap();
+    dir.file(
+        "app/host.stav",
+        "#! interface 1 stav 0.1.0\n#! root Config\nstruct Config {}\n",
+    );
+    dir.file("app/candidate.stav", "struct Root { n: Int = false }\n");
+    for text in [
+        "struct Root {}\n",
+        "let x = 1\n",
+        "let unfinished =",
+        "#! host ./host.stav\n",
+    ] {
+        let mut server = initialized(json!({}));
+        open(&mut server, &entry, text);
+        let items = published(&mut server, &entry);
+        assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+        assert_eq!(items[0]["code"], "E0702");
+        assert!(
+            items[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(entry.to_str().unwrap())
+        );
+        let start = json!({"line":0,"character":0});
+        assert_eq!(items[0]["range"], json!({"start":start,"end":start}));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_regular_manifest_supplies_text_when_its_expanded_path_is_too_long() {
+    let dir = Dir::new();
+    // An active package cache also checks whether a link leads into a cached
+    // tree. Use a private empty cache to exercise the local manifest schema.
+    if std::env::var_os("STAV_TEST_LONG_MANIFEST").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "an_open_regular_manifest_supplies_text_when_its_expanded_path_is_too_long",
+            ])
+            .env("STAV_TEST_LONG_MANIFEST", "1")
+            .env("XDG_CACHE_HOME", &dir.0)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let mut package = dir.0.clone();
+    while package.as_os_str().len() < 3977 {
+        let length = (3977 - package.as_os_str().len() - 1).clamp(1, 200);
+        package.push("d".repeat(length));
+        fs::create_dir(&package).unwrap();
+    }
+    let target = "m".repeat(200);
+    let manifest = package.join("stav.pkg.stav");
+    std::os::unix::fs::symlink(&target, &manifest).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    fs::write(&manifest, valid).unwrap();
+    let expanded = package.join(target);
+    if expanded.metadata().is_ok() {
+        return;
+    }
+    assert_eq!(
+        expanded.metadata().unwrap_err().kind(),
+        io::ErrorKind::InvalidFilename
+    );
+    fs::write(package.join("stav.lock"), r#"{"format":1,"packages":{}}"#).unwrap();
+    let source = "struct Root {}\n";
+    let main = package.join("main.stav");
+    fs::write(&main, source).unwrap();
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+    open(&mut server, &manifest, "name = \"app\"\nversion = 4\n");
+    let updates = server.diagnostics();
+    for path in [&manifest, &main] {
+        let params = updates
+            .iter()
+            .map(|update| &update["params"])
+            .find(|params| params["uri"] == uri(path))
+            .unwrap();
+        let items = &params["diagnostics"];
+        assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+        assert_eq!(items[0]["code"], "E0401");
+        if path == &main {
+            assert_eq!(
+                items[0]["relatedInformation"][0]["location"]["uri"],
+                uri(&manifest)
+            );
+        }
+    }
+    server.handle(&did_change(&manifest, 2, valid));
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn import_aliases_obey_confinement_with_and_without_open_buffers() {
+    use std::os::unix::fs::symlink;
+
+    for package in [false, true] {
+        let dir = Dir::new();
+        for sub in ["root/inside", "root/.jj", "outside"] {
+            fs::create_dir_all(dir.0.join(sub)).unwrap();
+        }
+        let root = dir.0.join("root");
+        if package {
+            dir.file("root/stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+            dir.file("root/stav.lock", r#"{"format":1,"packages":{}}"#);
+        }
+        symlink("missing", root.join("inside/stav.pkg")).unwrap();
+        let mut server = initialized(json!({}));
+        let main = dir.file("root/main.stav", "");
+        for (target, code, message) in [
+            ("inside/lib.stav", "", ""),
+            ("inside/stav.pkg.stav", "E0701", "package manifest"),
+            ("../outside/lib.stav", "E0702", "leaves its import root"),
+            (
+                "../outside/stav.pkg.stav",
+                "E0702",
+                "leaves its import root",
+            ),
+            (".jj/private.stav", "E0701", "never read"),
+            ("inside/stav.pkg", "E0701", "was renamed"),
+            ("missing/stav.pkg", "E0701", "does not exist"),
+        ] {
+            let alias = root.join("link.stav");
+            if !target.ends_with("/stav.pkg") {
+                fs::write(root.join(target), "let disk = 1\n").unwrap();
+            }
+            symlink(target, &alias).unwrap();
+            for opened in [false, true] {
+                let binding = if opened {
+                    open(&mut server, &alias, "let edited = 2\n");
+                    "edited"
+                } else {
+                    "disk"
+                };
+                let program = format!(
+                    "import \"./link.stav\" as lib\nstruct Root {{ n: Int = lib.{binding} }}\n"
+                );
+                open(&mut server, &main, &program);
+                let items = published(&mut server, &main);
+                if code.is_empty() {
+                    assert_eq!(items, json!([]), "{target}, open={opened}");
+                } else {
+                    assert_eq!(items[0]["code"], code, "{target}, open={opened}: {items}");
+                    assert!(
+                        items[0]["message"].as_str().unwrap().contains(message),
+                        "{items}"
+                    );
+                }
+            }
+            notify(
+                &mut server,
+                "textDocument/didClose",
+                json!({"textDocument":{"uri":uri(&alias)}}),
+            );
+            fs::remove_file(alias).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_imports_follow_open_buffers_only_in_confined_directories() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let root = dir.0.join("app");
+    for sub in ["app/.git", "app/.jj", "app/sub", "outside/nested"] {
+        fs::create_dir_all(dir.0.join(sub)).unwrap();
+    }
+    symlink("../outside/nested", root.join("linked")).unwrap();
+    symlink("../draft.stav", root.join("sub/middle")).unwrap();
+    symlink("draft.stav", root.join("stav.pkg.stav.link")).unwrap();
+    symlink("draft.stav", root.join("sub/stav.pkg.stav")).unwrap();
+    let raw_dir = root.join(OsStr::from_bytes(b"sub\xff"));
+    fs::create_dir_all(raw_dir.join(".jj")).unwrap();
+    symlink(OsStr::from_bytes(b"draft\xff.stav"), root.join("raw-file")).unwrap();
+    symlink(&raw_dir, root.join("raw-dir")).unwrap();
+    let alias = root.join("alias.stav");
+    let source = "import \"./alias.stav\" as a\nstruct Root { n: Int = a.n }\n";
+    let main = dir.file("app/main.stav", source);
+    for (target, buffer, expected) in [
+        ("draft.stav", "alias.stav", None),
+        ("sub/middle", "draft.stav", None),
+        ("stav.pkg.stav.link", "alias.stav", None),
+        ("raw-file", "alias.stav", None),
+        ("raw-dir/draft.stav", "alias.stav", None),
+        ("raw-dir/.jj/draft.stav", "alias.stav", Some("E0701")),
+        ("missing/draft.stav", "alias.stav", Some("E0701")),
+        ("draft.stav/", "alias.stav", Some("E0701")),
+        ("sub/middle/.", "alias.stav", Some("E0701")),
+        ("linked/../draft.stav", "alias.stav", Some("E0702")),
+        ("sub/.git", "alias.stav", Some("E0701")),
+        ("sub/.jj", "alias.stav", Some("E0701")),
+        (".git/draft.stav", "alias.stav", Some("E0701")),
+        (".jj/draft.stav", "alias.stav", Some("E0701")),
+        ("sub/stav.pkg.stav", "alias.stav", Some("E0701")),
+        ("sub/stav.pkg", "alias.stav", Some("E0701")),
+        ("sub", "alias.stav", Some("E0705")),
+        ("alias.stav", "alias.stav", Some("E0701")),
+    ] {
+        symlink(target, &alias).unwrap();
+        let mut server = initialized(json!({}));
+        let buffer = root.join(buffer);
+        open(&mut server, &buffer, "let n = 1\n");
+        open(&mut server, &main, source);
+        let diagnostics = published(&mut server, &main);
+        if let Some(code) = expected {
+            assert_eq!(diagnostics[0]["code"], code, "{target}: {diagnostics}");
+            if Path::new(target)
+                .iter()
+                .any(|part| part == ".git" || part == ".jj")
+            {
+                assert!(
+                    diagnostics[0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("never read"),
+                    "{target}: {diagnostics}"
+                );
+            }
+        } else {
+            assert_eq!(diagnostics, json!([]), "{target}");
+            notify(
+                &mut server,
+                "textDocument/didClose",
+                json!({"textDocument":{"uri":uri(&buffer)}}),
+            );
+            assert_eq!(
+                published(&mut server, &main)[0]["code"],
+                "E0701",
+                "{target}"
+            );
+            open(&mut server, &buffer, "let n = 2\n");
+            assert_eq!(published(&mut server, &main), json!([]), "{target}");
+        }
+        fs::remove_file(&alias).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_imports_share_buffers_across_root_spellings() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let root = dir.0.join("App");
+    fs::create_dir(&root).unwrap();
+    let alternate = dir.0.join("app");
+    if !alternate.is_dir() {
+        symlink(&root, &alternate).unwrap();
+    }
+    let alias = root.join("alias.stav");
+    symlink(alternate.join("draft.stav"), &alias).unwrap();
+    let target = root.join("draft.stav");
+    let main = root.join("main.stav");
+    for (import, buffer) in [
+        ("alias.stav", &alias),
+        ("alias.stav", &target),
+        ("draft.stav", &alias),
+    ] {
+        let mut server = initialized(json!({}));
+        let source = format!("import \"./{import}\" as a\nstruct Root {{ n: Int = a.n }}\n");
+        open(&mut server, &main, &source);
+        open(&mut server, buffer, "let n = 42\n");
+        assert_eq!(published(&mut server, &main), json!([]), "{import}");
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(buffer)}}),
+        );
+        assert_eq!(published(&mut server, &main)[0]["code"], "E0701");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unsaved_imports_require_an_existing_confined_parent() {
+    let dir = Dir::new();
+    let root = dir.0.join("app");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(dir.0.join("outside")).unwrap();
+    fs::create_dir(root.join("inside")).unwrap();
+    std::os::unix::fs::symlink("../outside", root.join("link")).unwrap();
+    let main = root.join("main.stav");
+    for (parent, expected) in [
+        ("inside", None),
+        ("missing", Some("E0701")),
+        ("link", Some("E0702")),
+    ] {
+        let module = format!("{parent}/unsaved.stav");
+        let mut server = initialized(json!({}));
+        open(&mut server, &root.join(&module), "let n = 1\n");
+        open(
+            &mut server,
+            &main,
+            &format!("import \"./{module}\" as lib\nstruct Root {{ n: Int = lib.n }}\n"),
+        );
+        let items = published(&mut server, &main);
+        if let Some(code) = expected {
+            assert_eq!(items[0]["code"], code, "{module}: {items}");
+        } else {
+            assert_eq!(items, json!([]), "{module}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_backing_buffer_edits_follow_stored_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("Shared/Nested")).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let target = dir.file("Shared/Nested/Data", valid);
+    let alternate = dir.0.join("shared/nested/data");
+    let alias = if alternate.is_file() {
+        alternate
+    } else {
+        symlink("Shared", dir.0.join("linked")).unwrap();
+        dir.0.join("linked/Nested/Data")
+    };
+    let manifest = dir.0.join("stav.pkg.stav");
+    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    fs::create_dir(dir.0.join("other")).unwrap();
+    let other = dir.0.join("other/stav.pkg.stav");
+    symlink(&target, &other).unwrap();
+    for (link_target, buffer) in [(&target, &alias), (&alias, &target)] {
+        symlink(link_target, &manifest).unwrap();
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, source);
+        assert_eq!(published(&mut server, &main), json!([]));
+        open(&mut server, &other, "name = false\nversion = \"1\"\n");
+        assert_eq!(published(&mut server, &main), json!([]));
+
+        open(&mut server, buffer, "name = 1\nversion = \"1\"\n");
+        let items = published(&mut server, &main);
+        assert_eq!(items[0]["code"], "E0401", "{items}");
+        assert_eq!(
+            items[0]["relatedInformation"][0]["location"]["uri"],
+            uri(buffer)
+        );
+        server.handle(&did_change(buffer, 2, valid));
+        assert_eq!(published(&mut server, &main), json!([]));
+        fs::remove_file(&manifest).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_consumers_track_directory_aliases_below_a_search_only_parent() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for (dependency, backing) in [(false, false), (false, true), (true, false)] {
+        let dir = Dir::new();
+        let parent = dir.0.join("packages");
+        let app = parent.join("App");
+        let alternate = parent.join("app");
+        fs::create_dir_all(&app).unwrap();
+        if !alternate.is_dir() {
+            symlink("App", &alternate).unwrap();
+        }
+        let valid = "name = \"app\"\nversion = \"1\"\n";
+        let invalid = "name = false\nversion = \"1\"\n";
+        let name = if backing { "data" } else { "stav.pkg.stav" };
+        fs::write(app.join(name), valid).unwrap();
+        if backing {
+            symlink(name, app.join("stav.pkg.stav")).unwrap();
+        }
+        let program = "struct Root {}\n";
+        let main = if dependency {
+            fs::create_dir(dir.0.join("sub")).unwrap();
+            let path = "sub/../packages/App";
+            dir.file(
+                "stav.pkg.stav",
+                &format!("{valid}deps.app.path = \"{path}\"\n"),
+            );
+            dir.file(
+                "stav.lock",
+                &json!({"format":1,"packages":{"app":{"version":"1","path":path}}}).to_string(),
+            );
+            dir.file("main.stav", program)
+        } else {
+            dir.file("packages/App/stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("packages/App/main.stav", program)
+        };
+        let opened = alternate.join(name);
+        let alias = dir.0.join("alias");
+        symlink(app.join(name), &alias).unwrap();
+        let other = alternate.join("other");
+        fs::hard_link(&opened, &other).unwrap();
+        let permissions = parent.metadata().unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
+        let mut server = initialized(json!({}));
+        open(&mut server, &other, invalid);
+        open(&mut server, &main, program);
+        let disk = published(&mut server, &main);
+        server.handle(&did_change(&other, 2, invalid));
+        let unrelated = server.diagnostics();
+        open(&mut server, &alias, &format!("\n\n{invalid}"));
+        open(&mut server, &opened, invalid);
+        let on_open = published(&mut server, &main);
+        server.handle(&did_change(&opened, 2, &format!("\n{invalid}")));
+        let on_change = published(&mut server, &main);
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&opened)}}),
+        );
+        let on_close = published(&mut server, &main);
+        fs::set_permissions(&parent, permissions).unwrap();
+        assert_eq!(disk, json!([]));
+        assert_eq!(unrelated.len(), 1, "{unrelated:?}");
+        assert_eq!(unrelated[0]["params"]["uri"], uri(&other));
+        for (items, buffer, line) in [
+            (on_open, &opened, 0),
+            (on_change, &opened, 1),
+            (on_close, &alias, 2),
+        ] {
+            assert_eq!(items[0]["code"], "E0401", "{name}: {items}");
+            let location = &items[0]["relatedInformation"][0]["location"];
+            assert_eq!(location["uri"], uri(buffer), "{items}");
+            assert_eq!(location["range"]["start"]["line"], line, "{items}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_consumers_distinguish_final_names_in_a_search_only_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    for (hard_link, external_links) in [(false, 0), (false, 1), (false, 2), (true, 2)] {
+        let dir = Dir::new();
+        let valid = "name = \"app\"\nversion = \"1\"\n";
+        let invalid = "name = false\nversion = \"1\"\n";
+        let parent = dir.0.join("shared");
+        fs::create_dir(&parent).unwrap();
+        let target = dir.file("shared/Data", valid);
+        for index in 0..external_links {
+            fs::hard_link(&target, dir.0.join(format!("outside-{index}"))).unwrap();
+        }
+        let mut buffer = parent.join("data");
+        let alias = buffer.exists() && !hard_link;
+        if hard_link {
+            if buffer.exists() {
+                buffer = parent.join("other");
+            }
+            fs::hard_link(&target, &buffer).unwrap();
+        } else if !alias {
+            fs::write(&buffer, valid).unwrap();
+        }
+        symlink(&target, dir.0.join("stav.pkg.stav")).unwrap();
+        dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+        let program = "struct Root {}\n";
+        let main = dir.file("main.stav", program);
+        let consumer_update = |server: &mut Server| {
+            server
+                .diagnostics()
+                .into_iter()
+                .find(|item| item["params"]["uri"] == uri(&main))
+                .map(|item| item["params"]["diagnostics"].clone())
+        };
+        let permissions = parent.metadata().unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, program);
+        assert_eq!(published(&mut server, &main), json!([]));
+        open(&mut server, &buffer, invalid);
+        let on_open = consumer_update(&mut server);
+        server.handle(&did_change(&buffer, 2, &format!("\n{invalid}")));
+        let on_edit = consumer_update(&mut server);
+        server.handle(&did_change(&main, 2, program));
+        let refreshed = published(&mut server, &main);
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&buffer)}}),
+        );
+        let on_close = consumer_update(&mut server);
+        fs::set_permissions(&parent, permissions).unwrap();
+        if alias {
+            assert_eq!(on_close, Some(json!([])));
+            assert_eq!(on_edit.as_ref(), Some(&refreshed));
+            for (update, line) in [(on_open, 0), (on_edit, 1)] {
+                let items = update.expect("the consumer is refreshed");
+                assert_eq!(items[0]["code"], "E0401", "{items}");
+                let at = &items[0]["relatedInformation"][0]["location"];
+                assert_eq!(at["uri"], uri(&buffer));
+                assert_eq!(at["range"]["start"]["line"], line);
+            }
+        } else {
+            assert_eq!([on_open, on_edit, on_close], [None, None, None]);
+            assert_eq!(refreshed, json!([]));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn link_manifest_spellings(manifest: &Path) -> PathBuf {
+    let name = manifest
+        .file_name()
+        .expect("the fixture manifest has a file name")
+        .to_str()
+        .expect("the fixture manifest name is valid UTF-8");
+    let parent = manifest
+        .parent()
+        .expect("the fixture manifest has a parent directory");
+    let selected = manifest.with_file_name(format!("S{}", &name[1..]));
+    let mut variants = vec![name.to_ascii_uppercase()];
+    for (offset, byte) in name.bytes().enumerate() {
+        if byte.is_ascii_alphabetic() {
+            let mut variant = name.to_owned();
+            variant[offset..=offset].make_ascii_uppercase();
+            variants.push(variant);
+        }
+    }
+    for (index, variant) in variants.iter().enumerate() {
+        let path = parent.join(variant);
+        if path.symlink_metadata().is_ok() {
+            // A case-insensitive lookup uses one entry for several spellings.
+            fs::hard_link(manifest, parent.join(format!("link-{index}")))
+                .expect("the fixture supports a hard link under a distinct name");
+        } else {
+            fs::hard_link(manifest, path)
+                .expect("the fixture supports a hard link under a case variant");
+        }
+    }
+    selected
+}
+
+#[cfg(unix)]
+fn with_directory_listing_denied(parent: &Path, check: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let permissions = parent
+        .metadata()
+        .expect("the fixture directory has readable metadata")
+        .permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o111))
+        .expect("the fixture directory accepts execute-only permissions");
+    if fs::read_dir(parent).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
+        check();
+    }
+    fs::set_permissions(parent, permissions)
+        .expect("the fixture directory permissions can be restored");
+}
+
+#[cfg(unix)]
+#[test]
+fn ambiguous_manifest_spellings_block_editor_queries_and_program_reads() {
+    use std::os::unix::fs::symlink;
+
+    for name in ["stav.pkg.stav", "stav.pkg"] {
+        let dir = Dir::new();
+        fs::create_dir(dir.0.join("hidden")).unwrap();
+        let entry = "struct Root { port: Int }\ninclude \"./part.stav\"\n";
+        let manifest = dir.file(&format!("hidden/{name}"), entry);
+        let selected = &link_manifest_spellings(&manifest);
+        with_directory_listing_denied(manifest.parent().unwrap(), || {
+            let alias = dir.0.join("entry.stav");
+            symlink(selected, &alias).unwrap();
+            let mut server = initialized(json!({}));
+            let part = dir.file("part.stav", "port = 1\n");
+            open(&mut server, &part, "port = 1\n");
+            let items = published(&mut server, &part);
+            assert!(items.to_string().contains("no entry file"), "{items}");
+
+            let text = "struct Root{port:Int=2}\n";
+            open(&mut server, selected, text);
+            let items = published(&mut server, selected);
+            assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+            assert_eq!(items[0]["code"], "E0701");
+            assert_eq!(
+                items[0]["range"]["start"],
+                json!({"line": 0, "character": 0})
+            );
+            let message = items[0]["message"].as_str().unwrap();
+            for piece in [selected.to_str().unwrap(), name, "ambig", "list"] {
+                assert!(message.contains(piece), "{message}");
+            }
+            let store = stav_lsp::interface::Store::new(Vec::new(), dir.0.join("cache"));
+            let reference = stav_lsp::interface::Reference::Path(selected.clone());
+            assert_eq!(store.read(&reference).unwrap_err(), message);
+            let host = "#! interface 1 stav 0.1.0\n#! root Config\nstruct Config {}\n";
+            for origin in [selected, &alias] {
+                let errors =
+                    stav_lsp::interface::read_host(origin, host, stav::MemoryLoader::new(), &dir.0)
+                        .unwrap_err();
+                let diagnostic = &errors.iter().next().unwrap().diagnostic;
+                assert_eq!(diagnostic.code, "E0727");
+                assert!(diagnostic.message.contains(message), "{errors}");
+            }
+            let params = at(selected, text, "port");
+            for (method, expected) in [
+                ("hover", Value::Null),
+                ("definition", Value::Null),
+                ("completion", Value::Null),
+                ("formatting", json!([])),
+                ("documentSymbol", json!([])),
+                ("semanticTokens/full", json!({"data": []})),
+            ] {
+                assert_eq!(
+                    request(
+                        &mut server,
+                        &format!("textDocument/{method}"),
+                        params.clone()
+                    ),
+                    expected,
+                    "{method}"
+                );
+            }
+
+            for (source, code) in [
+                ("import \"./entry.stav\" as data\nstruct Root {}\n", "E0701"),
+                ("#! host ./entry.stav\nstruct Root {}\n", "E0729"),
+            ] {
+                let main = dir.file("main.stav", source);
+                open(&mut server, &main, source);
+                let items = published(&mut server, &main);
+                assert_eq!(items[0]["code"], code, "{items}");
+                assert!(
+                    items[0]["message"].as_str().unwrap().contains("ambig"),
+                    "{items}"
+                );
+            }
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ambiguous_manifest_buffers_cannot_override_confirmed_files() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("pkg")).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let backing = dir.file("demo.config.stav", valid);
+    let manifest = dir.0.join("pkg/stav.pkg.stav");
+    symlink(&backing, &manifest).unwrap();
+    dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let consumer = dir.file("pkg/main.stav", "struct Root {}\n");
+    let importing = "import \"./demo.config.stav\" as data\nstruct Root { n: Int = data.n }\n";
+    let main = dir.file("main.stav", importing);
+    let selected = &link_manifest_spellings(&manifest);
+    with_directory_listing_denied(manifest.parent().unwrap(), || {
+        let mut server = initialized(json!({}));
+        open(&mut server, selected, "let n = false\n");
+        open(&mut server, &consumer, "struct Root {}\n");
+        assert_eq!(published(&mut server, &consumer), json!([]));
+        open(&mut server, &manifest, "name = false\nversion = \"1\"\n");
+        let items = published(&mut server, &consumer);
+        assert_eq!(items[0]["code"], "E0401", "{items}");
+        assert_eq!(
+            items[0]["relatedInformation"][0]["location"]["uri"],
+            uri(&manifest)
+        );
+
+        fs::write(&backing, "let n = 1\n").unwrap();
+        open(&mut server, &main, importing);
+        assert_eq!(published(&mut server, &main), json!([]));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_separate_manifest_links_can_supply_program_source() {
+    for can_list in [true, false] {
+        let dir = Dir::new();
+        let parent = dir.0.join("pkg");
+        fs::create_dir(&parent).unwrap();
+        let manifest = dir.file("pkg/stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+        let selected = parent.join("Stav.pkg.stav");
+        if selected.exists() {
+            continue;
+        }
+        if can_list {
+            link_manifest_spellings(&manifest);
+        } else {
+            fs::hard_link(&manifest, &selected).unwrap();
+        }
+        let source = "import \"./pkg/Stav.pkg.stav\" as lib\nstruct Root { n: Int = lib.n }\n";
+        let main = dir.file("main.stav", source);
+        let check = || {
+            let mut server = initialized(json!({}));
+            open(&mut server, &selected, "let n = 1\n");
+            open(&mut server, &main, source);
+            assert_eq!(published(&mut server, &main), json!([]));
+        };
+        if can_list {
+            check();
+        } else {
+            with_directory_listing_denied(&parent, check);
+        }
+    }
+}
+
+#[test]
+fn uppercase_manifest_name_is_an_ordinary_source_and_does_not_create_a_package() {
+    let dir = Dir::new();
+    let source = "let answer = 42\nstruct Root { n: Int = answer }\n";
+    let module = dir.file("STAV.PKG.stav", source);
+    let importing = "import \"./STAV.PKG.stav\" as lib\nstruct Root { n: Int = lib.answer }\n";
+    let main = dir.file("main.stav", importing);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, importing);
+    assert_eq!(published(&mut server, &main), json!([]));
+    open(&mut server, &module, source);
+    assert_eq!(published(&mut server, &module), json!([]));
+    let invalid = "struct Root { n: Int = false }\n";
+    server.handle(&did_change(&module, 2, invalid));
+    let errors = published(&mut server, &module);
+    assert_eq!(errors[0]["code"], "E0401", "{errors}");
+    assert_eq!(errors[0]["range"]["start"], position(invalid, "false"));
+}
+
+#[test]
+fn ordinary_program_locations_and_tokens_follow_the_open_uri() {
+    let dir = Dir::new();
+    let stored = dir.file("STAV.PKG.stav", "");
+    let selected = dir.0.join("stav.pkg.stav");
+    let path = if selected.is_file() {
+        &selected
+    } else {
+        &stored
+    };
+    let opened = uri(path).replacen("file://", "file://localhost", 1);
+    let text = "struct Root { n: Int }\nn = 1\nn = 2\n";
+    let mut server = initialized(json!({}));
+    open(&mut server, &stored, "let other = false\n");
+    notify(
+        &mut server,
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": opened, "text": text}}),
+    );
+    let published = server
+        .diagnostics()
+        .into_iter()
+        .find(|m| m["params"]["uri"] == opened)
+        .unwrap();
+    let error = &published["params"]["diagnostics"][0];
+    assert_eq!(error["code"], "E0501");
+    let labels = error["relatedInformation"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    for (label, line) in labels.iter().zip([1, 2]) {
+        assert_eq!(label["location"]["uri"], opened);
+        assert_eq!(label["location"]["range"]["start"]["line"], line);
+    }
+
+    let edited = "let count = 123\nstruct Root { n: Int = count }\n";
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": opened}, "contentChanges": [{"text": edited}]}),
+    );
+    let params = json!({"textDocument": {"uri": opened}, "position": position(edited, "count }")});
+    let definition = request(&mut server, "textDocument/definition", params.clone());
+    assert_eq!(definition["uri"], opened);
+    assert_eq!(definition["range"]["start"], position(edited, "count ="));
+    let tokens = request(&mut server, "textDocument/semanticTokens/full", params);
+    let control = dir.file("ordinary.stav", edited);
+    open(&mut server, &control, edited);
+    let expected = request(
+        &mut server,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri(&control)}}),
+    );
+    assert!(!expected["data"].as_array().unwrap().is_empty());
+    assert_eq!(tokens, expected);
+}
+
+#[test]
+fn unsaved_manifest_adds_a_package_root_until_closed() {
+    let dir = Dir::new();
+    let path = dir.0.join("demo.config.stav");
+    let program = "struct Root { n: Int = 0 }\n";
+    let manifest = dir.0.join("stav.pkg.stav");
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, program);
+    assert_eq!(published(&mut server, &path), json!([]));
+    open(&mut server, &manifest, "name = \"app\"\nversion = \"0\"\n");
+    assert_eq!(published(&mut server, &path)[0]["code"], "E0723");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri": uri(&manifest)}}),
+    );
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[test]
+fn a_sibling_program_tracks_an_unsaved_legacy_manifest() {
+    let dir = Dir::new();
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let old = dir.0.join("stav.pkg");
+    let current = dir.0.join("stav.pkg.stav");
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+
+    open(&mut server, &old, "");
+    let migration = published(&mut server, &main);
+    assert_eq!(migration[0]["code"], "E0701", "{migration}");
+    assert!(
+        migration[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("save the manifest as `stav.pkg.stav`")
+    );
+
+    server.handle(&did_change(&old, 2, "struct Root {}"));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["params"]["uri"], uri(&old));
+    assert_eq!(messages[0]["params"]["diagnostics"], migration);
+
+    open(&mut server, &current, "name = \"app\"\nversion = \"1\"\n");
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0723");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&current)}}),
+    );
+    assert_eq!(published(&mut server, &main), migration);
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&old)}}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
+#[test]
+fn package_imports_follow_open_root_and_dependency_manifests() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("util")).unwrap();
+    let valid = "name = \"util\"\nversion = \"1\"\n";
+    let dep = dir.file("util/stav.pkg.stav", valid);
+    dir.file("util/lib.stav", LIB);
+    let root_text = format!("{valid}deps.util.path = \"util\"\n");
+    let root = dir.file("stav.pkg.stav", &root_text);
+    dir.file(
+        "stav.lock",
+        r#"{"format":1,"packages":{"util":{"version":"1","path":"util"}}}"#,
+    );
+    let program = "import \"pkg/util\" as util\nstruct Root { n: Int = util.add(1, 2) }\n";
+    let main = dir.file("main.stav", program);
+    let mut server = initialized(json!({}));
+    open(&mut server, &root, &root_text);
+    open(&mut server, &main, program);
+    assert_eq!(published(&mut server, &main), json!([]));
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri(&root)}, "contentChanges":[{"text":valid}]}),
+    );
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0723");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&root)}}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+    open(
+        &mut server,
+        &dep,
+        &format!("{valid}deps.other.path = \"../other\"\n"),
+    );
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0726");
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri(&dep)}, "contentChanges":[{"text":valid}]}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
+#[test]
+fn conflicting_manifest_assignments_link_both_open_buffer_ranges() {
+    let dir = Dir::new();
+    let path = dir.file("stav.pkg.stav", "");
+    let text = "# 🦀\nname = \"app\"\nversion = \"1\"\nversion = \"2\"\n";
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    let diagnostics = published(&mut server, &path);
+    let item = &diagnostics[0];
+    assert_eq!(item["code"], "E0501");
+    let labels = item["relatedInformation"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    for (label, line) in labels.iter().zip([2, 3]) {
+        assert_eq!(label["location"]["uri"], uri(&path));
+        assert_eq!(
+            label["location"]["range"],
+            json!({
+                "start": {"line":line, "character":10},
+                "end": {"line":line, "character":13}
+            })
+        );
+    }
+}
+
+#[test]
+fn oversized_manifests_have_no_formatting_symbols_or_tokens() {
+    let dir = Dir::new();
+    let path = dir.0.join("stav.pkg.stav");
+    let mut server = initialized(json!({}));
+    let text = format!("struct Root {{  }}\n#{}", "x".repeat(stav::MAX_SOURCE_LEN));
+    open(&mut server, &path, &text);
+    assert_eq!(published(&mut server, &path)[0]["code"], "E0706");
+    let params = json!({"textDocument":{"uri": uri(&path)}});
+    for method in ["textDocument/formatting", "textDocument/documentSymbol"] {
+        assert_eq!(request(&mut server, method, params.clone()), json!([]));
+    }
+    assert_eq!(
+        request(&mut server, "textDocument/semanticTokens/full", params)["data"],
+        json!([])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_aliases_cannot_be_entries_imports_or_includers() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("nested")).unwrap();
+    let backing = dir.file(
+        "nested/demo.config.stav",
+        "struct Root { port: Int }\ninclude \"./part.stav\"\n",
+    );
+    let manifest = dir.0.join("nested/stav.pkg.stav");
+    std::os::unix::fs::symlink("demo.config.stav", &manifest).unwrap();
+    let alias = dir.0.join("alias.stav");
+    std::os::unix::fs::symlink(&manifest, &alias).unwrap();
+    let part = dir.file("part.stav", "port = 3\n");
+    let mut server = initialized(json!({}));
+    open(&mut server, &part, "port = 3\n");
+    assert!(
+        published(&mut server, &part)[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no entry file")
+    );
+    let invalid = "#! interface api\nname = \"app\"\nversion = 3\n";
+    open(&mut server, &alias, invalid);
+    let items = published(&mut server, &alias);
+    assert_eq!(items[0]["code"], "E0401", "{items}");
+    let program = "import \"./alias.stav\" as data\nstruct Root {}\n";
+    let main = dir.file("main.stav", program);
+    open(&mut server, &main, program);
+    assert!(
+        published(&mut server, &main)
+            .to_string()
+            .contains("package manifest")
+    );
+    fs::write(&backing, LIB).unwrap();
+    let ordinary = dir.0.join("ordinary.stav");
+    std::os::unix::fs::symlink(&backing, &ordinary).unwrap();
+    for module in ["nested/demo.config.stav", "ordinary.stav"] {
+        let source =
+            format!("import \"./{module}\" as lib\nstruct Root {{ n: Int = lib.add(1, 2) }}\n");
+        server.handle(&did_change(&main, 2, &source));
+        assert_eq!(published(&mut server, &main), json!([]), "{module}");
+    }
+}
+
+#[test]
+fn an_unsaved_manifest_bounds_the_part_entry_search() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("inner")).unwrap();
+    dir.file(
+        "entry.stav",
+        "struct Root { n: Int }\ninclude \"./inner/part.stav\"\n",
+    );
+    let text = "n = \"wrong\"\n";
+    let part = dir.file("inner/part.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &part, text);
+    assert_eq!(published(&mut server, &part)[0]["code"], "E0401");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("inner/stav.pkg", dir.0.join("alias")).unwrap();
+    for name in [
+        "inner/stav.pkg.stav",
+        "inner/stav.pkg",
+        #[cfg(unix)]
+        "alias",
+    ] {
+        let path = dir.0.join(name);
+        open(&mut server, &path, "name = \"app\"\nversion = \"1\"\n");
+        let diagnostics = published(&mut server, &part);
+        assert!(
+            diagnostics.to_string().contains("no entry file"),
+            "{name}: {diagnostics}"
+        );
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&path)}}),
+        );
+        assert_eq!(published(&mut server, &part)[0]["code"], "E0401", "{name}");
+    }
+}
+
+#[test]
+fn manifest_consumers_prefer_the_exact_open_path_spelling() {
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let invalid = "\nname = \"app\"\nversion = false\n";
+    let program = "struct Root {}\n";
+    for (directory, alias_directory) in [
+        ("pkg", "pkg/."),
+        ("pkg", "pkg/"),
+        ("pkg/./nested", "pkg/.//nested"),
+    ] {
+        let dir = Dir::new();
+        fs::create_dir_all(dir.0.join(directory)).unwrap();
+        let manifest = dir.file(&format!("{directory}/stav.pkg.stav"), valid);
+        let alias = dir.0.join(format!("{alias_directory}/stav.pkg.stav"));
+        dir.file(
+            &format!("{directory}/stav.lock"),
+            r#"{"format":1,"packages":{}}"#,
+        );
+        let main = dir.file(&format!("{directory}/main.stav"), program);
+        let mut server = initialized(json!({}));
+        open(&mut server, &manifest, valid);
+        open(&mut server, &alias, invalid);
+        open(&mut server, &main, program);
+
+        let check = |server: &mut Server, bad: Option<&Path>, selected: &Path| {
+            let messages = server.diagnostics();
+            let items = |path: &Path| {
+                &messages
+                    .iter()
+                    .find(|m| m["params"]["uri"] == uri(path))
+                    .unwrap()["params"]["diagnostics"]
+            };
+            for path in [&manifest, &alias] {
+                if bad.is_some_and(|bad| bad.as_os_str() == path.as_os_str()) {
+                    assert_eq!(items(path)[0]["code"], "E0401");
+                    assert_eq!(items(path)[0]["range"]["start"], position(invalid, "false"));
+                } else {
+                    assert_eq!(items(path), &json!([]));
+                }
+            }
+            if bad.is_some_and(|bad| bad.as_os_str() == selected.as_os_str()) {
+                let item = &items(&main)[0];
+                assert_eq!(item["code"], "E0401");
+                let location = &item["relatedInformation"][0]["location"];
+                assert_eq!(location["uri"], uri(selected));
+                assert_eq!(location["range"], items(selected)[0]["range"]);
+            } else {
+                assert_eq!(items(&main), &json!([]));
+            }
+        };
+        check(&mut server, Some(&alias), &manifest);
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&manifest)}}),
+        );
+        check(&mut server, Some(&alias), &alias);
+        server.handle(&did_change(&alias, 2, valid));
+        assert_eq!(published(&mut server, &main), json!([]));
+        open(&mut server, &manifest, invalid);
+        check(&mut server, Some(&manifest), &manifest);
+        server.handle(&did_change(&manifest, 2, valid));
+        check(&mut server, None, &manifest);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_diagnostics_follow_the_requested_directory_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let invalid = "\nname = \"app\"\nversion = false\n";
+    let program = "struct Root {}\n";
+    for separator in ["/./", "//", "/././"] {
+        for layout in ["sibling", "link-target", "link-parent"] {
+            let dir = Dir::new();
+            fs::create_dir_all(dir.0.join("pkg/shared")).unwrap();
+            dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+            let plain = if layout == "sibling" {
+                dir.file("pkg/stav.pkg.stav", valid)
+            } else {
+                let target = if layout == "link-target" {
+                    format!("shared{separator}stav.pkg.stav")
+                } else {
+                    "shared/stav.pkg.stav".to_owned()
+                };
+                symlink(target, dir.0.join("pkg/stav.pkg.stav")).unwrap();
+                dir.file("pkg/shared/stav.pkg.stav", valid)
+            };
+            let (main, selected) = match layout {
+                "sibling" => (
+                    format!("pkg{separator}main.stav"),
+                    format!("pkg{separator}stav.pkg.stav"),
+                ),
+                "link-target" => (
+                    "pkg/main.stav".to_owned(),
+                    format!("pkg/shared{separator}stav.pkg.stav"),
+                ),
+                _ => (
+                    format!("pkg{separator}main.stav"),
+                    format!("pkg{separator}shared/stav.pkg.stav"),
+                ),
+            };
+            let main = dir.file(&main, program);
+            let selected = dir.0.join(selected);
+            let mut server = initialized(json!({}));
+            open(&mut server, &plain, valid);
+            open(&mut server, &selected, invalid);
+            open(&mut server, &main, program);
+            let check = |server: &mut Server, expected: &Path| {
+                let items = published(server, &main);
+                assert_eq!(items[0]["code"], "E0401", "{main:?}: {items}");
+                let location = &items[0]["relatedInformation"][0]["location"];
+                assert_eq!(location["uri"], uri(expected));
+                assert_eq!(location["range"]["start"], position(invalid, "false"));
+            };
+            check(&mut server, &selected);
+            server.handle(&did_change(&selected, 2, valid));
+            server.handle(&did_change(&plain, 2, invalid));
+            assert_eq!(published(&mut server, &main), json!([]));
+            notify(
+                &mut server,
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri(&selected)}}),
+            );
+            check(&mut server, &plain);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_manifest_diagnostics_prefer_the_target_spelling_open_in_the_editor() {
+    use std::os::unix::fs::symlink;
+
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let invalid = "\nname = \"app\"\nversion = 3\n";
+    let program = "struct Root {}\n";
+    for target in ["STAV.PKG.STAV", "stav.pkg.stav"] {
+        let dir = Dir::new();
+        fs::create_dir(dir.0.join("shared")).unwrap();
+        let lower = dir.file("shared/stav.pkg.stav", valid);
+        let upper = dir.0.join("shared/STAV.PKG.STAV");
+        if !upper.exists() {
+            symlink("stav.pkg.stav", &upper).unwrap();
+        }
+        symlink(target, dir.0.join("shared/link")).unwrap();
+        symlink("shared/link", dir.0.join("stav.pkg.stav")).unwrap();
+        dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+        let main = dir.file("main.stav", program);
+        let (selected, other) = if target == "STAV.PKG.STAV" {
+            (&upper, &lower)
+        } else {
+            (&lower, &upper)
+        };
+        let mut server = initialized(json!({}));
+        open(&mut server, other, valid);
+        open(&mut server, selected, invalid);
+        open(&mut server, &main, program);
+        let check = |server: &mut Server, path: &Path| {
+            let items = published(server, &main);
+            assert_eq!(items[0]["code"], "E0401", "{items}");
+            let location = &items[0]["relatedInformation"][0]["location"];
+            assert_eq!(location["uri"], uri(path));
+            assert_eq!(location["range"]["start"], position(invalid, "3"));
+        };
+        check(&mut server, selected);
+        server.handle(&did_change(selected, 2, valid));
+        server.handle(&did_change(other, 2, invalid));
+        assert_eq!(published(&mut server, &main), json!([]));
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri(selected)}}),
+        );
+        check(&mut server, other);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn save_and_watch_refresh_missing_manifest_targets_for_all_consumers() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("links")).unwrap();
+    let alias = dir.0.join("open.stav");
+    let middle = dir.0.join("links/middle");
+    symlink("links/middle", &alias).unwrap();
+    let program = "struct Root {}\n";
+    let entries = [
+        dir.file("first.stav", program),
+        dir.file("second.stav", program),
+    ];
+    let mut server = initialized(json!({}));
+    symlink("ordinary.stav", &middle).unwrap();
+    open(&mut server, &alias, "name = \"app\"\nversion = false\n");
+    for entry in &entries {
+        open(&mut server, entry, program);
+    }
+    let check = |server: &mut Server, selected: bool| {
+        let messages = server.diagnostics();
+        for entry in &entries {
+            let items = &messages
+                .iter()
+                .find(|m| m["params"]["uri"] == uri(entry))
+                .unwrap()["params"]["diagnostics"];
+            if selected {
+                assert_eq!(items[0]["code"], "E0401", "{items}");
+                assert_eq!(
+                    items[0]["relatedInformation"][0]["location"]["uri"],
+                    uri(&alias)
+                );
+            } else {
+                assert_eq!(items, &json!([]));
+            }
+        }
+    };
+    check(&mut server, false);
+    fs::remove_file(&middle).unwrap();
+    symlink("../stav.pkg.stav", &middle).unwrap();
+    notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri(&alias)}}),
+    );
+    check(&mut server, true);
+    fs::remove_file(&middle).unwrap();
+    symlink("ordinary.stav", &middle).unwrap();
+    notify(
+        &mut server,
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&middle), "type": 2}]}),
+    );
+    check(&mut server, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_follows_a_retargeted_open_buffer_after_a_refresh() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let source = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.value }\n";
+    let main = dir.file("main.stav", source);
+    dir.file("lib.stav", "let value = 1\n");
+    let alias = dir.0.join("alias.stav");
+    symlink("missing.stav", &alias).unwrap();
+    let mut server = initialized(json!({}));
+    open(&mut server, &alias, "let value = false\n");
+    open(&mut server, &main, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+
+    fs::remove_file(&alias).unwrap();
+    symlink("lib.stav", &alias).unwrap();
+    notify(
+        &mut server,
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri(&alias), "type": 2}]}),
+    );
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0401");
+    fs::remove_file(&alias).unwrap();
+    symlink("missing.stav", &alias).unwrap();
+    notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri(&alias)}}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
+#[test]
+fn program_diagnostics_link_to_root_and_dependency_manifest_edits() {
+    for dependency in [false, true] {
+        let dir = Dir::new();
+        let valid = "name = \"util\"\nversion = \"1\"\n";
+        let duplicate = "version = \"2\"\n";
+        let manifest = if dependency {
+            fs::create_dir(dir.0.join("util")).unwrap();
+            dir.file(
+                "stav.pkg.stav",
+                &format!("{valid}deps.util.path = \"util\"\n"),
+            );
+            dir.file(
+                "stav.lock",
+                r#"{"format":1,"packages":{"util":{"version":"1","path":"util"}}}"#,
+            );
+            dir.file("util/stav.pkg.stav", &format!("{valid}{duplicate}"))
+        } else {
+            dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("stav.pkg.stav", &format!("{valid}{duplicate}"))
+        };
+        let program = "struct Root {}\n";
+        let main = dir.file("main.stav", program);
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, program);
+        let assert_conflict = |server: &mut Server, line: u32| {
+            let items = published(server, &main);
+            let item = &items[0];
+            assert_eq!(item["code"], "E0501", "{items}");
+            let related = item["relatedInformation"].as_array().unwrap();
+            assert_eq!(related.len(), 2, "{item}");
+            for (label, line) in related.iter().zip([line, line + 1]) {
+                assert_eq!(
+                    label["location"],
+                    json!({
+                        "uri": uri(&manifest),
+                        "range": {
+                            "start": {"line":line,"character":10},
+                            "end": {"line":line,"character":13}
+                        }
+                    })
+                );
+            }
+        };
+        assert_conflict(&mut server, 1);
+        open(&mut server, &manifest, &format!("\n{valid}{duplicate}"));
+        assert_conflict(&mut server, 2);
+        notify(
+            &mut server,
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": uri(&manifest)},
+                "contentChanges": [{"text": format!("\n\n{valid}{duplicate}")}]
+            }),
+        );
+        assert_conflict(&mut server, 3);
+        notify(
+            &mut server,
+            "textDocument/didChange",
+            json!({
+                "textDocument": {"uri": uri(&manifest)}, "contentChanges": [{"text": valid}]
+            }),
+        );
+        assert_eq!(published(&mut server, &main), json!([]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_dependency_prefers_the_manifest_open_under_its_declared_directory() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", dir.0.join("vendor")).unwrap();
+    let valid = "name = \"util\"\nversion = \"1\"\n";
+    let invalid = "name = \"util\"\nversion = 42\n";
+    let canonical = dir.file("real/stav.pkg.stav", &format!("\n\n{invalid}"));
+    let requested = dir.0.join("vendor/stav.pkg.stav");
+    dir.file("real/lib.stav", LIB);
+    let program = "import \"pkg/util\" as util\nstruct Root { n: Int = util.add(1, 2) }\n";
+    let main = dir.file("main.stav", program);
+    let assert_version = |server: &mut Server, path: &Path, line: u32| {
+        let items = published(server, &main);
+        assert_eq!(items[0]["code"], "E0401", "{items}");
+        assert!(
+            items[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("`{}`", path.display())),
+            "{items}"
+        );
+        assert_eq!(
+            items[0]["relatedInformation"][0]["location"],
+            json!({
+                "uri": uri(path),
+                "range": {
+                    "start": {"line": line, "character": 10},
+                    "end": {"line": line, "character": 12}
+                }
+            })
+        );
+    };
+    fs::create_dir(dir.0.join("subdir")).unwrap();
+    for dependency in ["vendor", "subdir/../vendor"] {
+        dir.file(
+            "stav.pkg.stav",
+            &format!("{valid}deps.util.path = \"{dependency}\"\n"),
+        );
+        dir.file(
+            "stav.lock",
+            &json!({"format":1,"packages":{"util":{"version":"1","path":dependency}}}).to_string(),
+        );
+        let mut server = initialized(json!({}));
+        open(&mut server, &canonical, valid);
+        open(&mut server, &requested, invalid);
+        open(&mut server, &main, program);
+        assert_version(&mut server, &requested, 1);
+        server.handle(&did_change(&requested, 2, &format!("\n{invalid}")));
+        assert_version(&mut server, &requested, 2);
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&requested)}}),
+        );
+        assert_eq!(published(&mut server, &main), json!([]));
+        server.handle(&did_change(&canonical, 2, invalid));
+        assert_version(&mut server, &canonical, 1);
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(&canonical)}}),
+        );
+        assert_version(&mut server, &requested, 3);
+    }
+}
+
+#[test]
+fn program_diagnostics_link_only_to_locations_in_the_manifest() {
+    let dir = Dir::new();
+    let path = dir.file("stav.pkg.stav", "name = \"app\"\nversion = 7\n");
+    let program = "struct Root {}\n";
+    let main = dir.file("main.stav", program);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, program);
+    let items = published(&mut server, &main);
+    assert_eq!(items[0]["code"], "E0401", "{items}");
+    let related = items[0]["relatedInformation"].as_array().unwrap();
+    assert_eq!(related.len(), 1, "{items}");
+    assert_eq!(
+        related[0]["location"],
+        json!({
+            "uri": uri(&path), "range": {
+                "start": {"line": 1, "character": 10},
+                "end": {"line": 1, "character": 11}
+            }
+        })
+    );
+    open(&mut server, &path, "name = \"app\"\n");
+    let items = published(&mut server, &main);
+    assert_eq!(items[0]["code"], "E0801", "{items}");
+    assert!(!items.to_string().contains("schema.stav"), "{items}");
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_manifest_entries_report_read_errors_and_bound_includers() {
+    for (kind, linked) in [
+        ("dangling", false),
+        ("directory", false),
+        ("directory", true),
+        ("fifo", false),
+        ("fifo", true),
+    ] {
+        let dir = Dir::new();
+        fs::create_dir(dir.0.join("inner")).unwrap();
+        let manifest = dir.0.join("inner/stav.pkg.stav");
+        let target = if linked {
+            let backing = dir.0.join("backing");
+            std::os::unix::fs::symlink(&backing, &manifest).unwrap();
+            backing
+        } else {
+            manifest.clone()
+        };
+        match kind {
+            "dangling" => std::os::unix::fs::symlink("missing", &target).unwrap(),
+            "directory" => fs::create_dir(&target).unwrap(),
+            _ => assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&target)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+        }
+        dir.file(
+            "entry.stav",
+            "struct Root { n: Int }\ninclude \"./inner/part.stav\"\n",
+        );
+        let source = "n = 1\n";
+        let part = dir.file("inner/part.stav", source);
+        let mut server = initialized(json!({}));
+        open(&mut server, &part, source);
+        let items = published(&mut server, &part);
+        let messages = items.to_string();
+        assert!(
+            messages.contains("stav.pkg.stav") && messages.contains("the packages cannot be used"),
+            "{items}"
+        );
+        assert!(messages.contains("no entry file"), "{items}");
+        let alias = dir.0.join("selected.stav");
+        std::os::unix::fs::symlink(&manifest, &alias).unwrap();
+        for selected in [&manifest, &alias] {
+            open(&mut server, selected, "name = \"app\"\nversion = \"1\"\n");
+            let direct = published(&mut server, selected);
+            if kind == "dangling" {
+                assert_eq!(direct, json!([]));
+            } else {
+                assert_eq!(direct[0]["code"], "E0701", "{direct}");
+                let message = direct[0]["message"].as_str().unwrap();
+                assert!(message.contains(selected.to_str().unwrap()), "{message}");
+                assert!(message.contains("not a regular file"), "{message}");
+                let params = json!({"textDocument":{"uri": uri(selected)}});
+                assert_eq!(
+                    request(&mut server, "textDocument/semanticTokens/full", params)["data"],
+                    json!([])
+                );
+            }
+            server.handle(&did_change(&part, 2, source));
+            let after = published(&mut server, &part);
+            if kind == "dangling" {
+                assert_eq!(after[0]["code"], "E0723");
+            } else {
+                assert_eq!(after, items, "{kind}");
+            }
+            notify(
+                &mut server,
+                "textDocument/didClose",
+                json!({"textDocument":{"uri": uri(selected)}}),
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_manifest_refusals_reach_the_editor_without_a_download() {
+    use stav_lsp::interface::Store;
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let url = "https://example.org/interface";
+    let cache = dir.0.join("cache/stav");
+    let hosts = cache.join("hosts");
+    fs::create_dir_all(&hosts).unwrap();
+    let copy = hosts.join(format!("{}.stav", blake3::hash(url.as_bytes()).to_hex()));
+    let source = format!("#! host {url}\nstruct Root {{}}\n");
+    let entry = dir.file("main.stav", &source);
+    for name in ["stav.pkg", "stav.pkg.stav"] {
+        let manifest = hosts.join(name);
+        symlink("missing", &manifest).unwrap();
+        symlink(name, &copy).unwrap();
+        for offline in [false, true] {
+            let mut server = Server::new(Options {
+                store: Some(Store::new(vec![], cache.clone())),
+                offline,
+                ..Options::default()
+            });
+            request(&mut server, "initialize", json!({"capabilities": {}}));
+            open(&mut server, &entry, &source);
+            let diagnostics = published(&mut server, &entry);
+            assert_eq!(diagnostics[0]["code"], "E0727", "{diagnostics}");
+            let message = diagnostics[0]["message"].as_str().unwrap();
+            let reason = if name == "stav.pkg" {
+                "was renamed to `stav.pkg.stav`"
+            } else {
+                "a package manifest cannot serve as a host interface"
+            };
+            let cause = copy.metadata().unwrap_err().to_string();
+            for expected in [copy.to_str().unwrap(), reason, &cause] {
+                assert!(message.contains(expected), "{message}");
+            }
+            assert!(server.requests().is_empty());
+            assert!(server.fetches().is_empty());
+        }
+        fs::remove_file(&copy).unwrap();
+        fs::remove_file(manifest).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn direct_manifest_checks_use_the_active_package_cache() {
+    let name = format!("b3-{}", "a".repeat(64));
+    // Give only the test subprocess a private XDG cache. The child only reads the fixture.
+    let Some(base) = std::env::var_os("STAV_TEST_PRIVATE_CACHE") else {
+        let dir = Dir::new();
+        let cached = dir.0.join("stav/pkgs").join(&name);
+        for path in [
+            &cached,
+            &dir.0.join(&name),
+            &dir.0.join("stav/pkgs/b3-short"),
+            &cached.join("nested"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("stav.pkg.stav"), "").unwrap();
+        }
+        std::os::unix::fs::symlink(&cached, dir.0.join("alias")).unwrap();
+        std::os::unix::fs::symlink(cached.join("stav.pkg.stav"), dir.0.join("alias.stav")).unwrap();
+        let unsaved = dir
+            .0
+            .join("stav/pkgs")
+            .join(format!("b3-{}", "b".repeat(64)));
+        fs::create_dir(&unsaved).unwrap();
+        std::os::unix::fs::symlink(unsaved, dir.0.join("unsaved")).unwrap();
+        let legacy = cached.join("legacy");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("stav.pkg"), "").unwrap();
+        let local = dir.0.join("local");
+        fs::create_dir(&local).unwrap();
+        let current = cached.join("stav.pkg.stav");
+        fs::write(&current, "name = \"a\"\nversion = \"1\"\n").unwrap();
+        std::os::unix::fs::symlink(current, local.join("stav.pkg")).unwrap();
+        let linked = dir
+            .0
+            .join("stav/pkgs")
+            .join(format!("b3-{}", "c".repeat(64)));
+        let tree = dir.0.join("tree");
+        fs::create_dir(&tree).unwrap();
+        std::os::unix::fs::symlink(&tree, &linked).unwrap();
+        std::os::unix::fs::symlink(&linked, dir.0.join("linked-cache")).unwrap();
+        let local_manifest = dir.0.join(&name).join("stav.pkg.stav");
+        for directory in [&tree, &cached] {
+            std::os::unix::fs::symlink(&local_manifest, directory.join("stav.pkg")).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "direct_manifest_checks_use_the_active_package_cache",
+            ])
+            .env("STAV_TEST_PRIVATE_CACHE", &dir.0)
+            .env("XDG_CACHE_HOME", &dir.0)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    };
+    let base = PathBuf::from(base);
+    let cache = base.join("stav/pkgs");
+    let text = "name = \"a\"\nversion = \"1\"\ndeps.b.path = \"../b\"\n";
+    let cached = cache.join(&name);
+    let local = base.join(&name);
+    let short = cache.join("b3-short");
+    let nested = cached.join("nested");
+    let alias = base.join("alias");
+    let unsaved = base.join("unsaved");
+    for (directory, path, downloaded) in [
+        (&cached, cached.join("stav.pkg.stav"), true),
+        (&cached, base.join("alias.stav"), true),
+        (&alias, alias.join("stav.pkg.stav"), true),
+        (&unsaved, unsaved.join("stav.pkg.stav"), true),
+        (&local, local.join("stav.pkg.stav"), false),
+        (&short, short.join("stav.pkg.stav"), false),
+        (&nested, nested.join("stav.pkg.stav"), false),
+    ] {
+        let mut server = initialized(json!({}));
+        open(&mut server, &path, text);
+        let items = published(&mut server, &path);
+        if downloaded {
+            assert_eq!(items[0]["code"], "E0726", "{items}");
+        } else {
+            assert_eq!(items, json!([]));
+        }
+        let main = directory.join("main.stav");
+        open(&mut server, &main, "struct Root {}\n");
+        let items = published(&mut server, &main);
+        assert_eq!(
+            items[0]["code"],
+            if downloaded { "E0726" } else { "E0723" },
+            "{items}"
+        );
+        if downloaded {
+            assert_eq!(
+                items[0]["relatedInformation"][0]["location"]["uri"],
+                uri(&path),
+                "{items}"
+            );
+        }
+    }
+    for (dir, guidance) in [
+        (base.join("local"), SAVED_LEGACY_GUIDANCE),
+        (cached.clone(), "cannot migrate a cached package"),
+        (base.join("linked-cache"), "cannot migrate a cached package"),
+    ] {
+        let path = dir.join("stav.pkg");
+        let mut server = initialized(json!({}));
+        open(&mut server, &path, text);
+        let items = published(&mut server, &path);
+        assert_eq!(items[0]["code"], "E0701", "{items}");
+        assert!(
+            items[0]["message"].as_str().unwrap().contains(guidance),
+            "{path:?}: {items}"
+        );
+    }
+    let main = cached.join("legacy/main.stav");
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, "struct Root {}\n");
+    let items = published(&mut server, &main);
+    assert!(
+        items
+            .to_string()
+            .contains("cannot migrate a cached package"),
+        "{items}"
+    );
+    let path = cached.join("legacy/stav.pkg");
+    open(&mut server, &path, "struct Root { n: Int = 1 / 0 }");
+    let items = published(&mut server, &path);
+    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+    assert!(
+        items[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot migrate a cached package")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_spellings_cannot_supply_manifest_text() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    dir.file("data", valid);
+    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let main = dir.file("main.stav", "struct Root {}\n");
+    symlink("data", dir.0.join("middle")).unwrap();
+    symlink("middle", dir.0.join("stav.pkg.stav")).unwrap();
+
+    for suffix in ["/", "/."] {
+        let alias = dir.0.join("alias");
+        symlink(format!("middle{suffix}"), &alias).unwrap();
+        for buffer in [
+            dir.0.join(format!("data{suffix}")),
+            dir.0.join(format!("middle{suffix}")),
+            dir.0.join(format!("stav.pkg.stav{suffix}")),
+            alias.clone(),
+        ] {
+            let mut server = initialized(json!({}));
+            open(&mut server, &buffer, "version = false\n");
+            open(&mut server, &main, "struct Root {}\n");
+            assert_eq!(published(&mut server, &main), json!([]), "{buffer:?}");
+            server.handle(&did_change(&buffer, 2, "name = false\n"));
+            let updates = server.diagnostics();
+            assert!(
+                updates
+                    .iter()
+                    .all(|item| item["params"]["uri"] != uri(&main)),
+                "{updates:?}"
+            );
+        }
+        fs::remove_file(alias).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_spellings_of_manifest_buffers_report_errors_and_never_supply_text() {
+    use std::os::unix::fs::symlink;
+
+    for name in ["stav.pkg.stav", "stav.pkg"] {
+        for state in ["missing", "file", "directory"] {
+            let dir = Dir::new();
+            let manifest = dir.0.join(name);
+            match state {
+                "file" => fs::write(&manifest, "name = \"pkg\"\nversion = \"1\"\n").unwrap(),
+                "directory" => fs::create_dir(&manifest).unwrap(),
+                _ => {}
+            }
+            dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+            let source = "struct Root {}\n";
+            let main = dir.file("main.stav", source);
+            symlink(name, dir.0.join("alias")).unwrap();
+            for (suffix, link) in [("/", "slash"), ("/.", "dot")] {
+                symlink(format!("{name}{suffix}"), dir.0.join(link)).unwrap();
+                for buffer in [
+                    dir.0.join(format!("{name}{suffix}")),
+                    dir.0.join(format!("alias{suffix}")),
+                    dir.0.join(link),
+                ] {
+                    let mut server = initialized(json!({}));
+                    open(&mut server, &main, source);
+                    let baseline = published(&mut server, &main);
+                    open(&mut server, &buffer, "name=false");
+                    for version in [1, 2] {
+                        if version == 2 {
+                            server.handle(&did_change(&buffer, version, "version=false"));
+                        }
+                        let items = published(&mut server, &buffer);
+                        assert_eq!(items[0]["code"], "E0701", "{state} {buffer:?}: {items}");
+                        let message = items[0]["message"].as_str().unwrap();
+                        assert!(message.contains(buffer.to_str().unwrap()), "{message}");
+                        let cause = buffer.metadata().err().map_or_else(
+                            || "not a regular file".to_owned(),
+                            |error| error.to_string(),
+                        );
+                        assert!(message.contains(&cause), "{message}");
+                        let params = json!({"textDocument":{"uri":uri(&buffer)}});
+                        assert_eq!(
+                            request(&mut server, "textDocument/formatting", params),
+                            json!([])
+                        );
+                    }
+                    server.handle(&did_change(&main, 2, source));
+                    assert_eq!(published(&mut server, &main), baseline, "{buffer:?}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_consumers_require_a_possible_backing_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let program = "struct Root {}\n";
+    let main = dir.file("main.stav", program);
+    let manifest = dir.0.join("stav.pkg.stav");
+    let middle = dir.0.join("middle");
+    symlink("middle", &manifest).unwrap();
+    fs::create_dir(dir.0.join("directory")).unwrap();
+    dir.file("file", "");
+    symlink("missing", dir.0.join("dangling")).unwrap();
+    symlink("cycle", dir.0.join("cycle")).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(dir.0.join("fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    for target in [
+        "missing/new",
+        "file/new",
+        "dangling/new",
+        "cycle/new",
+        "missing/../new",
+        "file/../new",
+        "directory",
+        "fifo",
+        "cycle",
+        "directory/new",
+    ] {
+        symlink(target, &middle).unwrap();
+        for buffer in [dir.0.join(target), middle.clone(), manifest.clone()] {
+            let mut server = initialized(json!({}));
+            open(&mut server, &main, program);
+            let disk = published(&mut server, &main);
+            assert!(disk.to_string().contains("cannot read"), "{target}: {disk}");
+            open(&mut server, &buffer, valid);
+            server.handle(&did_change(&main, 2, program));
+            let items = published(&mut server, &main);
+            if target == "directory/new" {
+                assert_eq!(items, json!([]), "{buffer:?}");
+            } else {
+                assert_eq!(items, disk, "{target}, {buffer:?}");
+            }
+        }
+        fs::remove_file(&middle).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cyclic_file_buffer_reports_the_lookup_error_and_refuses_formatting() {
+    let dir = Dir::new();
+    let cycle = dir.0.join("cycle.stav");
+    std::os::unix::fs::symlink("cycle.stav", &cycle).unwrap();
+    let cause = cycle.metadata().unwrap_err().to_string();
+    let mut server = initialized(json!({}));
+    open(&mut server, &cycle, "struct Root{port:Int=1}\n");
+    for version in [1, 2] {
+        if version == 2 {
+            server.handle(&did_change(&cycle, version, "struct Root{port:Int=2}\n"));
+        }
+        let items = published(&mut server, &cycle);
+        assert_eq!(items[0]["code"], "E0701", "{items}");
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(message.contains(cycle.to_str().unwrap()), "{message}");
+        assert!(message.contains(&cause), "{message}");
+        let params = json!({"textDocument": {"uri": uri(&cycle)}});
+        assert_eq!(
+            request(&mut server, "textDocument/formatting", params),
+            json!([])
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_link_lookup_errors_reach_buffer_diagnostics_and_block_tokens() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = Dir::new();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    dir.file("file", valid);
+    let denied = dir.0.join("denied");
+    fs::create_dir(&denied).unwrap();
+    dir.file("denied/data", valid);
+    let permissions = denied.metadata().unwrap().permissions();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    symlink(".", dir.0.join("hop")).unwrap();
+    let manifest = dir.0.join("stav.pkg.stav");
+    let alias = dir.0.join("alias.stav");
+    symlink(&manifest, &alias).unwrap();
+
+    for target in ["denied/data", "file/child", "stav.pkg.stav", "file"] {
+        symlink(target, &manifest).unwrap();
+        let selected = if target == "file" {
+            dir.0.join("hop/".repeat(40)).join("stav.pkg.stav")
+        } else {
+            manifest.clone()
+        };
+        for path in [&selected, &alias] {
+            let mut server = initialized(json!({}));
+            open(&mut server, path, valid);
+            let items = published(&mut server, path);
+            let tokens = request(
+                &mut server,
+                "textDocument/semanticTokens/full",
+                json!({"textDocument":{"uri": uri(path)}}),
+            );
+            match path.metadata() {
+                Ok(file) => {
+                    assert!(file.is_file());
+                    assert_eq!(items, json!([]));
+                    assert!(!tokens["data"].as_array().unwrap().is_empty());
+                }
+                Err(cause) => {
+                    assert_ne!(cause.kind(), io::ErrorKind::NotFound);
+                    assert_eq!(items[0]["code"], "E0701", "{path:?}: {items}");
+                    let message = items[0]["message"].as_str().unwrap();
+                    assert!(
+                        message.contains(path.to_str().unwrap())
+                            && message.contains(&cause.to_string()),
+                        "{message}"
+                    );
+                    assert_eq!(tokens["data"], json!([]));
+                }
+            }
+        }
+        fs::remove_file(&manifest).unwrap();
+    }
+    fs::set_permissions(denied, permissions).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_required_manifest_links_keep_the_disk_read_error() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let data = dir.0.join("data");
+    let manifest = dir.0.join("stav.pkg.stav");
+    symlink("data", dir.0.join("middle")).unwrap();
+    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let main = dir.file("main.stav", "struct Root {}\n");
+
+    for saved in [false, true] {
+        if saved {
+            fs::write(&data, valid).unwrap();
+        }
+        for target in ["data/", "data/.", "middle/", "middle/."] {
+            symlink(target, &manifest).unwrap();
+            let mut server = initialized(json!({}));
+            open(&mut server, &data, valid);
+            open(&mut server, &main, "struct Root {}\n");
+            let errors = published(&mut server, &main);
+            assert!(
+                errors.to_string().contains("cannot read")
+                    && errors.to_string().contains("stav.pkg.stav"),
+                "{target}: {errors}"
+            );
+            open(&mut server, &manifest, "version = false\n");
+            let errors = published(&mut server, &manifest);
+            let cause = manifest.metadata().unwrap_err();
+            if cause.kind() == io::ErrorKind::NotFound {
+                assert!(
+                    errors
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|error| error["code"] == "E0401"),
+                    "{target}: {errors}"
+                );
+            } else {
+                assert_eq!(errors[0]["code"], "E0701", "{target}: {errors}");
+                assert!(
+                    errors[0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&cause.to_string()),
+                    "{errors}"
+                );
+            }
+            fs::remove_file(&manifest).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_spellings_cannot_supply_an_imported_buffer() {
+    let dir = Dir::new();
+    let module = dir.file("lib.stav", "let n = 1\n");
+    let program = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.n }\n";
+    let main = dir.file("main.stav", program);
+    for suffix in ["/", "/."] {
+        let mut server = initialized(json!({}));
+        open(
+            &mut server,
+            &dir.0.join(format!("lib.stav{suffix}")),
+            "let n = false\n",
+        );
+        open(&mut server, &main, program);
+        assert_eq!(
+            published(&mut server, &main),
+            json!([]),
+            "{module:?}{suffix}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_consumer_tracks_the_open_symlink_target() {
+    let dir = Dir::new();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let invalid = "name = \"app\"\nversion = 1\n";
+    fs::create_dir(dir.0.join("data")).unwrap();
+    let target = dir.file("data/stav.pkg", valid);
+    let manifest = dir.0.join("stav.pkg.stav");
+    std::os::unix::fs::symlink(&target, &manifest).unwrap();
+    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+    open(&mut server, &target, invalid);
+    let items = published(&mut server, &main);
+    assert_eq!(items[0]["code"], "E0401");
+    assert_eq!(
+        items[0]["relatedInformation"][0]["location"]["uri"],
+        uri(&target)
+    );
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri(&target)}, "contentChanges": [{"text": valid}]
+        }),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+    open(&mut server, &manifest, invalid);
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0401");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri(&manifest)}}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+    fs::write(&target, invalid).unwrap();
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument": {"uri": uri(&target)}}),
+    );
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0401");
+}
+
+#[cfg(unix)]
+#[test]
+fn backing_file_edits_refresh_consumers_until_the_last_one_closes() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("sub")).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let invalid = "name = false\nversion = \"1\"\n";
+    let data = dir.file("data.stav", valid);
+    std::os::unix::fs::symlink(&data, dir.0.join("sub/stav.pkg.stav")).unwrap();
+    dir.file("sub/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    let other = dir.file("other.stav", source);
+    let main = dir.file("sub/main.stav", source);
+    let second = dir.file("sub/second.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &data, valid);
+    for path in [&other, &main, &second] {
+        open(&mut server, path, source);
+    }
+    assert_eq!(published(&mut server, &main), json!([]));
+    server.handle(&did_change(&data, 2, invalid));
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0401");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&main)}}),
+    );
+    server.handle(&did_change(&other, 2, source));
+    server.diagnostics();
+    server.handle(&did_change(&data, 3, valid));
+    assert_eq!(published(&mut server, &second), json!([]));
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&second)}}),
+    );
+    server.diagnostics();
+    server.handle(&did_change(&data, 4, invalid));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["params"]["uri"], uri(&data));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_blocked_document_stops_publishing_package_diagnostics() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("sub")).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let data = dir.file("data.stav", valid);
+    std::os::unix::fs::symlink(&data, dir.0.join("sub/stav.pkg.stav")).unwrap();
+    dir.file("sub/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    let main = dir.file("sub/main.stav", source);
+    let other = dir.file("other.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &data, valid);
+    open(&mut server, &main, source);
+    open(&mut server, &other, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+
+    server.handle(&did_change(&main, 2, "#! interface invalid\n"));
+    server.handle(&did_change(&data, 2, "name = false\n"));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().all(|m| m["params"]["uri"] != uri(&other)));
+    server.handle(&did_change(&data, 3, valid));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["params"]["uri"], uri(&data));
+}
+
+#[cfg(unix)]
+#[test]
+fn backing_file_edits_follow_only_the_selected_part_analysis() {
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("pkg/parts")).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let data = dir.file("data.stav", valid);
+    std::os::unix::fs::symlink(&data, dir.0.join("pkg/stav.pkg.stav")).unwrap();
+    dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let root = dir.file(
+        "pkg/main.stav",
+        "struct Root { n: Int }\ninclude \"./parts/part.stav\"\n",
+    );
+    let source = "n = 1\n";
+    let part = dir.file("pkg/parts/part.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &data, valid);
+    open(&mut server, &part, source);
+    assert_eq!(published(&mut server, &part), json!([]));
+    server.handle(&did_change(&data, 2, "name = false\nversion = \"1\"\n"));
+    assert_eq!(published(&mut server, &part)[0]["code"], "E0401");
+
+    server.handle(&did_change(&part, 2, "let n = 1\n"));
+    assert_eq!(published(&mut server, &part), json!([]));
+    server.handle(&did_change(&data, 3, valid));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["params"]["uri"], uri(&data));
+
+    fs::write(root, "struct Root {}\n").unwrap();
+    server.handle(&did_change(&part, 3, source));
+    assert!(
+        published(&mut server, &part)
+            .to_string()
+            .contains("no entry file")
+    );
+    server.handle(&did_change(&data, 4, "name = false\nversion = \"1\"\n"));
+    let messages = server.diagnostics();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0]["params"]["uri"], uri(&data));
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_consumers_follow_buffers_on_dangling_link_chains() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("app")).unwrap();
+    fs::create_dir(dir.0.join("shared")).unwrap();
+    symlink("shared", dir.0.join("linked")).unwrap();
+    symlink("../linked/middle", dir.0.join("app/stav.pkg.stav")).unwrap();
+    symlink("new.stav", dir.0.join("shared/middle")).unwrap();
+    symlink("linked/middle", dir.0.join("alias.stav")).unwrap();
+    dir.file("app/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    let main = dir.file("app/main.stav", source);
+    let unrelated = dir.file("unrelated.stav", source);
+    for name in [
+        "shared/new.stav",
+        "linked/new.stav",
+        "shared/middle",
+        "alias.stav",
+    ] {
+        let path = dir.0.join(name);
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, source);
+        open(&mut server, &unrelated, source);
+        let missing = published(&mut server, &main);
+        assert!(missing.to_string().contains("cannot read"), "{missing}");
+        open(&mut server, &path, "name = false\nversion = \"1\"\n");
+        let items = published(&mut server, &main);
+        assert_eq!(items[0]["code"], "E0401", "{name}: {items}");
+        assert_eq!(
+            items[0]["relatedInformation"][0]["location"]["uri"],
+            uri(&path)
+        );
+        server.handle(&did_change(&path, 2, "name = \"app\"\nversion = \"1\"\n"));
+        assert_eq!(published(&mut server, &main), json!([]), "{name}");
+        server.handle(&did_change(&unrelated, 2, source));
+        let publications = server.diagnostics();
+        assert_eq!(publications.len(), 1, "{publications:?}");
+        assert_eq!(publications[0]["params"]["uri"], uri(&unrelated));
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri(&path)}}),
+        );
+        assert_eq!(published(&mut server, &main), missing, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_alias_prefers_the_open_logical_manifest_to_its_backing_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let package = dir.0.join("package");
+    let linked = dir.0.join("linked");
+    fs::create_dir(&package).unwrap();
+    symlink(&package, &linked).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    let backing = dir.file("data", valid);
+    let manifest = package.join("stav.pkg.stav");
+    fs::create_dir(dir.0.join("shared")).unwrap();
+    let middle = dir.0.join("shared/stav.pkg.stav");
+    symlink("../data", &middle).unwrap();
+    symlink("../shared/stav.pkg.stav", &manifest).unwrap();
+    let middle_alias = dir.0.join("middle.stav");
+    symlink(&middle, &middle_alias).unwrap();
+    let alias = dir.0.join("alias.stav");
+    symlink(&manifest, &alias).unwrap();
+    dir.file("package/stav.lock", r#"{"format":1,"packages":{}}"#);
+    let source = "struct Root {}\n";
+    dir.file("package/main.stav", source);
+    let main = linked.join("main.stav");
+    let requested = linked.join("stav.pkg.stav");
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, source);
+    let invalid = "name = false\nversion = \"1\"\n";
+    let paths = [
+        &backing,
+        &middle_alias,
+        &middle,
+        &alias,
+        &manifest,
+        &requested,
+    ];
+    let mut items = published(&mut server, &main);
+    assert_eq!(items, json!([]));
+    for (line, path) in paths.into_iter().enumerate() {
+        open(
+            &mut server,
+            path,
+            &format!("{}{invalid}", "\n".repeat(line)),
+        );
+        items = published(&mut server, &main);
+        assert_eq!(
+            items[0]["relatedInformation"][0]["location"]["uri"],
+            uri(path),
+            "{items}"
+        );
+    }
+    for (line, path) in paths.into_iter().enumerate().rev() {
+        assert_eq!(items[0]["code"], "E0401", "{items}");
+        let location = &items[0]["relatedInformation"][0]["location"];
+        assert_eq!(location["uri"], uri(path), "{items}");
+        assert_eq!(location["range"]["start"]["line"], line, "{items}");
+        server.handle(&did_change(path, 3, valid));
+        assert_eq!(published(&mut server, &main), json!([]));
+        notify(
+            &mut server,
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri(path)}}),
+        );
+        items = published(&mut server, &main);
+    }
+    assert_eq!(items, json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_manifest_entries_bound_part_search_and_report_the_rename() {
+    for dangling in [false, true] {
+        let dir = Dir::new();
+        fs::create_dir(dir.0.join("inner")).unwrap();
+        if dangling {
+            std::os::unix::fs::symlink("missing", dir.0.join("inner/stav.pkg")).unwrap();
+        } else {
+            dir.file("inner/stav.pkg", "");
+        }
+        dir.file(
+            "entry.stav",
+            "struct Root { n: Int }\ninclude \"./inner/part.stav\"\n",
+        );
+        let text = "n = 1\n";
+        let part = dir.file("inner/part.stav", text);
+        let mut server = initialized(json!({}));
+        open(&mut server, &part, text);
+        let items = published(&mut server, &part).to_string();
+        assert!(items.contains("was renamed to `stav.pkg.stav`"), "{items}");
+        assert!(
+            items.contains(if dangling { "repair" } else { "stav fetch" }),
+            "{items}"
+        );
+        assert!(items.contains("no entry file"), "{items}");
+        if dangling {
+            let old = dir.0.join("inner/stav.pkg");
+            let cause = old.metadata().unwrap_err();
+            assert!(items.contains(&cause.to_string()), "{items}");
+        }
+    }
+}
+
+const SAVED_LEGACY_GUIDANCE: &str = if cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+)) {
+    "run `stav fetch` in its directory to migrate it"
+} else {
+    "verify the destination is unused, rename the manifest manually, then run `stav fetch`"
+};
+
+#[test]
+fn legacy_buffers_only_report_migration_and_do_not_answer_program_queries() {
+    let text = "struct Root { x: Int = 1 / 0 }";
+    for (saved, current, help) in [
+        (false, false, "save the manifest as"),
+        (true, false, SAVED_LEGACY_GUIDANCE),
+        (true, true, "review both entries"),
+    ] {
+        let dir = Dir::new();
+        let path = dir.0.join("stav.pkg");
+        if saved {
+            fs::write(&path, text).unwrap();
+        }
+        if current {
+            dir.file("stav.pkg.stav", "");
+        }
+        let mut server = initialized(json!({}));
+        open(&mut server, &path, text);
+        let items = published(&mut server, &path);
+        assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("was renamed to `stav.pkg.stav`") && message.contains(help),
+            "{items}"
+        );
+        assert!(!message.contains("cannot read"), "{message}");
+        for method in [
+            "textDocument/hover",
+            "textDocument/completion",
+            "textDocument/definition",
+        ] {
+            assert!(request(&mut server, method, at(&path, text, "Root")).is_null());
+        }
+        let params = json!({"textDocument":{"uri":uri(&path)}});
+        for method in ["textDocument/documentSymbol", "textDocument/formatting"] {
+            assert_eq!(request(&mut server, method, params.clone()), json!([]));
+        }
+        assert_eq!(
+            request(&mut server, "textDocument/semanticTokens/full", params)["data"],
+            json!([])
+        );
+        server.handle(&did_change(
+            &path,
+            2,
+            "#! host https://example.com/interface\n",
+        ));
+        assert_eq!(published(&mut server, &path), items);
+        assert!(server.requests().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_manifest_buffers_require_a_directory_at_the_selected_or_linked_parent() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let valid = "name = \"pkg\"\nversion = \"1\"\n";
+    let middle = dir.0.join("middle");
+    let alias = dir.0.join("alias.stav");
+    symlink(&middle, &alias).unwrap();
+    for parent in [dir.file("file", ""), dir.0.join("missing")] {
+        let manifest = parent.join("stav.pkg.stav");
+        symlink(&manifest, &middle).unwrap();
+        for selected in [&manifest, &alias] {
+            let cause = selected.metadata().unwrap_err();
+            let mut server = initialized(json!({}));
+            open(&mut server, selected, valid);
+            let errors = published(&mut server, selected);
+            assert_eq!(errors[0]["code"], "E0701", "{errors}");
+            let message = errors[0]["message"].as_str().unwrap();
+            assert!(message.contains(selected.to_str().unwrap()), "{message}");
+            assert!(message.contains(&cause.to_string()), "{message}");
+        }
+        fs::remove_file(&middle).unwrap();
+    }
+    let manifest = dir.0.join("stav.pkg.stav");
+    symlink("missing/data", &manifest).unwrap();
+    let mut server = initialized(json!({}));
+    open(&mut server, &manifest, "name = \"pkg\"\nversion = false\n");
+    assert_eq!(published(&mut server, &manifest)[0]["code"], "E0401");
+    server.handle(&did_change(&manifest, 2, valid));
+    assert_eq!(published(&mut server, &manifest), json!([]));
+    let selected = dir.0.join("manifest-link.stav");
+    symlink(&manifest, &selected).unwrap();
+    open(&mut server, &selected, valid);
+    let errors = published(&mut server, &selected);
+    assert_eq!(errors[0]["code"], "E0701", "{errors}");
+    let message = errors[0]["message"].as_str().unwrap();
+    assert!(message.contains(selected.to_str().unwrap()), "{message}");
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_buffers_require_a_possible_manifest_entry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new();
+    let denied = dir.0.join("denied");
+    fs::create_dir(&denied).unwrap();
+    let permissions = denied.metadata().unwrap().permissions();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    for parent in [dir.file("file", ""), dir.0.join("missing"), denied.clone()] {
+        let path = parent.join("stav.pkg");
+        if parent == denied
+            && path.symlink_metadata().unwrap_err().kind() != io::ErrorKind::PermissionDenied
+        {
+            continue;
+        }
+        let cause = path.symlink_metadata().unwrap_err().to_string();
+        let mut server = initialized(json!({}));
+        open(&mut server, &path, "");
+        let items = published(&mut server, &path);
+        assert_eq!(items[0]["code"], "E0701", "{items}");
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&cause) && message.contains(path.to_str().unwrap()),
+            "{message}"
+        );
+        assert!(
+            !message.contains("rename") && !message.contains("migrat"),
+            "{message}"
+        );
+    }
+    fs::set_permissions(denied, permissions).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_target_lookup_errors_reach_the_manifest_and_its_siblings() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = Dir::new();
+    let denied = dir.0.join("denied");
+    fs::create_dir(&denied).unwrap();
+    dir.file("denied/source", "");
+    dir.file("regular", "");
+    let old = dir.0.join("stav.pkg");
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let permissions = denied.metadata().unwrap().permissions();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    for target in ["stav.pkg", "regular/child", "denied/source"] {
+        symlink(target, &old).unwrap();
+        if let Err(cause) = old.metadata() {
+            for (path, text) in [(&old, ""), (&main, source)] {
+                let mut server = initialized(json!({}));
+                open(&mut server, path, text);
+                let items = published(&mut server, path);
+                assert_eq!(items[0]["code"], "E0701", "{items}");
+                let message = items[0]["message"].as_str().unwrap();
+                assert!(
+                    message.contains("was renamed to `stav.pkg.stav`"),
+                    "{message}"
+                );
+                assert!(
+                    message.contains(old.to_str().unwrap()) && message.contains(&cause.to_string()),
+                    "{message}"
+                );
+                assert!(
+                    !message.contains("stav fetch") && !message.contains("repair"),
+                    "{message}"
+                );
+            }
+        } else {
+            assert_eq!(target, "denied/source");
+        }
+        fs::remove_file(&old).unwrap();
+    }
+    fs::set_permissions(denied, permissions).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn legacy_guidance_uses_the_entire_selected_link_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("sub")).unwrap();
+    dir.file("sub/src", "");
+    let old = dir.0.join("sub/stav.pkg");
+    symlink("src", &old).unwrap();
+    symlink(&old, dir.0.join("selected.stav")).unwrap();
+    symlink(".", dir.0.join("hop")).unwrap();
+    let path = dir.0.join("hop/".repeat(39)).join("selected.stav");
+    let cause = path.metadata().unwrap_err().to_string();
+    assert!(old.is_file());
+
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, "");
+    let items = published(&mut server, &path);
+    assert_eq!(items[0]["code"], "E0701", "{items}");
+    let message = items[0]["message"].as_str().unwrap();
+    for expected in [
+        path.to_str().unwrap(),
+        old.to_str().unwrap(),
+        &cause,
+        "was renamed to `stav.pkg.stav`",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(
+        !message.contains("stav fetch") && !message.contains("repair"),
+        "{message}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_legacy_diagnostics_keep_the_selected_path_and_cause() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let old = dir.0.join("stav.pkg");
+    let alias = dir.0.join("alias.stav");
+    let current = dir.0.join("stav.pkg.stav");
+    symlink("missing", &old).unwrap();
+    symlink(&old, &alias).unwrap();
+    for conflict in [false, true] {
+        if conflict {
+            symlink(&old, &current).unwrap();
+        }
+        for path in [&old, &alias] {
+            let mut server = initialized(json!({}));
+            open(&mut server, path, "");
+            let items = published(&mut server, path);
+            assert_eq!(items[0]["code"], "E0701", "{items}");
+            let message = items[0]["message"].as_str().unwrap();
+            let cause = path.metadata().unwrap_err();
+            let failure = format!("cannot read `{}`: {cause}", path.display());
+            let rename = format!("`{}` was renamed to `stav.pkg.stav`", old.display());
+            let help = if conflict {
+                "review both entries"
+            } else {
+                "repair the broken symbolic link"
+            };
+            for expected in [&failure, &rename, help] {
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_conflict_advice_preserves_the_relative_link_target() {
+    for name in ["stav.pkg.stav", "STAV.PKG.STAV"] {
+        let dir = Dir::new();
+        let target = dir.file(name, "");
+        let old = dir.0.join("stav.pkg");
+        std::os::unix::fs::symlink(name, &old).unwrap();
+        let mut server = initialized(json!({}));
+        open(&mut server, &old, "");
+        let diagnostics = published(&mut server, &old);
+        assert_eq!(diagnostics[0]["code"], "E0701", "{diagnostics}");
+        let message = diagnostics[0]["message"].as_str().unwrap();
+        if target.with_file_name("stav.pkg.stav").exists() {
+            assert!(message.contains("review both entries"), "{message}");
+            assert!(message.contains("symbolic link targets"), "{message}");
+        } else {
+            assert!(message.contains(SAVED_LEGACY_GUIDANCE), "{message}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_lookup_errors_preserve_saved_and_unsaved_conflicts() {
+    let dir = Dir::new();
+    let old = dir.0.join("stav.pkg");
+    std::os::unix::fs::symlink("stav.pkg", &old).unwrap();
+    let cause = old.metadata().unwrap_err().to_string();
+    let current = dir.0.join("stav.pkg.stav");
+    for saved in [false, true] {
+        let mut server = initialized(json!({}));
+        if saved {
+            std::os::unix::fs::symlink("missing", &current).unwrap();
+        } else {
+            open(&mut server, &current, "");
+        }
+        open(&mut server, &old, "");
+        let items = published(&mut server, &old);
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains(&cause) && message.contains("review both entries"),
+            "{message}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_sibling_discovery_uses_the_stored_name_and_permitted_lookup() {
+    let dir = Dir::new();
+    let ordinary = dir.file("STAV.PKG", "");
+    let old = dir.0.join("stav.pkg");
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let check = || {
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, source);
+        published(&mut server, &main)
+    };
+    assert_eq!(check(), json!([]));
+    fs::remove_file(ordinary).unwrap();
+    fs::write(&old, "").unwrap();
+    with_directory_listing_denied(&dir.0, || {
+        let items = check();
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("was renamed to `stav.pkg.stav`"),
+            "{message}"
+        );
+        if old
+            .with_file_name("STAV.PKG")
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            assert!(message.contains(SAVED_LEGACY_GUIDANCE), "{message}");
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_manifest_migration_advice_requires_verified_spelling() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Dir::new();
+    let path = dir.file("stav.pkg", "");
+    for variant in [
+        "STAV.PKG", "Stav.pkg", "sTav.pkg", "stAv.pkg", "staV.pkg", "stav.Pkg", "stav.pKg",
+        "stav.pkG",
+    ] {
+        let alias = dir.0.join(variant);
+        if !alias.exists() {
+            fs::hard_link(&path, alias).unwrap();
+        }
+    }
+    let mut server = initialized(json!({}));
+    let permissions = dir.0.metadata().unwrap().permissions();
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o111)).unwrap();
+    let can_list = fs::read_dir(&dir.0).is_ok();
+    open(&mut server, &path, "");
+    let items = published(&mut server, &path);
+    fs::set_permissions(&dir.0, permissions).unwrap();
+
+    assert_eq!(items[0]["code"], "E0701", "{items}");
+    let message = items[0]["message"].as_str().unwrap();
+    if can_list {
+        assert!(message.contains("stav fetch"), "{message}");
+    } else {
+        assert!(
+            message.contains("verify the stored name is exactly `stav.pkg`"),
+            "{message}"
+        );
+        assert!(message.contains("`stav.pkg.stav` is unused"), "{message}");
+        assert!(!message.contains("stav fetch"), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_links_cannot_supply_entries_modules_or_parts() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let source = "struct Root { x: Int }\ninclude \"./part.stav\"\n";
+    fs::create_dir(dir.0.join("old")).unwrap();
+    let legacy = dir.0.join("old/stav.pkg");
+    symlink("../data", &legacy).unwrap();
+    dir.file("data", source);
+    let alias = dir.0.join("alias.stav");
+    symlink(&legacy, &alias).unwrap();
+    let mut server = initialized(json!({}));
+    open(&mut server, &alias, source);
+    let items = published(&mut server, &alias);
+    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+    assert!(
+        items.to_string().contains("was renamed to `stav.pkg.stav`"),
+        "{items}"
+    );
+    let part = dir.file("part.stav", "x = 1\n");
+    open(&mut server, &part, "x = 1\n");
+    assert!(
+        published(&mut server, &part)
+            .to_string()
+            .contains("no entry file")
+    );
+    let main = dir.0.join("main.stav");
+    for alias_open in [true, false] {
+        if !alias_open {
+            notify(
+                &mut server,
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri(&alias)}}),
+            );
+        }
+        for statement in ["import \"./alias.stav\" as lib", "include \"./alias.stav\""] {
+            open(
+                &mut server,
+                &main,
+                &format!("struct Root {{}}\n{statement}\n"),
+            );
+            let items = published(&mut server, &main);
+            let message = items[0]["message"].as_str().unwrap();
+            assert!(
+                message.contains("stav.pkg` was renamed to `stav.pkg.stav`"),
+                "{items}"
+            );
+        }
+    }
+    fs::remove_file(&legacy).unwrap();
+    symlink("stav.pkg.stav", &legacy).unwrap();
+    let valid = "name = \"app\"\nversion = \"1\"\n";
+    open(&mut server, &alias, "name = \"app\"\nversion = false\n");
+    assert_eq!(published(&mut server, &alias)[0]["code"], "E0401");
+    server.handle(&did_change(&alias, 2, valid));
+    assert_eq!(published(&mut server, &alias), json!([]));
+    dir.file("old/stav.pkg.stav", valid);
+    open(&mut server, &alias, valid);
+    assert_eq!(published(&mut server, &alias), json!([]));
+    for statement in ["import \"./alias.stav\" as lib", "include \"./alias.stav\""] {
+        open(
+            &mut server,
+            &main,
+            &format!("struct Root {{}}\n{statement}\n"),
+        );
+        let items = published(&mut server, &main);
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(
+            message.contains("package manifest cannot be used as program source"),
+            "{items}"
+        );
+    }
+    open(&mut server, &legacy, valid);
+    assert!(
+        published(&mut server, &legacy)
+            .to_string()
+            .contains("review both entries")
+    );
 }

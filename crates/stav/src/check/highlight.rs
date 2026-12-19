@@ -189,15 +189,16 @@ impl Class {
     }
 }
 
-impl Context<'_> {
-    fn token(&self, token: SyntaxToken<'_>) -> Option<Highlight> {
+impl Highlight {
+    /// Classifies a token by its spelling alone, without resolving names.
+    pub(crate) fn lexical(kind: TokenKind, span: Span) -> Option<Self> {
         let plain = |kind| Highlight {
-            span: token.span(),
+            span,
             kind,
             declaration: false,
             builtin: false,
         };
-        let kind = match token.kind() {
+        let kind = match kind {
             TokenKind::Comment => HighlightKind::Comment,
             TokenKind::DocComment => HighlightKind::DocComment,
             TokenKind::Int | TokenKind::Float => HighlightKind::Number,
@@ -255,10 +256,18 @@ impl Context<'_> {
             | TokenKind::AndAnd
             | TokenKind::OrOr
             | TokenKind::Bang => HighlightKind::Operator,
-            TokenKind::Ident | TokenKind::TypeIdent => return self.name(token),
             _ => return None,
         };
         Some(plain(kind))
+    }
+}
+
+impl Context<'_> {
+    fn token(&self, token: SyntaxToken<'_>) -> Option<Highlight> {
+        match token.kind() {
+            TokenKind::Ident | TokenKind::TypeIdent => self.name(token),
+            kind => Highlight::lexical(kind, token.span()),
+        }
     }
 
     fn name(&self, token: SyntaxToken<'_>) -> Option<Highlight> {

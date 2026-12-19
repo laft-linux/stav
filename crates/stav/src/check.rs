@@ -83,7 +83,7 @@ pub struct Checked {
     /// The errors, with the warnings, of a program that does not check.
     /// Nothing evaluates a program with errors.
     errors: Option<Diagnostics>,
-    inputs: BTreeMap<PathBuf, InputText>,
+    inputs: Vec<(PathBuf, InputText)>,
     /// The type aliases, by alias identifier.
     pub(crate) aliases: Vec<AliasDef>,
     /// The names each file declares or imports, by file.
@@ -214,6 +214,8 @@ impl Checked {
     /// manifest, the lock and the manifest of every package are inputs
     /// too, and so is the directory of a package by path, which stands for
     /// the `b3:` hash of its tree at the time of the check.
+    /// Each manifest retains its exact path spelling and checked text.
+    /// Equivalent paths are ordered by their spelling, then by text.
     ///
     /// A host module stands for more than its source: the host may change
     /// the version or the signature of a function without touching the
@@ -303,13 +305,8 @@ enum InputText {
 /// Returns the path of every distinct input of the program. The first file
 /// loaded from a path stands for it. With packages, the manifest and the
 /// lock are inputs too, since they decide what is checked.
-fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> BTreeMap<PathBuf, InputText> {
+fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> Vec<(PathBuf, InputText)> {
     let mut out = BTreeMap::new();
-    if let Some(packages) = &spec.packages {
-        for (path, text) in packages.texts() {
-            out.insert(path, InputText::Host(text));
-        }
-    }
     for (i, file) in program.files.iter().enumerate() {
         let path = match &file.origin {
             Origin::Path { root, rel } => spec
@@ -330,7 +327,23 @@ fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> BTreeMap<PathBuf, 
         };
         out.entry(path).or_insert(input);
     }
-    out
+    let Some(packages) = &spec.packages else {
+        return out.into_iter().collect();
+    };
+    let mut package_inputs = BTreeSet::new();
+    for (path, text) in packages.texts() {
+        out.remove(&path);
+        // A manifest callback can distinguish spellings that compare equal as paths.
+        package_inputs.insert((path.into_os_string(), text));
+    }
+    let mut inputs: Vec<_> = out.into_iter().collect();
+    inputs.extend(
+        package_inputs
+            .into_iter()
+            .map(|(name, text)| (PathBuf::from(name), InputText::Host(text))),
+    );
+    inputs.sort_by(|a, b| a.0.cmp(&b.0));
+    inputs
 }
 
 /// Returns the text a type of a signature has in the inputs of a program: a

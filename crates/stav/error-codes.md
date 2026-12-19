@@ -2766,7 +2766,7 @@ Remove one of the imports or includes in the cycle. Shared declarations belong i
 
 ### E0704
 
-An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. `std/<name>` names a standard module, `<namespace>/<module>` a host module and `pkg/<name>` or `pkg/<name>/<module>` a package that the importing file's manifest declares as a dependency. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths. A package imports a host module only when the host allows it with `Packages::allow_host_module`.
+An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. The filename `stav.pkg.stav` is reserved for package manifests. `std/<name>` names a standard module, `<namespace>/<module>` a host module and `pkg/<name>` or `pkg/<name>/<module>` a package that the importing file's manifest declares as a dependency. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths. A package imports a host module only when the host allows it with `Packages::allow_host_module`.
 
 <!-- file: e0704.stav -->
 
@@ -2785,10 +2785,10 @@ error[E0704]: the relative import path `./lib` does not end in `.stav`
 1 │ import "./lib" as lib
   │        ^^^^^^^
   │
-  = help: write `./lib.stav`
+  = help: write `./lib.stav` if it names a program module
 ```
 
-Write the path as the help suggests.
+Use a relative path to a `.stav` program module. Package manifests cannot be imported.
 
 ### E0705
 
@@ -2872,7 +2872,7 @@ Declare `struct Root { ... }`, or pass `--root Config`.
 
 Two packages depend on one name with different URLs, and the root manifest has no entry for that name. Types keep their identity across imports, so one name resolves to one package in a program; the root manifest settles the conflict.
 
-<!-- file: a.stav.pkg -->
+<!-- file: docs/stav.pkg.stav -->
 
 ```stav
 name = "docs"
@@ -2883,7 +2883,7 @@ deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 
 The manifest above is the package `docs`, which depends on `markdown`. When another package depends on `markdown` with another URL, such as `https://example.com/markdown-2.tar.gz`, `stav fetch` reports both URLs and names every package that declares it, once every package was fetched. Add the name to the root manifest with the URL it should use:
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "site"
@@ -2896,9 +2896,9 @@ deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 
 ### E0721
 
-A package that `stav.lock` records is not in the cache, or its directory in the cache has no `stav.pkg`. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
+A package that `stav.lock` records is not in the cache, or its directory in the cache has no `stav.pkg.stav`. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "root"
@@ -2907,13 +2907,15 @@ version = "1.0.0"
 deps.a.url = "https://example.com/a.tar.gz"
 ```
 
-With the lock in place and no `a` in the cache, `stav check` and `stav fetch` report the package and name the cache directory. Run `stav fetch`, which downloads only what the cache lacks. When the directory of a package has no manifest, remove that directory as the help says, then run `stav fetch`.
+With the lock in place and no `a` in the cache, `stav check` reports the missing package. Run `stav fetch` to download the locked tree. If its cached directory exists but both manifest names are missing, remove that directory as the help suggests and run `stav fetch` again.
+
+If the cached package has only the legacy manifest `stav.pkg`, use a package archive containing `stav.pkg.stav`. Once it is available, run `stav fetch --update a` to record the new tree hash. The rename changes the hash even when the archive URL and package version stay the same.
 
 ### E0722
 
 An archive that `stav fetch` downloaded does not have the tree hash the lock records: the files at the URL changed after the lock was written, so the lock no longer describes them.
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "root"
@@ -2928,7 +2930,7 @@ With the lock in place, `stav fetch` downloads only the archives missing from th
 
 The lock does not describe the manifest: a dependency has another URL than the lock records, a dependency has no entry, or the lock's format is not the one this Stav reads. A lock that is not JSON, that names a package twice, or whose entry has a hash that is not `b3:` and 64 lowercase hex digits is reported too. `stav fetch` reports it for the root manifest, `stav check` for the manifest of every package in the program as well, and a check also refuses a lock with an entry that nothing declares.
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "root"
@@ -2941,9 +2943,9 @@ Here the lock still names the previous URL of `a`. Change the URL back, or run `
 
 ### E0724
 
-A package manifest `stav.pkg` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a dependency without exactly one of `url` and `path`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
+A package manifest `stav.pkg.stav` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a dependency without exactly one of `url` and `path`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
 
-<!-- file: e0724.stav -->
+<!-- file: e0724/stav.pkg.stav -->
 
 ```stav
 import "./other.stav" as other
@@ -2954,7 +2956,7 @@ version = "0.3.0"
 
 The manifest checker reports the `import` at its span and reads nothing else. Keep the manifest to attribute statements with literal values, name each dependency with `[a-z][a-z0-9-]{0,63}`, and give each one either an `https://` archive URL or the path of a directory on the same machine, never both. A dependency with both is reported at its name:
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "site"
@@ -2966,9 +2968,9 @@ deps.docs.path = "../docs"
 
 ### E0725
 
-An archive that `stav fetch` downloaded has no package root. The package root is the directory that holds `stav.pkg`: the top level of the archive, or its single top-level directory when the top level holds no `stav.pkg`. An archive of a repository, such as the `archive/<tag>.tar.gz` of GitHub, holds the repository in one directory, which is the package root. An archive whose top level holds no `stav.pkg` and is not a single directory that holds it has no package root, so a manifest in a directory below the top level is not found either. The fetch stops before it publishes anything.
+An archive that `stav fetch` downloaded has no package root. The package root is the directory that holds `stav.pkg.stav`: the top level of the archive, or its single top-level directory when the top level holds no `stav.pkg.stav`. An archive of a repository, such as the `archive/<tag>.tar.gz` of GitHub, holds the repository in one directory, which is the package root. An archive whose top level holds no `stav.pkg.stav` and is not a single directory that holds it has no package root, so a manifest in a directory below the top level is not found either. The fetch stops before it publishes anything.
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "site"
@@ -2977,13 +2979,13 @@ version = "1.0.0"
 deps.docs.url = "https://github.com/someone/docs/archive/v0.4.0.tar.gz"
 ```
 
-Pack the directory that holds `stav.pkg`, as `tar -czf docs-0.4.0.tar.gz docs`, or its contents, as `tar -C docs -czf docs-0.4.0.tar.gz .`. Both give the same package, since the hash covers the package root and not the archive.
+Pack the directory that holds `stav.pkg.stav`, as `tar -czf docs-0.4.0.tar.gz docs`, or its contents, as `tar -C docs -czf docs-0.4.0.tar.gz .`. Both give the same package, since the hash covers the package root and not the archive.
 
 ### E0726
 
 A package declares a dependency by `path`. Only the manifest of the program may do that: a package that was downloaded, or one read from a directory, may not name a directory of the machine that checks it. `stav fetch` reports it for the manifest of a package it reads, and every check reports it again for the manifest of a package in the cache, so that a lock alone cannot bring one in.
 
-<!-- file: cache/stav/pkgs/b3-be5f6ff8bbf209d5e62849c28c59c7a2346cf4dc2499b03bb4c28b078360e3bb/stav.pkg -->
+<!-- file: cache/stav/pkgs/b3-f343a9551bde9451d2311e99b6cdbc727770dcbb00e06f2cbc124afa7e149815/stav.pkg.stav -->
 
 ```stav
 name = "kit"
@@ -2992,7 +2994,7 @@ version = "0.3.0"
 deps.docs.path = "../docs"
 ```
 
-<!-- file: stav.pkg -->
+<!-- file: stav.pkg.stav -->
 
 ```stav
 name = "site"
@@ -3001,7 +3003,7 @@ version = "1.0.0"
 deps.kit.url = "https://example.com/kit.tar.gz"
 ```
 
-With `kit` in the cache and in the lock, `stav check` reports `kit` and names `docs`, whether the program imports `kit` or not. Give `docs` a `url` in the manifest of `kit`, or declare `docs` by `path` in the `stav.pkg` of the program, which every package then uses.
+With `kit` in the cache and in the lock, `stav check` reports `kit` and names `docs`, whether the program imports `kit` or not. Give `docs` a `url` in the manifest of `kit`, or declare `docs` by `path` in the `stav.pkg.stav` of the program, which every package then uses.
 
 <!-- scratch -->
 

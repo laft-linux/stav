@@ -16,6 +16,7 @@ mod hosted;
 mod repl;
 mod report;
 mod run;
+mod source;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

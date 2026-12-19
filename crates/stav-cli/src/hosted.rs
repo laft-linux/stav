@@ -81,15 +81,23 @@ pub(crate) fn check_interface(args: &SourceArgs, emitter: &Emitter) -> io::Resul
     }
 }
 
-/// Refuses to evaluate an entry file that names a host interface, which
-/// only the application can evaluate. Returns the status to exit with, or
-/// `None` when the file names no interface.
+/// Refuses to evaluate a package manifest or an entry that names a host
+/// interface. Returns the exit status when the entry is refused.
 ///
 /// # Errors
 ///
 /// Returns an error when the entry file cannot be read or a diagnostic
 /// cannot be written.
-pub(crate) fn refuse(entry: &Path, emitter: &Emitter) -> io::Result<Option<Status>> {
+pub(crate) fn refuse(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Status>> {
+    let entry = &args.entry;
+    if let Some(status) = crate::run::manifest_command(
+        entry,
+        args.root_dir.as_deref(),
+        crate::run::ManifestAction::Refuse("evaluated as a program"),
+        emitter,
+    )? {
+        return Ok(Some(status));
+    }
     Ok(match named(entry, emitter)? {
         None => None,
         Some(Err(())) => Some(Status::Failure),

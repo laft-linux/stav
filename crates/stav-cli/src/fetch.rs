@@ -13,9 +13,10 @@ use flate2::read::GzDecoder;
 use liblzma::read::XzDecoder;
 use liblzma::stream::Stream;
 use stav::manifest::Dep;
+use stav::packages::{exact_entry_metadata, legacy_cached_manifest, read_entry_metadata};
 use stav::{Diagnostic, Diagnostics, Lock, LockEntry, Span};
 
-use crate::cache::{Cache, lock_file};
+use crate::cache::{Cache, LegacyManifest, MANIFEST_CONFLICT_HELP, lock_file};
 use crate::report::Emitter;
 use crate::{Status, io_error, read_error};
 
@@ -69,7 +70,7 @@ impl FetchLimits {
 /// The arguments of `fetch`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct FetchArgs {
-    /// The directory that holds `stav.pkg`.
+    /// The directory that holds `stav.pkg.stav`.
     #[arg(value_name = "DIR", default_value = ".")]
     pub(crate) dir: PathBuf,
     /// Re-resolves this dependency, or every dependency when no name is
@@ -405,22 +406,40 @@ impl<'a> Fetcher<'a> {
             .get(name)
             .filter(|entry| entry.url() == Some(url))
             .cloned();
-        let cached = locked.as_ref().and_then(|entry| {
+        let cached = if let Some(entry) = &locked {
             let tree = self.cache.tree(
                 entry
                     .tree_hex()
                     .expect("a downloaded package of a lock has a tree hash"),
             );
-            tree.is_dir().then_some((entry.clone(), tree))
-        });
+            read_entry_metadata(&tree, true)
+                .map_err(|error| Self::io(name, &tree, &error))?
+                .is_some_and(|entry| entry.is_dir())
+                .then_some((entry.clone(), tree))
+        } else {
+            None
+        };
         if let Some((_, tree)) = &cached
-            && !tree.join("stav.pkg").is_file()
+            && !read_entry_metadata(&tree.join(stav::manifest::FILE_NAME), true)
+                .map_err(|error| Self::io(name, &tree.join(stav::manifest::FILE_NAME), &error))?
+                .is_some_and(|entry| entry.is_file())
         {
-            return Err(FetchError::Code(
-                "E0721",
-                format!("`{name}` is locked, but its tree in the cache has no manifest"),
-                Some(format!("remove `{}` and run `stav fetch`", tree.display())),
-            ));
+            let legacy_only =
+                legacy_cached_manifest(tree).map_err(|error| Self::io(name, tree, &error))?;
+            if !forced || !legacy_only {
+                let help = if legacy_only {
+                    format!(
+                        "obtain a package with `stav.pkg.stav`, then run `stav fetch --update {name}` when it is available"
+                    )
+                } else {
+                    format!("remove `{}` and run `stav fetch`", tree.display())
+                };
+                return Err(FetchError::Code(
+                    "E0721",
+                    format!("`{name}` is locked, but its tree in the cache has no manifest"),
+                    Some(help),
+                ));
+            }
         }
         let (locked, cached) = if forced {
             (None, None)
@@ -449,7 +468,7 @@ impl<'a> Fetcher<'a> {
                 (self.cache.tree(&unpacked.hash), unpacked.hash)
             }
         };
-        let manifest = Self::manifest(name, &tree, &tree)?;
+        let manifest = Self::manifest(name, &tree)?;
         let entry = locked.unwrap_or_else(|| LockEntry::Url {
             version: manifest.version.clone(),
             url: url.to_owned(),
@@ -469,7 +488,7 @@ impl<'a> Fetcher<'a> {
         let tree = dir.join(path);
         let shown = tree.strip_prefix(".").unwrap_or(&tree);
         fs::metadata(&tree).map_err(|error| Self::io(name, shown, &error))?;
-        let manifest = Self::manifest(name, &tree, shown)?;
+        let manifest = Self::manifest(name, shown)?;
         Ok((
             manifest.clone(),
             LockEntry::Path {
@@ -498,14 +517,16 @@ impl<'a> Fetcher<'a> {
         unpack(self.cache, url, &bytes, &self.limits, expected)
     }
 
-    /// Reads and checks the manifest of the package `name` in `tree`, and
-    /// names it `shown` in every diagnostic. A package may not declare a
-    /// dependency by path, which is `E0726`.
-    fn manifest(name: &str, tree: &Path, shown: &Path) -> Result<stav::Manifest, FetchError> {
-        let path = tree.join("stav.pkg");
-        let shown = shown.join("stav.pkg");
-        let source = fs::read_to_string(&path).map_err(|error| Self::io(name, &shown, &error))?;
-        stav::manifest::check_package(&shown.display().to_string(), &source)
+    /// Reads and checks the manifest of the package `name` in `tree`. A package
+    /// may not declare a dependency by path, which is `E0726`.
+    fn manifest(name: &str, tree: &Path) -> Result<stav::Manifest, FetchError> {
+        let path = tree.join(stav::manifest::FILE_NAME);
+        read_entry_metadata(&path, false)
+            .map_err(|error| Self::io(name, &path, &error))?
+            .ok_or_else(|| Self::io(name, &path, &io::ErrorKind::NotFound.into()))?;
+        let source = crate::source::read_file(&path)
+            .map_err(|error| FetchError::Message(format!("`{name}`: {error}")))?;
+        stav::manifest::check_package(&path.display().to_string(), &source)
             .map_err(FetchError::Manifest)
     }
 
@@ -625,6 +646,60 @@ pub(crate) fn run(args: &FetchArgs, emitter: &Emitter) -> io::Result<Status> {
     }
 }
 
+/// Reads the root manifest, migrating a valid legacy file without replacing another entry.
+fn root_manifest(dir: &Path, cache: &Cache) -> Result<stav::Manifest, FetchError> {
+    let destination = dir.join(stav::manifest::FILE_NAME);
+    let legacy = dir.join("stav.pkg");
+    let read = |path: &Path| {
+        read_entry_metadata(path, true)
+            .and_then(|entry| entry.ok_or_else(|| io::ErrorKind::NotFound.into()))
+            .map_err(|error| {
+                if path == legacy {
+                    crate::cache::legacy_read_error(&legacy, path, &error)
+                } else {
+                    read_error(path, &error)
+                }
+            })?;
+        let source = crate::source::read_file(path).map_err(|error| {
+            if path == legacy {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error} (manifest renamed to `{}`)",
+                        stav::manifest::FILE_NAME
+                    ),
+                )
+            } else {
+                error
+            }
+        })?;
+        stav::packages::check_manifest(path, &source, Some(&cache.pkgs()))
+            .map_err(FetchError::Manifest)
+    };
+    match crate::cache::check_legacy_migration(dir, None, None)? {
+        LegacyManifest::Absent => return read(&destination),
+        LegacyManifest::Blocked(reason) => return Err(FetchError::Message(reason)),
+        LegacyManifest::Migratable => {}
+    }
+    read(&legacy)?;
+    stav_caps::rename_legacy_manifest(dir).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return FetchError::Message(format!(
+                "both `{}` and `{}` exist. {MANIFEST_CONFLICT_HELP}",
+                legacy.display(),
+                destination.display()
+            ));
+        }
+        FetchError::Message(format!(
+            "cannot migrate `{}` to `{}`: {error}. Before renaming manually, verify the stored source name is exactly `stav.pkg` and the destination is unused, including by a dangling symbolic link. Then run `stav fetch` again",
+            legacy.display(),
+            destination.display()
+        ))
+    })?;
+    // An editor may have replaced the legacy file after it was validated.
+    read(&destination)
+}
+
 /// Fetches the dependencies of the manifest in `dir` into `cache`, and
 /// writes their lock to the `stav.lock` next to it.
 ///
@@ -639,10 +714,13 @@ fn fetch_into(
     limits: FetchLimits,
     update: Option<&str>,
 ) -> Result<(), FetchError> {
-    let manifest_path = dir.join("stav.pkg");
-    let source =
-        fs::read_to_string(&manifest_path).map_err(|error| read_error(&manifest_path, &error))?;
-    let manifest = stav::manifest::check(&source).map_err(FetchError::Manifest)?;
+    if stav_caps::in_package_cache(dir, &cache.pkgs()) {
+        return Err(FetchError::Message(format!(
+            "cannot fetch into the package cache at `{}`. Run `stav fetch` in the local package directory",
+            dir.display()
+        )));
+    }
+    let manifest = root_manifest(dir, cache)?;
     let lock_path = dir.join("stav.lock");
     let lock = read_lock(&lock_path).map_err(|message| FetchError::Code("E0723", message, None))?;
     fs::create_dir_all(cache.pkgs()).map_err(|error| io_error("create", &cache.pkgs(), &error))?;
@@ -768,20 +846,7 @@ fn unpack(
         Ok(unpacked) => {
             let target = cache.tree(&unpacked.hash);
             fs::create_dir_all(cache.pkgs())?;
-            sync_tree(&unpacked.root)?;
-            match fs::rename(&unpacked.root, &target) {
-                Ok(()) => {
-                    if let Some(parent) = target.parent() {
-                        File::open(parent)?.sync_all()?;
-                    }
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists
-                    ) => {}
-                Err(error) => return Err(error.into()),
-            }
+            publish_tree(&unpacked.root, &target)?;
             let _ = fs::remove_dir_all(&staging);
             Ok(unpacked)
         }
@@ -792,11 +857,54 @@ fn unpack(
     }
 }
 
+fn publish_tree(root: &Path, target: &Path) -> Result<(), FetchError> {
+    let populated = || -> io::Result<bool> {
+        let read =
+            |path: &Path| read_entry_metadata(path, true).map_err(|error| read_error(path, &error));
+        Ok(read(target)?.is_some_and(|entry| entry.is_dir())
+            && read(&target.join(stav::manifest::FILE_NAME))?.is_some_and(|entry| entry.is_file()))
+    };
+    match target.symlink_metadata() {
+        Ok(_) if populated()? => return Ok(()),
+        Ok(_) => {
+            exact_entry_metadata(target).map_err(|error| read_error(target, &error))?;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(read_error(target, &error).into()),
+    }
+    sync_tree(root)?;
+    match fs::rename(root, target) {
+        Ok(()) => {
+            if let Some(parent) = target.parent() {
+                File::open(parent)?.sync_all()?;
+            }
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists
+            ) =>
+        {
+            if !populated()? {
+                exact_entry_metadata(target).map_err(|error| read_error(target, &error))?;
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 /// Returns the package root of an unpacked tree: its top level when that
 /// holds the manifest, otherwise its single top-level directory when that
 /// holds the manifest, which is what an archive of one directory holds.
 fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
-    if tree.join("stav.pkg").is_file() {
+    let archived_manifest =
+        |dir: &Path| match exact_entry_metadata(&dir.join(stav::manifest::FILE_NAME)) {
+            Ok(entry) => Ok(entry.is_file()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        };
+    if archived_manifest(tree)? {
         return Ok(tree.to_path_buf());
     }
     let mut entries = fs::read_dir(tree)?;
@@ -804,14 +912,17 @@ fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
     if let Some(entry) = &only
         && entries.next().is_none()
         && entry.file_type()?.is_dir()
-        && entry.path().join("stav.pkg").is_file()
+        && archived_manifest(&entry.path())?
     {
         return Ok(entry.path());
     }
     Err(FetchError::Code(
         "E0725",
         "the archive has no package root".to_owned(),
-        Some("pack the directory that holds `stav.pkg`, or the files of that directory".to_owned()),
+        Some(
+            "pack the directory that holds `stav.pkg.stav`, or the files of that directory"
+                .to_owned(),
+        ),
     ))
 }
 

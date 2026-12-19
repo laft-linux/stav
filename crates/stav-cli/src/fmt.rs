@@ -1,10 +1,10 @@
 //! The `fmt` command: formatting files in place or checking their layout.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::MAX_SOURCE_LEN;
+use crate::source::{is_manifest, read_file, read_stream};
 
 use crate::report::Emitter;
 use crate::{Status, io_error, read_error};
@@ -23,7 +23,7 @@ const STDIN_NAME: &str = "<stdin>";
 /// # Errors
 ///
 /// Returns an error when a file cannot be read or written, or is larger
-/// than [`MAX_SOURCE_LEN`].
+/// than [`stav::MAX_SOURCE_LEN`].
 pub(crate) fn run(paths: &[PathBuf], check: bool, emitter: &Emitter) -> io::Result<Status> {
     let mut status = Status::Success;
     for path in paths {
@@ -47,10 +47,14 @@ pub(crate) fn run(paths: &[PathBuf], check: bool, emitter: &Emitter) -> io::Resu
 /// directory, symbolic links and entries whose names start with a dot are
 /// skipped.
 fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    if !fs::metadata(path)
-        .map_err(|e| read_error(path, &e))?
-        .is_dir()
-    {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            is_manifest(path)?;
+            return Err(read_error(path, &error));
+        }
+    };
+    if !metadata.is_dir() {
         files.push(path.to_owned());
         return Ok(());
     }
@@ -74,8 +78,12 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Status> {
-    let file = File::open(path).map_err(|e| read_error(path, &e))?;
-    let text = read_source(file, path)?;
+    let text = if is_manifest(path)? {
+        read_file(path)?
+    } else {
+        let file = File::open(path).map_err(|e| read_error(path, &e))?;
+        read_stream(file, path)?
+    };
     let name = path.display().to_string();
     let Some(formatted) = format(&name, &text, emitter)? else {
         return Ok(Status::Failure);
@@ -92,7 +100,7 @@ fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Stat
 }
 
 fn stdin(check: bool, emitter: &Emitter) -> io::Result<Status> {
-    let text = read_source(io::stdin(), Path::new(STDIN_NAME))?;
+    let text = read_stream(io::stdin(), Path::new(STDIN_NAME))?;
     let Some(formatted) = format(STDIN_NAME, &text, emitter)? else {
         return Ok(Status::Failure);
     };
@@ -106,27 +114,6 @@ fn stdin(check: bool, emitter: &Emitter) -> io::Result<Status> {
     }
     writeln!(out, "{STDIN_NAME}")?;
     Ok(Status::Failure)
-}
-
-/// Reads the source text of `path` from `reader`, refusing text longer
-/// than the checker accepts.
-fn read_source(reader: impl Read, path: &Path) -> io::Result<String> {
-    let mut bytes = Vec::new();
-    reader
-        .take(MAX_SOURCE_LEN as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| read_error(path, &e))?;
-    if bytes.len() > MAX_SOURCE_LEN {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            format!(
-                "cannot read `{}`: it is larger than {} MiB",
-                path.display(),
-                MAX_SOURCE_LEN >> 20
-            ),
-        ));
-    }
-    String::from_utf8(bytes).map_err(|_| read_error(path, &io::ErrorKind::InvalidData.into()))
 }
 
 /// Returns the formatted text, or `None` after reporting the syntax errors

@@ -18,6 +18,7 @@ use std::{env, process};
 
 use serde_json::{Value, json};
 use stav::ast::{Expr, Item, Key, Stmt};
+use stav::packages::{manifest_path, manifest_path_on_disk};
 use stav::{Diagnostic, Diagnostics, Host, ImportRoot, Loader, RelPath, RootSpec, Span, TokenKind};
 
 /// The largest interface that is read or downloaded, in bytes.
@@ -37,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: u32 = 5;
 /// The name of the file that names the interface of a directory tree.
 const HOST_FILE: &str = "stav.host";
+const LEGACY_INTERFACE_ERROR: &str =
+    "the package manifest `stav.pkg` was renamed to `stav.pkg.stav`. Choose a host interface file";
 
 /// What a file names as its interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +74,7 @@ pub struct Named {
     pub site: Site,
 }
 
-/// A mistake in naming an interface, `E0729`.
+/// A diagnostic from selecting a file or finding the interface it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamingError {
     /// Where the mistake is. The span of the diagnostic is in the text of
@@ -152,8 +155,19 @@ pub fn invalid(named: &Named, text: &str, errors: &stav::Diagnostics) -> Diagnos
 /// Returns `E0729` for a `#! host` directive after the leading lines of the
 /// file or a second one, for a `stav.host` that holds anything but one
 /// `host` field with a plain string, and for a reference of no valid form
-/// or a path that leaves its repository.
+/// or a path that leaves its repository or has an ambiguous manifest spelling.
+/// Returns `E0701` when the spelling of the file being checked is ambiguous.
 pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
+    let start = Span { start: 0, end: 0 };
+    if manifest_path(path)
+        .map_err(|error| NamingError {
+            site: Site::Directive(start),
+            diagnostic: Box::new(Diagnostic::error("E0701", start, error.to_string())),
+        })?
+        .is_some()
+    {
+        return Ok(None);
+    }
     let dir = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -371,16 +385,45 @@ fn reference(text: &str, dir: &Path, span: Span) -> Result<Reference, Box<Diagno
     }
     if text.starts_with("./") || text.starts_with("../") {
         let bound = repository(dir).unwrap_or(dir);
-        let joined = normalize(&dir.join(text));
-        let resolved = joined.canonicalize().unwrap_or(joined);
-        if resolved.starts_with(bound) {
-            return Ok(Reference::Path(resolved));
-        }
-        let message = match repository(dir) {
-            Some(_) => format!("the path `{text}` leads outside the repository"),
-            None => format!("the path `{text}` leads outside the directory that names it"),
+        let joined = dir.join(text);
+        let resolved = joined.canonicalize();
+        let boundary_path = match &resolved {
+            Ok(path) => path.clone(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let target = stav::packages::file_link_paths(&joined)
+                    .last()
+                    .unwrap_or_else(|| joined.clone());
+                // The missing suffix cannot be canonicalized, but an existing
+                // parent may lead outside through a directory link.
+                target
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|parent| {
+                        let real = parent.canonicalize().ok()?;
+                        Some(normalize(&real.join(target.strip_prefix(parent).ok()?)))
+                    })
+                    .unwrap_or_else(|| normalize(&target))
+            }
+            Err(_) => normalize(&joined),
         };
-        return Err(Box::new(Diagnostic::error("E0729", span, message)));
+        if relative_to_directory(&boundary_path, bound).is_none() {
+            let message = match repository(dir) {
+                Some(_) => format!("the path `{text}` leads outside the repository"),
+                None => format!("the path `{text}` leads outside the directory that names it"),
+            };
+            return Err(Box::new(Diagnostic::error("E0729", span, message)));
+        }
+        // Keep the selected spelling for role checks and failed reads. A
+        // missing directory followed by `..` must still fail at lookup.
+        if resolved.is_ok()
+            || !joined
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+        {
+            check_referenced_interface(&joined)
+                .map_err(|message| Box::new(Diagnostic::error("E0729", span, message)))?;
+        }
+        return Ok(Reference::Path(resolved.unwrap_or(joined)));
     }
     let message = match text {
         "" => "the reference to a host interface is empty".to_owned(),
@@ -455,8 +498,10 @@ fn is_repository(dir: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns the errors of the interface, as [`Host::from_interface_at`]
-/// reports them.
+/// Returns `E0727` if the origin selects a current or legacy package manifest
+/// or cannot name a regular file, including an unsaved file in an existing
+/// directory. Otherwise returns any errors reported by
+/// [`Host::from_interface_at`] or [`Host::from_interface`].
 pub fn read_host(
     origin: &Path,
     text: &str,
@@ -464,6 +509,10 @@ pub fn read_host(
     root: &Path,
 ) -> Result<(Host, RootSpec), Diagnostics> {
     let name = origin.display().to_string();
+    if let Err(message) = check_supplied_interface(origin) {
+        let diagnostic = Diagnostic::error("E0727", Span { start: 0, end: 0 }, message);
+        return Err(Diagnostics::single(name, text, diagnostic));
+    }
     match place(origin, root) {
         Some(path) => Host::from_interface_at(&name, text, loader, &ImportRoot::new(root), &path),
         None => Host::from_interface(&name, text, loader),
@@ -474,9 +523,32 @@ pub fn read_host(
 /// it lies outside.
 fn place(file: &Path, root: &Path) -> Option<RelPath> {
     let cwd = env::current_dir().ok()?;
-    let file = normalize(&cwd.join(file));
-    let root = normalize(&cwd.join(root));
-    RelPath::new(file.strip_prefix(&root).ok()?)
+    let file = cwd.join(file);
+    let parent = file.parent()?;
+    let parent = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
+    let root = cwd.join(root);
+    let root = root.canonicalize().unwrap_or(root);
+    let relative = relative_to_directory(&parent, &root)?;
+    RelPath::new(relative.join(file.file_name()?))
+}
+
+/// Returns the suffix under the directory, allowing another spelling of
+/// the same ancestor. Only the prefix is a directory identity check. Host
+/// references can name files that an ordinary module loader would exclude.
+fn relative_to_directory(path: &Path, directory: &Path) -> Option<PathBuf> {
+    if path
+        .components()
+        .chain(directory.components())
+        .any(|part| part == Component::ParentDir)
+    {
+        return None;
+    }
+    if let Ok(relative) = path.strip_prefix(directory)
+        && !relative.has_root()
+    {
+        return Some(relative.to_owned());
+    }
+    stav::packages::relative_to_directory(path, directory)
 }
 
 /// Resolves the `.` and `..` components of `path` without reading the
@@ -495,12 +567,78 @@ pub fn normalize(path: &Path) -> PathBuf {
     normal
 }
 
+fn check_interface_path(
+    path: &Path,
+    supplied: bool,
+    lookup_error: Option<&std::io::Error>,
+) -> Result<(), String> {
+    let role = if supplied {
+        manifest_path(path).map_err(|error| error.to_string())
+    } else {
+        manifest_path_on_disk(path).map_err(|inspection| match lookup_error {
+            Some(lookup) if lookup.kind() != inspection.kind() => format!("{lookup}. {inspection}"),
+            _ => inspection.to_string(),
+        })
+    }?;
+    let Some(manifest) = role else {
+        return Ok(());
+    };
+    let reason = if stav::manifest::is_manifest(&manifest) {
+        "a package manifest cannot serve as a host interface"
+    } else {
+        LEGACY_INTERFACE_ERROR
+    };
+    let shown = path.display();
+    if let Some(error) = lookup_error {
+        if !supplied || manifest.symlink_metadata().is_ok() {
+            return Err(format!("cannot read `{shown}`: {error}. {reason}"));
+        }
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("cannot read `{shown}`: {error}"));
+        }
+    }
+    Err(format!("cannot use `{shown}`: {reason}"))
+}
+
+fn check_supplied_interface(path: &Path) -> Result<(), String> {
+    let metadata = path.metadata();
+    check_interface_path(path, true, metadata.as_ref().err())?;
+    match metadata {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(format!("`{}` is not a regular file", path.display())),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && stav::packages::file_target_until(path, |_| false).is_some() =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(format!("cannot read `{}`: {error}", path.display())),
+    }
+}
+
+fn check_referenced_interface(path: &Path) -> Result<(), String> {
+    let metadata = path.metadata();
+    check_interface_path(path, false, metadata.as_ref().err())?;
+    // A reference to a missing manifest filename still reports the lookup
+    // failure at the reference. A cached link to it cannot be refreshed.
+    if let Err(error) = metadata
+        && manifest_path(path)
+            .map_err(|error| error.to_string())?
+            .is_some()
+    {
+        return Err(format!("cannot read `{}`: {error}", path.display()));
+    }
+    Ok(())
+}
+
 /// Reads the regular file at `path`, which must hold UTF-8 text of at most
 /// `limit` bytes. The file's type is checked before it is opened, because
 /// opening a FIFO blocks.
 fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
+    let metadata = fs::metadata(path);
+    check_interface_path(path, false, metadata.as_ref().err())?;
     let shown = path.display();
-    let metadata = fs::metadata(path).map_err(|error| format!("cannot read `{shown}`: {error}"))?;
+    let metadata = metadata.map_err(|error| format!("cannot read `{shown}`: {error}"))?;
     if !metadata.is_file() {
         return Err(format!("`{shown}` is not a regular file"));
     }
@@ -601,17 +739,28 @@ impl Store {
         match reference {
             Reference::Name(name) => {
                 let relative = Path::new("stav").join("hosts").join(format!("{name}.stav"));
-                let path = self
-                    .data_dirs
-                    .iter()
-                    .map(|dir| dir.join(&relative))
-                    .find(|path| fs::metadata(path).is_ok())
-                    .ok_or_else(|| format!("no interface named `{name}` is installed"))?;
-                Ok(Loaded {
-                    text: read_limited(&path, MAX_SIZE)?,
-                    age: None,
-                    origin: path,
-                })
+                let mut first_failure = None;
+                for dir in &self.data_dirs {
+                    let path = dir.join(&relative);
+                    match path.metadata() {
+                        Ok(_) => {
+                            return Ok(Loaded {
+                                text: read_limited(&path, MAX_SIZE)?,
+                                age: None,
+                                origin: path,
+                            });
+                        }
+                        Err(error) if path.is_symlink() => {
+                            check_interface_path(&path, false, Some(&error))?;
+                            first_failure.get_or_insert_with(|| {
+                                format!("cannot read `{}`: {error}", path.display())
+                            });
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Err(first_failure
+                    .unwrap_or_else(|| format!("no interface named `{name}` is installed")))
             }
             Reference::Path(path) => Ok(Loaded {
                 text: read_limited(path, MAX_SIZE)?,
@@ -619,8 +768,8 @@ impl Store {
                 origin: path.clone(),
             }),
             Reference::Url(url) => {
-                let path = self.cache_path(url);
-                if fs::metadata(&path).is_err() {
+                let path = self.checked_cache_path(url)?;
+                if !path.exists() {
                     return Err(format!("no copy of `{url}` is cached"));
                 }
                 let content = read_limited(&path, MAX_HEADER_LINE + MAX_SIZE)?;
@@ -636,10 +785,11 @@ impl Store {
     }
 
     /// Returns whether the cached copy of `url` was last checked an hour
-    /// ago or earlier, or there is no copy that can be read.
+    /// ago or earlier, or there is no copy that can be read. A path that
+    /// cannot be selected as an interface is never due for a download.
     pub fn is_due(&self, url: &str) -> bool {
-        self.read_header(url)
-            .is_none_or(|header| is_due(header.checked, now()))
+        self.checked_cache_path(url)
+            .is_ok_and(|path| Self::read_header(&path).is_none_or(|h| is_due(h.checked, now())))
     }
 
     /// Downloads `url` or revalidates its cached copy, and updates the
@@ -652,7 +802,7 @@ impl Store {
     /// with a status other than `200` or `304`, and when the copy cannot be
     /// written. The cached copy is then left as it was.
     pub fn refresh(&self, url: &str) -> Result<bool, String> {
-        let path = self.cache_path(url);
+        let path = self.checked_cache_path(url)?;
         let old = read_limited(&path, MAX_HEADER_LINE + MAX_SIZE)
             .ok()
             .and_then(|content| Cached::parse(&content));
@@ -670,14 +820,23 @@ impl Store {
             .join(format!("{}.stav", hash.to_hex()))
     }
 
-    /// Reads only the first line of the cached copy of `url`.
-    fn read_header(&self, url: &str) -> Option<Header> {
+    /// Returns the cache path if it can be selected as an interface.
+    pub(crate) fn checked_cache_path(&self, url: &str) -> Result<PathBuf, String> {
         let path = self.cache_path(url);
-        if !fs::metadata(&path).ok()?.is_file() {
+        // The hash filename is ordinary. A file link can select a manifest.
+        if path.is_symlink() {
+            check_referenced_interface(&path)?;
+        }
+        Ok(path)
+    }
+
+    /// Reads only the first line of a checked cache path.
+    fn read_header(path: &Path) -> Option<Header> {
+        if !fs::metadata(path).ok()?.is_file() {
             return None;
         }
         let mut line = String::new();
-        BufReader::new(File::open(&path).ok()?.take(MAX_HEADER_LINE))
+        BufReader::new(File::open(path).ok()?.take(MAX_HEADER_LINE))
             .read_line(&mut line)
             .ok()?;
         Header::parse(line.strip_suffix('\n')?)

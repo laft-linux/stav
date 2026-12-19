@@ -220,7 +220,7 @@ fn hex_of(entry: &LockEntry) -> &str {
 /// `source` as its manifest.
 fn local(dir: &Path, name: &str, source: &str, files: &[(&str, &str)]) {
     let tree = dir.join(name);
-    let all = [("stav.pkg", source)]
+    let all = [("stav.pkg.stav", source)]
         .into_iter()
         .chain(files.iter().copied());
     for (path, text) in all {
@@ -300,7 +300,7 @@ fn a_lock_round_trips_and_another_format_is_refused() {
 fn a_package_is_unpacked() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
-    let bytes = archive(&[("stav.pkg", A, FILE), ("lib.stav", "x = 1\n", FILE)]);
+    let bytes = archive(&[("stav.pkg.stav", A, FILE), ("lib.stav", "x = 1\n", FILE)]);
     let unpacked =
         unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None).expect("the archive unpacks");
     assert!(tree_of(&cache, &unpacked).join("lib.stav").is_file());
@@ -320,7 +320,7 @@ fn the_hash_of_a_cache_tree_is_the_tree_hash_of_its_directory() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let bytes = archive(&[
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("lib.stav", "x = 1\n", FILE),
         ("sub/notes.md", "notes\n", EXECUTABLE),
     ]);
@@ -379,7 +379,7 @@ fn the_url_dependencies_of_a_path_dependency_are_fetched() {
     let download = downloads(
         [B_URL],
         [archive(&[(
-            "stav.pkg",
+            "stav.pkg.stav",
             "name = \"b\"\nversion = \"2.0.0\"\n",
             FILE,
         )])],
@@ -404,14 +404,14 @@ fn a_path_dependency_inside_a_package_is_e0726() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", inside, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", inside, FILE)])]);
     let error = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
         .run()
         .expect_err("a downloaded package names no path");
     assert!(e0726(&error), "{error:?}");
     let header = header_of(&error);
     assert!(
-        header.contains("/pkgs/b3-") && header.ends_with("/stav.pkg:3:6"),
+        header.contains("/pkgs/b3-") && header.ends_with("/stav.pkg.stav:3:15"),
         "{header}"
     );
 
@@ -426,7 +426,10 @@ fn a_path_dependency_inside_a_package_is_e0726() {
     assert!(e0726(&error), "{error:?}");
     assert_eq!(
         header_of(&error),
-        format!("--> {}:3:6", temp.path.join("a").join("stav.pkg").display()),
+        format!(
+            "--> {}:3:15",
+            temp.path.join("a").join("stav.pkg.stav").display()
+        ),
         "{error:?}"
     );
 }
@@ -477,7 +480,7 @@ fn the_root_path_wins_over_the_url_of_a_package() {
     let download = downloads(
         [A_URL],
         [archive(&[(
-            "stav.pkg",
+            "stav.pkg.stav",
             "name = \"a\"\nversion = \"1.0.0\"\ndeps.c.url = \"https://e.com/a-c.tar.gz\"\n",
             FILE,
         )])],
@@ -523,7 +526,7 @@ fn a_lock_entry_of_another_kind_is_e0723() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let lock = BTreeMap::from([(
         "a".to_owned(),
         LockEntry::Path {
@@ -547,7 +550,7 @@ fn the_lock_of_a_path_dependency_is_written_and_checks() {
     let project = temp.path.join("project");
     fs::create_dir_all(&project).expect("the project directory is writable");
     fs::write(
-        project.join("stav.pkg"),
+        project.join("stav.pkg.stav"),
         "name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\n",
     )
     .expect("the manifest is written");
@@ -573,7 +576,7 @@ fn the_lock_of_a_path_dependency_is_written_and_checks() {
 fn an_xz_package_is_unpacked() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
-    let bytes = xz_archive(&[("stav.pkg", A, FILE)]);
+    let bytes = xz_archive(&[("stav.pkg.stav", A, FILE)]);
     let unpacked = unpack(
         &cache,
         "https://e.com/a.tar.xz?token=1#x",
@@ -582,7 +585,7 @@ fn an_xz_package_is_unpacked() {
         None,
     )
     .expect("the xz archive unpacks");
-    assert!(tree_of(&cache, &unpacked).join("stav.pkg").is_file());
+    assert!(tree_of(&cache, &unpacked).join("stav.pkg.stav").is_file());
 }
 
 #[test]
@@ -590,7 +593,7 @@ fn a_wrapper_directory_becomes_the_package_root() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let files = [
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
     ];
     let flat = unpack(
@@ -602,7 +605,7 @@ fn a_wrapper_directory_becomes_the_package_root() {
     )
     .expect("the archive unpacks");
     let files = [
-        ("greet-1.0.0/stav.pkg", A, FILE),
+        ("greet-1.0.0/stav.pkg.stav", A, FILE),
         (
             "greet-1.0.0/lib.stav",
             "fn twice(n: Int) -> Int = n * 2\n",
@@ -620,7 +623,7 @@ fn a_wrapper_directory_becomes_the_package_root() {
     .expect("the wrapped archive unpacks to the locked tree");
     assert_eq!(other.hash, flat.hash);
     let tree = tree_of(&cache, &other);
-    assert!(tree.join("stav.pkg").is_file());
+    assert!(tree.join("stav.pkg.stav").is_file());
     assert_eq!(
         fs::read_dir(&tree).expect("the tree lists").count(),
         2,
@@ -675,7 +678,7 @@ fn a_pax_global_header_is_skipped() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let files = [
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
     ];
     let flat = unpack(
@@ -701,7 +704,7 @@ fn a_pax_global_header_is_skipped() {
             .append(&header, global.as_bytes())
             .expect("the record goes in the archive");
         for (path, content, mode) in [
-            ("greet-1.0.0/stav.pkg", A, FILE),
+            ("greet-1.0.0/stav.pkg.stav", A, FILE),
             (
                 "greet-1.0.0/lib.stav",
                 "fn twice(n: Int) -> Int = n * 2\n",
@@ -733,8 +736,14 @@ fn a_pax_global_header_is_skipped() {
 fn the_same_tree_has_the_same_hash() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
-    let first = archive(&[("stav.pkg", A, FILE), ("dir/lib.stav", "x = 1\n", FILE)]);
-    let second = archive(&[("dir/lib.stav", "x = 1\n", FILE), ("stav.pkg", A, FILE)]);
+    let first = archive(&[
+        ("stav.pkg.stav", A, FILE),
+        ("dir/lib.stav", "x = 1\n", FILE),
+    ]);
+    let second = archive(&[
+        ("dir/lib.stav", "x = 1\n", FILE),
+        ("stav.pkg.stav", A, FILE),
+    ]);
     let one =
         unpack(&cache, A_URL, &first, &FetchLimits::default(), None).expect("the archive unpacks");
     let other =
@@ -756,7 +765,7 @@ fn the_root_directory_entry_is_accepted() {
     builder
         .append_data(&mut header, "./", &[][..])
         .expect("the directory goes in the archive");
-    for (path, content, mode) in [("./stav.pkg", A, FILE), ("lib.stav", "x = 1\n", FILE)] {
+    for (path, content, mode) in [("./stav.pkg.stav", A, FILE), ("lib.stav", "x = 1\n", FILE)] {
         let mut header = tar::Header::new_gnu();
         header.set_size(content.len() as u64);
         header.set_mode(mode);
@@ -768,7 +777,7 @@ fn the_root_directory_entry_is_accepted() {
     let bytes = gzip(&builder.into_inner().expect("the archive ends"));
     let unpacked =
         unpack(&cache, A_URL, &bytes, &FetchLimits::default(), None).expect("the archive unpacks");
-    assert!(tree_of(&cache, &unpacked).join("stav.pkg").is_file());
+    assert!(tree_of(&cache, &unpacked).join("stav.pkg.stav").is_file());
     assert!(tree_of(&cache, &unpacked).join("lib.stav").is_file());
 }
 
@@ -873,7 +882,7 @@ fn the_executable_bit_changes_the_hash() {
     let plain = unpack(
         &cache,
         A_URL,
-        &archive(&[("stav.pkg", A, FILE), ("run.stav", "x = 1\n", FILE)]),
+        &archive(&[("stav.pkg.stav", A, FILE), ("run.stav", "x = 1\n", FILE)]),
         &FetchLimits::default(),
         None,
     )
@@ -881,7 +890,10 @@ fn the_executable_bit_changes_the_hash() {
     let executable = unpack(
         &cache,
         A_URL,
-        &archive(&[("stav.pkg", A, FILE), ("run.stav", "x = 1\n", EXECUTABLE)]),
+        &archive(&[
+            ("stav.pkg.stav", A, FILE),
+            ("run.stav", "x = 1\n", EXECUTABLE),
+        ]),
         &FetchLimits::default(),
         None,
     )
@@ -954,7 +966,7 @@ fn a_directory_entry_with_data_counts_toward_the_expanded_limit() {
 fn a_tree_that_differs_from_the_lock_is_not_published() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
-    let bytes = archive(&[("stav.pkg", A, FILE)]);
+    let bytes = archive(&[("stav.pkg.stav", A, FILE)]);
     let error = unpack(
         &cache,
         A_URL,
@@ -976,7 +988,7 @@ fn a_package_resolves_and_records_its_version() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let lock = BTreeMap::new();
     let packages = fetcher(&temp.path, &cache, &download, &root, &lock, None)
         .run()
@@ -996,7 +1008,7 @@ fn a_cached_package_is_reused_without_a_download() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let first = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
         .run()
         .expect("the package resolves");
@@ -1014,6 +1026,62 @@ fn a_cached_package_is_reused_without_a_download() {
     assert!(matches!(error, FetchError::Message(_)));
 }
 
+#[cfg(unix)]
+#[test]
+fn updating_reuses_a_populated_tree_without_listing_the_cache() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let temp = TempDir::new();
+    let cache = new_cache(&temp);
+    let root = root_with(&[("a", A_URL)]);
+    let asked = Asked::default();
+    let download = Recording(
+        &asked,
+        downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]),
+    );
+    let lock = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
+        .run()
+        .unwrap();
+    let hash = hex_of(&lock["a"]);
+    let tree = cache.tree(hash);
+    let storage = temp.path.join("storage");
+    fs::rename(&tree, &storage).unwrap();
+    symlink(&storage, &tree).unwrap();
+
+    // Hard links to the symlink give each case probe the same directory entry identity.
+    let name = tree.file_name().unwrap().to_str().unwrap();
+    let mut variants = vec![name.to_ascii_uppercase()];
+    for (index, _) in name
+        .bytes()
+        .enumerate()
+        .filter(|(_, b)| b.is_ascii_lowercase())
+    {
+        let mut variant = name.to_owned();
+        variant[index..=index].make_ascii_uppercase();
+        variants.push(variant);
+    }
+    for variant in variants {
+        let alias = tree.with_file_name(variant);
+        if alias.symlink_metadata().is_err() {
+            fs::hard_link(&tree, alias).unwrap();
+        }
+    }
+
+    let pkgs = cache.pkgs();
+    let permissions = pkgs.metadata().unwrap().permissions();
+    fs::set_permissions(&pkgs, fs::Permissions::from_mode(0o311)).unwrap();
+    let results = [None, Some("a"), Some("")]
+        .map(|update| fetcher(&temp.path, &cache, &download, &root, &lock, update).run());
+    fs::set_permissions(&pkgs, permissions).unwrap();
+    for result in results {
+        assert_eq!(result.unwrap(), lock);
+    }
+    assert_eq!(*asked.0.lock().unwrap(), [A_URL; 3]);
+    assert_eq!(tree.read_link().unwrap(), storage);
+    assert_eq!(stav::tree_hash(&storage).unwrap(), hash);
+    assert_eq!(fs::read_dir(cache.tmp()).unwrap().count(), 0);
+}
+
 #[test]
 fn the_root_entry_wins_a_transitive_conflict() {
     let temp = TempDir::new();
@@ -1024,12 +1092,12 @@ fn the_root_entry_wins_a_transitive_conflict() {
         [A_URL, c, "https://e.com/a-c.tar.gz"],
         [
             archive(&[(
-                "stav.pkg",
+                "stav.pkg.stav",
                 "name = \"a\"\nversion = \"1.0.0\"\ndeps.c.url = \"https://e.com/a-c.tar.gz\"\n",
                 FILE,
             )]),
-            archive(&[("stav.pkg", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
-            archive(&[("stav.pkg", "name = \"c\"\nversion = \"2.0.0\"\n", FILE)]),
+            archive(&[("stav.pkg.stav", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
+            archive(&[("stav.pkg.stav", "name = \"c\"\nversion = \"2.0.0\"\n", FILE)]),
         ],
     );
     let lock = BTreeMap::new();
@@ -1055,17 +1123,17 @@ fn two_transitive_urls_are_e0720() {
         ],
         [
             archive(&[(
-                "stav.pkg",
+                "stav.pkg.stav",
                 "name = \"a\"\nversion = \"1.0.0\"\ndeps.c.url = \"https://e.com/a-c.tar.gz\"\n",
                 FILE,
             )]),
             archive(&[(
-                "stav.pkg",
+                "stav.pkg.stav",
                 "name = \"b\"\nversion = \"1.0.0\"\ndeps.c.url = \"https://e.com/b-c.tar.gz\"\n",
                 FILE,
             )]),
-            archive(&[("stav.pkg", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
-            archive(&[("stav.pkg", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
+            archive(&[("stav.pkg.stav", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
+            archive(&[("stav.pkg.stav", "name = \"c\"\nversion = \"1.0.0\"\n", FILE)]),
         ],
     );
     let lock = BTreeMap::new();
@@ -1126,7 +1194,7 @@ fn e0720_names_every_dependent_however_the_downloads_interleave() {
     let (a_c, d_c) = (A_C, D_C);
     let declares = |name: &str, url: &str| {
         archive(&[(
-            "stav.pkg",
+            "stav.pkg.stav",
             &format!("name = \"{name}\"\nversion = \"1.0.0\"\ndeps.c.url = \"{url}\"\n"),
             FILE,
         )])
@@ -1146,8 +1214,8 @@ fn e0720_names_every_dependent_however_the_downloads_interleave() {
                 declares("a", a_c),
                 declares("b", a_c),
                 declares("d", d_c),
-                archive(&[("stav.pkg", A, FILE)]),
-                archive(&[("stav.pkg", A, FILE)]),
+                archive(&[("stav.pkg.stav", A, FILE)]),
+                archive(&[("stav.pkg.stav", A, FILE)]),
             ],
         ),
     );
@@ -1169,12 +1237,12 @@ fn a_cached_tree_without_a_manifest_is_e0721() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let packages = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
         .run()
         .expect("the package resolves");
     let tree = cache.tree(hex_of(&packages["a"]));
-    fs::remove_file(tree.join("stav.pkg")).expect("the manifest is removed");
+    fs::remove_file(tree.join("stav.pkg.stav")).expect("the manifest is removed");
     let mut seen = None;
     for update in [None, Some("a"), Some("")] {
         let error = fetcher(&temp.path, &cache, &download, &root, &packages, update)
@@ -1194,7 +1262,143 @@ fn a_cached_tree_without_a_manifest_is_e0721() {
         help.as_deref(),
         Some(format!("remove `{}` and run `stav fetch`", tree.display()).as_str())
     );
-    assert!(!tree.join("stav.pkg").exists(), "nothing is written");
+    assert!(!tree.join("stav.pkg.stav").exists(), "nothing is written");
+}
+
+fn lock_legacy_package(project: &Path, cache: &Cache) -> PathBuf {
+    fs::write(
+        project.join("stav.pkg.stav"),
+        format!("name = \"root\"\nversion = \"1.0.0\"\ndeps.a.url = \"{A_URL}\"\n"),
+    )
+    .unwrap();
+    let source = project.join("package");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("stav.pkg"), A).unwrap();
+    let hash = stav::tree_hash(&source).unwrap();
+    let tree = cache.tree(&hash);
+    fs::rename(source, &tree).unwrap();
+    let packages = BTreeMap::from([("a".to_owned(), entry("1.2.3", A_URL, &format!("b3:{hash}")))]);
+    write_lock(&project.join("stav.lock"), &Lock { packages }).unwrap();
+    tree
+}
+
+#[test]
+fn updating_a_locked_legacy_package_fetches_a_new_tree_at_the_same_url() {
+    for update in [Some("a"), Some("")] {
+        let temp = TempDir::new();
+        let cache = new_cache(&temp);
+        let old_tree = lock_legacy_package(&temp.path, &cache);
+        let asked = Asked::default();
+        let download = Recording(
+            &asked,
+            downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]),
+        );
+        let fetch = |update| {
+            fetch_into(
+                &temp.path,
+                &cache,
+                &download,
+                FetchLimits::default(),
+                update,
+            )
+        };
+        fetch(update).unwrap();
+        let lock_path = temp.path.join("stav.lock");
+        let locked = fs::read(&lock_path).unwrap();
+        let packages = read_lock(&lock_path).unwrap().packages;
+        let tree = cache.tree(hex_of(&packages["a"]));
+        assert_ne!(tree, old_tree);
+        assert_eq!(packages["a"].url(), Some(A_URL));
+        assert_eq!(stav::tree_hash(&tree).unwrap(), hex_of(&packages["a"]));
+        assert_eq!(fs::read_to_string(tree.join("stav.pkg.stav")).unwrap(), A);
+        fetch(None).unwrap();
+        assert_eq!(fs::read(lock_path).unwrap(), locked);
+        assert_eq!(*asked.0.lock().unwrap(), [A_URL]);
+        assert_eq!(fs::read_to_string(old_tree.join("stav.pkg")).unwrap(), A);
+        assert_eq!(fs::read_dir(old_tree).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_locked_legacy_package_requires_an_explicit_update_and_a_current_archive() {
+    let temp = TempDir::new();
+    let cache = new_cache(&temp);
+    let old_tree = lock_legacy_package(&temp.path, &cache);
+    let lock_path = temp.path.join("stav.lock");
+    let locked = fs::read(&lock_path).unwrap();
+    for update in [None, Some("other"), Some("a"), Some("")] {
+        let asked = Asked::default();
+        let download = Recording(
+            &asked,
+            downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]),
+        );
+        let error = fetch_into(
+            &temp.path,
+            &cache,
+            &download,
+            FetchLimits::default(),
+            update,
+        )
+        .unwrap_err();
+        if matches!(update, Some("a" | "")) {
+            assert!(
+                matches!(error, FetchError::Code("E0725", _, _)),
+                "{error:?}"
+            );
+            assert_eq!(*asked.0.lock().unwrap(), [A_URL]);
+        } else {
+            assert!(
+                matches!(error, FetchError::Code("E0721", _, Some(ref help))
+                if help.contains("stav fetch --update a") && help.contains("stav.pkg.stav")),
+                "{error:?}"
+            );
+            assert!(asked.0.lock().unwrap().is_empty());
+        }
+        assert_eq!(fs::read(&lock_path).unwrap(), locked);
+        assert_eq!(fs::read_to_string(old_tree.join("stav.pkg")).unwrap(), A);
+        assert_eq!(fs::read_dir(&old_tree).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(cache.pkgs()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(cache.tmp()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_forced_update_rejects_invalid_cached_manifest_entries() {
+    let temp = TempDir::new();
+    let cache = new_cache(&temp);
+    let tree = lock_legacy_package(&temp.path, &cache);
+    let asked = Asked::default();
+    let download = Recording(&asked, downloads([], []));
+    let reject = || {
+        let error = fetch_into(
+            &temp.path,
+            &cache,
+            &download,
+            FetchLimits::default(),
+            Some("a"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, FetchError::Code("E0721", _, _)),
+            "{error:?}"
+        );
+        assert!(asked.0.lock().unwrap().is_empty());
+    };
+    let current = tree.join("stav.pkg.stav");
+    std::os::unix::fs::symlink("missing", &current).unwrap();
+    reject();
+    fs::remove_file(&current).unwrap();
+    fs::create_dir(&current).unwrap();
+    reject();
+    fs::remove_dir(&current).unwrap();
+    let legacy = tree.join("stav.pkg");
+    fs::rename(&legacy, tree.join("saved")).unwrap();
+    std::os::unix::fs::symlink("saved", &legacy).unwrap();
+    reject();
+    fs::remove_file(&legacy).unwrap();
+    fs::create_dir(&legacy).unwrap();
+    reject();
 }
 
 #[test]
@@ -1202,7 +1406,7 @@ fn a_locked_hash_that_differs_is_e0722() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let lock = BTreeMap::from([(
         "a".to_owned(),
         entry(
@@ -1249,7 +1453,7 @@ fn update_fetches_again() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let root = root_with(&[("a", A_URL)]);
-    let download = downloads([A_URL], [archive(&[("stav.pkg", A, FILE)])]);
+    let download = downloads([A_URL], [archive(&[("stav.pkg.stav", A, FILE)])]);
     let stale = BTreeMap::from([(
         "a".to_owned(),
         entry(
@@ -1283,12 +1487,12 @@ fn a_cycle_terminates() {
         [A_URL, B_URL],
         [
             archive(&[(
-                "stav.pkg",
+                "stav.pkg.stav",
                 "name = \"a\"\nversion = \"1.0.0\"\ndeps.b.url = \"https://e.com/b.tar.gz\"\n",
                 FILE,
             )]),
             archive(&[(
-                "stav.pkg",
+                "stav.pkg.stav",
                 "name = \"b\"\nversion = \"1.0.0\"\ndeps.a.url = \"https://e.com/a.tar.gz\"\n",
                 FILE,
             )]),
@@ -1305,7 +1509,7 @@ fn a_cycle_terminates() {
 fn a_tree_without_a_manifest_is_not_published() {
     let flat = vec![("lib.stav", "x = 1\n", FILE)];
     let wrapped = vec![("greet-1.0.0/lib.stav", "x = 1\n", FILE)];
-    let manifest_in_a_directory = vec![("greet-1.0.0/pkg/stav.pkg", "", FILE)];
+    let manifest_in_a_directory = vec![("greet-1.0.0/pkg/stav.pkg.stav", "", FILE)];
     let files_below_the_root = vec![("greet-1.0.0/data/lib.stav", "x = 1\n", FILE)];
     for files in [
         &flat,
@@ -1347,7 +1551,11 @@ fn a_package_with_a_bad_manifest_is_reported() {
     let root = root_with(&[("a", A_URL)]);
     let download = downloads(
         [A_URL],
-        [archive(&[("stav.pkg", "import \"./x.stav\" as x\n", FILE)])],
+        [archive(&[(
+            "stav.pkg.stav",
+            "import \"./x.stav\" as x\n",
+            FILE,
+        )])],
     );
     let error = fetcher(&temp.path, &cache, &download, &root, &BTreeMap::new(), None)
         .run()
@@ -1455,7 +1663,7 @@ fn changed_bytes_with_the_same_tree_match_the_lock() {
     let temp = TempDir::new();
     let cache = new_cache(&temp);
     let files = [
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("lib.stav", "fn f() -> Int = 1\n", FILE),
     ];
     let packed = downloads([A_URL], [archive(&files)]);
@@ -1482,7 +1690,7 @@ fn changed_bytes_with_the_same_tree_match_the_lock() {
 #[test]
 fn an_error_at_any_entry_leaves_no_final_or_staging_directory() {
     let files = [
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("a.stav", "a\n", FILE),
         ("b.stav", "b\n", FILE),
         ("c.stav", "c\n", FILE),
@@ -1515,7 +1723,7 @@ fn the_root_dependencies_download_at_the_same_time() {
         "https://e.com/b.tar.gz",
         "https://e.com/c.tar.gz",
     ];
-    let archives = urls.map(|_| archive(&[("stav.pkg", A, FILE)]));
+    let archives = urls.map(|_| archive(&[("stav.pkg.stav", A, FILE)]));
     let root = root_with(&[("a", urls[0]), ("b", urls[1]), ("c", urls[2])]);
     let gated = urls.iter().map(|url| (*url).to_owned()).collect();
     let download = Together(
@@ -1545,9 +1753,12 @@ fn the_dependencies_of_one_package_download_at_the_same_time() {
     for (i, url) in urls.iter().enumerate() {
         source.push_str(&format!("deps.p{i}.url = \"{url}\"\n"));
     }
-    let mut map = BTreeMap::from([(top_url.to_owned(), archive(&[("stav.pkg", &source, FILE)]))]);
+    let mut map = BTreeMap::from([(
+        top_url.to_owned(),
+        archive(&[("stav.pkg.stav", &source, FILE)]),
+    )]);
     for url in urls {
-        map.insert(url.to_owned(), archive(&[("stav.pkg", A, FILE)]));
+        map.insert(url.to_owned(), archive(&[("stav.pkg.stav", A, FILE)]));
     }
     let download = Together(
         urls.iter().map(|url| (*url).to_owned()).collect(),
@@ -1573,7 +1784,7 @@ fn the_packages_queued_behind_a_failure_are_not_downloaded() {
     let files: Vec<Vec<u8>> = urls
         .iter()
         .skip(1)
-        .map(|_| archive(&[("stav.pkg", A, FILE)]))
+        .map(|_| archive(&[("stav.pkg.stav", A, FILE)]))
         .collect();
     let map = MapDownload(urls.iter().skip(1).cloned().zip(files).collect());
     let asked = Asked::default();
@@ -1604,8 +1815,8 @@ fn the_fetch_limit_counts_every_package() {
     let download = downloads(
         [A_URL, B_URL],
         [
-            archive(&[("stav.pkg", A, FILE), ("a.stav", "0123456789", FILE)]),
-            archive(&[("stav.pkg", A, FILE), ("b.stav", "0123456789", FILE)]),
+            archive(&[("stav.pkg.stav", A, FILE), ("a.stav", "0123456789", FILE)]),
+            archive(&[("stav.pkg.stav", A, FILE), ("b.stav", "0123456789", FILE)]),
         ],
     );
     let limits = FetchLimits {
@@ -1634,7 +1845,7 @@ fn a_bad_root_manifest_is_reported_without_a_fetch() {
     let temp = TempDir::new();
     let project = temp.path.join("project");
     fs::create_dir_all(&project).expect("the project directory is writable");
-    fs::write(project.join("stav.pkg"), "name = \"root\"\n").expect("the manifest is written");
+    fs::write(project.join("stav.pkg.stav"), "name = \"root\"\n").expect("the manifest is written");
     let cache = new_cache(&temp);
     let download = MapDownload(BTreeMap::new());
     let error = fetch_into(&project, &cache, &download, FetchLimits::default(), None)
@@ -1734,7 +1945,11 @@ fn a_fetch_killed_while_unpacking_leaves_only_a_complete_final_directory() {
     let temp = TempDir::new();
     let names = within(&many_names(COUNT - 1));
     let mut entries = entries_of(&names);
-    entries.push(("pkg/stav.pkg", "name = \"a\"\nversion = \"1.0.0\"\n", FILE));
+    entries.push((
+        "pkg/stav.pkg.stav",
+        "name = \"a\"\nversion = \"1.0.0\"\n",
+        FILE,
+    ));
     let archive_path = temp.path.join("many.tar.gz");
     fs::write(&archive_path, archive(&entries)).expect("the archive is written");
     let cache_dir = temp.path.join("cache");
@@ -1827,19 +2042,19 @@ fn a_program_checks_after_the_fetch_and_not_before() {
     let project = temp.path.join("project");
     fs::create_dir_all(&project).expect("the project directory is writable");
     fs::write(
-        project.join("stav.pkg"),
+        project.join("stav.pkg.stav"),
         "name = \"root\"\nversion = \"1.0.0\"\ndeps.a.url = \"https://e.com/a.tar.gz\"\n",
     )
     .expect("the manifest is written");
     let files = [
-        ("stav.pkg", A, FILE),
+        ("stav.pkg.stav", A, FILE),
         ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n", FILE),
     ];
     let good = downloads([A_URL], [archive(&files)]);
     let tampered = downloads(
         [A_URL],
         [archive(&[
-            ("stav.pkg", A, FILE),
+            ("stav.pkg.stav", A, FILE),
             ("lib.stav", "fn twice(n: Int) -> Int = n * 3\n", FILE),
         ])],
     );

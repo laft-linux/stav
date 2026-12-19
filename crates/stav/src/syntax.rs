@@ -187,6 +187,11 @@ enum Element {
 }
 
 impl SyntaxTree {
+    /// Returns every token in source order, including trivia.
+    pub(crate) fn tokens(&self) -> impl Iterator<Item = SyntaxToken<'_>> {
+        (0..self.tokens.len()).map(|index| SyntaxToken { tree: self, index })
+    }
+
     /// Returns the root node, which covers the whole source text.
     pub fn root(&self) -> SyntaxNode<'_> {
         SyntaxNode {

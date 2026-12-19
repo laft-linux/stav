@@ -111,6 +111,50 @@ fn a_package_name_outside_the_pattern_is_e0803() {
 fn a_missing_version_is_e0801() {
     let errors = manifest::check("name = \"x\"\n").expect_err("the version is required");
     assert_eq!(codes(&errors), ["E0801"], "{errors}");
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.help.as_deref(),
+        Some("set the required fields in the manifest")
+    );
+}
+
+#[test]
+fn manifest_conflicts_suggest_keeping_one_value() {
+    for (source, extra) in [
+        ("name = \"a\"\nversion = \"1\"\n", "version = \"2\""),
+        (
+            "name = \"a\"\nversion = \"1\"\ndeps.b.url = \"https://e.com/b.tar.gz\"\n",
+            "deps = { b = { url = \"https://e.com/b.tar.xz\" } }",
+        ),
+    ] {
+        let path = "lib/stav.pkg.stav";
+        let errors = manifest::check_package(path, &format!("{source}{extra}\n"))
+            .expect_err("the values conflict");
+        assert_eq!(codes(&errors), ["E0501"], "{errors}");
+        let item = errors.iter().next().unwrap();
+        assert_eq!(errors.file_name(item.file.unwrap()), Some(path));
+        assert_eq!(
+            item.diagnostic.help.as_deref(),
+            Some("keep a single value for the conflicting field")
+        );
+        manifest::check_package(path, source).expect("keeping one value resolves the conflict");
+    }
+}
+
+#[test]
+fn invalid_manifest_literals_suggest_a_value_of_the_required_type() {
+    for (value, code) in [("none", "E0401"), ("[[[]]]", "E0430")] {
+        let errors = manifest::check(&format!("name = \"a\"\nversion = {value}\n"))
+            .expect_err("the version needs a string");
+        let item = errors
+            .iter()
+            .find(|item| item.diagnostic.code == code)
+            .expect(value);
+        assert_eq!(
+            item.diagnostic.help.as_deref(),
+            Some("use a literal value of the type required by the manifest field"),
+            "{errors}"
+        );
+    }
 }
 
 #[test]
@@ -167,8 +211,8 @@ fn a_dependency_with_a_url_and_a_path_is_e0724() {
 #[test]
 fn a_path_dependency_in_a_package_is_e0726() {
     let source = "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.path = \"../b\"\n";
-    let errors =
-        manifest::check_package("vendor/a/stav.pkg", source).expect_err("a package names no path");
+    let errors = manifest::check_package("vendor/a/stav.pkg.stav", source)
+        .expect_err("a package names no path");
     assert_eq!(codes(&errors), ["E0726"], "{errors}");
     let error = &errors.iter().next().expect("one error").diagnostic;
     assert!(
@@ -176,16 +220,16 @@ fn a_path_dependency_in_a_package_is_e0726() {
         "{errors}"
     );
     assert!(error.help.is_some(), "{errors}");
-    assert_eq!(&source[error.span.range()], "b");
+    assert_eq!(&source[error.span.range()], "\"../b\"");
     let item = errors.iter().next().expect("one item");
     let file = item.file.expect("the error has a file");
     assert_eq!(
         errors.files().find(|(id, _)| *id == file),
-        Some((file, "vendor/a/stav.pkg"))
+        Some((file, "vendor/a/stav.pkg.stav"))
     );
     manifest::check(source).expect("the root manifest may declare a path");
     manifest::check_package(
-        "vendor/a/stav.pkg",
+        "vendor/a/stav.pkg.stav",
         "name = \"a\"\nversion = \"1.0.0\"\n\ndeps.b.url = \"https://e.com/b.tar.gz\"\n",
     )
     .expect("a package may declare a URL");
@@ -274,4 +318,73 @@ fn a_dependency_error_names_the_key_and_the_url() {
         errors.iter().any(|error| error.diagnostic.code == "E0724"),
         "{errors}"
     );
+}
+
+#[test]
+fn dependency_errors_point_to_the_assignment_for_that_dependency() {
+    for (body, code) in [
+        ("deps.foo.url = «\"app\"»", "E0724"),
+        (
+            "deps.name.path = \"app\"\ndeps.foo.url = «\"app\"»",
+            "E0724",
+        ),
+        ("deps.«name» = {}", "E0724"),
+        ("deps = { «version» = {} }", "E0724"),
+        (
+            "deps.a.path = \"app\"\ndeps.«path» = { path = \"x\", url = \"y\" }",
+            "E0724",
+        ),
+        ("deps = { name = { url = («\"app\"») } }", "E0724"),
+        ("deps.name = Dep { url = «r\"app\"» }", "E0724"),
+        (
+            "deps.foo.path = \"bad.key\"\ndeps = { «\"bad.key\"» = {} }",
+            "E0724",
+        ),
+        ("deps.name.path = «\"app\"»", "E0726"),
+        ("deps = { name = { path = «\"app\"» } }", "E0726"),
+    ] {
+        let marked = format!("name = \"app\"\nversion = \"1\"\n{body}\n");
+        let (before, rest) = marked.split_once('«').unwrap();
+        let (expected, after) = rest.split_once('»').unwrap();
+        let source = format!("{before}{expected}{after}");
+        let file = "test/stav.pkg.stav";
+        let errors = if code == "E0726" {
+            manifest::check_package(file, &source)
+        } else {
+            manifest::check_root(file, &source)
+        }
+        .expect_err(body);
+        assert_eq!(codes(&errors), [code], "{body}: {errors}");
+        let error = errors.iter().next().unwrap();
+        assert_eq!(errors.file_name(error.file.unwrap()), Some(file));
+        assert_eq!(
+            error.diagnostic.span.range(),
+            before.len()..before.len() + expected.len(),
+            "{body}: {errors}"
+        );
+    }
+}
+
+#[test]
+fn equal_invalid_urls_in_different_dependencies_have_distinct_spans() {
+    let source =
+        "name = \"app\"\nversion = \"1\"\ndeps.a.url = \"bad\"\ndeps.b = { url = \"bad\" }";
+    let errors = manifest::check(source).expect_err("both URLs are invalid");
+    assert_eq!(codes(&errors), ["E0724", "E0724"]);
+    for (item, (offset, text)) in errors.iter().zip(source.match_indices("\"bad\"")) {
+        assert_eq!(item.diagnostic.span.range(), offset..offset + text.len());
+    }
+}
+
+#[test]
+fn manifest_highlighting_stops_above_the_source_limit() {
+    let mut source = "#".repeat(stav::MAX_SOURCE_LEN);
+    let tokens = manifest::highlight(&source);
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].span.range(), 0..stav::MAX_SOURCE_LEN);
+
+    source.push('x');
+    let errors = manifest::check(&source).expect_err("the manifest exceeds the limit");
+    assert_eq!(codes(&errors), ["E0706"]);
+    assert!(manifest::highlight(&source).is_empty());
 }

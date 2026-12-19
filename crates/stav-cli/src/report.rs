@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
+use std::path::Path;
 
 use codespan_reporting::diagnostic as cs;
 use codespan_reporting::files::{self, Files, SimpleFile};
@@ -67,6 +68,25 @@ impl Emitter {
     /// Returns an error when standard error cannot be written.
     pub(crate) fn diagnostic(&self, diagnostic: &Diagnostic) -> io::Result<()> {
         self.emit(&Sources::default(), None, diagnostic)
+    }
+
+    /// Reports a package manifest selected as program source.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard error cannot be written.
+    pub(crate) fn manifest_refusal(&self, entry: &Path, action: &str) -> io::Result<()> {
+        self.diagnostic(
+            &Diagnostic::error(
+                "E0704",
+                Span { start: 0, end: 0 },
+                format!(
+                    "a package manifest cannot be {action}: `{}`",
+                    entry.display()
+                ),
+            )
+            .with_help("use `stav check` to check the manifest"),
+        )
     }
 
     /// Writes every diagnostic of a program, in order.
@@ -197,10 +217,7 @@ struct Sources<'a>(BTreeMap<usize, SimpleFile<&'a str, &'a str>>);
 
 impl<'a> Sources<'a> {
     /// Adds `file` when the program holds its name and text.
-    fn add<'d>(&mut self, diagnostics: &'d Diagnostics, file: FileId)
-    where
-        'd: 'a,
-    {
+    fn add(&mut self, diagnostics: &'a Diagnostics, file: FileId) {
         if self.0.contains_key(&file.index()) {
             return;
         }
