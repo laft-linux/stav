@@ -83,3 +83,24 @@ fn entry_display_paths_preserve_imports_and_input_paths() {
     let inputs: Vec<_> = checked.inputs().map(|(path, _)| path).collect();
     assert_eq!(inputs, [stored.as_path(), module.as_path()]);
 }
+
+#[test]
+fn lock_entries_use_their_normalized_origin_and_keep_the_display_path() {
+    for name in ["stav.lock", "stav.lock.stav", "lock.stav", "pkg.stav"] {
+        let path = Path::new("app").join(name);
+        let mut spec = RootSpec::library(vec![path.join("sub/..")], vec![ImportRoot::new("app")]);
+        spec.entry_display_paths
+            .insert(spec.entries[0].clone(), "editor/input.stav".into());
+        let host = Host::new(MemoryLoader::new().with_file(&path, "let x = 1"));
+        let result = crate::check(&host, &spec);
+        if name.starts_with("stav.") {
+            let errors = result.unwrap_err();
+            let diagnostic = &errors.iter().next().unwrap().diagnostic;
+            assert_eq!(diagnostic.code, "E0704");
+            assert!(diagnostic.message.contains("editor/input.stav"));
+            assert!(diagnostic.message.contains("package lock"));
+        } else {
+            result.unwrap();
+        }
+    }
+}

@@ -430,12 +430,12 @@ fn only_unknown_data(diagnostics: &stav::Diagnostics) -> bool {
     })
 }
 
-/// Reads program source, returning `None` for a package manifest.
+/// Reads program source, returning `None` for a package document.
 fn read_source(path: &Path, root: Option<&Path>, emitter: &Emitter) -> io::Result<Option<String>> {
-    if crate::run::manifest_command(
+    if crate::run::document_command(
         path,
         root,
-        crate::run::ManifestAction::Refuse("loaded as program source"),
+        crate::run::DocumentAction::Refuse("loaded as program source"),
         emitter,
     )?
     .is_some()

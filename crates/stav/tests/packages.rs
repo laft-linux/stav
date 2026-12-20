@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use stav::{
-    Checked, Diagnostics, Host, HostModule, ImportRoot, Limits, MemoryLoader, PackageError,
-    Packages, RootSpec, check,
+    Checked, Diagnostics, Host, HostModule, ImportRoot, Limits, Lock, LockEntry, MemoryLoader,
+    PackageError, Packages, RootSpec, check,
 };
 
 const A_URL: &str = "https://e.com/a.tar.gz";
@@ -71,7 +71,7 @@ impl Fixture {
 
     /// Writes `text` as the lock.
     fn lock_text(self, text: &str) -> Self {
-        fs::write(self.project().join("stav.lock"), text).expect("the lock is written");
+        fs::write(self.project().join(stav::lock::FILE_NAME), text).expect("the lock is written");
         self
     }
 
@@ -97,26 +97,18 @@ impl Fixture {
 
     /// Writes the lock with `entries` as `(name, version, url, hash)`.
     fn lock(self, entries: &[(&str, &str, &str, &str)]) -> Self {
-        self.lock_raw(entries, 1)
-    }
-
-    fn lock_raw(self, entries: &[(&str, &str, &str, &str)], format: u32) -> Self {
-        let mut text = format!("{{\n  \"format\": {format},\n  \"packages\": {{\n");
-        for (name, version, url, hash) in entries {
-            text.push_str(&format!(
-                "    \"{name}\": {{\n      \"hash\": \"{hash}\",\n      \"url\": \"{url}\",\n      \"version\": \"{version}\"\n    }},\n"
-            ));
+        let mut lock = Lock::new();
+        for &(name, version, url, hash) in entries {
+            lock.packages.insert(
+                name.to_owned(),
+                LockEntry::Url {
+                    version: version.to_owned(),
+                    url: url.to_owned(),
+                    hash: hash.to_owned(),
+                },
+            );
         }
-        if !entries.is_empty() {
-            text.truncate(text.len() - 2);
-        }
-        text.push_str(if entries.is_empty() {
-            "  }\n}\n"
-        } else {
-            "\n  }\n}\n"
-        });
-        fs::write(self.project().join("stav.lock"), text).expect("the lock is written");
-        self
+        self.lock_text(&lock.to_stav().expect("the lock renders"))
     }
 
     /// Writes the package `name` with the tree `hash`, with its manifest
@@ -573,7 +565,7 @@ fn a_lock_that_does_not_describe_the_manifest_is_e0723() {
     assert!(
         text.contains("E0723: `")
             && text.contains(
-                "stav.lock` does not describe the manifest: the root manifest depends on `a`, but the lock has no entry for it"
+                "stav.lock.stav` does not describe the manifest: the root manifest depends on `a`, but the lock has no entry for it"
             ),
         "{text}"
     );
@@ -602,7 +594,7 @@ fn a_lock_that_does_not_describe_the_manifest_is_e0723() {
 
     let format = Fixture::new("lock_format")
         .manifest(&[("a", A_URL)])
-        .lock_raw(&[("a", "1.0.0", A_URL, A_HASH)], 2)
+        .lock_text("format = 2\npackages = exact({})\n")
         .package("a", A_HASH, &[], &[("lib.stav", twice())]);
     let text = format.packages().expect_err("another format").to_string();
     assert!(
@@ -614,12 +606,260 @@ fn a_lock_that_does_not_describe_the_manifest_is_e0723() {
         .manifest(&[("a", A_URL)])
         .lock(&[("a", "1.0.0", A_URL, A_HASH)])
         .package("a", A_HASH, &[], &[("lib.stav", twice())]);
-    fs::remove_file(none.project().join("stav.lock")).expect("no lock");
+    fs::remove_file(none.project().join(stav::lock::FILE_NAME)).expect("no lock");
     let text = none.packages().expect_err("no lock").to_string();
     assert!(
         text.contains("does not exist: the dependencies of"),
         "{text}"
     );
+}
+
+#[test]
+fn only_fetch_can_convert_a_legacy_lock() {
+    let fixture = Fixture::new("legacy-lock").manifest(&[]);
+    let legacy = fixture.project().join("stav.lock");
+    let current = fixture.project().join("stav.lock.stav");
+    let json = r#"{"format":1,"packages":{}}"#;
+    fs::write(&legacy, json).unwrap();
+    let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+        panic!("expected a lock diagnostic");
+    };
+    assert_eq!(diagnostic.code, "E0723");
+    assert!(diagnostic.message.contains(current.to_str().unwrap()));
+    let help = diagnostic.help.unwrap();
+    assert!(
+        help.contains("stav fetch") && help.contains("convert `stav.lock` to `stav.lock.stav`"),
+        "{help}"
+    );
+    assert!(!current.exists());
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), json);
+
+    fs::write(&legacy, "malformed legacy data").unwrap();
+    let fixture = fixture.lock(&[]);
+    assert!(fixture.packages().unwrap().is_empty());
+    fs::remove_file(fixture.project().join("stav.pkg.stav")).unwrap();
+    assert!(
+        matches!(fixture.packages(), Err(PackageError::Io { path, .. }) if path.ends_with("stav.pkg.stav"))
+    );
+}
+
+#[test]
+fn a_differently_spelled_legacy_lock_keeps_the_missing_lock_advice() {
+    let fixture = Fixture::new("ordinary-lock-spelling").manifest(&[]);
+    let other = fixture.project().join("STAV.LOCK");
+    fs::write(&other, "ordinary file").unwrap();
+    let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+        panic!("expected a missing lock diagnostic");
+    };
+    assert_eq!(diagnostic.code, "E0723");
+    assert!(diagnostic.message.contains("does not exist"));
+    assert!(diagnostic.message.contains(stav::lock::FILE_NAME));
+    assert_eq!(diagnostic.help.as_deref(), Some("run `stav fetch`"));
+    assert_eq!(fs::read_to_string(other).unwrap(), "ordinary file");
+}
+
+#[test]
+fn a_differently_spelled_current_lock_destination_has_preservation_advice() {
+    let fixture = Fixture::new("occupied-current-lock").manifest(&[]);
+    let other = fixture.project().join("STAV.LOCK.stav");
+    let legacy = fixture.project().join(stav::lock::LEGACY_FILE_NAME);
+    let current = fixture.project().join(stav::lock::FILE_NAME);
+    let json = r#"{"format":1,"packages":{}}"#;
+    fs::write(&other, "ordinary file").unwrap();
+    for migrating in [false, true] {
+        if migrating {
+            fs::write(&legacy, json).unwrap();
+        }
+        let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+            panic!("expected a lock diagnostic");
+        };
+        assert_eq!(diagnostic.code, "E0723");
+        let help = diagnostic.help.unwrap();
+        if current.exists() {
+            assert!(
+                diagnostic.message.contains("occupied"),
+                "{}",
+                diagnostic.message
+            );
+            assert!(
+                help.contains("preserve")
+                    && help.contains("move it aside")
+                    && help.contains("stav fetch"),
+                "{help}"
+            );
+            if migrating {
+                assert_eq!(stav::packages::legacy_lock_help(&legacy), help);
+            }
+        } else if migrating {
+            assert!(help.contains("convert `stav.lock`"), "{help}");
+        } else {
+            assert_eq!(help, "run `stav fetch`");
+        }
+        assert_eq!(fs::read_to_string(&other).unwrap(), "ordinary file");
+        if migrating {
+            assert_eq!(fs::read_to_string(&legacy).unwrap(), json);
+        }
+    }
+}
+
+#[test]
+fn an_invalid_current_lock_requires_repair_even_with_a_legacy_lock() {
+    let fixture = Fixture::new("invalid-current").manifest(&[]);
+    let current = fixture.project().join("stav.lock.stav");
+    let json = r#"{"format":1,"packages":{}}"#;
+    fs::write(fixture.project().join("stav.lock"), json).unwrap();
+    for source in [
+        json,
+        "format = 1\npackages = exact({ a = { version = 1, path = \"../a\" } })",
+        "format = 1\npackages = exact({ a = { version = \"1\", url = \"x\", hash = \"b3:00\" } })",
+        "let f = 1\nformat = f\npackages = exact({})",
+    ] {
+        fs::write(&current, source).unwrap();
+        let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+            panic!("expected a lock diagnostic for {source}");
+        };
+        assert_eq!(diagnostic.code, "E0723");
+        assert!(diagnostic.message.contains(current.to_str().unwrap()));
+        assert!(diagnostic.help.unwrap().contains("correct the lock"));
+        assert_eq!(fs::read_to_string(&current).unwrap(), source);
+    }
+}
+
+#[test]
+fn package_loaders_summarize_the_selected_lock_error() {
+    let fixture = Fixture::new("lock-diagnostic").manifest(&[]).lock(&[]);
+    #[cfg(unix)]
+    let dir = {
+        let alias = fixture.dir.join("alias");
+        std::os::unix::fs::symlink(fixture.project(), &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let dir = fixture.project();
+    let path = dir.join(stav::lock::FILE_NAME);
+    for source in [
+        "format = 1\npackages = exact({ lib = { version = \"1\", url = \"u\", hash = \"b3:abc\" } })",
+        "format = 1\npackages = exact({ lib = { version = none, path = \"p\" } })",
+        "format = 2\npackages = exact({})",
+        "format = 1\npackages = { lib = {}, lib = {} }",
+        "format = [",
+    ] {
+        let direct = stav::lock::check(path.to_str().unwrap(), source).unwrap_err();
+        let first = direct.iter().next().unwrap();
+        assert_eq!(direct.file_name(first.file.unwrap()), path.to_str());
+        let expected = format!("`{}`: {}", path.display(), first.diagnostic.message);
+
+        let open = Packages::from_lock_with_documents(&dir, &fixture.cache, |selected| {
+            (selected == path).then(|| source.to_owned())
+        });
+        fs::write(&path, source).unwrap();
+        let disk = Packages::from_lock(&dir, &fixture.cache);
+        for result in [open, disk] {
+            let PackageError::Lock(error) = result.unwrap_err() else {
+                panic!("expected a lock diagnostic for {source}");
+            };
+            assert_eq!(error.code, "E0723");
+            assert_eq!(error.message, expected);
+            assert_eq!(
+                error.help.as_deref(),
+                Some("correct the lock document or restore a valid copy")
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_inputs_keep_the_unsaved_current_lock() {
+    let fixture = Fixture::new("open-lock")
+        .manifest(&[])
+        .lock(&[])
+        .file("main.stav", "struct Root {}\n");
+    let mut root = fixture.root(stav::Profile::Config);
+    let lock = fixture.project().join("stav.lock.stav");
+    let source = "# edited\nformat = 1\npackages = exact({})\n";
+    for saved in [true, false] {
+        if saved {
+            fs::write(&lock, "invalid on disk").unwrap();
+        } else {
+            fs::remove_file(&lock).unwrap();
+        }
+        let open = |path: &Path| (path == lock).then(|| source.to_owned());
+        assert!(
+            Packages::from_lock_with_manifests(fixture.project(), &fixture.cache, open).is_err()
+        );
+        root.packages = Some(
+            Packages::from_lock_with_documents(fixture.project(), &fixture.cache, open).unwrap(),
+        );
+        let checked = check(&fixture.host(), &root).unwrap();
+        assert!(
+            checked
+                .inputs()
+                .any(|input| input == (lock.as_path(), source))
+        );
+        assert_eq!(lock.exists(), saved);
+    }
+    let error = Packages::from_lock_with_documents(fixture.project(), &fixture.cache, |path| {
+        (path == lock).then(|| " ".repeat(stav::MAX_SOURCE_LEN + 1))
+    })
+    .unwrap_err();
+    assert!(
+        matches!(error, PackageError::Lock(d) if d.code == "E0723" && d.message.contains("larger than"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_link_requires_a_regular_file_or_a_possible_unsaved_target() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new("lock-link").manifest(&[]);
+    let lock = fixture.project().join("stav.lock.stav");
+    let source = "format = 1\npackages = exact({})\n";
+    fs::write(
+        fixture.project().join("stav.lock"),
+        r#"{"format":1,"packages":{}}"#,
+    )
+    .unwrap();
+    symlink("target", &lock).unwrap();
+    let load = || {
+        Packages::from_lock_with_documents(fixture.project(), &fixture.cache, |path| {
+            (path == lock).then(|| source.to_owned())
+        })
+    };
+    let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+        panic!("expected a dangling lock diagnostic");
+    };
+    assert_eq!(diagnostic.code, "E0723");
+    assert!(!diagnostic.help.unwrap().contains("stav fetch"));
+    assert!(load().unwrap().is_empty());
+    let target = fixture.project().join("target");
+    fs::write(&target, source).unwrap();
+    assert!(fixture.packages().unwrap().is_empty());
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    assert!(
+        matches!(load(), Err(PackageError::Lock(d)) if d.code == "E0723" && d.message.contains("not a regular file"))
+    );
+}
+
+#[test]
+fn only_stored_lock_names_supply_package_data() {
+    let fixture = Fixture::new("stored-lock").manifest(&[]);
+    fs::write(
+        fixture.project().join("STAV.LOCK.stav"),
+        "format = 1\npackages = exact({})\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.project().join("STAV.LOCK"),
+        r#"{"format":1,"packages":{}}"#,
+    )
+    .unwrap();
+    let PackageError::Lock(diagnostic) = fixture.packages().unwrap_err() else {
+        panic!("expected a missing or misspelled lock diagnostic");
+    };
+    assert_eq!(diagnostic.code, "E0723");
+    assert!(!diagnostic.help.unwrap().contains("convert"));
 }
 
 #[test]
@@ -1188,7 +1428,7 @@ fn the_inputs_list_the_manifest_the_lock_and_the_package_files() {
         "{paths:?}"
     );
     assert!(
-        paths.contains(&fixture.project().join("stav.lock")),
+        paths.contains(&fixture.project().join(stav::lock::FILE_NAME)),
         "{paths:?}"
     );
     assert!(
@@ -1201,7 +1441,8 @@ fn the_inputs_list_the_manifest_the_lock_and_the_package_files() {
     );
 }
 
-const PATH_LOCK: &str = "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"path\": \"../a\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n";
+const PATH_LOCK: &str =
+    "format = 1\npackages = exact({ a = { version = \"1.0.0\", path = \"../a\" } })\n";
 
 #[test]
 fn a_path_dependency_is_read_from_its_directory() {
@@ -1304,8 +1545,14 @@ fn dependency_manifest_callbacks_try_each_distinct_spelling_in_order() {
 #[test]
 fn checked_inputs_keep_each_path_alias_and_its_open_manifest() {
     let fixture = Fixture::new("aliased_inputs")
-        .manifest_text("name = \"root\"\nversion = \"1\"\ndeps.a.path = \"../a\"\ndeps.b.path = \"../b\"\n")
-        .lock_text(r#"{"format":1,"packages":{"a":{"path":"../a","version":"1"},"b":{"path":"../b","version":"1"}}}"#)
+        .manifest_text(
+            "name = \"root\"\nversion = \"1\"\ndeps.a.path = \"../a\"\ndeps.b.path = \"../b\"\n",
+        )
+        .lock_text(
+            r#"format = 1
+packages = exact({ a = { version = "1", path = "../a" }, b = { version = "1", path = "../b" } })
+"#,
+        )
         .local("storage", &[], &[])
         .file("main.stav", "struct Root {}\n");
     let storage = fixture.dir.join("storage");
@@ -1348,7 +1595,7 @@ fn checked_inputs_keep_each_path_alias_and_its_open_manifest() {
 #[test]
 fn checked_inputs_keep_the_exact_spelling_and_text_of_each_manifest() {
     let mut manifest = String::from("name = \"root\"\nversion = \"1\"\n");
-    let mut lock = serde_json::json!({"format": 1, "packages": {}});
+    let mut lock = Lock::new();
     let dependencies = [
         ("a", "./dep", "3"),
         ("b", "dep", "4"),
@@ -1358,11 +1605,17 @@ fn checked_inputs_keep_the_exact_spelling_and_text_of_each_manifest() {
     ];
     for (name, path, _) in dependencies {
         manifest.push_str(&format!("deps.{name}.path = \"{path}\"\n"));
-        lock["packages"][name] = serde_json::json!({"path": path, "version": "1"});
+        lock.packages.insert(
+            name.to_owned(),
+            LockEntry::Path {
+                path: path.to_owned(),
+                version: "1".to_owned(),
+            },
+        );
     }
     let fixture = Fixture::new("manifest_input_spellings")
         .manifest_text(&manifest)
-        .lock_text(&lock.to_string())
+        .lock_text(&lock.to_stav().unwrap())
         .file("main.stav", "struct Root {}\n");
     let tree = fixture.project().join("dep");
     fs::create_dir(&tree).unwrap();
@@ -1568,12 +1821,19 @@ fn a_path_dependency_without_a_manifest_is_reported() {
 
 #[test]
 fn the_root_manifest_settles_a_path_against_a_url() {
-    let lock = "{\n  \"format\": 1,\n  \"packages\": {\n    \"a\": {\n      \"path\": \"../a\",\n      \"version\": \"1.0.0\"\n    },\n    \"z\": {\n      \"hash\": \"b3:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"url\": \"https://e.com/b.tar.gz\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n";
+    let lock = format!(
+        r#"format = 1
+packages = exact({{
+  a = {{ version = "1.0.0", path = "../a" }},
+  z = {{ version = "1.0.0", url = "{B_URL}", hash = "{B_HASH}" }}
+}})
+"#
+    );
     let fixture = Fixture::new("path_wins")
         .manifest_text(
             "name = \"root\"\nversion = \"1.0.0\"\n\ndeps.a.path = \"../a\"\ndeps.z.url = \"https://e.com/b.tar.gz\"\n",
         )
-        .lock_text(lock)
+        .lock_text(&lock)
         .local("a", &[], &[("lib.stav", twice())])
         .package(
             "z",
@@ -1688,7 +1948,7 @@ fn package_reads_refuse_fifos_without_blocking() {
         for path in [
             cached.join("lib.stav"),
             cached.join("stav.pkg.stav"),
-            fixture.project().join("stav.lock"),
+            fixture.project().join(stav::lock::FILE_NAME),
             fixture.project().join("stav.pkg.stav"),
         ] {
             fs::remove_file(&path).unwrap();
@@ -1709,10 +1969,17 @@ fn package_reads_refuse_fifos_without_blocking() {
                 let error = fixture
                     .packages()
                     .expect_err("a FIFO is not a regular file");
-                assert!(
-                    matches!(error, PackageError::Io { path: ref failed, .. } if *failed == path),
-                    "{error}"
-                );
+                if path.ends_with(stav::lock::FILE_NAME) {
+                    assert!(
+                        matches!(&error, PackageError::Lock(d) if d.code == "E0723" && d.message.contains(path.to_str().unwrap())),
+                        "{error}"
+                    );
+                } else {
+                    assert!(
+                        matches!(&error, PackageError::Io { path: failed, .. } if *failed == path),
+                        "{error}"
+                    );
+                }
                 assert!(
                     error.to_string().contains("is not a regular file"),
                     "{error}"
@@ -2329,7 +2596,7 @@ fn manifest_paths_keep_the_first_reserved_name_through_directory_aliases() {
         error.contains(&cycle.metadata().unwrap_err().to_string()),
         "{error}"
     );
-    for name in ["demo.config.stav", "stav.lock.stav"] {
+    for name in ["demo.config.stav", "lock.stav"] {
         assert_eq!(manifest_path(&alias.join(name)).unwrap(), None);
     }
 }
@@ -3064,7 +3331,11 @@ fn a_readable_manifest_uses_open_text_when_its_expanded_link_is_too_long() {
     let target = "a".repeat(200);
     fs::write(short.join(&target), "name = \"a\"\nversion = \"1\"\n").unwrap();
     symlink(&target, short.join("stav.pkg.stav")).unwrap();
-    fs::write(short.join("stav.lock"), r#"{"format":1,"packages":{}}"#).unwrap();
+    fs::write(
+        short.join(stav::lock::FILE_NAME),
+        "format = 1\npackages = exact({})\n",
+    )
+    .unwrap();
     let manifest = dir.join("stav.pkg.stav");
     assert_eq!(
         dir.join(target).metadata().unwrap_err().raw_os_error(),

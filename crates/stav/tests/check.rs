@@ -193,7 +193,7 @@ fn missing_relative_extensions_explain_which_file_to_choose() {
 
 #[test]
 fn standard_imports_keep_the_literal_names_of_embedded_modules() {
-    for name in ["stav.pkg", "stav.pkg.stav"] {
+    for name in ["stav.pkg", "stav.pkg.stav", "stav.lock", "stav.lock.stav"] {
         let source = format!("import \"std/{name}\" as m\nstruct Root {{ n: Int = m.n }}\n");
         let supplied = fixture(&format!(
             "#- file main.stav\n{source}#- std {name}\nlet n = 1\n"
@@ -1225,4 +1225,34 @@ fn a_loader_lists_nothing_by_default() {
         list(&loader, None),
         Err(stav::LoadError::Other(_))
     ));
+}
+
+#[test]
+fn locks_cannot_supply_relative_or_package_program_source() {
+    for file in ["stav.lock", "stav.lock.stav"] {
+        for statement in [
+            format!("import \"./sub/{file}\" as pins"),
+            format!("include \"./sub/{file}\""),
+            format!("import \"pkg/util/sub/{file}\" as pins"),
+        ] {
+            let fixture = fixture(&format!("{statement}\nstruct Root {{}}\n"));
+            let errors = check(&fixture.host, &fixture.root).unwrap_err();
+            let diagnostics: Vec<_> = errors.iter().collect();
+            assert_eq!(diagnostics.len(), 1, "{errors}");
+            assert_eq!(diagnostics[0].diagnostic.code, "E0704");
+            assert!(errors.to_string().contains("package lock"), "{errors}");
+            if file == "stav.lock" && statement.contains("./") {
+                assert!(errors.to_string().contains("stav fetch"), "{errors}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lock_imports_outside_the_root_report_the_boundary_first() {
+    for name in ["stav.lock", "stav.lock.stav"] {
+        let fixture = fixture(&format!("import \"../{name}\" as pins\nstruct Root {{}}\n"));
+        let errors = check(&fixture.host, &fixture.root).unwrap_err();
+        assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0702");
+    }
 }

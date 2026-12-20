@@ -5,4 +5,4 @@ expression: "stav(&dir, &[\"fetch\", \"--message-format\", \"json\"], \"\")"
 status: 1
 --- stdout
 --- stderr
-{"code":"E0723","severity":"error","message":"`./stav.lock` has the lock format 2, but this Stav reads format 1","labels":[],"notes":[],"help":null}
+{"code":"E0723","severity":"error","message":"has the lock format 2, but this Stav reads format 1","labels":[{"file":"./stav.lock.stav","start":{"line":1,"col":10},"end":{"line":1,"col":11},"message":"","primary":true}],"notes":[],"help":"use a Stav version that reads this format or restore a compatible lock with the intended pins"}

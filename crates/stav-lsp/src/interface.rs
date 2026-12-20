@@ -18,7 +18,7 @@ use std::{env, process};
 
 use serde_json::{Value, json};
 use stav::ast::{Expr, Item, Key, Stmt};
-use stav::packages::{manifest_path, manifest_path_on_disk};
+use stav::packages::{reserved_path, reserved_path_on_disk, reserved_spelling};
 use stav::{Diagnostic, Diagnostics, Host, ImportRoot, Loader, RelPath, RootSpec, Span, TokenKind};
 
 /// The largest interface that is read or downloaded, in bytes.
@@ -155,11 +155,11 @@ pub fn invalid(named: &Named, text: &str, errors: &stav::Diagnostics) -> Diagnos
 /// Returns `E0729` for a `#! host` directive after the leading lines of the
 /// file or a second one, for a `stav.host` that holds anything but one
 /// `host` field with a plain string, and for a reference of no valid form
-/// or a path that leaves its repository or has an ambiguous manifest spelling.
+/// or a path that leaves its repository or has an ambiguous reserved spelling.
 /// Returns `E0701` when the spelling of the file being checked is ambiguous.
 pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
     let start = Span { start: 0, end: 0 };
-    if manifest_path(path)
+    if reserved_path(path)
         .map_err(|error| NamingError {
             site: Site::Directive(start),
             diagnostic: Box::new(Diagnostic::error("E0701", start, error.to_string())),
@@ -498,10 +498,10 @@ fn is_repository(dir: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns `E0727` if the origin selects a current or legacy package manifest
+/// Returns `E0727` if the origin selects a current or legacy package manifest or lock
 /// or cannot name a regular file, including an unsaved file in an existing
 /// directory. Otherwise returns any errors reported by
-/// [`Host::from_interface_at`] or [`Host::from_interface`].
+/// [`Host::from_selected_interface`].
 pub fn read_host(
     origin: &Path,
     text: &str,
@@ -513,10 +513,16 @@ pub fn read_host(
         let diagnostic = Diagnostic::error("E0727", Span { start: 0, end: 0 }, message);
         return Err(Diagnostics::single(name, text, diagnostic));
     }
-    match place(origin, root) {
-        Some(path) => Host::from_interface_at(&name, text, loader, &ImportRoot::new(root), &path),
-        None => Host::from_interface(&name, text, loader),
-    }
+    let selected = reserved_spelling(origin.to_owned());
+    let path = place(&selected, root);
+    let root = ImportRoot::new(root);
+    Host::from_selected_interface(
+        &name,
+        text,
+        loader,
+        &selected,
+        path.as_ref().map(|path| (&root, path)),
+    )
 }
 
 /// Returns the path of `file` inside the directory `root`, or `None` when
@@ -573,24 +579,31 @@ fn check_interface_path(
     lookup_error: Option<&std::io::Error>,
 ) -> Result<(), String> {
     let role = if supplied {
-        manifest_path(path).map_err(|error| error.to_string())
+        reserved_path(path).map_err(|error| error.to_string())
     } else {
-        manifest_path_on_disk(path).map_err(|inspection| match lookup_error {
+        reserved_path_on_disk(path).map_err(|inspection| match lookup_error {
             Some(lookup) if lookup.kind() != inspection.kind() => format!("{lookup}. {inspection}"),
             _ => inspection.to_string(),
         })
     }?;
-    let Some(manifest) = role else {
+    let Some(role) = role else {
         return Ok(());
     };
-    let reason = if stav::manifest::is_manifest(&manifest) {
+    let reason = if stav::manifest::is_manifest(&role) {
         "a package manifest cannot serve as a host interface"
+    } else if stav::lock::is_lock(&role) {
+        "a package lock cannot serve as a host interface"
+    } else if role.ends_with(stav::lock::LEGACY_FILE_NAME) {
+        &format!(
+            "a legacy package lock cannot serve as a host interface: {}",
+            stav::packages::legacy_lock_help(&role)
+        )
     } else {
         LEGACY_INTERFACE_ERROR
     };
     let shown = path.display();
     if let Some(error) = lookup_error {
-        if !supplied || manifest.symlink_metadata().is_ok() {
+        if !supplied || role.symlink_metadata().is_ok() {
             return Err(format!("cannot read `{shown}`: {error}. {reason}"));
         }
         if error.kind() != std::io::ErrorKind::NotFound {
@@ -619,10 +632,10 @@ fn check_supplied_interface(path: &Path) -> Result<(), String> {
 fn check_referenced_interface(path: &Path) -> Result<(), String> {
     let metadata = path.metadata();
     check_interface_path(path, false, metadata.as_ref().err())?;
-    // A reference to a missing manifest filename still reports the lookup
+    // A reference to a missing reserved filename still reports the lookup
     // failure at the reference. A cached link to it cannot be refreshed.
     if let Err(error) = metadata
-        && manifest_path(path)
+        && reserved_path(path)
             .map_err(|error| error.to_string())?
             .is_some()
     {
@@ -634,7 +647,7 @@ fn check_referenced_interface(path: &Path) -> Result<(), String> {
 /// Reads the regular file at `path`, which must hold UTF-8 text of at most
 /// `limit` bytes. The file's type is checked before it is opened, because
 /// opening a FIFO blocks.
-fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
+pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<String, String> {
     let metadata = fs::metadata(path);
     check_interface_path(path, false, metadata.as_ref().err())?;
     let shown = path.display();
@@ -823,7 +836,7 @@ impl Store {
     /// Returns the cache path if it can be selected as an interface.
     pub(crate) fn checked_cache_path(&self, url: &str) -> Result<PathBuf, String> {
         let path = self.cache_path(url);
-        // The hash filename is ordinary. A file link can select a manifest.
+        // The hash filename is ordinary. A file link can select a package document.
         if path.is_symlink() {
             check_referenced_interface(&path)?;
         }

@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::source::{is_manifest, read_file, read_stream};
+use crate::source::{read_file, read_stream, reserved_path, verify_document};
 
 use crate::report::Emitter;
 use crate::{Status, io_error, read_error};
@@ -47,14 +47,7 @@ pub(crate) fn run(paths: &[PathBuf], check: bool, emitter: &Emitter) -> io::Resu
 /// directory, symbolic links and entries whose names start with a dot are
 /// skipped.
 fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            is_manifest(path)?;
-            return Err(read_error(path, &error));
-        }
-    };
-    if !metadata.is_dir() {
+    if !path.is_dir() {
         files.push(path.to_owned());
         return Ok(());
     }
@@ -78,7 +71,10 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Status> {
-    let text = if is_manifest(path)? {
+    let text = if let Some(role) = reserved_path(path)? {
+        if !verify_document(path, &role, emitter)? {
+            return Ok(Status::Failure);
+        }
         read_file(path)?
     } else {
         let file = File::open(path).map_err(|e| read_error(path, &e))?;

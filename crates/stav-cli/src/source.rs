@@ -8,10 +8,10 @@ use stav::MAX_SOURCE_LEN;
 
 use crate::read_error;
 
-/// Identifies the entry supplying a manifest role, keeping disk lookup failures
+/// Identifies the entry supplying a reserved role, keeping disk lookup failures
 /// alongside errors inspecting the link chain.
-pub(crate) fn manifest_path(path: &Path) -> io::Result<Option<PathBuf>> {
-    stav::packages::manifest_path_on_disk(path).or_else(|error| {
+pub(crate) fn reserved_path(path: &Path) -> io::Result<Option<PathBuf>> {
+    stav::packages::reserved_path_on_disk(path).or_else(|error| {
         let Err(cause) = path.metadata() else {
             return Err(error);
         };
@@ -31,22 +31,47 @@ pub(crate) fn manifest_path(path: &Path) -> io::Result<Option<PathBuf>> {
 
 /// Finds a legacy entry on the inspected portion of an unresolved file link chain.
 pub(crate) fn legacy_link(path: &Path) -> Option<PathBuf> {
-    stav::packages::file_link_paths(path)
-        .find(|hop| hop.ends_with("stav.pkg") && hop.symlink_metadata().is_ok())
+    stav::packages::file_link_paths(path).find(|hop| {
+        (hop.ends_with("stav.pkg") || hop.ends_with(stav::lock::LEGACY_FILE_NAME))
+            && hop.symlink_metadata().is_ok()
+    })
 }
 
-/// Classifies the entry before any source read and reports a legacy manifest.
-pub(crate) fn is_manifest(path: &Path) -> io::Result<bool> {
-    let Some(manifest) = manifest_path(path)? else {
+/// Verifies the selected document. Returns false after reporting a legacy lock.
+///
+/// # Errors
+///
+/// Returns a lookup error, legacy manifest guidance or a diagnostic write error.
+pub(crate) fn verify_document(
+    path: &Path,
+    role: &Path,
+    emitter: &crate::report::Emitter,
+) -> io::Result<bool> {
+    if role.ends_with(stav::lock::LEGACY_FILE_NAME) {
+        let cached = crate::cache::Cache::discover()
+            .is_ok_and(|cache| stav::packages::in_package_cache(path, &cache.pkgs()));
+        let help = if cached {
+            "work in a local copy with the intended JSON in an independent regular `stav.lock` and `stav.lock.stav` unused, then run `stav fetch`".to_owned()
+        } else {
+            stav::packages::legacy_lock_help(role)
+        };
+        let mut diagnostic = stav::Diagnostic::error(
+            "E0723",
+            stav::Span { start: 0, end: 0 },
+            format!("`{}` is a legacy package lock", path.display()),
+        )
+        .with_help(help);
+        if let Err(cause) = path.metadata() {
+            diagnostic = diagnostic.with_note(read_error(path, &cause).to_string());
+        }
+        if path != role {
+            diagnostic =
+                diagnostic.with_note(format!("the selected file refers to `{}`", role.display()));
+        }
+        emitter.diagnostic(&diagnostic)?;
         return Ok(false);
-    };
-    verify_manifest(path, &manifest)?;
-    Ok(true)
-}
-
-/// Requires a manifest selected on disk to exist and reports legacy migration obstacles.
-pub(crate) fn verify_manifest(path: &Path, role: &Path) -> io::Result<()> {
-    if !stav::manifest::is_manifest(role) {
+    }
+    if role.ends_with("stav.pkg") {
         let guidance = role
             .parent()
             .and_then(|dir| crate::cache::legacy_manifest(dir, Some(path)));
@@ -66,7 +91,7 @@ pub(crate) fn verify_manifest(path: &Path, role: &Path) -> io::Result<()> {
         ));
     }
     path.metadata().map_err(|error| read_error(path, &error))?;
-    Ok(())
+    Ok(true)
 }
 
 /// Reads a regular source file, including a package manifest read as data.

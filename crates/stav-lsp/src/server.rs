@@ -1,7 +1,7 @@
 //! The state of the server and its answer to each message.
 
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use stav::packages::{
-    exact_entry_metadata, file_link_paths, file_target_until, manifest_path, manifest_spelling,
-    read_entry_metadata, requested_file_link_paths, spelled_parent, stored_path,
+    exact_entry_metadata, file_link_paths, file_target_until, read_entry_metadata,
+    requested_file_link_paths, reserved_path, reserved_spelling, spelled_parent, stored_path,
 };
 use stav::{
     Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
@@ -126,29 +126,33 @@ struct Document {
     /// Rewalking every open document for each missing marker took 1.188 s
     /// to refresh 48 documents with distinct directory spellings in a debug
     /// build, compared with 0.209 s for one spelling.
-    manifest_paths: OnceCell<Option<ManifestBufferPaths>>,
+    reserved_paths: OnceCell<Option<PackageBufferPaths>>,
     text: String,
     analysis: Option<Analysis>,
-    /// Manifest links from the last selected analysis survive unrelated buffer edits.
-    manifest_targets: BTreeSet<PathBuf>,
+    /// Package document links from the last selected analysis survive unrelated buffer edits.
+    package_targets: BTreeSet<PathBuf>,
 }
 
 /// The logical entry selected by the editor and the file links through which
-/// its text can supply a manifest. A reserved entry ends the matching chain.
-struct ManifestBufferPaths {
+/// its text can supply a package document. A reserved entry ends the matching chain.
+struct PackageBufferPaths {
     selected: PathBuf,
     links: Vec<PathBuf>,
 }
 
+fn current_package_document(path: &Path) -> bool {
+    stav::manifest::is_manifest(path) || stav::lock::is_lock(path)
+}
+
 impl Document {
-    fn manifest_paths(&self) -> Option<&ManifestBufferPaths> {
-        self.manifest_paths
+    fn reserved_paths(&self) -> Option<&PackageBufferPaths> {
+        self.reserved_paths
             .get_or_init(|| {
                 let path = self.file_path()?;
-                let manifest = manifest_path(path).ok()?;
-                Some(ManifestBufferPaths {
+                let role = reserved_path(path).ok()?;
+                Some(PackageBufferPaths {
                     selected: logical_path(path),
-                    links: buffer_link_paths(path, manifest.as_deref()).collect(),
+                    links: buffer_link_paths(path, role.as_deref()).collect(),
                 })
             })
             .as_ref()
@@ -165,31 +169,39 @@ impl Document {
         self.path.as_deref()
     }
 
-    fn manifest(&self) -> std::io::Result<Option<PathBuf>> {
+    fn reserved(&self, uri: &str) -> std::io::Result<Option<PathBuf>> {
         let Some(path) = self.path.as_deref() else {
+            if uri::local_file_resource(uri).is_some() {
+                return Err(std::io::Error::other(
+                    "invalid local file URI. Use an absolute UTF-8 filename with valid percent escapes and remove any query or fragment. Encode a literal `?` as `%3F` and `#` as `%23`",
+                ));
+            }
             return Ok(None);
         };
-        if let Some(manifest) = manifest_path(path)? {
+        if let Some(role) = reserved_path(path)? {
             if path.is_file() {
-                return Ok(Some(manifest));
+                return Ok(Some(role));
             }
-            let current = stav::manifest::is_manifest(&manifest);
+            let current = current_package_document(&role);
             let target = file_target_until(path, |hop| {
-                // A stored manifest link is editable at its own name even if broken.
+                // A stored package document link is editable at its own name even if broken.
                 (!current
                     || (hop == path
                         && hop.is_symlink()
                         && hop
                             .metadata()
                             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)))
-                    && manifest_spelling(hop.to_owned()) == manifest
+                    && reserved_spelling(hop.to_owned()) == role
             });
             if target.is_some() {
-                return Ok(Some(manifest));
+                return Ok(Some(role));
             }
         } else if path.is_file()
-            || !file_link_paths(path)
-                .any(|hop| stav::manifest::is_manifest(&hop) || hop.ends_with("stav.pkg"))
+            || !file_link_paths(path).any(|hop| {
+                current_package_document(&hop)
+                    || hop.ends_with("stav.pkg")
+                    || hop.ends_with(stav::lock::LEGACY_FILE_NAME)
+            })
         {
             return Ok(None);
         }
@@ -203,10 +215,10 @@ impl Document {
         ))
     }
 
-    fn skip_syntax_queries(&self) -> bool {
-        match self.manifest() {
+    fn skip_syntax_queries(&self, uri: &str) -> bool {
+        match self.reserved(uri) {
             Ok(Some(path)) => {
-                !stav::manifest::is_manifest(&path) || self.text.len() > stav::MAX_SOURCE_LEN
+                !current_package_document(&path) || self.text.len() > stav::MAX_SOURCE_LEN
             }
             Ok(None) => false,
             Err(_) => true,
@@ -226,7 +238,7 @@ struct OpenProgram<'a> {
 
 struct Analysis {
     document_uri: String,
-    manifest_targets: BTreeSet<PathBuf>,
+    package_targets: BTreeSet<PathBuf>,
     checked: Checked,
     file: Option<FileId>,
     /// Whether the root is a configuration root, which has a value.
@@ -435,10 +447,10 @@ impl Server {
                     Document {
                         path: uri::to_path(&uri),
                         buffer_key: OnceCell::new(),
-                        manifest_paths: OnceCell::new(),
+                        reserved_paths: OnceCell::new(),
                         text: text.to_owned(),
                         analysis: None,
-                        manifest_targets: BTreeSet::new(),
+                        package_targets: BTreeSet::new(),
                     },
                 );
                 self.changed(uri, true);
@@ -450,7 +462,7 @@ impl Server {
                     .and_then(|change| change["text"].as_str());
                 if let (Some(text), Some(document)) = (text, self.documents.get_mut(&uri)) {
                     document.text = text.to_owned();
-                    document.manifest_targets.clear();
+                    document.package_targets.clear();
                     self.changed(uri, false);
                 }
             }
@@ -472,12 +484,12 @@ impl Server {
         if uri::to_path(&uri)
             .filter(|path| buffer_target(path).is_some())
             .is_some_and(|path| {
-                let Ok(manifest) = manifest_path(&path) else {
+                let Ok(role) = reserved_path(&path) else {
                     return false;
                 };
-                manifest.as_deref().is_some_and(stav::manifest::is_manifest)
+                role.as_deref().is_some_and(current_package_document)
                     || (opened_or_closed
-                        && manifest
+                        && role
                             .as_deref()
                             .unwrap_or(&path)
                             .metadata()
@@ -485,11 +497,11 @@ impl Server {
                     || (self
                         .documents
                         .values()
-                        .any(|doc| !doc.manifest_targets.is_empty())
-                        && buffer_link_paths(&path, manifest.as_deref()).any(|hop| {
+                        .any(|doc| !doc.package_targets.is_empty())
+                        && buffer_link_paths(&path, role.as_deref()).any(|hop| {
                             self.documents
                                 .values()
-                                .flat_map(|doc| &doc.manifest_targets)
+                                .flat_map(|doc| &doc.package_targets)
                                 .any(|target| same_logical_entry(target, &hop))
                         }))
             })
@@ -510,7 +522,7 @@ impl Server {
         self.unsaved_manifests.get_mut().clear();
         for document in self.documents.values_mut() {
             document.buffer_key.take();
-            document.manifest_paths.take();
+            document.reserved_paths.take();
             document.analysis = None;
         }
     }
@@ -623,7 +635,7 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return Value::Null;
         };
-        if document.skip_syntax_queries() {
+        if document.skip_syntax_queries(uri) {
             return json!([]);
         }
         let Ok(formatted) = stav::format(&document.text) else {
@@ -643,7 +655,7 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return Value::Null;
         };
-        if document.skip_syntax_queries() {
+        if document.skip_syntax_queries(uri) {
             return json!([]);
         }
         let parsed = stav::parse(&document.text);
@@ -660,15 +672,20 @@ impl Server {
         let Some(document) = self.documents.get(uri) else {
             return json!({"data": data});
         };
-        let Ok(manifest) = document.manifest() else {
+        let Ok(role) = document.reserved(uri) else {
             return json!({"data": data});
         };
-        let highlights = if let Some(manifest) = manifest {
-            if !stav::manifest::is_manifest(&manifest) || document.text.len() > stav::MAX_SOURCE_LEN
-            {
+        let highlights = if let Some(role) = role {
+            if document.text.len() > stav::MAX_SOURCE_LEN {
                 return json!({"data": data});
             }
-            stav::manifest::highlight(&document.text)
+            if stav::lock::is_lock(&role) {
+                stav::lock::highlight(&document.text)
+            } else if stav::manifest::is_manifest(&role) {
+                stav::manifest::highlight(&document.text)
+            } else {
+                return json!({"data": data});
+            }
         } else if let Some((analysis, file)) = document
             .analysis
             .as_ref()
@@ -723,19 +740,19 @@ impl Server {
         }
         let mut analysis = document
             .file_path()
-            .filter(|path| matches!(manifest_path(path), Ok(None)))
+            .filter(|path| matches!(reserved_path(path), Ok(None)))
             .map(|path| {
                 self.analysis_of(OpenProgram {
-                    stored: &manifest_spelling(path.to_owned()),
+                    stored: &reserved_spelling(path.to_owned()),
                     selected: path,
                     uri,
                     text: &document.text,
                 })
             });
         if let Some(document) = self.documents.get_mut(uri) {
-            document.manifest_targets = analysis
+            document.package_targets = analysis
                 .as_mut()
-                .map(|analysis| std::mem::take(&mut analysis.manifest_targets))
+                .map(|analysis| std::mem::take(&mut analysis.package_targets))
                 .unwrap_or_default();
             document.analysis = analysis;
         }
@@ -825,7 +842,7 @@ impl Server {
         let mut analysis =
             self.root_analysis(document.stored, document, declares_root(document.text));
         analysis.blocked = true;
-        analysis.manifest_targets.clear();
+        analysis.package_targets.clear();
         analysis.extra = extra;
         analysis
     }
@@ -1057,7 +1074,7 @@ impl Server {
                 .filter(|p| {
                     p.extension().is_some_and(|e| e == "stav")
                         && p != path
-                        && matches!(manifest_path(p), Ok(None))
+                        && matches!(reserved_path(p), Ok(None))
                 })
                 .collect();
             candidates.sort();
@@ -1096,10 +1113,14 @@ impl Server {
             .unsaved_manifests
             .borrow_mut()
             .entry(path.as_os_str().to_owned())
-            .or_insert_with(|| !present(path) && self.open_manifest(path, |_| {}).is_some())
+            .or_insert_with(|| !present(path) && self.open_package_document(path, |_| {}).is_some())
     }
 
-    fn open_manifest(&self, path: &Path, mut on_target: impl FnMut(&Path)) -> Option<(&str, &str)> {
+    fn open_package_document(
+        &self,
+        path: &Path,
+        mut on_target: impl FnMut(&Path),
+    ) -> Option<(&str, &str)> {
         buffer_target(path)?;
         let exact = |path: &Path| {
             self.documents
@@ -1124,7 +1145,7 @@ impl Server {
                             && doc.file_path().is_some()
                     })
                 };
-                let hop = manifest_spelling(requested);
+                let hop = reserved_spelling(requested);
                 let logical = logical_path(&hop);
                 if hop != path {
                     on_target(&logical);
@@ -1142,12 +1163,12 @@ impl Server {
                     .or_else(|| exact(&logical))
                     .or_else(|| {
                         self.documents.iter().find(|(_, doc)| {
-                            doc.manifest_paths().is_some_and(|p| matches(&p.selected))
+                            doc.reserved_paths().is_some_and(|p| matches(&p.selected))
                         })
                     })
                     .or_else(|| {
                         self.documents.iter().find(|(_, doc)| {
-                            doc.manifest_paths()
+                            doc.reserved_paths()
                                 .is_some_and(|p| p.links.iter().any(|hop| matches(hop)))
                         })
                     })
@@ -1166,12 +1187,7 @@ impl Server {
         {
             return Some(document.text.clone());
         }
-        let metadata = std::fs::metadata(path).ok()?;
-        let small = usize::try_from(metadata.len()).is_ok_and(|len| len <= stav::MAX_SOURCE_LEN);
-        if !metadata.is_file() || !small {
-            return None;
-        }
-        std::fs::read_to_string(path).ok()
+        interface::read_limited(path, stav::MAX_SOURCE_LEN as u64).ok()
     }
 
     /// Returns the loader of a root: the open documents from the editor,
@@ -1245,22 +1261,35 @@ impl Server {
         let spelled = spelled_parent(entry).filter(|parent| parent == dir);
         let dir = spelled.as_deref().unwrap_or(dir);
         if self.has_manifest(&dir.join(stav::manifest::FILE_NAME)) {
+            let open_lock_uri = Cell::new(None);
             match package_cache().map(|cache| {
-                Packages::from_lock_with_manifests(dir, cache, |path| {
-                    self.open_manifest(path, |target| {
+                Packages::from_lock_with_documents(dir, cache, |path| {
+                    self.open_package_document(path, |target| {
                         targets.borrow_mut().insert(target.to_owned());
                     })
-                    .map(|(_, source)| source.to_owned())
+                    .map(|(uri, source)| {
+                        if stav::lock::is_lock(path) {
+                            open_lock_uri.set(Some(uri));
+                        }
+                        source.to_owned()
+                    })
                 })
             }) {
                 Some(Ok(packages)) => root.packages = Some(packages),
                 Some(Err(PackageError::Manifest(errors))) => {
-                    extra = self.manifest_diagnostics(&errors, None);
+                    extra = self.package_diagnostics(&errors, None);
                 }
                 Some(Err(PackageError::Lock(mut diagnostic))) => {
                     diagnostic.message =
                         format!("the packages cannot be used: {}", diagnostic.message);
-                    extra.push(plain_diagnostic(&index, &diagnostic));
+                    let mut value = plain_diagnostic(&index, &diagnostic);
+                    if let Some(uri) = open_lock_uri.get() {
+                        value["relatedInformation"] = json!([{
+                            "location": {"uri": uri, "range": range(&index, diagnostic.span)},
+                            "message": "the selected package lock",
+                        }]);
+                    }
+                    extra.push(value);
                 }
                 Some(Err(error)) => {
                     extra.push(problem(format!("the packages cannot be used: {error}")))
@@ -1286,7 +1315,7 @@ impl Server {
             .map(|(file, _)| file);
         Analysis {
             document_uri: document.uri.to_owned(),
-            manifest_targets: targets.into_inner(),
+            package_targets: targets.into_inner(),
             checked,
             file,
             config,
@@ -1356,7 +1385,9 @@ impl Server {
         }
         let current = dir.join(stav::manifest::FILE_NAME);
         let guidance = match read_entry_metadata(&current, false) {
-            Ok(None) if !present(&current) && self.open_manifest(&current, |_| {}).is_none() => {
+            Ok(None)
+                if !present(&current) && self.open_package_document(&current, |_| {}).is_none() =>
+            {
                 guidance
             }
             Ok(_) => Some(
@@ -1371,13 +1402,38 @@ impl Server {
         }
     }
 
+    fn legacy_lock_diagnostic(&self, role: &Path, path: &Path) -> stav::Diagnostic {
+        let current = role.with_file_name(stav::lock::FILE_NAME);
+        let help = if package_cache()
+            .is_some_and(|cache| stav::packages::in_package_cache(path, &cache))
+        {
+            "work in a local copy with the intended JSON in an independent regular `stav.lock` and `stav.lock.stav` unused, then run `stav fetch`".to_owned()
+        } else if !present(&current) && self.open_package_document(&current, |_| {}).is_some() {
+            "review and preserve the open `stav.lock.stav` and the intended JSON pins before running `stav fetch`. For JSON conversion, keep only an independent regular `stav.lock` on disk".to_owned()
+        } else {
+            stav::packages::legacy_lock_help(role)
+        };
+        let mut diagnostic = stav::Diagnostic::error(
+            "E0723",
+            Span { start: 0, end: 0 },
+            format!("`{}` is a legacy package lock", role.display()),
+        )
+        .with_help(help);
+        if role.symlink_metadata().is_ok()
+            && let Err(cause) = path.metadata()
+        {
+            diagnostic = diagnostic.with_note(format!("cannot read `{}`: {cause}", path.display()));
+        }
+        diagnostic
+    }
+
     fn document_diagnostics(&mut self, uri: &str) -> Vec<Value> {
         self.analyze(uri);
         let Some(document) = self.documents.get(uri) else {
             return Vec::new();
         };
-        let manifest = match document.manifest() {
-            Ok(manifest) => manifest,
+        let role = match document.reserved(uri) {
+            Ok(role) => role,
             Err(error) => {
                 let diagnostic =
                     stav::Diagnostic::error("E0701", Span { start: 0, end: 0 }, error.to_string());
@@ -1388,23 +1444,28 @@ impl Server {
             }
         };
         if let Some(path) = document.path.as_deref()
-            && let Some(manifest) = manifest
+            && let Some(role) = role
         {
-            if !stav::manifest::is_manifest(&manifest) {
-                let diagnostic = self.legacy_diagnostic(&manifest, path);
+            let name = path.display().to_string();
+            let checked = if stav::lock::is_lock(&role) {
+                stav::lock::check(&name, &document.text).map(|_| ())
+            } else if stav::manifest::is_manifest(&role) {
+                stav::packages::check_manifest(path, &document.text, package_cache().as_deref())
+                    .map(|_| ())
+            } else {
+                let diagnostic = if role.ends_with(stav::lock::LEGACY_FILE_NAME) {
+                    self.legacy_lock_diagnostic(&role, path)
+                } else {
+                    self.legacy_diagnostic(&role, path)
+                };
                 return vec![plain_diagnostic(
                     &LineIndex::new("", self.encoding),
                     &diagnostic,
                 )];
-            }
-            let name = path.display().to_string();
-            return match stav::packages::check_manifest(
-                path,
-                &document.text,
-                package_cache().as_deref(),
-            ) {
+            };
+            return match checked {
                 Ok(_) => Vec::new(),
-                Err(errors) => self.manifest_diagnostics(&errors, Some((&name, uri))),
+                Err(errors) => self.package_diagnostics(&errors, Some((&name, uri))),
             };
         }
         let Some(analysis) = &document.analysis else {
@@ -1512,9 +1573,9 @@ impl Server {
         found
     }
 
-    /// Renders manifest spans against the source retained by the checker. A
+    /// Renders package document spans against the source retained by the checker. A
     /// consuming program links to the primary span as well as the labels.
-    fn manifest_diagnostics(
+    fn package_diagnostics(
         &self,
         errors: &Diagnostics,
         document: Option<(&str, &str)>,
@@ -1538,7 +1599,7 @@ impl Server {
         };
         let uri = document
             .map(|(_, uri)| uri)
-            .or_else(|| self.open_manifest(path, |_| {}).map(|(uri, _)| uri))
+            .or_else(|| self.open_package_document(path, |_| {}).map(|(uri, _)| uri))
             .map_or_else(|| uri::from_path(&disk_path), str::to_owned);
         let name = self
             .documents
@@ -1732,7 +1793,7 @@ fn site_span(named: &Named) -> Span {
 /// Returns the location of `diagnostic` in the file at `path`, which the
 /// server reads from disk.
 fn file_location(path: &Path, diagnostic: &stav::Diagnostic, encoding: Encoding) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = interface::read_limited(path, stav::MAX_SOURCE_LEN as u64).ok()?;
     let index = LineIndex::new(&text, encoding);
     Some(json!({"uri": uri::from_path(path), "range": range(&index, diagnostic.span)}))
 }
@@ -1819,17 +1880,17 @@ fn present(path: &Path) -> bool {
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Keeps a manifest buffer distinct from the program file it may link to.
+/// Keeps a package document buffer distinct from the program file it may link to.
 fn buffer_key(path: &Path) -> Option<PathBuf> {
     Some(logical_path(&buffer_target(path)?))
 }
 
-/// A verified regular manifest can supply its own text even when expanding
+/// A verified regular package document can supply its own text even when expanding
 /// its symlink would exceed the platform's path length limit.
 fn buffer_target(path: &Path) -> Option<Cow<'_, Path>> {
-    if let Some(manifest) = manifest_path(path).ok()? {
+    if let Some(role) = reserved_path(path).ok()? {
         return (path.is_file() || file_target_until(path, |_| false).is_some())
-            .then_some(Cow::Owned(manifest));
+            .then_some(Cow::Owned(role));
     }
     file_target_until(path, |_| false)
 }
@@ -1868,11 +1929,11 @@ fn same_logical_entry(left: &Path, right: &Path) -> bool {
     false
 }
 
-/// A manifest's open buffer represents that manifest, even when another
-/// manifest uses the same backing file.
+/// A package document's buffer represents its selected entry even when another
+/// package document uses the same backing file.
 fn buffer_link_paths<'a>(
     path: &'a Path,
-    manifest: Option<&'a Path>,
+    role: Option<&'a Path>,
 ) -> impl Iterator<Item = PathBuf> + 'a {
     let mut links = file_link_paths(path);
     let mut done = false;
@@ -1881,7 +1942,7 @@ fn buffer_link_paths<'a>(
             return None;
         }
         let hop = links.next()?;
-        done = Some(hop.as_path()) == manifest;
+        done = Some(hop.as_path()) == role;
         Some(logical_path(&hop))
     })
 }

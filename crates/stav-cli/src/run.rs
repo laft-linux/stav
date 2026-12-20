@@ -119,26 +119,19 @@ pub(crate) struct EvalArgs {
 /// cannot be written.
 pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
     let entry = &args.root.source.entry;
-    let selected = if entry.is_dir() {
-        if crate::cache::has_manifest(entry)? {
-            Some(entry.join(stav::manifest::FILE_NAME))
-        } else {
-            let old = entry.join("stav.pkg");
-            stav::packages::read_entry_metadata(&old, false)
-                .map_err(|error| read_error(&old, &error))?
-                .map(|_| old)
+    let root = args.root.source.root_dir.as_deref();
+    if entry.is_dir() {
+        if let Some(manifest) = first_document(entry, &[stav::manifest::FILE_NAME, "stav.pkg"])?
+            && let Some(status) = document_command(
+                &manifest,
+                root,
+                DocumentAction::CheckPackage(entry),
+                emitter,
+            )?
+        {
+            return Ok(status);
         }
-    } else {
-        Some(entry.clone())
-    };
-    if let Some(path) = selected
-        && let Some(status) = manifest_command(
-            &path,
-            args.root.source.root_dir.as_deref(),
-            ManifestAction::Check,
-            emitter,
-        )?
-    {
+    } else if let Some(status) = document_command(entry, root, DocumentAction::Check, emitter)? {
         return Ok(status);
     }
     if let Some(status) = hosted::check_interface(&args.root.source, emitter)? {
@@ -158,27 +151,43 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
     }
 }
 
-/// How a command handles a current manifest after checking its location.
-pub(crate) enum ManifestAction {
+/// Returns the first stored document in order of preference, including dangling links.
+fn first_document(dir: &Path, names: &[&str]) -> io::Result<Option<PathBuf>> {
+    for name in names {
+        let path = dir.join(name);
+        if stav::packages::read_entry_metadata(&path, false)
+            .map_err(|error| read_error(&path, &error))?
+            .is_some()
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// How a command handles a package document after checking its location.
+pub(crate) enum DocumentAction<'a> {
     /// Check the selected text against the package schema.
     Check,
-    /// Report that a manifest cannot supply program source for this action.
+    /// Check the manifest and any lock in the selected package directory.
+    CheckPackage(&'a Path),
+    /// Report that a package document cannot supply program source for this action.
     Refuse(&'static str),
 }
 
-/// Handles a manifest before a command reads its entry as program source.
-pub(crate) fn manifest_command(
+/// Handles a package document before a command reads its entry as program source.
+pub(crate) fn document_command(
     path: &Path,
     dir: Option<&Path>,
-    action: ManifestAction,
+    action: DocumentAction<'_>,
     emitter: &Emitter,
 ) -> io::Result<Option<Status>> {
-    let Some(role) = crate::source::manifest_path(path).transpose() else {
+    let Some(role) = crate::source::reserved_path(path).transpose() else {
         return Ok(None);
     };
     let resolved = if let Some(dir) = dir {
         let resolved = path.canonicalize();
-        if !confined_manifest(
+        if !confined_document(
             dir,
             path,
             role.as_deref().ok(),
@@ -191,31 +200,55 @@ pub(crate) fn manifest_command(
     } else {
         None
     };
-    crate::source::verify_manifest(path, &role?)?;
+    let role = role?;
+    if !crate::source::verify_document(path, &role, emitter)? {
+        return Ok(Some(Status::Failure));
+    }
     let resolved = resolved
         .transpose()
         .map_err(|error| read_error(path, &error))?;
-    if let ManifestAction::Refuse(action) = action {
-        emitter.manifest_refusal(path, action)?;
+    if let DocumentAction::Refuse(action) = action {
+        emitter.document_refusal(
+            path,
+            if stav::lock::is_lock(&role) {
+                "lock"
+            } else {
+                "manifest"
+            },
+            action,
+        )?;
         return Ok(Some(Status::Usage));
     }
     let text = crate::source::read_file_as(resolved.as_deref().unwrap_or(path), path)?;
-    let cache = crate::cache::Cache::discover()
-        .ok()
-        .map(|cache| cache.pkgs());
-    Ok(Some(
-        match stav::packages::check_manifest(path, &text, cache.as_deref()) {
-            Ok(_) => Status::Success,
-            Err(errors) => {
-                emitter.diagnostics(&errors)?;
-                Status::Failure
-            }
-        },
-    ))
+    let result = if stav::lock::is_lock(&role) {
+        stav::lock::check(&path.display().to_string(), &text).map(|_| ())
+    } else {
+        let cache = crate::cache::Cache::discover()
+            .ok()
+            .map(|cache| cache.pkgs());
+        stav::packages::check_manifest(path, &text, cache.as_deref()).map(|_| ())
+    };
+    let status = match result {
+        Ok(_) => Status::Success,
+        Err(errors) => {
+            emitter.diagnostics(&errors)?;
+            Status::Failure
+        }
+    };
+    if let DocumentAction::CheckPackage(package) = action
+        && let Some(lock) = first_document(
+            package,
+            &[stav::lock::FILE_NAME, stav::lock::LEGACY_FILE_NAME],
+        )?
+        && let Some(lock_status) = document_command(&lock, dir, DocumentAction::Check, emitter)?
+    {
+        return Ok(Some(status.max(lock_status)));
+    }
+    Ok(Some(status))
 }
 
 /// Checks the requested entry, the path supplying its role and the final file.
-fn confined_manifest(
+fn confined_document(
     dir: &Path,
     path: &Path,
     role: Option<&Path>,
@@ -225,7 +258,7 @@ fn confined_manifest(
     let root = canonical_root(dir)?;
     let (root_name, root_links) = absolute_spelling(dir)?;
     let check = || -> Result<(), LoadError> {
-        // An unresolved chain can still have passed through a legacy manifest.
+        // An unresolved chain can still have passed through a legacy package document.
         let legacy = if role.is_none() {
             crate::source::legacy_link(path)
         } else {
@@ -629,11 +662,19 @@ pub(crate) fn check_root(
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
     for entry in &mut root.entries {
-        if stav::manifest::is_manifest(entry) {
-            let stored = stav::packages::manifest_spelling(entry.clone());
+        if matches!(
+            entry.file_name().and_then(|name| name.to_str()),
+            Some(
+                stav::manifest::FILE_NAME
+                    | "stav.pkg"
+                    | stav::lock::FILE_NAME
+                    | stav::lock::LEGACY_FILE_NAME
+            )
+        ) {
+            let stored = stav::packages::reserved_spelling(entry.clone());
             if stored != *entry {
-                let selected = stored.with_file_name(stav::manifest::FILE_NAME);
-                root.entry_display_paths.insert(stored.clone(), selected);
+                root.entry_display_paths
+                    .insert(stored.clone(), entry.clone());
                 *entry = stored;
             }
         }

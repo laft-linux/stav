@@ -40,7 +40,7 @@ stav fmt - < app.stav        # format standard input to standard output
 
 Each path is a file, a directory or `-`:
 
-- A file is formatted in place, whatever its name.
+- A file is formatted in place. Selecting the legacy JSON lock `stav.lock` gives migration guidance.
 - A directory stands for every `.stav` file below it, in the order of their names. Entries whose names start with a dot are skipped, and so are symbolic links inside the directory. A symbolic link given on the command line is followed.
 - `-` reads standard input and writes the formatted text to standard output.
 
@@ -113,7 +113,7 @@ The formatter works on the lossless syntax tree, so it never changes what a prog
 
 `stav check <ENTRY>` loads the entry file and everything it imports and includes, and type checks the whole program without evaluating it. It reports every error it finds and the warnings of the program. It exits with status 0 when there are no errors, warnings or not.
 
-Checking `stav.pkg.stav` or its directory validates the package manifest as data, including when the package has no lock.
+Checking `stav.pkg.stav` validates the manifest alone. Checking `stav.lock.stav` validates the lock alone and reports errors at their source. In a package directory, `stav check DIR` checks the manifest and any current lock independently, reporting manifest diagnostics first. If only the legacy lock exists, the command gives migration guidance. If neither lock exists, a valid manifest is sufficient. A directory check does not resolve dependencies or compare the pins with the manifest. Check the program entry to verify those as well.
 
 When the entry names a [host interface](/guide/host-interfaces), with a `#! host` directive or a `stav.host` file, the program is checked against the interface, which sets the root struct, the profile and the standard modules, so `--root`, `--profile` and `--std` do not apply. Its imports, part files and path literals may reach any file of the repository that holds it, as the application's own loader usually allows, so `--root-dir` defaults to the root of that repository, the nearest directory above the entry with `.git` or `.jj` below the home directory, and to the directory of the entry outside one. A `stav.pkg.stav` is then read from that root. The application may read less than the whole repository, so a file that `stav check` passes can still import something the application refuses. A copy of an interface that a URL names is revalidated first when it is an hour old. When an entry is itself an interface, whose first line is `#! interface`, `stav check` checks it and reports its errors.
 
@@ -555,7 +555,7 @@ An unknown code is a usage error, with exit status 2.
 
 ## `stav fetch`
 
-`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg.stav` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock` next to the manifest. The dependencies that are known at any moment download eight at a time, and the first package that fails stops the fetch. The lock records every package with its version and either its URL and the hash of its files, or its path, so that the next fetch and every later check use exactly the same files.
+`stav fetch` resolves the dependencies of the package whose manifest `stav.pkg.stav` is in `DIR`, the current directory by default. It downloads every dependency and the dependencies it declares, unpacks them into the cache, and writes `stav.lock.stav` next to the manifest. The dependencies that are known at any moment download eight at a time, and the first package that fails stops the fetch. The lock records every package with its version and either its URL and the hash of its files, or its path, so that the next fetch and every later check use exactly the same files.
 
 Fetch refuses to migrate a directory in the active package cache, including subdirectories of downloaded packages. When a directory outside the cache contains a valid legacy `stav.pkg`, `stav fetch DIR` renames it to `stav.pkg.stav` before resolving dependencies. If the destination already exists, fetch reports a conflict and preserves both entries. Preserve any symbolic link targets and make sure `stav.pkg.stav` works independently of `stav.pkg` before removing the legacy name.
 
@@ -568,9 +568,9 @@ version = "0.3.0"
 deps.markdown.url = "https://github.com/someone/stav-markdown/archive/v0.4.0.tar.gz"
 ```
 
-A dependency may name a directory of the same machine instead of an archive, with `path` rather than `url`. The path is relative to the directory of the manifest, or absolute. Only the manifest of the program may declare one: in the manifest of a package it is [`E0726`](/reference/error-codes#e0726). Nothing is downloaded for it and nothing is cached. `stav fetch` reads its manifest, records the path and the version it found in `stav.lock`, and fetches the packages it declares by `url` as usual. Every check then reads its files from the directory, so an edit is seen by the next `stav check` without a fetch. The check hashes the directory each time, and a check fails when the directory holds a link or a file it cannot read.
+A dependency may name a directory of the same machine instead of an archive, with `path` rather than `url`. The path is relative to the directory of the manifest, or absolute. Only the manifest of the program may declare one: in the manifest of a package it is [`E0726`](/reference/error-codes#e0726). Nothing is downloaded for it and nothing is cached. `stav fetch` reads its manifest, records the path and the version it found in `stav.lock.stav`, and fetches the packages it declares by `url` as usual. Every check then reads its files from the directory, so an edit is seen by the next `stav check` without a fetch. The check hashes the directory each time, and a check fails when the directory holds a link or a file it cannot read.
 
-`stav fetch` prints nothing and writes `stav.lock`. A program without dependencies gets an empty lock:
+`stav fetch` prints nothing and writes `stav.lock.stav`. A program without dependencies gets an empty lock:
 
 <!-- file: stav.pkg.stav -->
 
@@ -581,16 +581,19 @@ version = "1.0.0"
 
 <!-- run: fetch -->
 
-<!-- unchecked -->
+<!-- run: fmt --check stav.lock.stav -->
 
-```text
-{
-  "format": 1,
-  "packages": {}
-}
+<!-- run: fmt - < stav.lock.stav -->
+
+```stav
+# Generated by stav fetch.
+format   = 1
+packages = exact({})
 ```
 
-`format` is the version of the lock format. A Stav that reads another number refuses the lock with `E0723`, and so does one that finds a hash that is not `b3:` and 64 lowercase hex digits or a package named twice, so a newer `stav` reads the locks an older one wrote, and an older one stops at a lock it does not understand. The format stays 1 for an entry with a `path`: an older `stav` refuses such a lock as not a lock, since the entry has a field it does not know.
+Format 1 has two top-level attributes. `format` is the integer literal `1`. `packages` is a literal map, which the renderer wraps in `exact(...)`. Each name occurs once. An entry has a version and either a path or a URL with a hash of `b3:` followed by 64 lowercase hexadecimal digits. The renderer writes `none` for unused fields. Declarations, interpolation and computed values are refused. Fetching again with the same pins and running `stav fmt DIR` repeatedly preserve the generated bytes.
+
+To convert a legacy JSON lock, leave it named `stav.lock` and run `stav fetch DIR`. Fetch checks the pins, resolves the dependencies and writes the new document before removing the original. For conflicting names, symbolic links, an unsupported format or an interrupted conversion, see [Migrating a JSON lock](/guide/packages#migrating-a-json-lock).
 
 With a lock present, `stav fetch` downloads only the packages missing from the cache, and checks each downloaded archive against the hash in the lock. A differing archive is [`E0722`](/reference/error-codes#e0722), and a manifest whose dependency URL differs from the lock is [`E0723`](/reference/error-codes#e0723). `--update` re-resolves every dependency and rewrites the lock, and `--update <NAME>` or `--update=<NAME>` does it for one:
 
@@ -624,11 +627,11 @@ It gives every open document:
 - **The outline**: imports, declarations with their fields and variants, top-level `let` bindings and blocks.
 - **Semantic highlighting**: every name is colored by what the checker resolved it to, so a variant, a field, a parameter and a module spelled alike look different. Declarations and built-ins such as `Int` and `max` are marked, and so are doc comments.
 
-The server checks an open `stav.pkg.stav` against the manifest schema as you edit. Opening `stav.pkg` shows migration guidance, including for an unsaved file. When a file opens through another name, a `stav.pkg.stav` in its symbolic link chain selects the current schema. A chain containing only the legacy manifest name shows migration guidance.
+The server checks an open `stav.pkg.stav` or `stav.lock.stav` against its own schema and highlights it as data. Opening `stav.pkg` or `stav.lock` shows migration guidance, including for an unsaved file. A verified alias keeps the role of the selected package document.
 
-Package checks follow the manifest's symbolic links in order. At each file they prefer a buffer opened under the requested name, then its name in the resolved directory, then another alias. With no matching buffer they use the file on disk. Opening, editing or closing a buffer along the chain refreshes diagnostics for open programs.
+Package checks use unsaved manifests and the unsaved current lock. They follow each document's symbolic links in order. At each file they prefer a buffer opened under the requested name, then its name in the resolved directory, then another alias. With no matching buffer they use the file on disk. Opening, editing or closing a buffer along the chain refreshes diagnostics for open programs.
 
-A document that declares a struct named `Root` is checked as the entry of a configuration, the way `stav check` checks it. A part file is checked through the entry that includes it, which the server looks for in the part's directory and the directories above it, up to a directory that holds `stav.pkg.stav`, the legacy `stav.pkg`, `.git` or `.jj`. Any other document is checked as a library. An error in another file of the program is shown at the import that leads to it. The document's directory is the import root, and a `stav.pkg.stav` there enables its packages, as `stav fetch` locked them. The server reads the open documents from the editor, unsaved changes included, and every other file from disk. An ordinary source edit republishes diagnostics for the edited document. Saving a document also refreshes diagnostics. When the editor supports file watching, changes to `.stav` files, `stav.lock` and the legacy `stav.pkg` trigger the same refresh.
+A document that declares a struct named `Root` is checked as the entry of a configuration, the way `stav check` checks it. A part file is checked through the entry that includes it, which the server looks for in the part's directory and the directories above it, up to a directory that holds `stav.pkg.stav`, the legacy `stav.pkg`, `.git` or `.jj`. Any other document is checked as a library. An error in another file of the program is shown at the import that leads to it. The document's directory is the import root, and a `stav.pkg.stav` there enables its packages, as `stav fetch` locked them. The server reads the open documents from the editor, unsaved changes included, and every other file from disk. An ordinary source edit republishes diagnostics for the edited document. Saving a document also refreshes diagnostics. When the editor supports file watching, changes to `.stav` files and the legacy names `stav.lock` and `stav.pkg` trigger the same refresh.
 
 | Option | Meaning |
 |---|---|
@@ -785,7 +788,7 @@ error[E0701]: there is no module `std/net`
 
 ### Packages
 
-When the directory of the entry file holds a `stav.pkg.stav`, `check`, `eval` and `call` read it with the `stav.lock` next to it, as [`stav fetch`](#stav-fetch) wrote it. The program and every package it imports may then import a declared dependency with `pkg/<name>`, or one module of it with `pkg/<name>/<module>`. The files come from the cache, so a program always checks against the exact packages the lock records. Without a manifest, `pkg/...` is an unsupported import path.
+When the directory of the entry file holds a `stav.pkg.stav`, `check`, `eval` and `call` read it with the `stav.lock.stav` next to it, as [`stav fetch`](#stav-fetch) wrote it. The program and every package it imports may then import a declared dependency with `pkg/<name>`, or one module of it with `pkg/<name>/<module>`. The files come from the cache, so a program always checks against the exact packages the lock records. Without a manifest, `pkg/...` is an unsupported import path.
 
 A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0721), and a lock that does not describe the manifests is [`E0723`](/reference/error-codes#e0723). Run `stav fetch` for the first and `stav fetch --update` for the second.
 

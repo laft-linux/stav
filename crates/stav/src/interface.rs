@@ -4,7 +4,7 @@
 use std::any::TypeId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
@@ -255,10 +255,10 @@ impl Host {
     }
 
     /// Reads the interface `text` and returns a host and a root that check
-    /// files as the application that wrote it checks them. `name` is the
-    /// name of the interface file in diagnostics, and `loader` reads every
-    /// file that the interface does not hold. The standard modules are
-    /// those of the interface alone: the loader's are not used.
+    /// files as the application that wrote it checks them. `name` supplies
+    /// the logical filename for the reserved-name check and appears in
+    /// diagnostics. The loader reads files outside the interface. The
+    /// interface supplies all standard modules.
     ///
     /// The root has the root struct, the profile and the opaque fields of
     /// the interface, and no entries or import roots, which the caller adds.
@@ -267,7 +267,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Returns `E0727` diagnostics in the interface file when the text is no
+    /// Returns `E0727` when the name selects a reserved package document.
+    /// Returns diagnostics in the interface file when the text is no
     /// interface of a format this crate reads, when a directive is unknown
     /// or misplaced, when the root struct or an opaque field of the header
     /// is not declared, and when a section has an error of its own. A note
@@ -294,18 +295,18 @@ impl Host {
         text: &str,
         loader: impl Loader + 'static,
     ) -> Result<(Host, RootSpec), Diagnostics> {
-        Self::read_interface(name, text, Rc::new(loader), None)
+        Self::from_selected_interface(name, text, loader, Path::new(name), None)
     }
 
     /// Reads the interface `text` as [`Host::from_interface`] does, for an
-    /// interface file at `path` inside the import root `root`. The file
-    /// that a `#! values-from` directive names is found relative to `path`
-    /// and read with `loader`, on every call, so a tool that reads the
-    /// interface again sees the file as it is now.
+    /// interface file at `path` inside the import root `root`. The basename
+    /// of `path` determines whether the file is reserved. Diagnostics use
+    /// the supplied display name `name`. On each call, the loader reads
+    /// the files named by `#! values-from` directives relative to `path`.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Host::from_interface`], and `E0727` at a
+    /// Returns `E0727` for a reserved `path`, an invalid interface, or a
     /// `#! values-from` directive whose file leaves `root`, cannot be read
     /// or does not parse.
     ///
@@ -332,18 +333,65 @@ impl Host {
         root: &ImportRoot,
         path: &RelPath,
     ) -> Result<(Host, RootSpec), Diagnostics> {
-        Self::read_interface(name, text, Rc::new(loader), Some((root, path)))
+        Self::from_selected_interface(
+            name,
+            text,
+            loader,
+            Path::new(path.as_str()),
+            Some((root, path)),
+        )
     }
 
-    /// Reads an interface for [`Host::from_interface`] and
-    /// [`Host::from_interface_at`], with the place of its file when it is
-    /// known.
-    fn read_interface(
+    /// Reads a supplied interface with a verified origin. Diagnostics retain
+    /// `name`. The filename of `selected` determines its role. A filesystem
+    /// caller must check the forward links and pass the verified spelling.
+    /// When supplied, `at` gives the verified root-relative filename used
+    /// to locate files for label and path directives.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E0727` for a reserved origin or an invalid interface, as in
+    /// [`Host::from_interface_at`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use stav::{Host, MemoryLoader};
+    /// use stav::packages::{reserved_path, reserved_spelling};
+    ///
+    /// # fn read(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    /// let selected = reserved_path(path)?.unwrap_or_else(|| reserved_spelling(path.to_owned()));
+    /// let (host, root) = Host::from_selected_interface(
+    ///     &path.display().to_string(), text, MemoryLoader::new(), &selected, None,
+    /// )?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn from_selected_interface(
         name: &str,
         text: &str,
-        inner: Rc<dyn Loader>,
+        loader: impl Loader + 'static,
+        selected: &Path,
         at: Option<(&ImportRoot, &RelPath)>,
     ) -> Result<(Host, RootSpec), Diagnostics> {
+        if let Some((kind, current)) = crate::packages::reserved_document(selected) {
+            let message = format!(
+                "the package {kind} `{}` cannot serve as a host interface",
+                selected.display()
+            );
+            let help = if selected.ends_with(current) {
+                "choose a host interface file".to_owned()
+            } else {
+                crate::packages::legacy_advice(selected)
+            };
+            return Err(Diagnostics::single(
+                name.to_owned(),
+                text,
+                Diagnostic::error("E0727", Span { start: 0, end: 0 }, message).with_help(help),
+            ));
+        }
+        let inner: Rc<dyn Loader> = Rc::new(loader);
         let fail = |items: Vec<Diagnostic>| Diagnostics {
             files: vec![NamedSource {
                 name: name.to_owned(),

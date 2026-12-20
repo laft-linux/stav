@@ -5,4 +5,10 @@ expression: "stav(&dir, &[\"fetch\"], \"\")"
 status: 1
 --- stdout
 --- stderr
-error[E0723]: `./stav.lock` has the lock format 2, but this Stav reads format 1
+error[E0723]: has the lock format 2, but this Stav reads format 1
+  ┌─ ./stav.lock.stav:1:10
+  │
+1 │ format = 2
+  │          ^
+  │
+  = help: use a Stav version that reads this format or restore a compatible lock with the intended pins

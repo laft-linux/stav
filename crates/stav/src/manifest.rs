@@ -471,7 +471,8 @@ fn collect(expression: Expr<'_>, path: AttrPath, spans: &mut BTreeMap<AttrPath, 
     }
 }
 
-fn key_text(key: Key<'_>) -> Option<String> {
+/// Decodes a bare or quoted literal key. Interpolated keys have no literal text.
+pub(crate) fn key_text(key: Key<'_>) -> Option<String> {
     match key {
         Key::Name(token) => Some(token.text().to_owned()),
         Key::Str(string) => string.value(),

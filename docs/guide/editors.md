@@ -12,6 +12,10 @@
 
 [The `stav` command](../reference/cli#stav-lsp) describes each feature and how the server decides which program a file belongs to. A configuration file of an application that embeds Stav is checked against the application's [host interface](./host-interfaces), when the file names one.
 
+Open `stav.lock.stav` to see lock schema diagnostics and highlighting as you edit. Package checks use the open lock, including unsaved changes. A lock on its own does not establish a package root.
+
+The configurations below attach the server to `*.stav` files. To see migration guidance for a legacy JSON lock in your editor, associate the exact filename `stav.lock` with the `stav` filetype and reopen the file. You can also run `stav check stav.lock` in the package directory for the same guidance.
+
 ## Before you start
 
 The server is part of the `stav` command from version 0.3.0. Check that the command is on your `PATH`:

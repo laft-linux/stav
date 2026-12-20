@@ -768,10 +768,12 @@ fn labels_are_the_values_of_a_symbol_type() {
 }
 
 #[test]
-fn manifests_can_mark_paths_but_cannot_supply_labels() {
+fn reserved_documents_can_mark_paths_but_cannot_supply_labels() {
     for (name, reason) in [
         ("stav.pkg.stav", "cannot be loaded as program source"),
         ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+        ("stav.lock.stav", "package lock"),
+        ("stav.lock", "stav fetch"),
     ] {
         let path = format!("repo/packages/one/{name}");
         let files = [(path.as_str(), "person ada {}\n")];
@@ -834,6 +836,10 @@ fn labels_follow_the_name_selected_by_the_loader() {
             Some("was renamed to `stav.pkg.stav`"),
         ),
         ("STAV.PKG.stav", "stav.pkg.stav", Some("package manifest")),
+        ("stav.lock", "STAV.LOCK", None),
+        ("stav.lock.stav", "STAV.LOCK.stav", None),
+        ("STAV.LOCK", "stav.lock", Some("stav fetch")),
+        ("STAV.LOCK.stav", "stav.lock.stav", Some("package lock")),
     ] {
         let loader = CaseInsensitiveFile {
             stored: RelPath::new(stored).unwrap(),
@@ -991,4 +997,78 @@ fn a_malformed_values_source_is_refused() {
             .message,
         "`#! values-from` names `Person`, which no earlier `#! symbol` declares"
     );
+}
+
+#[test]
+fn reserved_origins_cannot_supply_interfaces() {
+    let text = "#! interface 1 stav 0.1.0\n#! root Config\nstruct Config {}\n";
+    let root = ImportRoot::new("repo");
+    for name in ["stav.lock.stav", "stav.lock", "stav.pkg.stav", "stav.pkg"] {
+        let reserved = RelPath::new(name).unwrap();
+        for (label, errors) in [
+            (
+                name,
+                Host::from_interface(name, text, MemoryLoader::new()).unwrap_err(),
+            ),
+            (
+                "lock.stav",
+                Host::from_interface_at("lock.stav", text, MemoryLoader::new(), &root, &reserved)
+                    .unwrap_err(),
+            ),
+            (
+                "lock.stav",
+                Host::from_selected_interface(
+                    "lock.stav",
+                    text,
+                    MemoryLoader::new(),
+                    std::path::Path::new(name),
+                    None,
+                )
+                .unwrap_err(),
+            ),
+        ] {
+            assert_eq!(codes(&errors), ["E0727"]);
+            let item = errors.iter().next().unwrap();
+            assert_eq!(errors.file_name(item.file.unwrap()), Some(label));
+            assert!(item.diagnostic.message.contains(name), "{errors}");
+        }
+    }
+}
+
+#[test]
+fn ordinary_interface_origins_accept_reserved_display_names() {
+    let text = "#! interface 1 stav 0.1.0\n#! root Config\nstruct Config {}\n";
+    let root = ImportRoot::new("repo");
+    let ordinary = RelPath::new("lock.stav").unwrap();
+    for name in ["stav.lock.stav", "stav.lock", "stav.pkg.stav", "stav.pkg"] {
+        let (host, _) =
+            Host::from_interface_at(name, text, MemoryLoader::new(), &root, &ordinary).unwrap();
+        assert_eq!(host.prelude[0].name, name);
+        let (host, _) = Host::from_selected_interface(
+            name,
+            text,
+            MemoryLoader::new(),
+            std::path::Path::new("Lock.stav"),
+            Some((&root, &ordinary)),
+        )
+        .unwrap();
+        assert_eq!(host.prelude[0].name, name);
+    }
+}
+
+#[test]
+fn invalid_interface_text_reports_the_supplied_display_name() {
+    let name = "stav.lock.stav";
+    let errors = Host::from_interface_at(
+        name,
+        "struct Root {}\n",
+        MemoryLoader::new(),
+        &ImportRoot::new("repo"),
+        &RelPath::new("lock.stav").unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(codes(&errors), ["E0727"]);
+    let item = errors.iter().next().unwrap();
+    assert_eq!(errors.file_name(item.file.unwrap()), Some(name));
+    assert_eq!(item.diagnostic.message, "the file is not a host interface");
 }

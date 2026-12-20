@@ -70,22 +70,24 @@ impl Emitter {
         self.emit(&Sources::default(), None, diagnostic)
     }
 
-    /// Reports a package manifest selected as program source.
+    /// Reports a package document selected as program source.
     ///
     /// # Errors
     ///
     /// Returns an error when standard error cannot be written.
-    pub(crate) fn manifest_refusal(&self, entry: &Path, action: &str) -> io::Result<()> {
+    pub(crate) fn document_refusal(
+        &self,
+        entry: &Path,
+        kind: &str,
+        action: &str,
+    ) -> io::Result<()> {
         self.diagnostic(
             &Diagnostic::error(
                 "E0704",
                 Span { start: 0, end: 0 },
-                format!(
-                    "a package manifest cannot be {action}: `{}`",
-                    entry.display()
-                ),
+                format!("a package {kind} cannot be {action}: `{}`", entry.display()),
             )
-            .with_help("use `stav check` to check the manifest"),
+            .with_help(format!("use `stav check` to check the {kind}")),
         )
     }
 

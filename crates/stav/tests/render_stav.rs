@@ -74,24 +74,28 @@ fn text_values() -> impl Strategy<Value = String> {
 }
 
 #[test]
-fn rendering_reserves_only_the_package_manifest_filename() {
+fn rendering_refuses_reserved_package_document_names() {
     let (host, spec) = document("struct Root { port: Int }", "app/in.stav", "port = 8080");
     let checked = stav::check(&host, &spec).unwrap();
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
     let render_at = |path: &str| checked.render_stav(Path::new(path), evaluated.value(), &limits);
 
-    let errors = render_at("app/stav.pkg.stav").unwrap_err();
-    let items: Vec<_> = errors.iter().collect();
-    assert_eq!(items.len(), 1, "{errors}");
-    assert_eq!(items[0].file, None);
-    assert_eq!(items[0].diagnostic.code, "E0704");
-    assert!(
-        items[0].diagnostic.message.contains("`app/stav.pkg.stav`"),
-        "{errors}"
-    );
+    for path in [
+        "app/stav.pkg.stav",
+        "app/stav.pkg",
+        "app/stav.lock.stav",
+        "app/stav.lock",
+    ] {
+        let errors = render_at(path).unwrap_err();
+        let items: Vec<_> = errors.iter().collect();
+        assert_eq!(items.len(), 1, "{errors}");
+        assert_eq!(items[0].file, None);
+        assert_eq!(items[0].diagnostic.code, "E0704");
+        assert!(items[0].diagnostic.message.contains(path), "{errors}");
+    }
 
-    for path in ["app/pkg.stav", "app/demo.config.stav"] {
+    for path in ["app/pkg.stav", "app/lock.stav", "app/demo.config.stav"] {
         assert_eq!(render_at(path).unwrap(), "port = 8080\n", "{path}");
     }
 }

@@ -1,6 +1,40 @@
 use std::{fs, io};
 
-use super::{rename_legacy_manifest, test_support::supports_exclusive_rename, test_tree::Tree};
+use super::{
+    publish_new_file, rename_legacy_manifest, test_support::supports_exclusive_rename,
+    test_tree::Tree,
+};
+
+#[test]
+fn publishing_a_staged_file_preserves_occupied_entries() {
+    let tree = Tree::new("lock-publication");
+    let staged = tree.write("staged", "new pins");
+    let existing = tree.write("file", "original pins");
+    let link = tree.symlink("missing", "link");
+    for path in [&existing, &link] {
+        let error = publish_new_file(&staged, path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&staged).unwrap(), b"new pins");
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"original pins");
+    assert_eq!(
+        fs::read_link(link).unwrap(),
+        std::path::Path::new("missing")
+    );
+    assert!(!tree.path().join("missing").exists());
+}
+
+#[test]
+fn publication_moves_the_staging_name_when_exclusive_rename_is_available() {
+    let tree = Tree::new("lock-staging");
+    let supported = supports_exclusive_rename(tree.path());
+    let staged = tree.write("staged", "new pins");
+    let destination = tree.path().join("lock");
+    let staging_name_remains = publish_new_file(&staged, &destination).unwrap();
+    assert_eq!(staging_name_remains, !supported);
+    assert_eq!(staged.try_exists().unwrap(), staging_name_remains);
+    assert_eq!(fs::read(destination).unwrap(), b"new pins");
+}
 
 #[test]
 fn migration_requires_the_exact_name_of_a_regular_file_or_link_to_one() {

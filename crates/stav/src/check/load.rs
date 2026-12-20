@@ -8,7 +8,7 @@ use super::graph;
 use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
 use crate::ast::{Expr, FileKind, FnDecl, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
-use crate::packages::Packages;
+use crate::packages::{Packages, legacy_advice, reserved_document};
 use crate::parser::{Parsed, parse};
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
@@ -219,7 +219,7 @@ fn load_entries(
                     continue;
                 }
                 if let Some(diagnostic) =
-                    manifest_source_error(&origin, selected, Span { start: 0, end: 0 })
+                    reserved_source_error(&origin, selected, Span { start: 0, end: 0 })
                 {
                     loader.diagnostics.push(FileDiagnostic {
                         file: None,
@@ -254,7 +254,7 @@ fn load_entries(
         }
     }
     if let Some(entry) = supplied {
-        if let Some(diagnostic) = manifest_source_error(
+        if let Some(diagnostic) = reserved_source_error(
             &entry.origin,
             Path::new(&entry.name),
             Span { start: 0, end: 0 },
@@ -357,22 +357,29 @@ pub(crate) fn is_relative(path: &str) -> bool {
     path.starts_with("./") || path.starts_with("../")
 }
 
-fn manifest_source_error(origin: &Origin, selected: &Path, span: Span) -> Option<Diagnostic> {
+fn reserved_source_error(origin: &Origin, selected: &Path, span: Span) -> Option<Diagnostic> {
     let (Origin::Path { rel, .. } | Origin::Package { rel, .. }) = origin else {
         return None;
     };
-    crate::manifest::is_manifest(Path::new(rel.as_str())).then(|| {
+    let file = Path::new(rel.as_str());
+    let (kind, current) = reserved_document(file)?;
+    let help = if file.ends_with(current) {
+        "choose a program, module or part file".to_owned()
+    } else {
+        legacy_advice(file)
+    };
+    Some(
         Diagnostic::error(
             "E0704",
             span,
             format!(
-                "`{}` cannot be used as program source because it selects the package manifest `{}`",
+                "`{}` cannot be used as program source because it selects the package {kind} `{}`",
                 selected.display(),
-                crate::manifest::FILE_NAME
+                file.file_name()?.to_string_lossy()
             ),
         )
-        .with_help("choose a program, module or part file")
-    })
+        .with_help(help),
+    )
 }
 
 impl Loader<'_> {
@@ -685,17 +692,37 @@ impl Loader<'_> {
                 Origin::Package { name: _, rel } => (rel, "package"),
                 _ => return Err(host_source()),
             };
+            let rel = join_relative(base, path)
+                .and_then(|parts| RelPath::from_parts(parts.iter().map(String::as_str)));
+            let outside = || {
+                Box::new(Diagnostic::error(
+                    "E0702",
+                    span,
+                    format!("the {what} path `{path}` leaves its {home}"),
+                ))
+            };
             if !path.ends_with(".stav") {
-                let candidate = format!("{path}.stav");
+                let file = rel
+                    .as_ref()
+                    .map_or(Path::new(path), |rel| Path::new(rel.as_str()));
                 let (kind, action) = if role == Role::Part {
                     ("part file", "included")
                 } else {
                     ("program module", "imported")
                 };
-                let help = if crate::manifest::is_manifest(Path::new(&candidate)) {
-                    format!("choose a `.stav` {kind} (package manifests cannot be {action})")
+                let help = if let Some((document, current)) = reserved_document(file) {
+                    if current == crate::lock::FILE_NAME && rel.is_none() {
+                        return Err(outside());
+                    }
+                    let help =
+                        format!("choose a `.stav` {kind} (package {document}s cannot be {action})");
+                    if file.ends_with(crate::lock::LEGACY_FILE_NAME) {
+                        format!("{help}. {}", legacy_advice(file))
+                    } else {
+                        help
+                    }
                 } else {
-                    format!("write `{candidate}` if it names a {kind}")
+                    format!("write `{path}.stav` if it names a {kind}")
                 };
                 return Err(Box::new(
                     Diagnostic::error(
@@ -706,15 +733,7 @@ impl Loader<'_> {
                     .with_help(help),
                 ));
             }
-            let parts = join_relative(base, path)
-                .and_then(|parts| RelPath::from_parts(parts.iter().map(String::as_str)));
-            let Some(rel) = parts else {
-                return Err(Box::new(Diagnostic::error(
-                    "E0702",
-                    span,
-                    format!("the {what} path `{path}` leaves its {home}"),
-                )));
-            };
+            let rel = rel.ok_or_else(outside)?;
             let origin = match from {
                 Origin::Package { name, .. } => Origin::Package {
                     name: name.clone(),
@@ -723,7 +742,7 @@ impl Loader<'_> {
                 Origin::Path { root, .. } => Origin::Path { root: *root, rel },
                 _ => return Err(host_source()),
             };
-            if let Some(diagnostic) = manifest_source_error(&origin, Path::new(path), span) {
+            if let Some(diagnostic) = reserved_source_error(&origin, Path::new(path), span) {
                 return Err(Box::new(diagnostic));
             }
             return Ok(origin);
@@ -813,8 +832,7 @@ impl Loader<'_> {
         };
         let may_import = self.packages.is_some_and(|p| p.may_import(importer, name));
         let file = rest.rsplit('/').next().unwrap_or(rest);
-        let manifest = crate::manifest::FILE_NAME;
-        if file == manifest || Some(file) == manifest.strip_suffix(".stav") {
+        if let Some((kind, current)) = reserved_document(Path::new(file)) {
             let help = if may_import {
                 format!("import `pkg/{name}` or choose a program module in that package")
             } else {
@@ -825,7 +843,7 @@ impl Loader<'_> {
                 Diagnostic::error(
                     "E0704",
                     span,
-                    format!("the import path `{path}` names the package manifest `{manifest}`"),
+                    format!("the import path `{path}` names the package {kind} `{current}`"),
                 )
                 .with_help(help),
             ));

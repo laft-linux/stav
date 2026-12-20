@@ -45,20 +45,20 @@ pub trait Loader {
     ///
     /// # Errors
     ///
-    /// Returns a load error for a current or legacy package manifest, or when
+    /// Returns a load error for a current or legacy package manifest or lock, or when
     /// [`Loader::read`] cannot read the source.
     fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
         let selected = Path::new(rel.as_str());
-        if crate::manifest::is_manifest(selected) {
-            return Err(LoadError::Other(
-                "a package manifest cannot be loaded as program source".to_owned(),
-            ));
-        }
-        if selected.ends_with("stav.pkg") {
-            return Err(LoadError::Other(format!(
-                "the package manifest `stav.pkg` was renamed to `{}`. Choose a program source file",
-                crate::manifest::FILE_NAME
-            )));
+        if let Some((kind, current)) = crate::packages::reserved_document(selected) {
+            let reason = if selected.ends_with(current) {
+                format!("a package {kind} cannot be loaded as program source")
+            } else {
+                format!(
+                    "{}. Choose a program source file",
+                    crate::packages::legacy_advice(selected)
+                )
+            };
+            return Err(LoadError::Other(reason));
         }
         self.read(root, rel)
     }

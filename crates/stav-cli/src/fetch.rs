@@ -12,8 +12,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use liblzma::read::XzDecoder;
 use liblzma::stream::Stream;
+use stav::lock::{FILE_NAME, LEGACY_FILE_NAME};
 use stav::manifest::Dep;
-use stav::packages::{exact_entry_metadata, legacy_cached_manifest, read_entry_metadata};
+use stav::packages::{
+    LockDestination, exact_entry_metadata, exact_entry_metadata_if_present, legacy_cached_manifest,
+    read_entry_metadata,
+};
 use stav::{Diagnostic, Diagnostics, Lock, LockEntry, Span};
 
 use crate::cache::{Cache, LegacyManifest, MANIFEST_CONFLICT_HELP, lock_file};
@@ -26,8 +30,7 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 const BEYOND_LIMITS: &str = "the archive expands beyond its limits";
 /// The archives that download at the same time.
 const WORKERS: usize = 8;
-/// Counts the staging directories of this process, so that two of them
-/// never share a name.
+/// Distinguishes temporary files and staging directories created by one process.
 static STAGING: AtomicU64 = AtomicU64::new(0);
 
 /// The limits of one fetch.
@@ -125,8 +128,8 @@ enum FetchError {
     /// A code, its message and its help, about the dependencies or the
     /// lock.
     Code(&'static str, String, Option<String>),
-    /// The diagnostics of a package manifest that does not check.
-    Manifest(Diagnostics),
+    /// Diagnostics from checking a manifest or rendering a lock.
+    Document(Diagnostics),
     /// A message about the network, an archive or the cache.
     Message(String),
     /// A file or directory that cannot be used.
@@ -527,7 +530,7 @@ impl<'a> Fetcher<'a> {
         let source = crate::source::read_file(&path)
             .map_err(|error| FetchError::Message(format!("`{name}`: {error}")))?;
         stav::manifest::check_package(&path.display().to_string(), &source)
-            .map_err(FetchError::Manifest)
+            .map_err(FetchError::Document)
     }
 
     /// Returns the error of a file or directory of the package `name` that
@@ -674,7 +677,7 @@ fn root_manifest(dir: &Path, cache: &Cache) -> Result<stav::Manifest, FetchError
             }
         })?;
         stav::packages::check_manifest(path, &source, Some(&cache.pkgs()))
-            .map_err(FetchError::Manifest)
+            .map_err(FetchError::Document)
     };
     match crate::cache::check_legacy_migration(dir, None, None)? {
         LegacyManifest::Absent => return read(&destination),
@@ -701,7 +704,7 @@ fn root_manifest(dir: &Path, cache: &Cache) -> Result<stav::Manifest, FetchError
 }
 
 /// Fetches the dependencies of the manifest in `dir` into `cache`, and
-/// writes their lock to the `stav.lock` next to it.
+/// writes their lock to the `stav.lock.stav` next to it.
 ///
 /// # Errors
 ///
@@ -721,8 +724,8 @@ fn fetch_into(
         )));
     }
     let manifest = root_manifest(dir, cache)?;
-    let lock_path = dir.join("stav.lock");
-    let lock = read_lock(&lock_path).map_err(|message| FetchError::Code("E0723", message, None))?;
+    let input = LockInput::read(dir)?;
+    let lock = input.parse(dir)?;
     fs::create_dir_all(cache.pkgs()).map_err(|error| io_error("create", &cache.pkgs(), &error))?;
     fs::create_dir_all(cache.tmp()).map_err(|error| io_error("create", &cache.tmp(), &error))?;
     cache.clean_tmp()?;
@@ -736,7 +739,7 @@ fn fetch_into(
         manifest.deps,
     )
     .run()?;
-    write_lock(&lock_path, &Lock { packages })
+    write_lock(dir, &input, &Lock { packages })
 }
 
 /// Reports `error` and returns the status of the command.
@@ -751,7 +754,7 @@ fn report(error: FetchError, emitter: &Emitter) -> io::Result<Status> {
             emitter.diagnostic(&diagnostic)?;
             Ok(Status::Failure)
         }
-        FetchError::Manifest(diagnostics) => {
+        FetchError::Document(diagnostics) => {
             emitter.diagnostics(&diagnostics)?;
             Ok(Status::Failure)
         }
@@ -763,25 +766,176 @@ fn report(error: FetchError, emitter: &Emitter) -> io::Result<Status> {
     }
 }
 
-fn read_lock(path: &Path) -> Result<Lock, String> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Lock::new()),
-        Err(error) => return Err(format!("cannot read `{}`: {error}", path.display())),
-    };
-    Lock::parse(&source).map_err(|error| format!("`{}` {error}", path.display()))
+const LOCK_CONFLICT_HELP: &str = "Back up both entries and any symbolic link targets. Keep the intended pins in an independent regular file named `stav.lock.stav`, or `stav.lock` for JSON migration. Move the other entry aside and run `stav fetch` again";
+
+#[derive(Debug, PartialEq, Eq)]
+enum LockInput {
+    Missing,
+    Current(String),
+    Legacy(String),
 }
 
-fn write_lock(path: &Path, lock: &Lock) -> Result<(), FetchError> {
-    let text = lock.to_json();
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(format!(".{}.tmp", std::process::id()));
-    let mut file = File::create(PathBuf::from(&temporary))?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&temporary, path)?;
-    if let Some(parent) = path.parent() {
-        File::open(parent)?.sync_all()?;
+impl LockInput {
+    fn read(dir: &Path) -> Result<Self, FetchError> {
+        let current = dir.join(FILE_NAME);
+        let legacy = dir.join(LEGACY_FILE_NAME);
+        let lock_error = |error: io::Error| {
+            let help = "verify the stored lock names and restore the intended regular file. Allow directory listing if its spelling cannot be verified";
+            FetchError::Code("E0723", error.to_string(), Some(help.into()))
+        };
+        let destination = LockDestination::inspect(&current)
+            .map_err(|error| lock_error(io_error("verify the stored name of", &current, &error)))?;
+        let old = exact_entry_metadata_if_present(&legacy)
+            .map_err(|error| lock_error(io_error("verify the stored name of", &legacy, &error)))?;
+        match (destination, old.is_some()) {
+            (LockDestination::Occupied, _) => Err(FetchError::Code(
+                "E0723",
+                format!("a differently named entry occupies `{}`", current.display()),
+                Some(LockDestination::OCCUPIED_HELP.into()),
+            )),
+            (LockDestination::Current, true) => Err(FetchError::Code(
+                "E0723",
+                format!(
+                    "both `{}` and `{}` exist",
+                    current.display(),
+                    legacy.display()
+                ),
+                Some(LOCK_CONFLICT_HELP.into()),
+            )),
+            (LockDestination::Current, false) => read_lock_source(&current)
+                .map(Self::Current)
+                .map_err(lock_error),
+            (LockDestination::Missing, true) => read_lock_source(&legacy)
+                .map(Self::Legacy)
+                .map_err(lock_error),
+            (LockDestination::Missing, false) => Ok(Self::Missing),
+        }
+    }
+
+    fn parse(&self, dir: &Path) -> Result<Lock, FetchError> {
+        match self {
+            Self::Missing => Ok(Lock::new()),
+            Self::Current(source) => {
+                stav::lock::check(&dir.join(FILE_NAME).display().to_string(), source)
+                    .map_err(FetchError::Document)
+            }
+            Self::Legacy(source) => Lock::parse_legacy_json(source).map_err(|error| {
+                let help = match error {
+                    stav::LockError::OtherFormat(_) => {
+                        "use a Stav version that reads this format or restore a compatible lock with the intended pins"
+                    }
+                    _ => "restore a valid JSON lock with the intended pins before retrying",
+                };
+                FetchError::Code(
+                    "E0723",
+                    format!("`{}` {error}", dir.join(LEGACY_FILE_NAME).display()),
+                    Some(help.into()),
+                )
+            }),
+        }
+    }
+
+    fn verify_unchanged(&self, dir: &Path) -> Result<(), FetchError> {
+        if &Self::read(dir)? == self {
+            Ok(())
+        } else {
+            Err(FetchError::Code(
+                "E0723",
+                format!("the lock in `{}` changed during fetch", dir.display()),
+                Some("inspect the lock and run `stav fetch` again".into()),
+            ))
+        }
+    }
+}
+
+fn read_lock_source(path: &Path) -> io::Result<String> {
+    let entry = exact_entry_metadata(path)
+        .map_err(|error| io_error("verify the stored name of", path, &error))?;
+    if !entry.is_file() {
+        let reason = if entry.is_symlink() {
+            "fetch cannot migrate or replace a symbolic link"
+        } else {
+            "expected a regular file"
+        };
+        return Err(read_error(path, &io::Error::other(reason)));
+    }
+    crate::source::read_file(path)
+}
+
+fn write_lock(dir: &Path, input: &LockInput, lock: &Lock) -> Result<(), FetchError> {
+    let text = lock.to_stav().map_err(FetchError::Document)?;
+    if matches!(input, LockInput::Current(previous) if previous == &text) {
+        return input.verify_unchanged(dir);
+    }
+    let path = dir.join(FILE_NAME);
+    let legacy = dir.join(LEGACY_FILE_NAME);
+    let temporary = dir.join(format!(
+        ".{FILE_NAME}.{}.{}.tmp",
+        std::process::id(),
+        STAGING.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file =
+        File::create_new(&temporary).map_err(|error| io_error("create", &temporary, &error))?;
+    let install = (|| -> Result<bool, FetchError> {
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|error| io_error("write", &temporary, &error))?;
+        drop(file);
+        input.verify_unchanged(dir)?;
+        let installed = if matches!(input, LockInput::Current(_)) {
+            fs::rename(&temporary, &path).map(|()| false)
+        } else {
+            stav_caps::publish_new_file(&temporary, &path)
+        };
+        installed.map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                FetchError::Code(
+                    "E0723",
+                    format!("another entry occupies `{}`", path.display()),
+                    Some("preserve the competing entry and check its stored name. If it has a different name, move it aside before running `stav fetch` again".into()),
+                )
+            } else {
+                io_error("install", &path, &error).into()
+            }
+        })
+    })();
+    let staging_name_remains = match install {
+        Ok(remains) => remains,
+        Err(error) => {
+            fs::remove_file(&temporary).map_err(|error| io_error("remove", &temporary, &error))?;
+            return Err(error);
+        }
+    };
+    let after_install = |failure: io::Error| {
+        if matches!(input, LockInput::Legacy(_)) {
+            FetchError::Message(format!(
+                "`{}` was installed. {failure}. {LOCK_CONFLICT_HELP}",
+                path.display()
+            ))
+        } else {
+            FetchError::Io(failure)
+        }
+    };
+    if staging_name_remains {
+        fs::remove_file(&temporary)
+            .map_err(|error| after_install(io_error("remove", &temporary, &error)))?;
+    }
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| after_install(io_error("sync", dir, &error)))?;
+    if let LockInput::Legacy(previous) = input {
+        if read_lock_source(&legacy).map_err(after_install)? != *previous
+            || read_lock_source(&path).map_err(after_install)? != text
+        {
+            return Err(FetchError::Code(
+                "E0723",
+                "a lock changed after migration installed the current lock".into(),
+                Some(LOCK_CONFLICT_HELP.into()),
+            ));
+        }
+        fs::remove_file(&legacy)
+            .map_err(|error| after_install(io_error("remove", &legacy, &error)))?;
     }
     Ok(())
 }

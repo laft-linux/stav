@@ -53,7 +53,10 @@ enum Command {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
     },
-    /// Type checks a program.
+    /// Checks a program, a package manifest or a package lock.
+    ///
+    /// Checking a package directory validates `stav.pkg.stav` and any existing
+    /// `stav.lock.stav` without fetching dependencies. Select either file to check it alone.
     Check(run::CheckArgs),
     /// Type checks and evaluates a program, and prints its value.
     Eval(run::EvalArgs),
@@ -62,7 +65,9 @@ enum Command {
     /// Explains the value of an attribute: every contribution to it, with
     /// its priority and where it was written.
     Why(run::WhyArgs),
-    /// Resolves the manifest's dependencies and writes `stav.lock`.
+    /// Resolves the manifest's dependencies and writes `stav.lock.stav`.
+    ///
+    /// Converts a legacy `stav.lock` from JSON and preserves its pins.
     Fetch(fetch::FetchArgs),
     /// Reads declarations and expressions one line at a time and prints
     /// the value of each expression.

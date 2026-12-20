@@ -69,7 +69,7 @@ fn a_missing_file_is_not_found() {
 }
 
 #[test]
-fn case_variants_of_manifest_names_follow_the_stored_spelling() {
+fn case_variants_of_reserved_names_follow_the_stored_spelling() {
     let tree = Tree::new("manifest-case");
     let root = tree.root();
     let loader = DiskLoader::default();
@@ -80,6 +80,8 @@ fn case_variants_of_manifest_names_follow_the_stored_spelling() {
             "cannot be used as program source",
         ),
         ("stav.pkg", "STAV.PKG", "was renamed"),
+        ("stav.lock", "STAV.LOCK", "stav fetch"),
+        ("stav.lock.stav", "STAV.LOCK.STAV", "package lock"),
     ] {
         let lowercase = root.path().join(name);
         let uppercase = root.path().join(variant);
@@ -227,7 +229,7 @@ fn broken_module_links_confine_manifest_locations_and_directory_links() {
 
 #[cfg(unix)]
 #[test]
-fn missing_manifest_targets_keep_disk_errors_and_refuse_supplied_source() {
+fn missing_reserved_targets_keep_disk_errors_and_refuse_supplied_source() {
     use std::os::unix::fs::symlink;
 
     let tree = Tree::new("missing-manifest-targets");
@@ -240,6 +242,8 @@ fn missing_manifest_targets_keep_disk_errors_and_refuse_supplied_source() {
     for (name, role) in [
         ("stav.pkg", "was renamed to `stav.pkg.stav`"),
         ("stav.pkg.stav", "cannot be used as program source"),
+        ("stav.lock.stav", "package lock"),
+        ("stav.lock", "stav fetch"),
     ] {
         let marker = sub.join(name);
         let alias = sub.join("alias.stav");
@@ -797,5 +801,140 @@ fn path_markers_can_link_to_a_manifest_without_loading_it() {
     assert_eq!(host.symbols[0].values, ["binary", "legacy", "linked"]);
     for marker in ["packages/legacy/marker", "packages/linked/marker"] {
         assert!(read(&DiskLoader::default(), &tree.root(), marker).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mixed_document_links_select_the_first_current_or_explicit_legacy_name() {
+    use stav::packages::{manifest_path, reserved_path, reserved_path_on_disk};
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("mixed-documents");
+    let root = tree.root();
+    let dir = root.path();
+    for (name, target) in [
+        ("program.stav", "stav.lock"),
+        ("stav.lock", "stav.pkg"),
+        ("stav.pkg", "stav.lock.stav"),
+    ] {
+        symlink(target, dir.join(name)).unwrap();
+    }
+    let alias = dir.join("program.stav");
+    assert_eq!(
+        reserved_path_on_disk(&alias).unwrap(),
+        Some(dir.join("stav.lock"))
+    );
+    assert_eq!(
+        reserved_path(&alias).unwrap(),
+        Some(dir.join("stav.lock.stav"))
+    );
+    symlink("stav.pkg.stav", dir.join("stav.lock.stav")).unwrap();
+    tree.write("root/stav.pkg.stav", "");
+    assert_eq!(
+        reserved_path_on_disk(&alias).unwrap(),
+        Some(dir.join("stav.lock.stav"))
+    );
+    assert_eq!(
+        manifest_path(&alias).unwrap(),
+        Some(dir.join("stav.pkg.stav"))
+    );
+    for name in ["stav.lock", "stav.pkg", "stav.lock.stav", "stav.pkg.stav"] {
+        assert_eq!(
+            reserved_path(&dir.join(name)).unwrap(),
+            Some(dir.join(name))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_links_preserve_confinement_errors_for_modules_and_labels() {
+    use std::os::unix::fs::symlink;
+
+    let tree = Tree::new("lock-confinement");
+    let root = tree.root();
+    tree.write("outside/stav.lock.stav", "");
+    fs::create_dir(root.path().join(".git")).unwrap();
+    tree.write("root/.git/stav.lock", "");
+    let loader = DiskLoader {
+        std_dir: Some(root.path().to_owned()),
+    };
+    for (name, target) in [
+        ("outside", "../outside/stav.lock.stav"),
+        ("hidden", ".git/stav.lock"),
+    ] {
+        let file = format!("{name}.stav");
+        symlink(target, root.path().join(&file)).unwrap();
+        let rel = RelPath::new(&file).unwrap();
+        for result in [
+            loader.read(&root, &rel),
+            loader.read_label_source(&root, &rel),
+            loader.read_std_module(name).map(|s| s.into_owned()),
+            DiskLoader::read_with_buffer(&root, &rel, |_| Some("let x = 1")),
+        ] {
+            if name == "outside" {
+                assert_eq!(result, Err(LoadError::OutsideRoot));
+            } else {
+                assert!(
+                    matches!(result, Err(LoadError::Other(ref reason)) if reason.contains(".git")),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ambiguous_lock_spellings_refuse_source_and_keep_legacy_migration_advice() {
+    use stav::packages::{reserved_path, reserved_path_on_disk};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tree = Tree::new("ambiguous-lock");
+    let root = tree.root();
+    let sub = root.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let name = "stav.lock.stav";
+    let exact = sub.join(name);
+    let upper = sub.join(name.to_ascii_uppercase());
+    fs::write(&exact, "let x = 1").unwrap();
+    if upper.exists() {
+        for index in 0..16 {
+            fs::hard_link(&exact, sub.join(format!("other-{index}"))).unwrap();
+        }
+    } else {
+        fs::hard_link(&exact, &upper).unwrap();
+        for (index, byte) in name.bytes().enumerate() {
+            if byte.is_ascii_lowercase() {
+                let mut variant = name.to_owned();
+                variant[index..=index].make_ascii_uppercase();
+                fs::hard_link(&exact, sub.join(variant)).unwrap();
+            }
+        }
+    }
+    let alias = root.path().join("program.stav");
+    symlink("stav.lock", &alias).unwrap();
+    symlink("sub/STAV.LOCK.STAV", root.path().join("stav.lock")).unwrap();
+    let permissions = sub.metadata().unwrap().permissions();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o111)).unwrap();
+    let denied = fs::read_dir(&sub).is_err();
+    let roles = [reserved_path(&alias), reserved_path_on_disk(&alias)];
+    let module = read(&DiskLoader::default(), &root, "program.stav");
+    fs::set_permissions(&sub, permissions).unwrap();
+    if denied {
+        for message in roles.map(|result| result.unwrap_err().to_string()) {
+            for detail in [
+                "ambiguous lock spelling",
+                "allow directory listing",
+                "stav fetch",
+                "stav.lock.stav",
+            ] {
+                assert!(message.contains(detail), "{message}");
+            }
+        }
+        assert!(
+            matches!(module, Err(LoadError::Other(message)) if message.contains("ambiguous lock spelling"))
+        );
     }
 }

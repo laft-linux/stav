@@ -43,7 +43,7 @@ impl Checked {
     ///
     /// # Errors
     ///
-    /// Returns E0704 when the destination names the package manifest.
+    /// Returns E0704 when the destination names a current or legacy package manifest or lock.
     /// Returns E0807 for an unsupported schema or value, or when evaluation
     /// changes the value or would call a nondeterministic host function.
     /// Unsupported types include host symbols, references and function names.

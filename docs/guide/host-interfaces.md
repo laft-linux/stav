@@ -24,7 +24,7 @@ A directory of configuration files can name the interface once instead, in a fil
 host = "editor"
 ```
 
-It applies to Stav programs in its directory and below. The reserved package manifest `stav.pkg.stav` uses its own schema. The search for it goes up from the file's directory and stops at the first `stav.host`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host`.
+It applies to Stav programs in its directory and below. The package manifest `stav.pkg.stav` and lock `stav.lock.stav` each use their own schema. The search for `stav.host` goes up from the file's directory and stops at the first `stav.host`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host`.
 
 When an entry includes or imports other files, only the interface of the entry counts. Its imports may reach any file of its repository, such as a `../common/` module that several files share. A part file that names no interface is checked through the entry that includes it.
 
@@ -112,7 +112,7 @@ A `#! values-from` line keeps a list that grows, such as the people of a reposit
 | `labels <file> <kind>` | `labels ../maintainers.stav maintainer` | The labels of the top-level blocks of kind `<kind>` in the file, written as a word or a plain string. An interpolated label is left out. |
 | `paths <pattern>` | `paths ../packages/*/package.stav` | The names that the one `*` of the pattern matches among the paths that exist. The `*` stands for a whole name, and names that start with `.` are left out. |
 
-A tool reads the source again every time it checks a file, so a new block or directory counts at once. The file or directory must lie inside the import root of the file being checked, so an interface installed by name or fetched from a URL cannot use it. A source that is missing, leaves the import root or does not parse is [E0727](/reference/error-codes#e0727) at its line.
+Current and legacy package manifests and locks cannot supply block labels. A tool reads the source again every time it checks a file, so a new block or directory counts at once. The file or directory must lie inside the import root of the file being checked, so an interface installed by name or fetched from a URL cannot use it. A source that is missing, leaves the import root or does not parse is [E0727](/reference/error-codes#e0727) at its line.
 
 `stav check host.stav` checks an interface itself and reports its errors in full, and so does the editor.
 

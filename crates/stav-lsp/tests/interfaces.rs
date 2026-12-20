@@ -117,9 +117,9 @@ fn codes(items: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn assert_manifest_origin(origin: &Path, root: &Path, reason: &str) {
+fn assert_reserved_origin(origin: &Path, root: &Path, reason: &str) {
     let errors = read_host(origin, EDITOR, MemoryLoader::new(), root)
-        .expect_err("the manifest cannot supply host declarations");
+        .expect_err("the package document cannot supply host declarations");
     assert_eq!(errors.len(), 1, "{errors}");
     let item = errors.iter().next().expect("one diagnostic");
     assert_eq!(item.diagnostic.code, "E0727");
@@ -167,16 +167,65 @@ fn supplied_host_text_respects_the_origin_inside_and_outside_the_root() {
         for (name, reason) in [
             ("stav.pkg.stav", "cannot serve as a host interface"),
             ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+            (
+                "stav.lock.stav",
+                "a package lock cannot serve as a host interface",
+            ),
+            ("stav.lock", "stav fetch"),
         ] {
             let origin = parent.join(name);
-            assert_manifest_origin(&origin, &root, reason);
+            assert_reserved_origin(&origin, &root, reason);
             fs::write(&origin, "").unwrap();
-            assert_manifest_origin(&origin, &root, reason);
+            assert_reserved_origin(&origin, &root, reason);
         }
-        let ordinary = parent.join("pkg.stav");
-        read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
-        fs::write(&ordinary, "").unwrap();
-        read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
+        for name in ["pkg.stav", "lock.stav"] {
+            let ordinary = parent.join(name);
+            read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
+            fs::write(&ordinary, "").unwrap();
+            read_host(&ordinary, EDITOR, MemoryLoader::new(), &root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn ordinary_interface_spellings_keep_relative_labels_and_the_diagnostic_filename() {
+    let dir = Dir::new();
+    let root = dir.0.join("repo");
+    let sub = root.join("interfaces");
+    fs::create_dir(&sub).unwrap();
+    let stored = sub.join("STAV.LOCK.stav");
+    let alias = sub.join("stav.lock.stav");
+    fs::write(&stored, EDITOR).unwrap();
+    fs::write(sub.join("STAV.PKG.stav"), "person ada {}\n").unwrap();
+    let labels = if sub.join("stav.pkg.stav").is_file() {
+        "stav.pkg.stav"
+    } else {
+        "STAV.PKG.stav"
+    };
+    let text = format!(
+        "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Person person words\n\
+         #! values-from Person labels ./{labels} person\nstruct Config {{ owner: Person }}\n"
+    );
+    for origin in [&stored, &alias] {
+        if !origin.is_file() {
+            assert_reserved_origin(origin, &root, "a package lock");
+            continue;
+        }
+        let (host, _) = read_host(origin, &text, stav_caps::DiskLoader::default(), &root).unwrap();
+        assert_eq!(host.symbols[0].values, ["ada"]);
+
+        let outside = dir.0.join("cache");
+        read_host(origin, EDITOR, MemoryLoader::new(), &outside).unwrap();
+        let errors = read_host(origin, &text, MemoryLoader::new(), &outside).unwrap_err();
+        let item = errors.iter().next().unwrap();
+        assert_eq!(item.diagnostic.code, "E0727");
+        assert!(
+            item.diagnostic
+                .message
+                .contains("not read from a known place"),
+            "{errors}"
+        );
+        assert_eq!(errors.file_name(item.file.unwrap()), origin.to_str());
     }
 }
 
@@ -191,11 +240,16 @@ fn supplied_host_text_follows_links_through_reserved_names() {
     for (name, reason) in [
         ("stav.pkg.stav", "cannot serve as a host interface"),
         ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+        (
+            "stav.lock.stav",
+            "a package lock cannot serve as a host interface",
+        ),
+        ("stav.lock", "stav fetch"),
     ] {
         let origin = root.join(format!("{name}.link"));
         symlink(&backing, root.join(name)).unwrap();
         symlink(name, &origin).unwrap();
-        assert_manifest_origin(&origin, &root, reason);
+        assert_reserved_origin(&origin, &root, reason);
     }
     read_host(&backing, EDITOR, MemoryLoader::new(), &root).unwrap();
     let alias = root.join("ordinary.stav");
@@ -248,11 +302,16 @@ fn a_type_error_against_an_interface_is_published() {
 
 #[cfg(unix)]
 #[test]
-fn installed_host_search_skips_absent_targets_and_refuses_stored_manifests() {
+fn installed_host_search_skips_absent_targets_and_refuses_stored_package_documents() {
     use std::os::unix::fs::symlink;
 
     for (name, reason) in [
         ("stav.pkg", "was renamed"),
+        (
+            "stav.lock.stav",
+            "a package lock cannot serve as a host interface",
+        ),
+        ("stav.lock", "stav fetch"),
         ("stav.pkg.stav", "cannot serve as a host interface"),
     ] {
         let dir = Dir::new();
@@ -329,13 +388,18 @@ fn an_unresolved_reference_does_not_read_a_lexically_matching_interface() {
 
 #[cfg(unix)]
 #[test]
-fn relative_host_references_through_directory_links_reject_manifests() {
+fn relative_host_references_through_directory_links_reject_package_documents() {
     use std::os::unix::fs::symlink;
 
     let written = "./outside/package/../inside.stav";
     for (name, reason) in [
         ("stav.pkg.stav", "cannot serve as a host interface"),
         ("stav.pkg", "was renamed to `stav.pkg.stav`"),
+        (
+            "stav.lock.stav",
+            "a package lock cannot serve as a host interface",
+        ),
+        ("stav.lock", "stav fetch"),
     ] {
         let dir = Dir::new();
         let repo = dir.0.join("repo");
@@ -954,4 +1018,67 @@ fn unsaved_manifest_completes_in_a_searchable_unlistable_directory() {
             "{items}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn label_links_accept_ordinary_files_and_refuse_package_locks() {
+    let dir = Dir::new();
+    let interface = dir.0.join("repo/host.stav");
+    let main = dir.0.join("repo/main.stav");
+    let alias = dir.0.join("repo/labels.stav");
+    let host = "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Person person words\n\
+        #! values-from Person labels ./labels.stav person\nstruct Config { owner: Option<Person> }\n";
+    fs::write(&interface, host).unwrap();
+    for name in ["stav.lock.stav", "stav.lock"] {
+        let origin = dir.file(&format!("repo/{name}"), "person ada {}\n");
+        std::os::unix::fs::symlink(origin, &alias).unwrap();
+        let mut server = server(dir.options(true));
+        open(&mut server, &alias, "person edit {}\n");
+        open(&mut server, &main, "#! host ./host.stav\n");
+        let items = published(&mut server, &main);
+        assert_eq!(codes(&items), ["E0727"], "{items}");
+        open(&mut server, &interface, host);
+        let items = published(&mut server, &interface);
+        assert_eq!(codes(&items), ["E0727"], "{items}");
+        assert!(
+            items[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("package lock"),
+            "{items}"
+        );
+        fs::remove_file(&alias).unwrap();
+    }
+    let ordinary = dir.file("repo/lock.stav", "person ada {}\n");
+    std::os::unix::fs::symlink(ordinary, &alias).unwrap();
+    let (host, _) = read_host(
+        &interface,
+        host,
+        stav_caps::DiskLoader::default(),
+        &dir.0.join("repo"),
+    )
+    .unwrap();
+    assert_eq!(host.symbols[0].values, ["ada"]);
+}
+
+#[test]
+fn a_hosted_program_uses_the_open_lock_and_recovers_after_a_disk_save() {
+    let dir = Dir::new();
+    dir.file("data/stav/hosts/editor.stav", EDITOR);
+    dir.file("repo/stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+    let valid = "format = 1\npackages = exact({})\n";
+    let lock = dir.file("repo/stav.lock.stav", "format = 9\npackages = {}\n");
+    let source = "#! host editor\nname = \"app\"\n";
+    let main = dir.file("repo/main.stav", source);
+    let mut server = server(dir.options(true));
+    open(&mut server, &main, source);
+    assert_eq!(codes(&published(&mut server, &main)), ["E0723"]);
+    open(&mut server, &lock, valid);
+    assert_eq!(published(&mut server, &main), json!([]));
+    server.handle(&json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri(&lock)}}}));
+    assert_eq!(codes(&published(&mut server, &main)), ["E0723"]);
+    fs::write(lock, valid).unwrap();
+    notify(&mut server, "textDocument/didSave");
+    assert_eq!(published(&mut server, &main), json!([]));
 }

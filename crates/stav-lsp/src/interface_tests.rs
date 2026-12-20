@@ -290,6 +290,50 @@ fn parent_steps_after_directory_links_respect_the_interface_boundary() {
 
 #[cfg(unix)]
 #[test]
+fn legacy_lock_host_aliases_report_how_to_handle_the_selected_lock() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let json = r#"{"format":1,"packages":{}}"#;
+    dir.file("regular/stav.lock", json);
+    dir.file("conflict/stav.lock", json);
+    dir.file(
+        "conflict/stav.lock.stav",
+        "format = 1\npackages = exact({})\n",
+    );
+    dir.file("linked/pins", json);
+    symlink("pins", dir.0.join("linked/stav.lock")).unwrap();
+    let main = dir.0.join("main.stav");
+
+    for (folder, advice) in [
+        (
+            "regular",
+            "run `stav fetch` in the package directory to convert `stav.lock` to `stav.lock.stav`",
+        ),
+        ("conflict", "Move any competing entry aside"),
+        ("linked", "preserve the link and its target"),
+    ] {
+        let written = format!("./{folder}-alias.stav");
+        let alias = dir.0.join(&written);
+        symlink(format!("{folder}/stav.lock"), &alias).unwrap();
+        let message = error_message(&main, &format!("#! host {written}\nname = \"demo\"\n"));
+        let errors =
+            read_host(&alias, "", stav_caps::loader::DiskLoader::default(), &dir.0).unwrap_err();
+        let supplied = &errors.iter().next().unwrap().diagnostic;
+        assert_eq!(supplied.code, "E0727");
+        for message in [&message, &supplied.message] {
+            assert!(message.contains(written.as_str()), "{message}");
+            assert!(
+                message.contains("a legacy package lock cannot serve as a host interface"),
+                "{message}"
+            );
+            assert!(message.contains(advice), "{message}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn host_references_check_the_repository_boundary_before_the_manifest_role() {
     use std::os::unix::fs::symlink;
 

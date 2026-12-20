@@ -57,7 +57,6 @@ pub fn rename_legacy_manifest(dir: &std::path::Path) -> std::io::Result<()> {
         target_os = "redox"
     ))]
     {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
         let source = dir.join("stav.pkg");
         let entry = stav::packages::exact_entry_metadata(&source)?;
         let target = if entry.is_symlink() {
@@ -71,13 +70,7 @@ pub fn rename_legacy_manifest(dir: &std::path::Path) -> std::io::Result<()> {
                 "the legacy manifest must resolve to a regular file",
             ));
         }
-        renameat_with(
-            CWD,
-            source,
-            CWD,
-            dir.join(stav::manifest::FILE_NAME),
-            RenameFlags::NOREPLACE,
-        )?;
+        rename_noreplace(&source, &dir.join(stav::manifest::FILE_NAME))?;
         Ok(())
     }
     #[cfg(not(any(
@@ -93,6 +86,52 @@ pub fn rename_legacy_manifest(dir: &std::path::Path) -> std::io::Result<()> {
             "atomic migration is unavailable on this platform",
         ))
     }
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "redox"
+))]
+fn rename_noreplace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> rustix::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE)
+}
+
+/// Publishes a staged regular file at an unused name in the same directory.
+/// Returns `true` if the caller must unlink the staging name because the
+/// filesystem required a hard link in place of an exclusive rename.
+///
+/// # Errors
+///
+/// Returns an error if another entry occupies the destination, including a
+/// dangling symbolic link, or the filesystem cannot install the file.
+pub fn publish_new_file(
+    staged: &std::path::Path,
+    destination: &std::path::Path,
+) -> std::io::Result<bool> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "redox"
+    ))]
+    {
+        use rustix::io::Errno;
+        match rename_noreplace(staged, destination) {
+            Ok(()) => return Ok(false),
+            Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {}
+            #[cfg(target_vendor = "apple")]
+            Err(Errno::NOTSUP) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    std::fs::hard_link(staged, destination)?;
+    Ok(true)
 }
 
 #[doc(inline)]

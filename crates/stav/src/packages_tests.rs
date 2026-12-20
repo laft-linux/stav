@@ -15,10 +15,21 @@ fn a_reserved_short_name_selects_its_expanded_filename() {
         ),
         ("STAV~1.STA", "stav.pkg.stav", Some("stav.pkg.stav")),
         ("STAV~1.PKG", "stav.pkg", Some("stav.pkg")),
+        ("STAV~1.STA", "stav.lock.stav", Some("stav.lock.stav")),
+        ("STAV~1.LOC", "stav.lock", Some("stav.lock")),
+        (
+            "stav.lock",
+            "ordinary.config.stav",
+            Some("ordinary.config.stav"),
+        ),
         ("ORDINA~1.STA", "ordinary.config.stav", None),
     ] {
         assert_eq!(
-            expanded_manifest_name(OsStr::new(requested), Some(OsStr::new(expanded))),
+            expanded_reserved_name(
+                OsStr::new(requested),
+                Some(OsStr::new(expanded)),
+                RESERVED_NAMES
+            ),
             expected.map(OsStr::new)
         );
     }

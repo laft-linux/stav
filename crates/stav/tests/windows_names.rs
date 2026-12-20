@@ -8,11 +8,12 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use normpath::PathExt;
 use stav::packages::{
-    check_manifest, exact_entry_metadata, manifest_path, relative_to_directory, stored_path,
+    check_manifest, exact_entry_metadata, manifest_path, relative_to_directory, reserved_path,
+    stored_path,
 };
 
 #[test]
-fn short_names_select_the_manifest_or_its_ordinary_hard_link() -> io::Result<()> {
+fn short_names_select_stored_document_and_ordinary_hard_link_roles() -> io::Result<()> {
     let cache = std::env::temp_dir().join(format!("stav-name-test-{}", std::process::id()));
     fs::create_dir(&cache)?;
     let tree_name = format!("b3-{}", "a".repeat(64));
@@ -22,6 +23,8 @@ fn short_names_select_the_manifest_or_its_ordinary_hard_link() -> io::Result<()>
     let ordinary = tree.join("Démo.config.stav");
     fs::write(&manifest, "")?;
     fs::hard_link(&manifest, &ordinary)?;
+    let lock = tree.join("stav.lock.stav");
+    fs::hard_link(&manifest, &lock)?;
 
     let short_tree = tree.shorten()?;
     let stored_tree = stored_path(&cache).join(&tree_name);
@@ -52,7 +55,7 @@ fn short_names_select_the_manifest_or_its_ordinary_hard_link() -> io::Result<()>
             stored_path(&canonical_cache).join(&tree_name),
         ),
     ];
-    for (file, is_manifest) in [(&manifest, true), (&ordinary, false)] {
+    for file in [&manifest, &lock, &ordinary] {
         let short = file.shorten()?;
         let alias = short.file_name().expect("the short path has a filename");
         let stored = file.file_name().expect("the stored path has a filename");
@@ -61,7 +64,11 @@ fn short_names_select_the_manifest_or_its_ordinary_hard_link() -> io::Result<()>
                 let selected = parent.join(spelling);
                 assert_eq!(
                     manifest_path(&selected).unwrap(),
-                    is_manifest.then(|| parent.join(stored))
+                    (file == &manifest).then(|| parent.join(stored))
+                );
+                assert_eq!(
+                    reserved_path(&selected)?,
+                    (file != &ordinary).then(|| parent.join(stored))
                 );
                 assert_eq!(stored_path(&selected), expected.join(stored));
                 assert_eq!(exact_entry_metadata(&selected).is_ok(), spelling == stored);

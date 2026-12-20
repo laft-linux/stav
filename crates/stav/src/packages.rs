@@ -10,10 +10,136 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::Span;
-use crate::diagnostic::{Diagnostic, Diagnostics};
-use crate::lock::{Lock, LockEntry};
+use crate::diagnostic::{Diagnostic, Diagnostics, Severity};
+use crate::lock::{self, Lock, LockEntry};
 use crate::manifest::{self, Dep};
 use crate::{LoadError, MAX_SOURCE_LEN, RelPath, tree_hash};
+
+const MANIFEST_NAMES: &[&str] = &[manifest::FILE_NAME, "stav.pkg"];
+const RESERVED_NAMES: &[&str] = &[
+    manifest::FILE_NAME,
+    "stav.pkg",
+    lock::FILE_NAME,
+    lock::LEGACY_FILE_NAME,
+];
+
+/// The document kind and its current basename for a literal reserved name.
+pub(crate) fn reserved_document(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path.file_name()?.to_str()? {
+        manifest::FILE_NAME | "stav.pkg" => Some(("manifest", manifest::FILE_NAME)),
+        lock::FILE_NAME | lock::LEGACY_FILE_NAME => Some(("lock", lock::FILE_NAME)),
+        _ => None,
+    }
+}
+
+/// Gives migration guidance for a logical filename without consulting the filesystem.
+pub(crate) fn legacy_advice(path: &Path) -> String {
+    if path.ends_with(lock::LEGACY_FILE_NAME) {
+        format!(
+            "for the legacy package lock `{}`, run `stav fetch` in a local package only when `stav.lock` is an independent regular JSON file and `stav.lock.stav` is unused",
+            path.display()
+        )
+    } else {
+        format!(
+            "`{}` was renamed to `{}`",
+            path.display(),
+            manifest::FILE_NAME
+        )
+    }
+}
+
+const LOCK_CONFLICT_HELP: &str = "back up both versions and any symbolic link targets before changing the entry occupying `stav.lock.stav`. Compare the pins and keep one independent regular file named `stav.lock.stav`, or `stav.lock` for JSON. Move any competing entry aside before running `stav fetch`";
+
+/// The directory entry found by looking up the current lock filename.
+pub enum LockDestination {
+    /// Nothing occupies the requested name.
+    Missing,
+    /// The entry has the exact lock filename, including when it is a dangling link.
+    Current,
+    /// A differently spelled entry occupies the requested name.
+    Occupied,
+}
+
+impl LockDestination {
+    /// Recovery guidance when another entry occupies the current lock filename.
+    pub const OCCUPIED_HELP: &str = "preserve the differently named entry occupying `stav.lock.stav` and move it aside before running `stav fetch`";
+
+    /// Inspects the current lock path without following a final symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Returns lookup errors and failures to verify the entry's stored spelling.
+    pub fn inspect(path: &Path) -> io::Result<Self> {
+        match path.symlink_metadata() {
+            Ok(entry) => match metadata_with_stored_name(path, entry, true)? {
+                Some(_) => Ok(Self::Current),
+                None => Ok(Self::Occupied),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Missing),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn stored_legacy_lock_help(path: &Path) -> io::Result<Option<&'static str>> {
+    let Some(entry) = exact_entry_metadata_if_present(path)? else {
+        return Ok(None);
+    };
+    Ok(Some(if entry.is_symlink() {
+        "preserve the link and its target, then move the link aside. Restore the intended JSON as an independent regular file named `stav.lock` before running `stav fetch`"
+    } else if entry.is_file() {
+        "run `stav fetch` in the package directory to convert `stav.lock` to `stav.lock.stav`"
+    } else {
+        "move the old entry aside and restore the intended JSON as a regular file named `stav.lock` before running `stav fetch`"
+    }))
+}
+
+/// Gives migration help for a selected legacy lock in a local package.
+/// Checks the stored legacy entry and whether anything occupies the current name.
+pub fn legacy_lock_help(path: &Path) -> String {
+    let current = path.with_file_name(lock::FILE_NAME);
+    match LockDestination::inspect(&current) {
+        Ok(LockDestination::Current) => return LOCK_CONFLICT_HELP.to_owned(),
+        Ok(LockDestination::Occupied) => return LockDestination::OCCUPIED_HELP.to_owned(),
+        Ok(LockDestination::Missing) => {}
+        Err(error) => {
+            return format!(
+                "cannot inspect `{}`: {error}. Verify that `stav.lock.stav` is unused before running `stav fetch`",
+                current.display()
+            );
+        }
+    }
+    match stored_legacy_lock_help(path) {
+        Ok(Some(help)) => help.to_owned(),
+        Ok(None) => "save the intended JSON as a regular file named `stav.lock` before running `stav fetch` to create `stav.lock.stav`".to_owned(),
+        Err(error) => format!(
+            "cannot verify `{}`: {error}. Verify the stored filename and directory permissions before running `stav fetch`",
+            path.display()
+        ),
+    }
+}
+
+/// Selects the package manifest or lock named by this path or a forward file
+/// link. An explicitly selected legacy name retains its role. Otherwise the
+/// first current name wins, falling back to the first legacy name. A missing
+/// final entry can select its literal role in an existing directory.
+///
+/// # Errors
+///
+/// Reports unresolved or ambiguous names and failures inspecting file links.
+pub fn reserved_path(path: &Path) -> io::Result<Option<PathBuf>> {
+    supplied_path(path, RESERVED_NAMES)
+}
+
+/// Selects a reserved document as in [`reserved_path`], counting only stored
+/// directory entries. A dangling link retains its own role.
+///
+/// # Errors
+///
+/// Reports failures inspecting an existing entry or its forward links.
+pub fn reserved_path_on_disk(path: &Path) -> io::Result<Option<PathBuf>> {
+    path_on_disk(path, RESERVED_NAMES)
+}
 
 /// Returns the manifest selected by a path and its forward file symlink chain.
 /// A requested `stav.pkg` selects that legacy path directly. Otherwise the
@@ -30,7 +156,11 @@ use crate::{LoadError, MAX_SOURCE_LEN, RelPath, tree_hash};
 /// hard link, a lookup fails during inspection, or the role remains unresolved
 /// after inspecting 64 paths.
 pub fn manifest_path(path: &Path) -> io::Result<Option<PathBuf>> {
-    selected_manifest(path, true)
+    supplied_path(path, MANIFEST_NAMES)
+}
+
+fn supplied_path(path: &Path, names: &[&str]) -> io::Result<Option<PathBuf>> {
+    selected_path(path, true, names)
         .map_err(|error| error.into_io_error(path.metadata().err().as_ref()))
 }
 
@@ -44,7 +174,11 @@ pub fn manifest_path(path: &Path) -> io::Result<Option<PathBuf>> {
 /// Reports failures of the role inspection, including any previously verified
 /// legacy name. Callers reporting a failed read retain its own lookup error.
 pub fn manifest_path_on_disk(path: &Path) -> io::Result<Option<PathBuf>> {
-    match selected_manifest(path, false) {
+    path_on_disk(path, MANIFEST_NAMES)
+}
+
+fn path_on_disk(path: &Path, names: &[&str]) -> io::Result<Option<PathBuf>> {
+    match selected_path(path, false, names) {
         Err(error)
             if error.legacy.is_none() && error.cause.kind() == io::ErrorKind::NotADirectory =>
         {
@@ -54,12 +188,12 @@ pub fn manifest_path_on_disk(path: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
-struct ManifestInspectionError {
+struct InspectionError {
     cause: io::Error,
     legacy: Option<PathBuf>,
 }
 
-impl ManifestInspectionError {
+impl InspectionError {
     fn into_io_error(self, lookup: Option<&io::Error>) -> io::Error {
         let mut error = self.cause;
         if let Some(lookup) = lookup
@@ -68,27 +202,21 @@ impl ManifestInspectionError {
             error = io::Error::new(error.kind(), format!("{lookup}. {error}"));
         }
         if let Some(legacy) = self.legacy {
-            error = io::Error::new(
-                error.kind(),
-                format!(
-                    "{error}. `{}` was renamed to `{}`",
-                    legacy.display(),
-                    manifest::FILE_NAME
-                ),
-            );
+            error = io::Error::new(error.kind(), format!("{error}. {}", legacy_advice(&legacy)));
         }
         error
     }
 }
 
-fn selected_manifest(
+fn selected_path(
     path: &Path,
     allow_unsaved: bool,
-) -> Result<Option<PathBuf>, ManifestInspectionError> {
+    names: &[&str],
+) -> Result<Option<PathBuf>, InspectionError> {
     let mut legacy = None;
     let mut hop = path.to_owned();
     for index in 0..64 {
-        let stored = stored_manifest_name(&hop, allow_unsaved)
+        let stored = stored_reserved_name(&hop, allow_unsaved, names)
             .map_err(|error| {
                 if index == 0 && error.raw_os_error().is_none() {
                     return error;
@@ -103,24 +231,22 @@ fn selected_manifest(
                     format!("{action} `{}`: {error}", path.display()),
                 )
             })
-            .map_err(|cause| ManifestInspectionError {
+            .map_err(|cause| InspectionError {
                 cause,
                 legacy: legacy.take(),
             })?;
-        let spelled = stored.map(|name| with_stored_name(&hop, &name));
-        if let Some(role) = spelled {
-            if manifest::is_manifest(&role) {
+        if let Some(name) = stored.filter(|name| names.iter().any(|&marker| name == marker)) {
+            let role = with_stored_name(&hop, &name);
+            if manifest::is_manifest(&role) || lock::is_lock(&role) {
                 return Ok(Some(role));
             }
-            if role.ends_with("stav.pkg") {
-                // Revisiting the first legacy entry closes a cycle with no current name.
-                if index == 0 || legacy.as_ref() == Some(&role) {
-                    return Ok(Some(role));
-                }
-                legacy.get_or_insert(role);
+            // Revisiting the first legacy entry closes a cycle with no current name.
+            if index == 0 || legacy.as_ref() == Some(&role) {
+                return Ok(Some(role));
             }
+            legacy.get_or_insert(role);
         }
-        let Some(next) = link_target(&hop, path).map_err(|cause| ManifestInspectionError {
+        let Some(next) = link_target(&hop, path).map_err(|cause| InspectionError {
             cause,
             legacy: legacy.take(),
         })?
@@ -129,7 +255,7 @@ fn selected_manifest(
         };
         hop = next;
     }
-    Err(ManifestInspectionError {
+    Err(InspectionError {
         cause: link_error(path, "file link inspection limit reached (64 paths)"),
         legacy,
     })
@@ -139,9 +265,9 @@ fn selected_manifest(
 ///
 /// Relative targets are joined to the link's parent. Iteration stops when the
 /// final component cannot be read as a link or after yielding 64 paths.
-/// A filesystem alias of a stored manifest is yielded with its reserved spelling.
+/// A filesystem alias of a stored package manifest or lock is yielded with its reserved spelling.
 pub fn file_link_paths(path: &Path) -> impl Iterator<Item = PathBuf> {
-    requested_file_link_paths(path).map(manifest_spelling)
+    requested_file_link_paths(path).map(reserved_spelling)
 }
 
 /// Walks the same file links as [`file_link_paths`], retaining the requested
@@ -162,6 +288,20 @@ pub fn requested_file_link_paths(path: &Path) -> impl Iterator<Item = PathBuf> {
 /// up the entry or verifying its name in the parent directory.
 pub fn exact_entry_metadata(path: &Path) -> io::Result<fs::Metadata> {
     entry_metadata(path, true)
+}
+
+/// Looks up an exact stored name, retaining metadata for a dangling symlink.
+/// A missing entry or a verified different spelling returns `None`.
+///
+/// # Errors
+///
+/// Propagates failures inspecting an entry or verifying its stored name.
+pub fn exact_entry_metadata_if_present(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match path.symlink_metadata() {
+        Ok(entry) => metadata_with_stored_name(path, entry, true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Looks up a known package entry for reading. A missing or differently
@@ -189,15 +329,22 @@ pub fn read_entry_metadata(path: &Path, follow_links: bool) -> io::Result<Option
 }
 
 fn entry_metadata(path: &Path, require_exact: bool) -> io::Result<fs::Metadata> {
-    let metadata = path.symlink_metadata()?;
+    metadata_with_stored_name(path, path.symlink_metadata()?, require_exact)?
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+fn metadata_with_stored_name(
+    path: &Path,
+    metadata: fs::Metadata,
+    require_exact: bool,
+) -> io::Result<Option<fs::Metadata>> {
     match stored_name(path, &metadata) {
-        Ok(Some(name)) if Some(name.as_os_str()) == path.file_name() => Ok(metadata),
-        Ok(_) => Err(io::ErrorKind::NotFound.into()),
+        Ok(name) => Ok((name.as_deref() == path.file_name()).then_some(metadata)),
         Err(error)
             if error.kind() == io::ErrorKind::PermissionDenied
                 && (!require_exact || has_distinct_case(path, &metadata)) =>
         {
-            Ok(metadata)
+            Ok(Some(metadata))
         }
         Err(error) => Err(error),
     }
@@ -544,11 +691,11 @@ fn stored_name(path: &Path, _metadata: &fs::Metadata) -> io::Result<Option<OsStr
         }
         if candidates.iter().any(|stored| case_variant(stored, lookup)) {
             candidates.retain(|stored| case_variant(stored, lookup));
-        } else if ![manifest::FILE_NAME, "stav.pkg"]
+        } else if !RESERVED_NAMES
             .iter()
             .any(|marker| case_variant(lookup, OsStr::new(marker)))
         {
-            candidates.retain(|stored| stored != manifest::FILE_NAME && stored != "stav.pkg");
+            candidates.retain(|stored| !RESERVED_NAMES.iter().any(|&marker| stored == marker));
             if candidates.len() > 1 {
                 return Ok(None);
             }
@@ -556,7 +703,10 @@ fn stored_name(path: &Path, _metadata: &fs::Metadata) -> io::Result<Option<OsStr
         if candidates.len() != 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "ambiguous package entry spelling",
+                format!(
+                    "ambiguous package entry spelling `{}`: use the exact stored filename",
+                    path.display()
+                ),
             ));
         }
     }
@@ -572,7 +722,18 @@ fn stored_name(path: &Path, _metadata: &fs::Metadata) -> io::Result<Option<OsStr
 /// name only when both lookups can be identified as aliases of one entry.
 /// An ambiguous spelling is kept. Use [`manifest_path`] to select source files.
 pub fn manifest_spelling(path: PathBuf) -> PathBuf {
-    match stored_manifest_name(&path, false) {
+    spelling(path, MANIFEST_NAMES)
+}
+
+/// Returns the verified stored spelling of a filename that could select a
+/// package manifest or lock. Missing and ambiguous names retain their spelling.
+/// Use [`reserved_path`] when an ambiguous selection must be refused.
+pub fn reserved_spelling(path: PathBuf) -> PathBuf {
+    spelling(path, RESERVED_NAMES)
+}
+
+fn spelling(path: PathBuf, names: &[&str]) -> PathBuf {
+    match stored_reserved_name(&path, false, names) {
         Ok(Some(name)) => with_stored_name(&path, &name),
         _ => path,
     }
@@ -605,24 +766,32 @@ fn with_stored_name(path: &Path, name: &OsStr) -> PathBuf {
 // A custom short name can itself be a reserved spelling. Expansion then
 // identifies the ordinary entry even when neither marker matches its long name.
 #[cfg(any(windows, test))]
-fn expanded_manifest_name<'a>(requested: &OsStr, expanded: Option<&'a OsStr>) -> Option<&'a OsStr> {
+fn expanded_reserved_name<'a>(
+    requested: &OsStr,
+    expanded: Option<&'a OsStr>,
+    names: &[&str],
+) -> Option<&'a OsStr> {
     expanded.filter(|stored| {
         !case_variant(requested, stored)
-            && [manifest::FILE_NAME, "stav.pkg"].iter().any(|marker| {
+            && names.iter().any(|marker| {
                 let marker = OsStr::new(marker);
                 case_variant(requested, marker) || case_variant(stored, marker)
             })
     })
 }
 
-fn stored_manifest_name(path: &Path, allow_unsaved: bool) -> io::Result<Option<OsString>> {
+fn stored_reserved_name(
+    path: &Path,
+    allow_unsaved: bool,
+    names: &[&str],
+) -> io::Result<Option<OsString>> {
     let Some(name) = path.file_name() else {
         return Ok(None);
     };
     let selected = match path.symlink_metadata() {
         Ok(selected) => selected,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let reserved = name == manifest::FILE_NAME || name == "stav.pkg";
+            let reserved = names.iter().any(|&marker| name == marker);
             let can_be_file = allow_unsaved
                 && reserved
                 && path
@@ -637,12 +806,12 @@ fn stored_manifest_name(path: &Path, allow_unsaved: bool) -> io::Result<Option<O
     #[cfg(windows)]
     let expanded = expanded_name(path);
     #[cfg(windows)]
-    if let Some(stored) = expanded_manifest_name(name, expanded.as_deref()) {
+    if let Some(stored) = expanded_reserved_name(name, expanded.as_deref(), names) {
         return Ok(Some(stored.to_owned()));
     }
     #[cfg(windows)]
     let name = expanded.as_deref().unwrap_or(name);
-    for marker in [manifest::FILE_NAME, "stav.pkg"] {
+    for &marker in names {
         let reserved = OsStr::new(marker);
         let similar = case_variant(name, reserved);
         let marker_entry = same_entry(&selected, &path.with_file_name(reserved));
@@ -661,7 +830,7 @@ fn stored_manifest_name(path: &Path, allow_unsaved: bool) -> io::Result<Option<O
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
             Err(error) => return Err(error),
         }
-        if name == manifest::FILE_NAME || name == "stav.pkg" {
+        if names.iter().any(|&marker| name == marker) {
             return Ok(Some(name.to_owned()));
         }
         if selected.is_dir() {
@@ -687,8 +856,13 @@ fn stored_manifest_name(path: &Path, allow_unsaved: bool) -> io::Result<Option<O
         match evidence {
             Some(true) => return Ok(Some(reserved.to_owned())),
             None if similar => {
+                let kind = if MANIFEST_NAMES.contains(&marker) {
+                    "manifest"
+                } else {
+                    "lock"
+                };
                 return Err(io::Error::other(format!(
-                    "ambiguous manifest spelling `{}`: use the exact name `{marker}` or allow directory listing to distinguish a separate hard link",
+                    "ambiguous {kind} spelling `{}`: use the exact name `{marker}` or allow directory listing to distinguish a separate hard link",
                     path.display()
                 )));
             }
@@ -1001,7 +1175,7 @@ impl CacheWalk {
                     let at_tree_root = final_file && self.location() == CacheLocation::TreeRoot;
                     self.push_name(name);
                     if at_tree_root {
-                        let stored = stored_manifest_name(&self.resolved, true)?;
+                        let stored = stored_reserved_name(&self.resolved, true, MANIFEST_NAMES)?;
                         if stored.as_deref() == Some(OsStr::new(manifest::FILE_NAME)) {
                             self.downloaded_manifest = true;
                             return Ok(());
@@ -1105,11 +1279,11 @@ pub enum PackageError {
     /// A manifest does not check, or a package declares a dependency by
     /// path, which only the root manifest may (`E0726`).
     Manifest(Diagnostics),
-    /// The lock does not describe the manifests, or a locked package is
-    /// missing from the cache or has no manifest in its tree. The
-    /// diagnostic belongs to no file.
+    /// The lock is missing, unreadable, invalid or inconsistent with the
+    /// manifests, or a locked package is missing from the cache or has no
+    /// manifest in its tree. The diagnostic belongs to no file.
     Lock(Box<Diagnostic>),
-    /// The manifest, the lock or a file of a package cannot be read.
+    /// The manifest or a file of a package cannot be read.
     Io {
         /// The file that cannot be read.
         path: PathBuf,
@@ -1156,7 +1330,7 @@ pub struct Packages {
 
 impl Packages {
     /// Returns the packages of the root in `dir`, which holds `stav.pkg.stav`
-    /// and `stav.lock`, with their files under `cache`, the `pkgs`
+    /// and `stav.lock.stav`, with their files under `cache`, the `pkgs`
     /// directory of the Stav cache.
     ///
     /// The lock must describe the manifests: every dependency, with its
@@ -1208,6 +1382,39 @@ impl Packages {
         cache: impl AsRef<Path>,
         open: impl Fn(&Path) -> Option<String>,
     ) -> Result<Self, PackageError> {
+        Self::from_lock_with_documents(dir, cache, |path| {
+            if manifest::is_manifest(path) {
+                open(path)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Loads packages as in [`Self::from_lock_with_manifests`], also asking
+    /// `open` for the root's `stav.lock.stav`. The supplied lock follows the
+    /// same file and directory rules as a supplied manifest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::from_lock`] for the selected documents.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run() -> Result<(), stav::PackageError> {
+    /// let edit = "format = 1\npackages = exact({})\n";
+    /// let packages = stav::Packages::from_lock_with_documents("project", "cache", |path| {
+    ///     stav::lock::is_lock(path).then(|| edit.to_owned())
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn from_lock_with_documents(
+        dir: impl AsRef<Path>,
+        cache: impl AsRef<Path>,
+        open: impl Fn(&Path) -> Option<String>,
+    ) -> Result<Self, PackageError> {
         let dir = dir.as_ref();
         let cache = cache.as_ref();
         Self::load(dir, cache, open).map_err(|mut error| {
@@ -1232,27 +1439,23 @@ impl Packages {
         let manifest_text = read_manifest(&manifest_path, open(&manifest_path))?;
         let root = check_manifest(&manifest_path, &manifest_text, Some(cache))
             .map_err(PackageError::Manifest)?;
-        let lock_path = dir.join("stav.lock");
-        let lock_text = match read_text(&lock_path) {
-            Ok(text) => text,
-            Err(PackageError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(lock_error(
-                    &lock_path,
-                    "run `stav fetch`",
-                    format!(
-                        "does not exist: the dependencies of `{}` are not fetched",
-                        manifest_path.display()
-                    ),
-                ));
-            }
-            Err(error) => return Err(error),
-        };
-        let lock = Lock::parse(&lock_text).map_err(|error| {
-            lock_error(
-                &lock_path,
-                "run `stav fetch --update` to rewrite the lock",
-                error.to_string(),
-            )
+        let lock_path = dir.join(lock::FILE_NAME);
+        let lock_text = read_document(&lock_path, open(&lock_path))
+            .map_err(|error| lock_read_error(&lock_path, &manifest_path, error))?;
+        let lock = lock::check(&lock_path.display().to_string(), &lock_text).map_err(|errors| {
+            let reason = errors
+                .iter()
+                .map(|item| &item.diagnostic)
+                .find(|d| d.severity == Severity::Error)
+                .map_or("invalid lock document", |d| d.message.as_str());
+            PackageError::Lock(Box::new(
+                Diagnostic::error(
+                    "E0723",
+                    Span { start: 0, end: 0 },
+                    format!("`{}`: {reason}", lock_path.display()),
+                )
+                .with_help("correct the lock document or restore a valid copy"),
+            ))
         })?;
         let mut packages = Self {
             dir: dir.to_owned(),
@@ -1263,7 +1466,7 @@ impl Packages {
             manifest_text,
             lock_text,
         };
-        packages.verify(&root, &lock.packages, open)?;
+        packages.verify(&root, &lock, open)?;
         Ok(packages)
     }
 
@@ -1304,7 +1507,7 @@ impl Packages {
                 self.dir.join(manifest::FILE_NAME),
                 self.manifest_text.clone(),
             ),
-            (self.dir.join("stav.lock"), self.lock_text.clone()),
+            (self.dir.join(lock::FILE_NAME), self.lock_text.clone()),
         ];
         for package in self.packages.values() {
             out.push(package.manifest.clone());
@@ -1425,13 +1628,13 @@ fn confine_missing_target(
 /// Resolves a selected module and checks its file links before returning its target.
 /// The caller checks the selected path's import boundary first. `confine` checks
 /// the resolved target or its deepest existing ancestor, and the location of
-/// any selected manifest. An editor buffer can supply a missing filename in
+/// any selected package manifest or lock. An editor buffer can supply a missing filename in
 /// an existing directory.
 ///
 /// # Errors
 ///
-/// Returns a confinement or resolution error, or a refusal to use a manifest
-/// as source. A failed lookup through a stored manifest retains the filesystem
+/// Returns a confinement or resolution error, or a refusal to use a reserved document
+/// as source. A failed lookup through a stored reserved name retains the filesystem
 /// error alongside the reason the source was refused.
 pub fn resolve_module_source(
     requested: &Path,
@@ -1450,7 +1653,7 @@ pub fn resolve_module_source(
         }
         Err(_) => false,
     };
-    let selection = selected_manifest(requested, supplied);
+    let selection = selected_path(requested, supplied, RESERVED_NAMES);
     let role = match &selection {
         Ok(role) => role,
         Err(error) => &error.legacy,
@@ -1466,16 +1669,26 @@ pub fn resolve_module_source(
     else {
         return resolved.map_err(load_error);
     };
-    let reason = if manifest::is_manifest(&path) {
+    let reason = if path.ends_with(lock::LEGACY_FILE_NAME) {
         format!(
-            "a package manifest cannot be used as program source (`{}`)",
-            path.display()
+            "a legacy package lock cannot be used as program source (`{}`). {}",
+            path.display(),
+            legacy_lock_help(&path)
+        )
+    } else if path.ends_with("stav.pkg") {
+        format!(
+            "the package manifest {}. Choose a program source file",
+            legacy_advice(&path)
         )
     } else {
+        let kind = if lock::is_lock(&path) {
+            "lock"
+        } else {
+            "manifest"
+        };
         format!(
-            "the package manifest `{}` was renamed to `{}`. Choose a program source file",
-            path.display(),
-            manifest::FILE_NAME
+            "a package {kind} cannot be used as program source (`{}`)",
+            path.display()
         )
     };
     Err(LoadError::Other(match resolved {
@@ -1490,10 +1703,10 @@ impl Packages {
     fn verify(
         &mut self,
         root: &manifest::Manifest,
-        lock: &BTreeMap<String, LockEntry>,
+        lock: &Lock,
         open: impl Fn(&Path) -> Option<String>,
     ) -> Result<(), PackageError> {
-        let lock_path = self.dir.join("stav.lock");
+        let lock_path = self.dir.join(lock::FILE_NAME);
         let rewrite = "run `stav fetch --update` to rewrite the lock";
         let mut queue: Vec<(String, Dep, String)> = root
             .deps
@@ -1501,7 +1714,7 @@ impl Packages {
             .map(|(name, dep)| (name.clone(), dep.clone(), "the root manifest".to_owned()))
             .collect();
         while let Some((name, dep, dependent)) = queue.pop() {
-            let Some(entry) = lock.get(&name) else {
+            let Some(entry) = lock.packages.get(&name) else {
                 return Err(lock_error(
                     &lock_path,
                     rewrite,
@@ -1643,7 +1856,11 @@ impl Packages {
                 },
             );
         }
-        if let Some(name) = lock.keys().find(|name| !self.packages.contains_key(*name)) {
+        if let Some(name) = lock
+            .packages
+            .keys()
+            .find(|name| !self.packages.contains_key(*name))
+        {
             return Err(lock_error(
                 &lock_path,
                 rewrite,
@@ -1667,6 +1884,57 @@ fn lock_error(path: &Path, help: &str, message: String) -> PackageError {
     ))
 }
 
+fn lock_read_error(path: &Path, manifest: &Path, error: io::Error) -> PackageError {
+    if error.kind() == io::ErrorKind::NotFound {
+        match LockDestination::inspect(path) {
+            Ok(LockDestination::Occupied) => {
+                return lock_error(
+                    path,
+                    LockDestination::OCCUPIED_HELP,
+                    "is occupied by a differently named entry".into(),
+                );
+            }
+            Ok(LockDestination::Current) => {}
+            Err(cause) => {
+                return lock_error(
+                    path,
+                    "verify the stored filename and directory permissions",
+                    format!("cannot be inspected: {cause}"),
+                );
+            }
+            Ok(LockDestination::Missing) => return missing_lock_error(path, manifest),
+        }
+    }
+    lock_error(
+        path,
+        "verify the stored filename and restore a readable lock document",
+        format!("cannot be read: {error}"),
+    )
+}
+
+fn missing_lock_error(path: &Path, manifest: &Path) -> PackageError {
+    let legacy = path.with_file_name(lock::LEGACY_FILE_NAME);
+    let help = match stored_legacy_lock_help(&legacy) {
+        Ok(Some(help)) => help,
+        Ok(None) => "run `stav fetch`",
+        Err(e) => {
+            return lock_error(
+                &legacy,
+                "verify the stored filename and directory permissions before running `stav fetch`",
+                format!("cannot be inspected: {e}"),
+            );
+        }
+    };
+    lock_error(
+        path,
+        help,
+        format!(
+            "does not exist: the dependencies of `{}` are not fetched",
+            manifest.display()
+        ),
+    )
+}
+
 /// Returns whether a cached tree has only the legacy manifest, as a regular file.
 ///
 /// # Errors
@@ -1681,43 +1949,33 @@ pub fn legacy_cached_manifest(tree: &Path) -> io::Result<bool> {
 }
 
 fn read_manifest(path: &Path, open: Option<String>) -> Result<String, PackageError> {
+    read_document(path, open).map_err(|error| PackageError::Io {
+        path: path.to_owned(),
+        error,
+    })
+}
+
+fn read_document(path: &Path, open: Option<String>) -> io::Result<String> {
     let missing = path
         .symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
     if !missing {
-        entry_metadata(path, false).map_err(|error| PackageError::Io {
-            path: path.to_owned(),
-            error,
-        })?;
+        entry_metadata(path, false)?;
     }
     if let Some(source) = open
         && (path.is_file() || file_target_until(path, |_| false).is_some())
     {
         return Ok(source);
     }
-    read_text(path)
-}
-
-/// Reads a manifest or a lock as bounded UTF-8 text.
-fn read_text(path: &Path) -> Result<String, PackageError> {
-    let io_error = |error| PackageError::Io {
-        path: path.to_path_buf(),
-        error,
-    };
-    let bytes = read_bytes(path).map_err(|error| {
-        io_error(match error {
-            ReadError::Io(error) => error,
-            ReadError::NotAFile => {
-                io::Error::new(io::ErrorKind::InvalidInput, "is not a regular file")
-            }
-            ReadError::TooLarge => io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("is larger than {MAX_SOURCE_LEN} bytes"),
-            ),
-        })
+    let bytes = read_bytes(path).map_err(|error| match error {
+        ReadError::Io(error) => error,
+        ReadError::NotAFile => io::Error::new(io::ErrorKind::InvalidInput, "is not a regular file"),
+        ReadError::TooLarge => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("is larger than {MAX_SOURCE_LEN} bytes"),
+        ),
     })?;
-    String::from_utf8(bytes)
-        .map_err(|error| io_error(io::Error::new(io::ErrorKind::InvalidData, error)))
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 enum ReadError {

@@ -12,6 +12,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use stav_lsp::{Options, Server};
 
+const EMPTY_LOCK: &str = "format = 1\npackages = exact({})\n";
+
 const LIB: &str = "## Adds two numbers.\nfn add(a: Int, b: Int) -> Int = a + b\n\nlet base = 10\n";
 
 /// A directory of its own for one test, removed when the test ends.
@@ -880,12 +882,14 @@ fn a_change_on_disk_is_seen_after_the_editor_reports_it() {
         server.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     assert_eq!(registration[0]["method"], "client/registerCapability");
     let watchers = &registration[0]["params"]["registrations"][0]["registerOptions"]["watchers"];
-    assert!(
-        watchers
-            .as_array()
-            .unwrap()
-            .contains(&json!({"globPattern": "**/stav.pkg"}))
-    );
+    for glob in ["**/*.stav", "**/stav.lock", "**/stav.pkg"] {
+        assert!(
+            watchers
+                .as_array()
+                .unwrap()
+                .contains(&json!({"globPattern": glob}))
+        );
+    }
     open(&mut server, &path, text);
     assert_eq!(published(&mut server, &path), json!([]));
     fs::write(&lib, "let base = \"ten\"\n").expect("the library changes");
@@ -920,8 +924,8 @@ fn definition_reaches_into_a_package_and_package_errors_have_codes() {
         "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.util.path = \"../util\"\n",
     );
     dir.file(
-        "app/stav.lock",
-        "{\n  \"format\": 1,\n  \"packages\": {\n    \"util\": {\n      \"path\": \"../util\",\n      \"version\": \"1.0.0\"\n    }\n  }\n}\n",
+        "app/stav.lock.stav",
+        "format = 1\npackages = exact({ util = { version = \"1.0.0\", path = \"../util\" } })\n",
     );
     let text = "import \"pkg/util\" as util\nstruct Root { n: Int = util.add(1, 2) }\n";
     let path = dir.file("app/main.stav", text);
@@ -934,7 +938,7 @@ fn definition_reaches_into_a_package_and_package_errors_have_codes() {
         at(&path, text, "add("),
     );
     assert_eq!(found["uri"], uri(&lib), "{found}");
-    fs::remove_file(dir.0.join("app/stav.lock")).expect("the lock is removed");
+    fs::remove_file(dir.0.join("app/stav.lock.stav")).expect("the lock is removed");
     notify(
         &mut server,
         "textDocument/didSave",
@@ -1046,7 +1050,7 @@ fn an_open_regular_manifest_supplies_text_when_its_expanded_path_is_too_long() {
         expanded.metadata().unwrap_err().kind(),
         io::ErrorKind::InvalidFilename
     );
-    fs::write(package.join("stav.lock"), r#"{"format":1,"packages":{}}"#).unwrap();
+    fs::write(package.join("stav.lock.stav"), EMPTY_LOCK).unwrap();
     let source = "struct Root {}\n";
     let main = package.join("main.stav");
     fs::write(&main, source).unwrap();
@@ -1088,7 +1092,7 @@ fn import_aliases_obey_confinement_with_and_without_open_buffers() {
         let root = dir.0.join("root");
         if package {
             dir.file("root/stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
-            dir.file("root/stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("root/stav.lock.stav", EMPTY_LOCK);
         }
         symlink("missing", root.join("inside/stav.pkg")).unwrap();
         let mut server = initialized(json!({}));
@@ -1309,7 +1313,7 @@ fn manifest_backing_buffer_edits_follow_stored_spelling() {
         dir.0.join("linked/Nested/Data")
     };
     let manifest = dir.0.join("stav.pkg.stav");
-    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let main = dir.file("main.stav", source);
     fs::create_dir(dir.0.join("other")).unwrap();
@@ -1366,12 +1370,12 @@ fn manifest_consumers_track_directory_aliases_below_a_search_only_parent() {
                 &format!("{valid}deps.app.path = \"{path}\"\n"),
             );
             dir.file(
-                "stav.lock",
-                &json!({"format":1,"packages":{"app":{"version":"1","path":path}}}).to_string(),
+                "stav.lock.stav",
+                &format!("format = 1\npackages = exact({{ app = {{ version = \"1\", path = \"{path}\" }} }})\n"),
             );
             dir.file("main.stav", program)
         } else {
-            dir.file("packages/App/stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("packages/App/stav.lock.stav", EMPTY_LOCK);
             dir.file("packages/App/main.stav", program)
         };
         let opened = alternate.join(name);
@@ -1441,7 +1445,7 @@ fn manifest_consumers_distinguish_final_names_in_a_search_only_directory() {
             fs::write(&buffer, valid).unwrap();
         }
         symlink(&target, dir.0.join("stav.pkg.stav")).unwrap();
-        dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+        dir.file("stav.lock.stav", EMPTY_LOCK);
         let program = "struct Root {}\n";
         let main = dir.file("main.stav", program);
         let consumer_update = |server: &mut Server| {
@@ -1487,7 +1491,7 @@ fn manifest_consumers_distinguish_final_names_in_a_search_only_directory() {
 }
 
 #[cfg(unix)]
-fn link_manifest_spellings(manifest: &Path) -> PathBuf {
+fn link_reserved_spellings(manifest: &Path) -> PathBuf {
     let name = manifest
         .file_name()
         .expect("the fixture manifest has a file name")
@@ -1538,15 +1542,15 @@ fn with_directory_listing_denied(parent: &Path, check: impl FnOnce()) {
 
 #[cfg(unix)]
 #[test]
-fn ambiguous_manifest_spellings_block_editor_queries_and_program_reads() {
+fn ambiguous_reserved_spellings_block_editor_queries_and_program_reads() {
     use std::os::unix::fs::symlink;
 
-    for name in ["stav.pkg.stav", "stav.pkg"] {
+    for name in ["stav.pkg.stav", "stav.pkg", "stav.lock.stav", "stav.lock"] {
         let dir = Dir::new();
         fs::create_dir(dir.0.join("hidden")).unwrap();
         let entry = "struct Root { port: Int }\ninclude \"./part.stav\"\n";
         let manifest = dir.file(&format!("hidden/{name}"), entry);
-        let selected = &link_manifest_spellings(&manifest);
+        let selected = &link_reserved_spellings(&manifest);
         with_directory_listing_denied(manifest.parent().unwrap(), || {
             let alias = dir.0.join("entry.stav");
             symlink(selected, &alias).unwrap();
@@ -1629,11 +1633,11 @@ fn ambiguous_manifest_buffers_cannot_override_confirmed_files() {
     let backing = dir.file("demo.config.stav", valid);
     let manifest = dir.0.join("pkg/stav.pkg.stav");
     symlink(&backing, &manifest).unwrap();
-    dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("pkg/stav.lock.stav", EMPTY_LOCK);
     let consumer = dir.file("pkg/main.stav", "struct Root {}\n");
     let importing = "import \"./demo.config.stav\" as data\nstruct Root { n: Int = data.n }\n";
     let main = dir.file("main.stav", importing);
-    let selected = &link_manifest_spellings(&manifest);
+    let selected = &link_reserved_spellings(&manifest);
     with_directory_listing_denied(manifest.parent().unwrap(), || {
         let mut server = initialized(json!({}));
         open(&mut server, selected, "let n = false\n");
@@ -1666,7 +1670,7 @@ fn verified_separate_manifest_links_can_supply_program_source() {
             continue;
         }
         if can_list {
-            link_manifest_spellings(&manifest);
+            link_reserved_spellings(&manifest);
         } else {
             fs::hard_link(&manifest, &selected).unwrap();
         }
@@ -1832,8 +1836,8 @@ fn package_imports_follow_open_root_and_dependency_manifests() {
     let root_text = format!("{valid}deps.util.path = \"util\"\n");
     let root = dir.file("stav.pkg.stav", &root_text);
     dir.file(
-        "stav.lock",
-        r#"{"format":1,"packages":{"util":{"version":"1","path":"util"}}}"#,
+        "stav.lock.stav",
+        "format = 1\npackages = exact({ util = { version = \"1\", path = \"util\" } })\n",
     );
     let program = "import \"pkg/util\" as util\nstruct Root { n: Int = util.add(1, 2) }\n";
     let main = dir.file("main.stav", program);
@@ -2005,10 +2009,7 @@ fn manifest_consumers_prefer_the_exact_open_path_spelling() {
         fs::create_dir_all(dir.0.join(directory)).unwrap();
         let manifest = dir.file(&format!("{directory}/stav.pkg.stav"), valid);
         let alias = dir.0.join(format!("{alias_directory}/stav.pkg.stav"));
-        dir.file(
-            &format!("{directory}/stav.lock"),
-            r#"{"format":1,"packages":{}}"#,
-        );
+        dir.file(&format!("{directory}/stav.lock.stav"), EMPTY_LOCK);
         let main = dir.file(&format!("{directory}/main.stav"), program);
         let mut server = initialized(json!({}));
         open(&mut server, &manifest, valid);
@@ -2069,7 +2070,7 @@ fn manifest_diagnostics_follow_the_requested_directory_spelling() {
         for layout in ["sibling", "link-target", "link-parent"] {
             let dir = Dir::new();
             fs::create_dir_all(dir.0.join("pkg/shared")).unwrap();
-            dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("pkg/stav.lock.stav", EMPTY_LOCK);
             let plain = if layout == "sibling" {
                 dir.file("pkg/stav.pkg.stav", valid)
             } else {
@@ -2140,7 +2141,7 @@ fn linked_manifest_diagnostics_prefer_the_target_spelling_open_in_the_editor() {
         }
         symlink(target, dir.0.join("shared/link")).unwrap();
         symlink("shared/link", dir.0.join("stav.pkg.stav")).unwrap();
-        dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+        dir.file("stav.lock.stav", EMPTY_LOCK);
         let main = dir.file("main.stav", program);
         let (selected, other) = if target == "STAV.PKG.STAV" {
             (&upper, &lower)
@@ -2276,12 +2277,12 @@ fn program_diagnostics_link_to_root_and_dependency_manifest_edits() {
                 &format!("{valid}deps.util.path = \"util\"\n"),
             );
             dir.file(
-                "stav.lock",
-                r#"{"format":1,"packages":{"util":{"version":"1","path":"util"}}}"#,
+                "stav.lock.stav",
+                "format = 1\npackages = exact({ util = { version = \"1\", path = \"util\" } })\n",
             );
             dir.file("util/stav.pkg.stav", &format!("{valid}{duplicate}"))
         } else {
-            dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("stav.lock.stav", EMPTY_LOCK);
             dir.file("stav.pkg.stav", &format!("{valid}{duplicate}"))
         };
         let program = "struct Root {}\n";
@@ -2371,8 +2372,8 @@ fn a_path_dependency_prefers_the_manifest_open_under_its_declared_directory() {
             &format!("{valid}deps.util.path = \"{dependency}\"\n"),
         );
         dir.file(
-            "stav.lock",
-            &json!({"format":1,"packages":{"util":{"version":"1","path":dependency}}}).to_string(),
+            "stav.lock.stav",
+            &format!("format = 1\npackages = exact({{ util = {{ version = \"1\", path = \"{dependency}\" }} }})\n"),
         );
         let mut server = initialized(json!({}));
         open(&mut server, &canonical, valid);
@@ -2699,7 +2700,7 @@ fn directory_spellings_cannot_supply_manifest_text() {
     let dir = Dir::new();
     let valid = "name = \"app\"\nversion = \"1\"\n";
     dir.file("data", valid);
-    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("stav.lock.stav", EMPTY_LOCK);
     let main = dir.file("main.stav", "struct Root {}\n");
     symlink("data", dir.0.join("middle")).unwrap();
     symlink("middle", dir.0.join("stav.pkg.stav")).unwrap();
@@ -2744,7 +2745,7 @@ fn directory_spellings_of_manifest_buffers_report_errors_and_never_supply_text()
                 "directory" => fs::create_dir(&manifest).unwrap(),
                 _ => {}
             }
-            dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+            dir.file("stav.lock.stav", EMPTY_LOCK);
             let source = "struct Root {}\n";
             let main = dir.file("main.stav", source);
             symlink(name, dir.0.join("alias")).unwrap();
@@ -2793,7 +2794,7 @@ fn manifest_consumers_require_a_possible_backing_file() {
 
     let dir = Dir::new();
     let valid = "name = \"app\"\nversion = \"1\"\n";
-    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("stav.lock.stav", EMPTY_LOCK);
     let program = "struct Root {}\n";
     let main = dir.file("main.stav", program);
     let manifest = dir.0.join("stav.pkg.stav");
@@ -2936,7 +2937,7 @@ fn directory_required_manifest_links_keep_the_disk_read_error() {
     let data = dir.0.join("data");
     let manifest = dir.0.join("stav.pkg.stav");
     symlink("data", dir.0.join("middle")).unwrap();
-    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("stav.lock.stav", EMPTY_LOCK);
     let main = dir.file("main.stav", "struct Root {}\n");
 
     for saved in [false, true] {
@@ -3014,7 +3015,7 @@ fn a_manifest_consumer_tracks_the_open_symlink_target() {
     let target = dir.file("data/stav.pkg", valid);
     let manifest = dir.0.join("stav.pkg.stav");
     std::os::unix::fs::symlink(&target, &manifest).unwrap();
-    dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let main = dir.file("main.stav", source);
     let mut server = initialized(json!({}));
@@ -3061,7 +3062,7 @@ fn backing_file_edits_refresh_consumers_until_the_last_one_closes() {
     let invalid = "name = false\nversion = \"1\"\n";
     let data = dir.file("data.stav", valid);
     std::os::unix::fs::symlink(&data, dir.0.join("sub/stav.pkg.stav")).unwrap();
-    dir.file("sub/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("sub/stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let other = dir.file("other.stav", source);
     let main = dir.file("sub/main.stav", source);
@@ -3103,7 +3104,7 @@ fn a_blocked_document_stops_publishing_package_diagnostics() {
     let valid = "name = \"app\"\nversion = \"1\"\n";
     let data = dir.file("data.stav", valid);
     std::os::unix::fs::symlink(&data, dir.0.join("sub/stav.pkg.stav")).unwrap();
-    dir.file("sub/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("sub/stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let main = dir.file("sub/main.stav", source);
     let other = dir.file("other.stav", source);
@@ -3132,7 +3133,7 @@ fn backing_file_edits_follow_only_the_selected_part_analysis() {
     let valid = "name = \"app\"\nversion = \"1\"\n";
     let data = dir.file("data.stav", valid);
     std::os::unix::fs::symlink(&data, dir.0.join("pkg/stav.pkg.stav")).unwrap();
-    dir.file("pkg/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("pkg/stav.lock.stav", EMPTY_LOCK);
     let root = dir.file(
         "pkg/main.stav",
         "struct Root { n: Int }\ninclude \"./parts/part.stav\"\n",
@@ -3178,7 +3179,7 @@ fn manifest_consumers_follow_buffers_on_dangling_link_chains() {
     symlink("../linked/middle", dir.0.join("app/stav.pkg.stav")).unwrap();
     symlink("new.stav", dir.0.join("shared/middle")).unwrap();
     symlink("linked/middle", dir.0.join("alias.stav")).unwrap();
-    dir.file("app/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("app/stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let main = dir.file("app/main.stav", source);
     let unrelated = dir.file("unrelated.stav", source);
@@ -3237,7 +3238,7 @@ fn a_directory_alias_prefers_the_open_logical_manifest_to_its_backing_file() {
     symlink(&middle, &middle_alias).unwrap();
     let alias = dir.0.join("alias.stav");
     symlink(&manifest, &alias).unwrap();
-    dir.file("package/stav.lock", r#"{"format":1,"packages":{}}"#);
+    dir.file("package/stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     dir.file("package/main.stav", source);
     let main = linked.join("main.stav");
@@ -3771,4 +3772,312 @@ fn legacy_links_cannot_supply_entries_modules_or_parts() {
             .to_string()
             .contains("review both entries")
     );
+}
+
+#[test]
+fn lock_edits_are_checked_and_highlighted_without_enabling_packages() {
+    let dir = Dir::new();
+    let lock = dir.file("stav.lock.stav", EMPTY_LOCK);
+    let source = "struct Root { count: Int = 1 }\n";
+    let main = dir.file("lock.stav", source);
+    let (mut server, types) = server_with_token_types();
+    let invalid = "# edited\nformat = 9\npackages = exact({})\n";
+    open(&mut server, &lock, invalid);
+    open(&mut server, &main, source);
+    let messages = server.diagnostics();
+    for (path, expected) in [(&main, 0), (&lock, 1)] {
+        let items = &messages
+            .iter()
+            .find(|item| item["params"]["uri"] == uri(path))
+            .unwrap()["params"]["diagnostics"];
+        assert_eq!(items.as_array().unwrap().len(), expected, "{items}");
+        if path == &lock {
+            assert_eq!(items[0]["code"], "E0723");
+            assert_eq!(items[0]["range"]["start"], position(invalid, "9"));
+        }
+    }
+    let edit = "format = 1\npackages =";
+    server.handle(&did_change(&lock, 2, edit));
+    let tokens = decoded_tokens(&mut server, &lock, edit, &types);
+    assert!(
+        tokens.contains(&(1, 0, "packages".into(), "property", 0)),
+        "{tokens:?}"
+    );
+    assert!(
+        request(
+            &mut server,
+            "textDocument/completion",
+            at(&lock, edit, "packages")
+        )
+        .is_null()
+    );
+    server.handle(&did_change(&lock, 3, EMPTY_LOCK));
+    assert_eq!(published(&mut server, &lock), json!([]));
+}
+
+#[test]
+fn a_consumer_recovers_from_legacy_missing_and_edited_locks() {
+    let dir = Dir::new();
+    dir.file("stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+    let legacy = dir.file("stav.lock", r#"{"format":1,"packages":{}}"#);
+    let current = dir.0.join("stav.lock.stav");
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, source);
+    open(&mut server, &legacy, source);
+    for event in server.diagnostics() {
+        let items = &event["params"]["diagnostics"];
+        assert_eq!(items[0]["code"], "E0723", "{items}");
+        assert!(items[0]["message"].as_str().unwrap().contains("stav fetch"));
+    }
+    assert!(!current.exists());
+    open(&mut server, &current, EMPTY_LOCK);
+    assert_eq!(published(&mut server, &main), json!([]));
+    server.handle(&did_change(&current, 2, "let x = 1\n"));
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0723");
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&current)}}),
+    );
+    assert_eq!(published(&mut server, &main)[0]["code"], "E0723");
+    fs::write(&current, EMPTY_LOCK).unwrap();
+    notify(
+        &mut server,
+        "workspace/didChangeWatchedFiles",
+        json!({"changes":[{"uri":uri(&current),"type":1}]}),
+    );
+    assert_eq!(published(&mut server, &main), json!([]));
+    assert_eq!(
+        fs::read_to_string(legacy).unwrap(),
+        r#"{"format":1,"packages":{}}"#
+    );
+}
+
+#[test]
+fn an_unsaved_legacy_lock_needs_a_regular_file_before_fetch() {
+    let dir = Dir::new();
+    let legacy = dir.0.join("stav.lock");
+    let mut server = initialized(json!({}));
+    open(&mut server, &legacy, r#"{"format":1,"packages":{}}"#);
+    let items = published(&mut server, &legacy);
+    assert_eq!(items[0]["code"], "E0723");
+    let message = items[0]["message"].as_str().unwrap();
+    for expected in [
+        "save the intended JSON",
+        "regular file",
+        "stav fetch",
+        "stav.lock.stav",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(!legacy.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_lock_guidance_distinguishes_disk_entries_and_open_documents() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    dir.file("stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+    let legacy = dir.0.join("stav.lock");
+    let current = dir.0.join("stav.lock.stav");
+    let json = r#"{"format":1,"packages":{}}"#;
+    dir.file("pins", json);
+    symlink("pins", &legacy).unwrap();
+    let mut server = initialized(json!({}));
+    open(&mut server, &legacy, json);
+    open(&mut server, &main, source);
+    let events = server.diagnostics();
+    assert_eq!(events.len(), 2);
+    for event in events {
+        let item = &event["params"]["diagnostics"][0];
+        assert_eq!(item["code"], "E0723");
+        let message = item["message"].as_str().unwrap();
+        assert!(
+            message.contains("preserve the link and its target") && message.contains("stav fetch"),
+            "{message}"
+        );
+    }
+
+    open(&mut server, &current, EMPTY_LOCK);
+    let message = published(&mut server, &legacy);
+    assert!(
+        message.to_string().contains("open `stav.lock.stav`"),
+        "{message}"
+    );
+    assert!(!current.exists());
+
+    fs::write(&current, EMPTY_LOCK).unwrap();
+    notify(
+        &mut server,
+        "textDocument/didSave",
+        json!({"textDocument":{"uri":uri(&current)}}),
+    );
+    let message = published(&mut server, &legacy);
+    assert!(
+        message
+            .to_string()
+            .contains("entry occupying `stav.lock.stav`"),
+        "{message}"
+    );
+    assert_eq!(fs::read_link(&legacy).unwrap(), Path::new("pins"));
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_consumers_prefer_the_requested_name_then_track_its_open_target() {
+    let dir = Dir::new();
+    dir.file("stav.pkg.stav", "name = \"app\"\nversion = \"1\"\n");
+    let backing = dir.file("pins", EMPTY_LOCK);
+    let current = dir.0.join("stav.lock.stav");
+    std::os::unix::fs::symlink("pins", &current).unwrap();
+    let source = "struct Root {}\n";
+    let main = dir.file("main.stav", source);
+    let mut server = initialized(json!({}));
+    open(&mut server, &backing, "format = 9");
+    open(&mut server, &current, EMPTY_LOCK);
+    open(&mut server, &main, source);
+    assert_eq!(published(&mut server, &main), json!([]));
+    notify(
+        &mut server,
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":uri(&current)}}),
+    );
+    let items = published(&mut server, &main);
+    assert_eq!(items[0]["code"], "E0723");
+    assert_eq!(
+        items[0]["relatedInformation"][0]["location"]["uri"],
+        uri(&backing)
+    );
+    server.handle(&did_change(&backing, 2, EMPTY_LOCK));
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
+#[test]
+fn only_an_encoded_filename_can_supply_an_open_import_with_a_hash() {
+    let dir = Dir::new();
+    let module = dir.file("lib#draft.stav", "let answer = 42\n");
+    let source = "import \"./lib#draft.stav\" as lib\nstruct Root { n: Int = lib.answer }\n";
+    let main = dir.file("main.stav", source);
+    let literal = uri(&module);
+    let encoded = literal.replace('#', "%23");
+    for (opened, expected) in [(literal, None), (encoded, Some("E0401"))] {
+        let mut server = initialized(json!({}));
+        notify(
+            &mut server,
+            "textDocument/didOpen",
+            json!({"textDocument":{"uri":opened,"text":"let answer = false\n"}}),
+        );
+        open(&mut server, &main, source);
+        let items = published(&mut server, &main);
+        match expected {
+            None => assert_eq!(items, json!([])),
+            Some(code) => assert_eq!(items[0]["code"], code, "{items}"),
+        }
+    }
+}
+
+#[test]
+fn mixed_case_local_file_uris_preserve_lock_roles() {
+    let dir = Dir::new();
+    let mut server = initialized(json!({}));
+    for name in ["stav.lock.stav", "stav.lock"] {
+        let path = dir.file(name, "");
+        let opened = uri(&path).replacen("file://", "FILE://LocalHost", 1);
+        let doc = json!({"uri":opened,"text":"struct Root{}"});
+        notify(
+            &mut server,
+            "textDocument/didOpen",
+            json!({"textDocument":doc}),
+        );
+        let events = server.diagnostics();
+        let params = events
+            .iter()
+            .map(|event| &event["params"])
+            .find(|params| params["uri"] == opened)
+            .unwrap();
+        assert_eq!(params["diagnostics"][0]["code"], "E0723", "{params}");
+        if name == "stav.lock" {
+            assert_eq!(
+                request(
+                    &mut server,
+                    "textDocument/formatting",
+                    json!({"textDocument":doc})
+                ),
+                json!([])
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_local_lock_uris_report_a_filename_error() {
+    let mut server = initialized(json!({}));
+    for uri in [
+        "file:///%FF/stav.lock.stav",
+        "file:///%GG/stav.lock.stav",
+        "file:///%00/stav.lock.stav",
+        "file:///tmp/app/stav.lock.stav#L1",
+        "file:///tmp/app/stav.lock.stav?view=1",
+        "FiLe://LOCALHOST/tmp/app/stav.pkg.stav?",
+        "file:/tmp/app/stav.pkg#",
+        "file:stav.lock.stav",
+    ] {
+        let document = json!({"uri":uri, "text":"struct Root {}"});
+        notify(
+            &mut server,
+            "textDocument/didOpen",
+            json!({"textDocument":document}),
+        );
+        let events = server.diagnostics();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["params"]["uri"], uri);
+        let item = &events[0]["params"]["diagnostics"][0];
+        assert_eq!(item["code"], "E0701", "{uri}: {events:?}");
+        assert!(item["message"].as_str().unwrap().contains("filename"));
+        for method in ["textDocument/documentSymbol", "textDocument/formatting"] {
+            assert_eq!(
+                request(&mut server, method, json!({"textDocument":document})),
+                json!([])
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_to_lock_documents_cannot_supply_program_source() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("nested")).unwrap();
+    let entry = "struct Root { n: Int }\ninclude \"./part.stav\"\n";
+    let main = dir.0.join("main.stav");
+    let part = dir.file("part.stav", "n = 1\n");
+    for name in ["stav.lock.stav", "stav.lock"] {
+        let lock = dir.file(&format!("nested/{name}"), entry);
+        let alias = dir.0.join("alias.stav");
+        std::os::unix::fs::symlink(lock, &alias).unwrap();
+        let mut server = initialized(json!({}));
+        open(&mut server, &alias, entry);
+        assert_eq!(published(&mut server, &alias)[0]["code"], "E0723");
+        open(&mut server, &part, "n = 1\n");
+        assert!(
+            published(&mut server, &part)
+                .to_string()
+                .contains("no entry file")
+        );
+        for load in [
+            "import \"./alias.stav\" as data",
+            "include \"./alias.stav\"",
+        ] {
+            open(&mut server, &main, &format!("struct Root {{}}\n{load}\n"));
+            let items = published(&mut server, &main);
+            assert!(items.to_string().contains("package lock"), "{items}");
+        }
+        fs::remove_file(alias).unwrap();
+    }
 }

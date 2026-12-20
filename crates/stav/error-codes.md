@@ -2766,7 +2766,7 @@ Remove one of the imports or includes in the cycle. Shared declarations belong i
 
 ### E0704
 
-An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. The filename `stav.pkg.stav` is reserved for package manifests. `std/<name>` names a standard module, `<namespace>/<module>` a host module and `pkg/<name>` or `pkg/<name>/<module>` a package that the importing file's manifest declares as a dependency. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths. A package imports a host module only when the host allows it with `Packages::allow_host_module`.
+An import or include path has a form Stav does not support. Relative paths start with `./` or `../` and end in `.stav`. The filenames `stav.pkg.stav`, `stav.pkg`, `stav.lock.stav` and `stav.lock` are reserved for package documents. `std/<name>` names a standard module, `<namespace>/<module>` a host module and `pkg/<name>` or `pkg/<name>/<module>` a package that the importing file's manifest declares as a dependency. Absolute paths and URLs are not supported, and sources that the host passes in directly cannot use relative paths. A package imports a host module only when the host allows it with `Packages::allow_host_module`.
 
 <!-- file: e0704.stav -->
 
@@ -2896,7 +2896,7 @@ deps.markdown.url = "https://example.com/markdown-3.tar.gz"
 
 ### E0721
 
-A package that `stav.lock` records is not in the cache, or its directory in the cache has no `stav.pkg.stav`. The lock names every package of the program with the hash of its files, so a package can be imported only from the archive with that hash.
+A package that `stav.lock.stav` records is not in the cache, or its directory in the cache has no `stav.pkg.stav`. For an archive dependency, the lock records the tree hash that identifies its files in the cache.
 
 <!-- file: stav.pkg.stav -->
 
@@ -2928,7 +2928,11 @@ With the lock in place, `stav fetch` downloads only the archives missing from th
 
 ### E0723
 
-The lock does not describe the manifest: a dependency has another URL than the lock records, a dependency has no entry, or the lock's format is not the one this Stav reads. A lock that is not JSON, that names a package twice, or whose entry has a hash that is not `b3:` and 64 lowercase hex digits is reported too. `stav fetch` reports it for the root manifest, `stav check` for the manifest of every package in the program as well, and a check also refuses a lock with an entry that nothing declares.
+A program check reports `E0723` when it cannot load the package lock `stav.lock.stav`. If it is missing, run `stav fetch` to create it or convert a legacy JSON `stav.lock`. If it cannot be read, verify the stored filename and restore a readable file. If its contents are invalid, run `stav check stav.lock.stav` for the source diagnostic, then correct the lock or restore a valid copy. A program check uses the current lock even when the legacy file also exists.
+
+Both lock formats require format 1, unique package names and a string version for each entry. Each package records either a path or a URL with a hash beginning with `b3:` followed by 64 lowercase hexadecimal digits. A current lock accepts literal data only. For an unsupported format, use a compatible Stav binary or restore a lock it can read.
+
+A program check also reports `E0723` if a dependency is missing from the lock, the recorded location differs from its declaration, or the lock has an entry that no manifest declares.
 
 <!-- file: stav.pkg.stav -->
 
