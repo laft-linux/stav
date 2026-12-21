@@ -615,6 +615,201 @@ for arch in ["x86_64", "aarch64"] {
 - **Unique attributes.** With `RootSpec::unique_attributes` set to `true`, two statements of one body that set the same attribute path are [`E0310`](../reference/error-codes#e0310) instead of merging, since one body never needs to set a path twice. Bodies and files still merge with each other as usual. A host whose files are written by hand, such as recipes, sets it to catch a repeated line. The interface of such a root carries it, so `stav check` and the editor report it too.
 - **Profiles.** `RootSpec::profile` chooses `Profile::Config`, which is total by construction, or `Profile::Script`, which allows recursion between named functions and recursive types that stop at an empty value, and relies on the step and depth limits. `Checked::profile()` reports the profile of a checked root.
 
+## Values the host treats specially
+
+Stav has no annotations on fields and no union types. A host marks a value by its type instead, because a type follows the value wherever it ends up, and a mark on one field would miss the same value in another field. A setting that may name a file outside the import root is a string that the host resolves itself.
+
+### Values of a kind
+
+Give values that the host treats specially, such as values that name a program to run, a [symbol type](#what-a-host-can-add) of their own instead of `Str`. `Evaluated::symbol_paths` then finds every one of them, wherever a field, a map entry, a list element or a variant payload holds it, and also in a value that `parseJson` built. Each comes with its path and the place that wrote it, which for a value read from a document is the `parseJson` call:
+
+```rust
+use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, SymbolType};
+
+const PRELUDE: &str = r#"
+struct Job {
+  run:   Cmd
+  after: List<Cmd> = []
+}
+
+struct Root {
+  jobs:  Map<Str, Job> = {} block job
+  hooks: Result<Map<Str, Cmd>, Str> = ok({})
+}
+"#;
+
+const MAIN: &str = r##"
+job build { run = "make", after = ["notify"] }
+
+hooks = parseJson(r#"{"lint": "check-style"}"#)
+"##;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut host = Host::new(MemoryLoader::new().with_file("ci/main.stav", MAIN));
+host.prelude.push(Source::new("prelude/ci.stav", PRELUDE));
+host.symbols.push(SymbolType {
+    name: "Cmd".to_owned(),
+    words: false,
+    strings: true,
+    constructor: "cmd".to_owned(),
+    parse: |text| Ok(text.to_owned()),
+    values: Vec::new(),
+    complete: false,
+    values_from: None,
+});
+let root = RootSpec::new("Root", vec!["ci/main.stav".into()], vec![ImportRoot::new("ci")]);
+let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
+
+let programs: Vec<String> = evaluated
+    .symbol_paths("Cmd")
+    .map(|(text, path, _)| format!("{path}: {text}"))
+    .collect();
+assert_eq!(
+    programs,
+    ["jobs.build.run: make", "jobs.build.after.0: notify", "hooks.ok.value.lint: check-style"]
+);
+let (_, _, at) = evaluated.symbol_paths("Cmd").last().ok_or("no hook")?;
+assert!(MAIN[at.span.range()].starts_with("parseJson("));
+# Ok(())
+# }
+```
+
+A group of settings whose presence matters, such as the limits of a sandbox, gets a struct type of its own. Every `Value::Struct` carries the name of its struct, so the host finds the group wherever it is in the value:
+
+```rust
+use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Value};
+
+const SOURCE: &str = r#"
+struct Sandbox { network: Bool = false }
+
+struct Job {
+  run:     Str
+  sandbox: Option<Sandbox> = none
+}
+
+struct Root { jobs: Map<Str, Job> = {} block job }
+
+job build { run = "make" }
+job fetch { run = "fetch-sources", sandbox = { network = true } }
+"#;
+
+fn structs<'a>(value: &'a Value, name: &str, found: &mut Vec<&'a Value>) {
+    let items: Vec<&Value> = match value {
+        Value::Struct { name: own, fields } => {
+            if own == name {
+                found.push(value);
+            }
+            fields.iter().map(|(_, item)| item).collect()
+        }
+        Value::Map(entries) => entries.iter().map(|(_, item)| item).collect(),
+        Value::Variant { fields: Some(fields), .. } => fields.iter().map(|(_, item)| item).collect(),
+        Value::List(items) | Value::Set(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    for item in items {
+        structs(item, name, found);
+    }
+}
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let host = Host::new(MemoryLoader::new().with_file("ci/main.stav", SOURCE));
+let root = RootSpec::new("Root", vec!["ci/main.stav".into()], vec![ImportRoot::new("ci")]);
+let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
+
+let mut sandboxes = Vec::new();
+structs(evaluated.value(), "Sandbox", &mut sandboxes);
+assert_eq!(sandboxes.len(), 1);
+assert_eq!(sandboxes[0].get("network"), Some(&Value::Bool(true)));
+# Ok(())
+# }
+```
+
+### Files outside the import root
+
+A `Path` cannot leave its import root, which is what lets a host read or copy the file it names without a policy of its own. A path that would leave it is [`E0702`](/reference/error-codes#e0702). A setting that may name a file elsewhere, or a URL, is therefore a `Str` or a symbol type that the host resolves after evaluation under its own rules. To resolve a relative name against the directory of the file that wrote it, the host takes the file from `Evaluated::spans`, or from the span that `symbol_paths` gives for a symbol, and its name from `Checked::files`:
+
+```rust
+use std::path::{Path, PathBuf};
+
+use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, RootSpec};
+
+const SOURCE: &str = r#"
+struct Root { stylesheet: Str }
+
+stylesheet = "../shared/site.css"
+"#;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let host = Host::new(MemoryLoader::new().with_file("site/main.stav", SOURCE));
+let root = RootSpec::new("Root", vec!["site/main.stav".into()], vec![ImportRoot::new("site")]);
+let checked = stav::check(&host, &root)?;
+let evaluated = checked.eval(&Limits::default())?;
+
+let path = AttrPath::new(["stylesheet"]);
+let name: String = evaluated.get(&path)?;
+let written = evaluated.spans(&path)[0].file;
+let (_, file) = checked.files().find(|(id, _)| *id == written).ok_or("an unknown file")?;
+let resolved = Path::new(file).parent().unwrap_or(Path::new("")).join(name);
+assert_eq!(resolved, PathBuf::from("site/../shared/site.css"));
+# Ok(())
+# }
+```
+
+### A file or a URL
+
+A setting that is either a file inside the import root or a URL is a sum type with a payload variant for each:
+
+<!-- file: assets.stav -->
+
+```stav
+type Source = file(path: Path) | url(href: Str)
+
+struct Asset { source: Source }
+
+struct Root { assets: Map<Str, Asset> = {} block asset }
+
+asset bundle { source = file(./dist/app.tar) }
+asset manual { source = url("https://example.org/manual.tar") }
+```
+
+<!-- run: eval -o yaml assets.stav -->
+
+```yaml
+assets:
+  bundle:
+    source:
+      file:
+        path: "./dist/app.tar"
+  manual:
+    source:
+      url:
+        href: "https://example.org/manual.tar"
+```
+
+The host reads the choice into an externally tagged `enum`, where the path converts into the directory of its import root joined with the path inside it:
+
+```rust
+# use std::path::PathBuf;
+# use serde::Deserialize;
+# use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, RootSpec};
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    File { path: PathBuf },
+    Url { href: String },
+}
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let source = "type Source = file(path: Path) | url(href: Str)\nstruct Root { source: Source }\nsource = file(./dist/app.tar)\n";
+# let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+# let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+# let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
+
+let source: Source = evaluated.get(&AttrPath::new(["source"]))?;
+assert_eq!(source, Source::File { path: PathBuf::from("app/dist/app.tar") });
+# Ok(())
+# }
+```
+
 ## Host interfaces
 
 Files written for an application name what it provides: the prelude, host modules and their functions, opaque types and symbol types. `stav check` and the language server can check them only through a [host interface](./host-interfaces), a Stav file that describes all of it. `Host::interface` writes the interface of a host for one root:
