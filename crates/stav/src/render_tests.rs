@@ -385,7 +385,9 @@ fn checked_byte_fields_and_overrides_round_trip_in_canonical_form() {
     let limits = crate::Limits::default();
     let dest = std::path::Path::new("app/out.stav");
     let value = checked.eval(&limits).unwrap();
-    let source = checked.render_stav(dest, value.value(), &limits).unwrap();
+    let source = checked
+        .render_stav(dest, value.value(), &limits, crate::Edition::FIRST)
+        .unwrap();
     assert!(source.contains(r#"= b"x""#), "{source}");
     assert!(source.contains(r#"b64"AP+A""#), "{source}");
     assert_eq!(crate::format(&source).unwrap(), source);
@@ -393,7 +395,9 @@ fn checked_byte_fields_and_overrides_round_trip_in_canonical_form() {
     let reread = checked.eval(&limits).unwrap();
     assert_eq!(reread.value(), value.value());
     assert_eq!(
-        checked.render_stav(dest, reread.value(), &limits).unwrap(),
+        checked
+            .render_stav(dest, reread.value(), &limits, crate::Edition::FIRST)
+            .unwrap(),
         source
     );
 }
@@ -415,7 +419,12 @@ fn source_limits_name_the_field_including_alignment_and_closing_delimiters() {
         ],
     );
     let errors = checked
-        .render_stav(dest, &value, &crate::Limits::default())
+        .render_stav(
+            dest,
+            &value,
+            &crate::Limits::default(),
+            crate::Edition::FIRST,
+        )
         .unwrap_err();
     let diagnostic = &errors.iter().next().unwrap().diagnostic;
     assert_eq!(diagnostic.code, "E0807");
@@ -456,6 +465,7 @@ fn oversized_text_reports_the_field_and_limit_with_bytes_in_either_order() {
                 std::path::Path::new("app/out.stav"),
                 &value,
                 &crate::Limits::default(),
+                crate::Edition::FIRST,
             )
             .unwrap_err();
         let diagnostic = &errors.iter().next().unwrap().diagnostic;
@@ -477,7 +487,12 @@ fn final_newline_counts_toward_the_byte_field_limit() {
         )],
     );
     let errors = checked
-        .render_stav(dest, &value, &crate::Limits::default())
+        .render_stav(
+            dest,
+            &value,
+            &crate::Limits::default(),
+            crate::Edition::FIRST,
+        )
         .unwrap_err();
     assert!(errors.to_string().contains("Root.body"), "{errors}");
     assert!(

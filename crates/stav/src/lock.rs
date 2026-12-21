@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::ast::{self, Expr, Item, Key, LiteralKind, Stmt};
 use crate::{
-    Checked, Diagnostic, Diagnostics, FileDiagnostic, FileId, Highlight, Host, ImportRoot, Limits,
-    MemoryLoader, RootSpec, Source, Span, Value,
+    Checked, Diagnostic, Diagnostics, Edition, FileDiagnostic, FileId, Highlight, Host, ImportRoot,
+    Limits, MemoryLoader, RootSpec, Source, Span, Value,
 };
 
 /// The reserved filename of the current package lock.
@@ -454,8 +454,12 @@ impl Lock {
                 ("packages".into(), Value::Map(packages)),
             ],
         };
-        let body =
-            schema("")?.render_stav(Path::new("lock-output.stav"), &root, &Limits::default())?;
+        let body = schema("")?.render_stav(
+            Path::new("lock-output.stav"),
+            &root,
+            &Limits::default(),
+            Edition::FIRST,
+        )?;
         if body.len() > crate::MAX_SOURCE_LEN - HEADER.len() {
             return Err(too_large(FILE_NAME));
         }

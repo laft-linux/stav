@@ -7,6 +7,9 @@
 //! on its line after any spaces and tabs, among the leading lines of the
 //! file, which hold nothing but comments and blank lines.
 
+use std::cmp::Ordering;
+use std::ops::RangeInclusive;
+
 use crate::diagnostic::Diagnostic;
 use crate::lexer::directive;
 use crate::span::Span;
@@ -80,7 +83,7 @@ impl Edition {
 
 /// Returns the newest edition that this build reads, which is the probe
 /// edition in the unit tests of this crate.
-fn newest() -> Edition {
+pub(crate) fn newest() -> Edition {
     if cfg!(test) {
         Edition(Edition::LATEST.0 + 1)
     } else {
@@ -136,6 +139,8 @@ pub(crate) struct Header {
     pub(crate) edition: Option<Edition>,
     /// The offset of the first byte after the leading lines.
     pub(crate) end: usize,
+    /// The span of the first edition directive, if the text has one.
+    pub(crate) directive: Option<Span>,
     /// The errors of the directives among the leading lines.
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -148,9 +153,9 @@ pub(crate) fn header(text: &str) -> Header {
     let mut header = Header {
         edition: Some(Edition::FIRST),
         end: text.len(),
+        directive: None,
         diagnostics: Vec::new(),
     };
-    let mut first = None;
     let mut start = 0;
     while start < text.len() {
         let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
@@ -164,9 +169,9 @@ pub(crate) fn header(text: &str) -> Header {
             break;
         }
         if let Some(words) = arguments(text, span) {
-            match first {
+            match header.directive {
                 None => {
-                    first = Some(span);
+                    header.directive = Some(span);
                     match read(&words, span) {
                         Ok(edition) => header.edition = Some(edition),
                         Err(error) => {
@@ -272,11 +277,8 @@ fn read(words: &[(usize, &str)], comment: Span) -> Result<Edition, Box<Diagnosti
 
 /// Returns the `E0731` error for the edition `number`, which this release
 /// does not read.
-fn unread(number: &str, span: Span) -> Diagnostic {
-    let read = match (Edition::FIRST, newest()) {
-        (first, last) if first == last => format!("only edition {}", first.0),
-        (first, last) => format!("editions {} to {}", first.0, last.0),
-    };
+pub(crate) fn unread(number: &str, span: Span) -> Diagnostic {
+    let read = describe(&(Edition::FIRST..=newest()));
     let help = match number {
         "0" => "editions are numbered from 1",
         _ => "a newer release of Stav reads newer editions",
@@ -287,6 +289,42 @@ fn unread(number: &str, span: Span) -> Diagnostic {
         format!("this release of Stav reads {read}, not edition {number}"),
     )
     .with_help(help)
+}
+
+/// Returns the `E0732` error for a file of `edition` at `span`, whose
+/// program accepts only the editions `accepted`.
+pub(crate) fn excluded(
+    edition: Edition,
+    accepted: &RangeInclusive<Edition>,
+    span: Span,
+) -> Diagnostic {
+    let help = match accepted.is_empty() {
+        true => "the host of the program accepts no edition, so it refuses every file".to_owned(),
+        false => format!(
+            "write the file in an edition that the program accepts, or have its host accept edition {}",
+            edition.0
+        ),
+    };
+    Diagnostic::error(
+        "E0732",
+        span,
+        format!(
+            "this program accepts {}, not edition {}",
+            describe(accepted),
+            edition.0
+        ),
+    )
+    .with_help(help)
+}
+
+/// Describes the editions of `range`, such as `editions 1 to 2`.
+fn describe(range: &RangeInclusive<Edition>) -> String {
+    let (first, last) = (range.start().0, range.end().0);
+    match first.cmp(&last) {
+        Ordering::Less => format!("editions {first} to {last}"),
+        Ordering::Equal => format!("only edition {first}"),
+        Ordering::Greater => "no edition".to_owned(),
+    }
 }
 
 /// Returns the words of `line` that whitespace separates, each with its

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use proptest::prelude::*;
-use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+use stav::{Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
 
 const DEST: &str = "app/generated/out.stav";
 
@@ -33,7 +33,7 @@ fn render(schema: &str, body: &str, value: Option<&Value>) -> Result<String, sta
             evaluated.value()
         }
     };
-    checked.render_stav(Path::new(DEST), value, &limits)
+    checked.render_stav(Path::new(DEST), value, &limits, Edition::FIRST)
 }
 
 fn round_trip(schema: &str, value: &Value) -> String {
@@ -59,7 +59,7 @@ fn round_trip(schema: &str, value: &Value) -> String {
     assert_eq!(reread.value(), value);
     assert_eq!(
         checked
-            .render_stav(Path::new(DEST), reread.value(), &limits)
+            .render_stav(Path::new(DEST), reread.value(), &limits, Edition::FIRST)
             .expect("the reread value renders"),
         source
     );
@@ -79,7 +79,9 @@ fn rendering_refuses_reserved_package_document_names() {
     let checked = stav::check(&host, &spec).unwrap();
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
-    let render_at = |path: &str| checked.render_stav(Path::new(path), evaluated.value(), &limits);
+    let render_at = |path: &str| {
+        checked.render_stav(Path::new(path), evaluated.value(), &limits, Edition::FIRST)
+    };
 
     for path in [
         "app/stav.pkg.stav",
@@ -111,7 +113,7 @@ fn nested_data_round_trips_on_a_small_stack() {
         std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn_scoped(scope, || {
-                checked.render_stav(Path::new(DEST), &value, &Limits::default())
+                checked.render_stav(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
             })
             .expect("the thread starts")
             .join()
@@ -460,9 +462,9 @@ proptest! {
         let checked = stav::check(&host, &spec).unwrap();
         let item = Value::Symbol { ty: "Token".into(), text };
         let value = root("tokens", if set { Value::Set(vec![item]) } else { Value::List(vec![item]) });
-        let source = checked.render_stav(Path::new(DEST), &value, &Limits::default()).unwrap();
+        let source = checked.render_stav(Path::new(DEST), &value, &Limits::default(), Edition::FIRST).unwrap();
         prop_assert!(source.contains("exact("));
-        let editable = checked.render_stav_source(Path::new(DEST), &value, &Limits::default()).unwrap();
+        let editable = checked.render_stav_source(Path::new(DEST), &value, &Limits::default(), Edition::FIRST).unwrap();
         let (mut reader, spec) = document(&schema, DEST, &editable);
         reader.symbols = host.symbols;
         let checked = stav::check(&reader, &spec).unwrap();
@@ -496,7 +498,7 @@ fn host_symbols_use_the_first_accepted_spelling() {
         );
         assert_eq!(
             checked
-                .render_stav(Path::new(DEST), &value, &Limits::default())
+                .render_stav(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
                 .unwrap(),
             format!("item = {spelling}\n")
         );
@@ -560,7 +562,7 @@ fn verification_preserves_host_implicit_parts() {
     let value = checked.eval(&limits).expect("the input evaluates");
     assert_eq!(value.value(), &root("n", Value::Int(3)));
     let errors = checked
-        .render_stav(Path::new(DEST), value.value(), &limits)
+        .render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
         .expect_err("the implicit part changes the written value");
     assert_refused(&errors, "Root.n");
     assert!(
@@ -684,7 +686,12 @@ fn a_relative_path_omits_the_shared_directory() {
     let checked = stav::check(&host, &spec).expect("the input checks");
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).expect("the input evaluates");
-    let source = checked.render_stav(&shared.join("out.stav"), evaluated.value(), &limits);
+    let source = checked.render_stav(
+        &shared.join("out.stav"),
+        evaluated.value(),
+        &limits,
+        Edition::FIRST,
+    );
     assert_eq!(
         source.expect("the target is in the same directory"),
         "item = path(\"./x\")\n"
@@ -757,7 +764,7 @@ fn verification_uses_the_captured_module_default() {
         .eval(&limits)
         .expect("the original assignment satisfies the check");
     let errors = checked
-        .render_stav(Path::new(DEST), value.value(), &limits)
+        .render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
         .expect_err("the captured default fails the check");
     assert!(
         errors.iter().any(|d| d.diagnostic.code == "E0806"),
@@ -875,7 +882,7 @@ fn verification_uses_the_captured_prelude_and_implicit_parts() {
         .push(Source::new("later.stav", "n = force(2)"));
     assert_eq!(
         checked
-            .render_stav(Path::new(DEST), evaluated.value(), &limits)
+            .render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST)
             .expect("verification uses the original prelude and parts"),
         "n = 3\n"
     );
@@ -895,7 +902,7 @@ fn verification_preserves_opaque_field_settings() {
         .eval(&limits)
         .expect("the root has no opaque fields");
     let errors = checked
-        .render_stav(Path::new(DEST), evaluated.value(), &limits)
+        .render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST)
         .expect_err("the configured opaque field is absent from the written program");
     assert!(
         errors
@@ -939,7 +946,7 @@ fn verification_refuses_a_nondeterministic_host_call_before_it_runs() {
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let rendered = checked.render_stav(Path::new(DEST), evaluated.value(), &limits);
+    let rendered = checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_refused(&rendered.unwrap_err(), "ns/state::flip");
 }
@@ -960,7 +967,12 @@ fn a_warning_in_the_captured_prelude_allows_rendering() {
     );
     let limits = Limits::default();
     assert_eq!(
-        checked.render_stav(Path::new(DEST), &root("n", Value::Int(1)), &limits),
+        checked.render_stav(
+            Path::new(DEST),
+            &root("n", Value::Int(1)),
+            &limits,
+            Edition::FIRST
+        ),
         Ok("n = 1\n".into())
     );
 }
@@ -980,11 +992,11 @@ fn verification_resolves_removed_host_module_registrations() {
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
     let original = checked
-        .render_stav(Path::new(DEST), evaluated.value(), &limits)
+        .render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST)
         .unwrap();
     host.host_modules.clear();
     assert_eq!(
-        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
         Ok(original)
     );
 }
@@ -1026,8 +1038,9 @@ fn verification_uses_the_symbol_parser_captured_at_check_time() {
     let value = original.eval(&limits).unwrap();
     host.symbols[0].parse = |s| Ok(s.to_ascii_lowercase());
     let updated = stav::check(&host, &spec).unwrap();
-    let render =
-        |checked: &stav::Checked| checked.render_stav(Path::new(DEST), value.value(), &limits);
+    let render = |checked: &stav::Checked| {
+        checked.render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
+    };
     let errors = render(&original).expect_err("the original parser distinguishes case");
     assert!(
         errors.iter().any(|d| d.diagnostic.code == "E0806"),
@@ -1081,7 +1094,7 @@ fn a_hidden_default_propagates_its_symbol_parser_panic() {
     let checked = stav::check(&host, &spec).unwrap();
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
-    let _ = checked.render_stav(Path::new(DEST), evaluated.value(), &limits);
+    let _ = checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST);
 }
 
 #[test]
@@ -1172,7 +1185,7 @@ fn verification_returns_the_registered_function_panic_as_an_error() {
         fields: vec![],
     };
     let errors = checked
-        .render_stav(Path::new(DEST), &value, &Limits::default())
+        .render_stav(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
         .unwrap_err();
     assert!(
         errors.iter().any(|d| d.diagnostic.code == "E0615"
@@ -1197,7 +1210,7 @@ fn an_absent_optional_list_round_trips_over_an_implicit_force() {
     let value = checked.eval(&limits).unwrap();
     assert_eq!(value.value(), &root("items", Value::None));
     let source = checked
-        .render_stav(Path::new(DEST), value.value(), &limits)
+        .render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
         .unwrap();
     assert_eq!(source, "items = exact(none)\n");
     assert_eq!(
@@ -1218,7 +1231,7 @@ fn nullary_sums_use_scalar_priority_through_options() {
         let limits = Limits::default();
         let evaluated = checked.eval(&limits).unwrap();
         let errors = checked
-            .render_stav(Path::new(DEST), evaluated.value(), &limits)
+            .render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST)
             .expect_err("the implicit force wins over the plain assignment");
         assert_refused(&errors, "different value");
     }
@@ -1237,7 +1250,12 @@ fn a_long_shared_path_prefix_does_not_count_toward_the_source_limit() {
     let evaluated = checked.eval(&limits).unwrap();
     assert_eq!(
         checked
-            .render_stav(&dir.join("out.stav"), evaluated.value(), &limits)
+            .render_stav(
+                &dir.join("out.stav"),
+                evaluated.value(),
+                &limits,
+                Edition::FIRST
+            )
             .unwrap(),
         "item = path(\"./x\")\n"
     );
@@ -1274,6 +1292,7 @@ fn data_sets_report_invalid_paths_before_ordering() {
                 Path::new(DEST),
                 &root("item", Value::Set(items.into())),
                 &Limits::default(),
+                Edition::FIRST,
             )
             .unwrap_err();
         assert_refused(
@@ -1320,7 +1339,7 @@ fn optional_data_round_trips_over_an_implicit_force() {
         let value = checked.eval(&limits).unwrap();
         assert_eq!(value.value(), &root("item", item));
         let rendered = checked
-            .render_stav(Path::new(DEST), value.value(), &limits)
+            .render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
             .unwrap();
         assert_eq!(rendered, source);
         assert_eq!(
@@ -1375,7 +1394,7 @@ fn unsupported_sum_arguments_point_to_their_declarations() {
         let limits = Limits::default();
         let value = checked.eval(&limits).unwrap();
         let errors = checked
-            .render_stav(Path::new(DEST), value.value(), &limits)
+            .render_stav(Path::new(DEST), value.value(), &limits, Edition::FIRST)
             .unwrap_err();
         assert_refused(&errors, "a reference to `Unit`");
         assert!(
@@ -1480,7 +1499,7 @@ struct Root { version: Int = 1, site: Option<Item>, items: Map<Str, Item> = {} b
     let checked = stav::check(&host, &spec).unwrap();
     let limits = Limits::default();
     let source = checked
-        .render_stav_source(Path::new(DEST), &value, &limits)
+        .render_stav_source(Path::new(DEST), &value, &limits, Edition::FIRST)
         .unwrap();
     for spelling in [
         "version = 2",
@@ -1527,7 +1546,7 @@ fn editable_source_names_a_list_changed_by_an_implicit_part() {
     let checked = stav::check(&host, &spec).unwrap();
     let value = root("ports", Value::List(vec![Value::Int(2)]));
     let errors = checked
-        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .render_stav_source(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
         .unwrap_err();
     assert_refused(&errors, "Root.ports");
 }
@@ -1559,7 +1578,12 @@ low = (-9223372036854775807 - 1)"#;
     for name in ["ct", "item", "tokens", "items", "file", "low"] {
         let path = AttrPath::new([name]);
         let expression = checked
-            .render_stav_at(Path::new(DEST), &path, input.value_at(&path).unwrap())
+            .render_stav_at(
+                Path::new(DEST),
+                &path,
+                input.value_at(&path).unwrap(),
+                Edition::FIRST,
+            )
             .unwrap();
         source.push_str(&format!("{name} = exact({expression})\n"));
     }
@@ -1575,7 +1599,12 @@ low = (-9223372036854775807 - 1)"#;
         let path = path.parse().unwrap();
         assert_eq!(
             checked
-                .render_stav_at(Path::new(DEST), &path, input.value_at(&path).unwrap())
+                .render_stav_at(
+                    Path::new(DEST),
+                    &path,
+                    input.value_at(&path).unwrap(),
+                    Edition::FIRST
+                )
                 .unwrap(),
             spelling
         );
@@ -1587,7 +1616,12 @@ low = (-9223372036854775807 - 1)"#;
         ("tokens.01", Value::None),
     ] {
         let errors = checked
-            .render_stav_at(Path::new(DEST), &path.parse().unwrap(), &value)
+            .render_stav_at(
+                Path::new(DEST),
+                &path.parse().unwrap(),
+                &value,
+                Edition::FIRST,
+            )
             .unwrap_err();
         assert_refused(&errors, path);
     }
@@ -1613,7 +1647,7 @@ fn editable_source_uses_the_tagged_block_kind() {
     let limits = Limits::default();
     let value = checked.eval(&limits).unwrap();
     let source = checked
-        .render_stav_source(Path::new(DEST), value.value(), &limits)
+        .render_stav_source(Path::new(DEST), value.value(), &limits, Edition::FIRST)
         .unwrap();
     assert!(
         source.contains("method native {") && source.contains("count {"),
@@ -1632,7 +1666,7 @@ fn editable_source_accepts_partial_structs_inside_literals() {
     };
     let value = root("items", Value::List(vec![partial]));
     let source = checked
-        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .render_stav_source(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
         .unwrap();
     assert!(
         source.contains("label") && !source.contains("n ="),
@@ -1662,7 +1696,12 @@ fn a_symbol_expression_requires_its_spelling_to_resolve_to_the_symbol() {
         });
         let checked = stav::check(&host, &spec).unwrap();
         let errors = checked
-            .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["item"]), &value)
+            .render_stav_at(
+                Path::new(DEST),
+                &stav::AttrPath::new(["item"]),
+                &value,
+                Edition::FIRST,
+            )
             .unwrap_err();
         assert_refused(&errors, "item");
     }
@@ -1681,7 +1720,7 @@ struct Root { item: Item, items: List<Item> }"#;
         };
         for (field, value) in [("item", item.clone()), ("items", Value::List(vec![item]))] {
             let path = stav::AttrPath::new([field]);
-            let rendered = checked.render_stav_at(Path::new(DEST), &path, &value);
+            let rendered = checked.render_stav_at(Path::new(DEST), &path, &value, Edition::FIRST);
             if n == 0 {
                 let errors = rendered.unwrap_err();
                 assert_refused(&errors, &format!("`{field}`"));
@@ -1720,20 +1759,35 @@ struct Root { v: Small, items: Set<Small>, maybe: Option<Small>, item: Item wher
         ("maybe", Value::Int(11)),
     ] {
         let errors = checked
-            .render_stav_at(Path::new(DEST), &stav::AttrPath::new([field]), &value)
+            .render_stav_at(
+                Path::new(DEST),
+                &stav::AttrPath::new([field]),
+                &value,
+                Edition::FIRST,
+            )
             .unwrap_err();
         assert_refused(&errors, &format!("`{field}`"));
     }
     assert_eq!(
         checked
-            .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["item"]), &item(2))
+            .render_stav_at(
+                Path::new(DEST),
+                &stav::AttrPath::new(["item"]),
+                &item(2),
+                Edition::FIRST
+            )
             .unwrap(),
         "{n = 2}"
     );
     for n in [1, 10] {
         assert_eq!(
             checked
-                .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["v"]), &Value::Int(n))
+                .render_stav_at(
+                    Path::new(DEST),
+                    &stav::AttrPath::new(["v"]),
+                    &Value::Int(n),
+                    Edition::FIRST
+                )
                 .unwrap(),
             n.to_string()
         );
@@ -1750,8 +1804,8 @@ struct Root { v: Token }"#;
     let limits = Limits::default();
     let evaluated = checked.eval(&limits).unwrap();
     for document in [
-        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
-        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
     ] {
         assert_eq!(document.unwrap(), "v = blue\n");
     }
@@ -1786,13 +1840,13 @@ struct Root { v: Token }"#;
     );
     assert_eq!(
         checked
-            .render_stav_at(Path::new(DEST), &path, value)
+            .render_stav_at(Path::new(DEST), &path, value, Edition::FIRST)
             .unwrap(),
         "blue"
     );
     for result in [
-        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
-        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
     ] {
         assert_eq!(result.unwrap(), "v = blue\n");
     }
@@ -1822,13 +1876,13 @@ fn all_writers_accept_a_rebound_constructor_that_returns_the_requested_symbol() 
     );
     assert_eq!(
         checked
-            .render_stav_at(Path::new(DEST), &path, value)
+            .render_stav_at(Path::new(DEST), &path, value, Edition::FIRST)
             .unwrap(),
         r#"token("blue")"#
     );
     for result in [
-        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
-        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits, Edition::FIRST),
     ] {
         assert_eq!(result.unwrap(), "v = token(\"blue\")\n");
     }
@@ -1841,13 +1895,13 @@ fn attribute_nesting_includes_the_exact_override() {
     let path = stav::AttrPath::new(["v"]);
     let mut value = (0..252).fold(Value::Int(1), |item, _| Value::List(vec![item]));
     let text = checked
-        .render_stav_at(Path::new(DEST), &path, &value)
+        .render_stav_at(Path::new(DEST), &path, &value, Edition::FIRST)
         .unwrap();
     assert_eq!(text, format!("{}1{}", "[".repeat(252), "]".repeat(252)));
     for _ in 253..=255 {
         value = Value::List(vec![value]);
         let errors = checked
-            .render_stav_at(Path::new(DEST), &path, &value)
+            .render_stav_at(Path::new(DEST), &path, &value, Edition::FIRST)
             .unwrap_err();
         assert_refused(&errors, "`v`");
     }
@@ -1880,15 +1934,20 @@ fn all_writers_refuse_symbols_outside_the_registered_type() {
         let limits = Limits::default();
         for (result, field) in [
             (
-                checked.render_stav_at(Path::new(DEST), &stav::AttrPath::new(["v"]), &value),
+                checked.render_stav_at(
+                    Path::new(DEST),
+                    &stav::AttrPath::new(["v"]),
+                    &value,
+                    Edition::FIRST,
+                ),
                 "`v`",
             ),
             (
-                checked.render_stav(Path::new(DEST), &doc, &limits),
+                checked.render_stav(Path::new(DEST), &doc, &limits, Edition::FIRST),
                 "`Root.v`",
             ),
             (
-                checked.render_stav_source(Path::new(DEST), &doc, &limits),
+                checked.render_stav_source(Path::new(DEST), &doc, &limits, Edition::FIRST),
                 "`Root.v`",
             ),
         ] {
@@ -1920,8 +1979,8 @@ fn a_line_feed_in_a_symbol_word_preserves_the_overflowing_field() {
     };
     let limits = Limits::default();
     for result in [
-        checked.render_stav(Path::new(DEST), &value, &limits),
-        checked.render_stav_source(Path::new(DEST), &value, &limits),
+        checked.render_stav(Path::new(DEST), &value, &limits, Edition::FIRST),
+        checked.render_stav_source(Path::new(DEST), &value, &limits, Edition::FIRST),
     ] {
         assert_refused(&result.unwrap_err(), "at field `Root.text`");
     }
@@ -1943,7 +2002,7 @@ fn oversized_tagged_block_strings_report_the_field_and_byte_limit() {
             },
         );
         let errors = checked
-            .render_stav_source(Path::new(DEST), &value, &Limits::default())
+            .render_stav_source(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
             .unwrap_err();
         assert_refused(
             &errors,
@@ -1981,7 +2040,7 @@ struct Root { a: Str, b: Str, abcdefghijklmnopqrst: Item }",
         ],
     };
     let errors = checked
-        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .render_stav_source(Path::new(DEST), &value, &Limits::default(), Edition::FIRST)
         .unwrap_err();
     assert_refused(&errors, "`Root.b`");
 }

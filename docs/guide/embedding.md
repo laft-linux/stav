@@ -177,7 +177,9 @@ assert_eq!(evaluated.to_canonical_json().unwrap_err().path, path);
 
 ### Write values as Stav
 
-Use `checked.render_stav(destination, value, &limits)` for data that a program writes and rereads, such as a lock file. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
+Every writer takes the [edition](/reference/editions) of the file that its text goes into as its last argument and writes text that means the value in that edition. A host that replaces a file passes the edition that `stav::edition` reads from it, and a host that writes a new file passes the edition it chooses, usually `Edition::FIRST` until it moves its files to a newer one. `render_stav` and `render_stav_source` start a document of a later edition with its `#! edition` directive and check it under that edition. `render_stav_at` writes no directive, because its text goes into a file whose directive already stands. A field name that the edition reads as a keyword is written as a quoted key, such as `"name" = 1`, and so is the label of a block. So is a payload field that a block of its variant assigns, such as `md on { "name" = 1 }`. A name that the edition reserves where the text cannot quote it, such as a variant, a payload field of a variant call, or a field or payload field written as a block, is [E0807](/reference/error-codes#e0807).
+
+Use `checked.render_stav(destination, value, &limits, edition)` for data that a program writes and rereads, such as a lock file. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
 
 The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The 4 MiB source limit applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
 
@@ -185,13 +187,13 @@ Passing bytes directly to a host function does not render a document. The evalua
 
 Declare the root under its configured name in the host prelude. The data document contains only assignments, using declared field names and leaving hidden fields to their defaults. After unwrapping `Option`, a top-level field declared as a scalar or an all-nullary sum uses a plain assignment. Composite types and `Data` use `exact(...)` for every value, including scalars and `none`. When a bare variant name would resolve to another meaning or produce a warning, the renderer writes `Type.variant`. A shadowed type qualifier prevents rendering when the variant needs it.
 
-Use `checked.render_stav_source(destination, value, &limits)` for a first configuration or a migrated file that people will edit. Each struct may supply a subset of its visible fields in declaration order. The writer uses normal priority, including for struct blocks and labelled entries. Omitted fields can inherit current and future defaults. Verification reports E0807 if merging changes a written field, for example when an implicit part adds an element to a supplied list.
+Use `checked.render_stav_source(destination, value, &limits, edition)` for a first configuration or a migrated file that people will edit. Each struct may supply a subset of its visible fields in declaration order. The writer uses normal priority, including for struct blocks and labelled entries. Omitted fields can inherit current and future defaults. Verification reports E0807 if merging changes a written field, for example when an implicit part adds an element to a supplied list.
 
 To write a command-line setting into an entry file, use `render_stav_at` with the declared attribute path. It returns one expression, with paths relative to the destination. The host supplies the priority and controls the names in scope. The writer checks the expression at the attribute’s declared type and evaluates it with the prelude. It returns `E0807` if verification fails or produces a different value.
 
 ```rust
 # use std::path::Path;
-# use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+# use stav::{AttrPath, Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
 # host.prelude.push(Source::new("schema.stav", "struct Root { version: Str = \"1\" }"));
@@ -200,7 +202,8 @@ To write a command-line setting into an entry file, use `render_stav_at` with th
 # let version_from_cli = "2".to_owned();
 let destination = Path::new("app/generated.stav");
 let version = Value::Str(version_from_cli);
-let text = checked.render_stav_at(destination, &AttrPath::new(["version"]), &version)?;
+let path = AttrPath::new(["version"]);
+let text = checked.render_stav_at(destination, &path, &version, Edition::FIRST)?;
 let entry = format!("version = exact({text})\n");
 # host.loader = Box::new(MemoryLoader::new().with_file(destination, &entry));
 # let root = RootSpec::new("Root", vec![destination.into()], root.import_roots);
@@ -810,6 +813,34 @@ assert_eq!(source, Source::File { path: PathBuf::from("app/dist/app.tar") });
 # }
 ```
 
+## Editions
+
+Every file declares its [edition](/reference/editions), and edition 1 without a directive. `RootSpec::editions` bounds the editions of the files of a root: its entries, the files that they import and include, and the files of its packages. A file of an edition that the root does not accept is [E0732](/reference/error-codes#e0732). The host's own sources are not bounded, because the host chose them: the prelude, the implicit parts, the host modules and the standard modules. `Checked::edition` gives the edition of every file of a checked program, the host's sources included.
+
+The default accepts every edition that the release of Stav reads. Choose the bounds by who must read the files:
+
+- A host whose files must stay readable by its own older versions sets the maximum to the newest edition that those versions read. A later release of Stav that adds an edition then changes nothing for the host until it raises the maximum.
+- A host that has moved every file it serves to a newer edition and no longer wants the old one sets the minimum.
+- A host that pins one release of Stav and keeps its files for years sets both.
+
+A host that evaluates files spread over many repositories, which its releases of several years must all read, pins both bounds to the editions that its oldest supported release reads:
+
+```rust
+use stav::{Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let loader = MemoryLoader::new().with_file("recipes/hello.stav", "#! edition 1\nname = \"hello\"\n");
+let mut host = Host::new(loader);
+host.prelude.push(Source::new("schema.stav", "struct Recipe { name: Str }\n"));
+let mut root = RootSpec::new("Recipe", vec!["recipes/hello.stav".into()], vec![ImportRoot::new("recipes")]);
+root.editions = Edition::FIRST..=Edition::FIRST;
+let checked = stav::check(&host, &root)?;
+let value = checked.eval(&Limits::default())?;
+assert_eq!(value.to_canonical_json()?, r#"{"name":"hello"}"#);
+# Ok(())
+# }
+```
+
 ## Host interfaces
 
 Files written for an application name what it provides: the prelude, host modules and their functions, opaque types and symbol types. `stav check` and the language server can check them only through a [host interface](./host-interfaces), a Stav file that describes all of it. `Host::interface` writes the interface of a host for one root:
@@ -835,7 +866,7 @@ assert!(interface.contains("## The width of a text in columns.\nfn width(Str) ->
 # }
 ```
 
-The interface holds the header of the root, the prelude, and a section for every host module, with its source, the signatures of its functions and its opaque types. `HostFn::doc` gives a function a doc comment, and `ModuleBuilder::opaque_doc` gives one to the opaque type declared last. A loader whose standard modules are part of what the application provides lists them in `Loader::std_names`, and the interface holds them too.
+The interface holds the header of the root, the prelude, and a section for every host module, with its source, the signatures of its functions and its opaque types. An interface is one file, so it has one edition: the header states the edition of the host's sources, and their own `#! edition` directives are left out. `Host::interface` fails when the sources are of different editions. A source with neither a directive nor code, such as a module made only of registered functions or a source that holds only comments, reads the same in every edition and takes the edition of the others. The header also carries the editions that the root accepts, so a tool that checks against the interface refuses the files that the application refuses. `HostFn::doc` gives a function a doc comment, and `ModuleBuilder::opaque_doc` gives one to the opaque type declared last. A loader whose standard modules are part of what the application provides lists them in `Loader::std_names`, and the interface holds them too.
 
 The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
 

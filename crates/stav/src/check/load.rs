@@ -2,12 +2,14 @@
 //! imported modules and part files.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::{Component, Path};
 
 use super::graph;
 use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
 use crate::ast::{Expr, FileKind, FnDecl, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::edition::{self, Edition};
 use crate::packages::{Packages, legacy_advice, reserved_document};
 use crate::parser::{Parsed, parse};
 use crate::span::Span;
@@ -114,6 +116,8 @@ struct Loader<'h> {
     host: &'h Host,
     captured: Option<BTreeMap<(Origin, Role), &'h File>>,
     packages: Option<&'h Packages>,
+    /// The editions that the files of the root may declare.
+    editions: RangeInclusive<Edition>,
     host_modules: &'h [String],
     package_modules: &'h [String],
     files: Vec<File>,
@@ -175,6 +179,7 @@ fn load_entries(
                 .collect()
         }),
         packages: spec.packages.as_ref(),
+        editions: spec.editions.clone(),
         files: Vec::new(),
         keys: BTreeMap::new(),
         queue: Vec::new(),
@@ -268,6 +273,7 @@ fn load_entries(
             loader.files.push(entry);
             loader.edges.push(Vec::new());
             loader.queue.push(id);
+            loader.bound(id, None);
             entries.push(id);
         }
     }
@@ -428,7 +434,37 @@ impl Loader<'_> {
         self.edges.push(Vec::new());
         self.keys.insert((origin, role), id);
         self.queue.push(id);
+        self.bound(id, site);
         Some(id)
+    }
+
+    /// Reports `E0732` when `id` is a file of the root whose edition the
+    /// root does not accept, at its directive or at its start, with a label
+    /// at the reference `site` that reached it. The host's own sources are
+    /// not bounded.
+    fn bound(&mut self, id: FileId, site: Option<(FileId, Span)>) {
+        let file = &self.files[id.index()];
+        if !matches!(file.origin, Origin::Path { .. } | Origin::Package { .. }) {
+            return;
+        }
+        let Some(declared) = file.parsed.tree.edition() else {
+            return;
+        };
+        if self.editions.contains(&declared) {
+            return;
+        }
+        let span = edition::header(file.parsed.tree.root().text())
+            .directive
+            .unwrap_or(Span { start: 0, end: 0 });
+        let mut diagnostic = edition::excluded(declared, &self.editions, span);
+        if let Some((from, at)) = site {
+            let reached = match file.role {
+                Role::Part => "the file is included here",
+                _ => "the file is imported here",
+            };
+            diagnostic = diagnostic.with_label(Some(from), at, reached);
+        }
+        self.error(id, diagnostic);
     }
 
     fn parsed_file(

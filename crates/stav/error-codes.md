@@ -138,6 +138,7 @@ The first digits of a code name the area it belongs to.
 | [E0729](#e0729) | a mistake in naming a host interface, in a `#! host` directive or a `stav.host` file |
 | [E0730](#e0730) | a malformed, repeated or misplaced `#! edition` directive |
 | [E0731](#e0731) | an edition that this release of Stav does not read |
+| [E0732](#e0732) | a file of an edition that its program does not accept |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -3145,6 +3146,12 @@ error[E0731]: this release of Stav reads only edition 1, not edition 99
 ```
 
 Update `stav`, or the application that embeds it, to a release that reads the edition. The rest of the file is not checked and the files that it imports or includes are not read, because the text may be written for an edition that this release does not know.
+
+### E0732
+
+A file declares an edition that this release of Stav reads but that its program does not accept. A host bounds the [editions](/reference/editions) of the files that it checks: the entries, the files that they import and include, and the files of packages. The host's own sources are not bounded. The error stands at the `#! edition` directive, or at the start of a file without one, which is of edition 1. When an `import` or an `include` reached the file, a label points at it. A [host interface](/guide/host-interfaces) carries the bounds of the application in its `#! editions` directive, so `stav check` and the language server refuse the same files as the application.
+
+Write the file in an edition that the program accepts, or have the host accept the edition of the file. The message gives the editions that the program accepts.
 
 ## Final value and rendering
 

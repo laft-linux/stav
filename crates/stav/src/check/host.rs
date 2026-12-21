@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
+use crate::edition::Edition;
 use crate::host_builder::Registry;
 use crate::value::Value;
 
@@ -442,6 +444,24 @@ pub struct RootSpec {
     /// every file of the root. Contributions of different bodies and files
     /// merge as usual either way.
     pub unique_attributes: bool,
+    /// The editions that the files of the root may declare, every edition
+    /// that this release reads by default.
+    ///
+    /// The bounds apply to the entries, the files that they import and
+    /// include, and the files of packages. A file of an edition outside
+    /// them is `E0732`. The host's own sources are not bounded: the
+    /// prelude, the implicit parts, the host modules and the standard
+    /// modules. A range that holds no edition refuses every file of the
+    /// root.
+    ///
+    /// ```
+    /// use stav::{Edition, ImportRoot, RootSpec};
+    ///
+    /// let mut root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    /// assert_eq!(root.editions, Edition::FIRST..=Edition::LATEST);
+    /// root.editions = Edition::FIRST..=Edition::FIRST;
+    /// ```
+    pub editions: RangeInclusive<Edition>,
 }
 
 impl RootSpec {
@@ -479,6 +499,7 @@ impl RootSpec {
             profile: Profile::Config,
             packages: None,
             unique_attributes: false,
+            editions: Edition::FIRST..=crate::edition::newest(),
         }
     }
 
@@ -511,6 +532,7 @@ impl RootSpec {
             profile: Profile::Config,
             packages: None,
             unique_attributes: false,
+            editions: Edition::FIRST..=crate::edition::newest(),
         }
     }
 }

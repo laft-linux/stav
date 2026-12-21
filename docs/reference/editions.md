@@ -39,7 +39,7 @@ The edition is read before the rest of the file, because how the file is lexed a
 
 `#! edition 1` means the same as no directive. The formatter keeps the directive as it keeps every comment, and formats the file under its edition.
 
-A program that embeds Stav reads the edition of a text with `stav::edition`, before it checks the text, and the edition of every file of a checked program with `Checked::edition`.
+A program that embeds Stav reads the edition of a text with `stav::edition`, before it checks the text, and the edition of every file of a checked program with `Checked::edition`. It may also bound the editions that it accepts, and a file of an edition outside the bounds is [E0732](/reference/error-codes#e0732). [Embedding in Rust](/guide/embedding#editions) shows how a host chooses them.
 
 ## Editions across files
 

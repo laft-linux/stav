@@ -7,7 +7,8 @@ use std::path::Path;
 
 use libfuzzer_sys::fuzz_target;
 use stav::{
-    Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Source, SymbolType, Value,
+    Edition, Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Source, SymbolType,
+    Value,
 };
 
 fn first_oversized_field(input: &str) -> Option<&'static str> {
@@ -82,15 +83,15 @@ fuzz_target!(|input: &str| {
             )],
         };
         let source = checked
-            .render_stav(dest, &text, &limits)
+            .render_stav(dest, &text, &limits, Edition::FIRST)
             .expect("a symbol has a source spelling");
         let editable = checked
-            .render_stav_source(dest, &text, &limits)
+            .render_stav_source(dest, &text, &limits, Edition::FIRST)
             .expect("the symbol writes at normal priority");
         assert_eq!(editable, source);
         let path = stav::AttrPath::new(["token"]);
         let literal = checked
-            .render_stav_at(dest, &path, text.get("token").unwrap())
+            .render_stav_at(dest, &path, text.get("token").unwrap(), Edition::FIRST)
             .unwrap();
         assert_eq!(
             Ok(&source),
@@ -105,7 +106,7 @@ fuzz_target!(|input: &str| {
                 ("data".into(), Value::None),
             ],
         };
-        let rendered = checked.render_stav(dest, &text, &limits);
+        let rendered = checked.render_stav(dest, &text, &limits, Edition::FIRST);
         if let Some(field) = first_oversized_field(input) {
             let errors = rendered.expect_err("the escaped document exceeds the source limit");
             assert_eq!(errors.len(), 1, "{errors}");
@@ -131,7 +132,7 @@ fuzz_target!(|input: &str| {
         };
         evaluated = result;
         let value = evaluated.value();
-        let Ok(source) = checked.render_stav(dest, value, &limits) else {
+        let Ok(source) = checked.render_stav(dest, value, &limits, Edition::FIRST) else {
             return;
         };
         (value, source)
@@ -153,7 +154,7 @@ fuzz_target!(|input: &str| {
     let reread = checked.eval(&limits).expect("rendered source evaluates");
     assert_eq!(reread.value(), value);
     assert_eq!(
-        checked.render_stav(dest, reread.value(), &limits),
+        checked.render_stav(dest, reread.value(), &limits, Edition::FIRST),
         Ok(source)
     );
 });

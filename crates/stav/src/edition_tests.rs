@@ -473,3 +473,699 @@ fn probe_int_division_rounds_toward_negative_infinity() {
         assert_eq!(failures(&[("main.stav", &probe(&main))]), [code], "{main}");
     }
 }
+
+fn bounded(
+    files: &[(&str, &str)],
+    host_sources: impl FnOnce(&mut crate::Host),
+    editions: std::ops::RangeInclusive<Edition>,
+) -> Result<crate::Checked, crate::Diagnostics> {
+    let loader = files
+        .iter()
+        .fold(crate::MemoryLoader::new(), |loader, (name, text)| {
+            loader.with_file(format!("app/{name}"), *text)
+        })
+        .with_std("s", "fn one() -> Int = 1\n");
+    let mut host = crate::Host::new(loader);
+    host_sources(&mut host);
+    let mut root = crate::RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    root.editions = editions;
+    crate::check(&host, &root)
+}
+
+fn located(
+    result: Result<crate::Checked, crate::Diagnostics>,
+) -> Vec<(&'static str, String, Span)> {
+    let Err(errors) = result else {
+        panic!("the check fails");
+    };
+    errors
+        .iter()
+        .map(|d| {
+            let file = d.file.and_then(|f| errors.file_name(f)).unwrap_or("");
+            (d.diagnostic.code, file.to_owned(), d.diagnostic.span)
+        })
+        .collect()
+}
+
+const START: Span = Span { start: 0, end: 0 };
+
+#[test]
+fn a_root_refuses_its_files_of_editions_outside_its_bounds() {
+    let main = probe(
+        "import \"./m.stav\" as m\nimport \"std/s\" as s\nimport \"host/h\" as h\nstruct Root { a: Int, b: Int, c: Int, d: Int }\na = m.two\nb = s.one()\nc = h.three\ninclude \"./p.stav\"\n",
+    );
+    let files = [
+        ("main.stav", main.as_str()),
+        ("m.stav", "# A module.\nlet two = 2\n"),
+        ("p.stav", "d = 4\n"),
+    ];
+    let host_sources = |host: &mut crate::Host| {
+        host.prelude.push(crate::Source::new(
+            "prelude.stav",
+            "struct Unused { n: Int }\n",
+        ));
+        host.implicit_parts
+            .push(crate::Source::new("implicit.stav", "# A part.\n"));
+        host.host_modules.push(crate::HostModule {
+            path: "host/h".into(),
+            source: "let three = 3\n".into(),
+        });
+    };
+    let only_probe = Edition::PROBE..=Edition::PROBE;
+    let Err(errors) = bounded(&files, host_sources, only_probe.clone()) else {
+        panic!("the files of edition 1 are refused");
+    };
+    let refused: Vec<_> = errors
+        .iter()
+        .map(|d| {
+            let label = &d.diagnostic.labels[0];
+            let at = errors.file_name(label.file.expect("the label names the referencing file"));
+            (
+                d.diagnostic.code,
+                errors.file_name(d.file.unwrap()).unwrap().to_owned(),
+                d.diagnostic.span,
+                at.unwrap().to_owned(),
+                &main[label.span.range()],
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (
+                "E0732",
+                "app/m.stav".into(),
+                START,
+                "app/main.stav".into(),
+                "\"./m.stav\""
+            ),
+            (
+                "E0732",
+                "app/p.stav".into(),
+                START,
+                "app/main.stav".into(),
+                "\"./p.stav\""
+            ),
+        ]
+    );
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.message,
+        "this program accepts only edition 2, not edition 1"
+    );
+    let probed = [
+        ("main.stav", main.as_str()),
+        ("m.stav", &probe("let two = 2\n")),
+        ("p.stav", &probe("d = 4\n")),
+    ];
+    let checked = bounded(&probed, host_sources, only_probe.clone()).expect("every file checks");
+    let editions: Vec<_> = (0..checked.program.files.len())
+        .map(|i| {
+            let file = crate::FileId::new(i);
+            (
+                checked.program.file(file).name.as_str(),
+                checked.edition(file),
+            )
+        })
+        .collect();
+    assert_eq!(
+        editions,
+        [
+            ("prelude.stav", Some(Edition::FIRST)),
+            ("implicit.stav", Some(Edition::FIRST)),
+            ("app/main.stav", Some(Edition::PROBE)),
+            ("app/m.stav", Some(Edition::PROBE)),
+            ("std/s", Some(Edition::FIRST)),
+            ("host/h", Some(Edition::FIRST)),
+            ("app/p.stav", Some(Edition::PROBE)),
+        ]
+    );
+    let entry = [("main.stav", "struct Root { n: Int }\nn = 1\n")];
+    assert_eq!(
+        located(bounded(&entry, |_| {}, only_probe)),
+        [("E0732", "app/main.stav".into(), START)]
+    );
+}
+
+#[test]
+fn a_root_of_the_first_edition_refuses_later_and_unread_editions() {
+    let first = Edition::FIRST..=Edition::FIRST;
+    let main = probe("struct Root { n: Int }\nn = 1\n");
+    assert_eq!(
+        located(bounded(&[("main.stav", &main)], |_| {}, first.clone())),
+        [("E0732", "app/main.stav".into(), Span { start: 0, end: 12 })]
+    );
+    let unread = "# note\n#! edition 99\nstruct Root { n: Int }\nn = 1\n";
+    assert_eq!(
+        located(bounded(&[("main.stav", unread)], |_| {}, first.clone())),
+        [("E0731", "app/main.stav".into(), Span { start: 18, end: 20 })]
+    );
+    let none = Edition::PROBE..=Edition::FIRST;
+    let plain = "struct Root { n: Int }\nn = 1\n";
+    assert_eq!(
+        located(bounded(&[("main.stav", plain)], |_| {}, none)),
+        [("E0732", "app/main.stav".into(), START)]
+    );
+    assert!(bounded(&[("main.stav", plain)], |_| {}, first).is_ok());
+}
+
+fn interface_host(prelude: &[&str], module: &str, loader: crate::MemoryLoader) -> crate::Host {
+    let mut host = crate::Host::new(loader);
+    for (i, text) in prelude.iter().enumerate() {
+        host.prelude
+            .push(crate::Source::new(format!("prelude{i}.stav"), *text));
+    }
+    host.host_modules.push(crate::HostModule {
+        path: "host/h".into(),
+        source: module.into(),
+    });
+    host
+}
+
+fn interface_root(editions: std::ops::RangeInclusive<Edition>) -> crate::RootSpec {
+    let mut root = crate::RootSpec::new("Root", Vec::new(), Vec::new());
+    root.editions = editions;
+    root
+}
+
+#[test]
+fn an_interface_carries_the_edition_of_its_sources_and_the_bounds_of_its_root() {
+    let prelude = format!("# The schema.\n{}", probe("struct Root { n: Int }\n"));
+    let module = probe("let three = 3\n");
+    let host = interface_host(&[&prelude], &module, crate::MemoryLoader::new());
+    let text = host
+        .interface(&interface_root(Edition::FIRST..=Edition::PROBE))
+        .expect("the interface is written");
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        text,
+        format!(
+            "#! interface 1 stav {version}\n#! root Root\n#! profile config\n#! edition 2\n#! editions 1 2\n\n# The schema.\n\nstruct Root {{ n: Int }}\n\n#! module host/h\nlet three = 3\n\n"
+        )
+    );
+    let (_, root) = crate::Host::from_interface("app.stav", &text, crate::MemoryLoader::new())
+        .expect("the interface reads back");
+    assert_eq!(root.editions, Edition::FIRST..=Edition::PROBE);
+
+    let only_probe = Edition::PROBE..=Edition::PROBE;
+    let text = host
+        .interface(&interface_root(only_probe.clone()))
+        .expect("the interface is written");
+    assert!(text.contains("#! edition 2\n#! editions 2 2\n"), "{text}");
+    for main in [
+        "import \"host/h\" as h\nn = h.three\n".to_owned(),
+        probe("import \"host/h\" as h\nn = h.three\n"),
+        "#! edition 99\nn = 1\n".to_owned(),
+    ] {
+        let loader = || crate::MemoryLoader::new().with_file("app/main.stav", main.as_str());
+        let mut root = interface_root(only_probe.clone());
+        root.entries.push("app/main.stav".into());
+        root.import_roots.push(crate::ImportRoot::new("app"));
+        let own = interface_host(&[&prelude], &module, loader());
+        let (read, mut read_root) = crate::Host::from_interface("app.stav", &text, loader())
+            .expect("the interface reads back");
+        assert_eq!(read_root.editions, only_probe);
+        read_root.entries = root.entries.clone();
+        read_root.import_roots = root.import_roots.clone();
+        let codes = |result: Result<crate::Checked, crate::Diagnostics>| match result {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors
+                .iter()
+                .map(|d| (d.diagnostic.code, d.diagnostic.span))
+                .collect(),
+        };
+        assert_eq!(
+            codes(crate::check(&read, &read_root)),
+            codes(crate::check(&own, &root)),
+            "{main}"
+        );
+        let checked = crate::check(&read, &read_root);
+        if let Ok(checked) = checked {
+            let module = (0..checked.program.files.len())
+                .map(crate::FileId::new)
+                .find(|&f| checked.program.file(f).name == "host/h")
+                .expect("the program loads the module");
+            assert_eq!(checked.edition(module), Some(Edition::PROBE));
+        }
+    }
+}
+
+#[test]
+fn an_interface_of_the_first_edition_is_the_text_before_editions() {
+    let first = Edition::FIRST..=Edition::FIRST;
+    let version = env!("CARGO_PKG_VERSION");
+    let before = format!(
+        "#! interface 1 stav {version}\n#! root Root\n#! profile config\n\nstruct Root {{ n: Int }}\n\n#! module host/h\nlet three = 3\n\n"
+    );
+    for (prelude, module) in [
+        ("struct Root { n: Int }\n", "let three = 3\n"),
+        (
+            "#! edition 1\nstruct Root { n: Int }\n",
+            "  #! edition 1\nlet three = 3\n",
+        ),
+    ] {
+        let host = interface_host(&[prelude], module, crate::MemoryLoader::new());
+        let text = host
+            .interface(&interface_root(first.clone()))
+            .expect("the interface is written");
+        assert_eq!(text, before);
+        let (_, root) = crate::Host::from_interface("app.stav", &text, crate::MemoryLoader::new())
+            .expect("the interface reads back");
+        assert_eq!(root.editions, first);
+    }
+}
+
+#[test]
+fn an_interface_has_one_edition() {
+    let host = interface_host(
+        &[
+            "struct Root { n: Int }\n",
+            &probe("struct Other { n: Int }\n"),
+        ],
+        "let three = 3\n",
+        crate::MemoryLoader::new(),
+    );
+    let error = host
+        .interface(&interface_root(Edition::FIRST..=Edition::PROBE))
+        .expect_err("the sources disagree on their edition");
+    assert!(
+        matches!(&error, crate::HostError::MixedEditions { first, second, .. } if first == "prelude0.stav" && second == "prelude1.stav"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn sources_without_code_take_the_edition_of_the_interface() {
+    let mut builder = crate::HostBuilder::new(crate::MemoryLoader::new());
+    builder
+        .module("app/ui")
+        .function("width", crate::HostFn::new(|s: String| Ok(s.len() as i64)));
+    let mut host = builder.build().expect("the host builds");
+    host.prelude
+        .push(crate::Source::new("notes.stav", "# The schema follows.\n"));
+    host.prelude.push(crate::Source::new(
+        "schema.stav",
+        probe("struct Root { n: Int }\n"),
+    ));
+    let text = host
+        .interface(&interface_root(Edition::FIRST..=Edition::PROBE))
+        .expect("the interface is written");
+    assert!(text.contains("#! edition 2\n"), "{text}");
+    assert!(
+        text.contains("#! module app/ui\nfn width(Str) -> Int\n"),
+        "{text}"
+    );
+    let (_, root) = crate::Host::from_interface("app.stav", &text, crate::MemoryLoader::new())
+        .expect("the interface reads back");
+    assert_eq!(root.editions, Edition::FIRST..=Edition::PROBE);
+}
+
+#[test]
+fn interfaces_of_newer_releases_read_as_far_as_this_one_can() {
+    let header = "#! interface 1 stav 0.1.0\n#! root Root\n";
+    let read = |directives: &str| {
+        let text = format!("{header}{directives}\nstruct Root {{ n: Int }}\n");
+        crate::Host::from_interface("app.stav", &text, crate::MemoryLoader::new())
+            .map(|(_, root)| root.editions)
+            .map_err(|errors| {
+                errors
+                    .iter()
+                    .map(|d| (d.diagnostic.code, d.diagnostic.notes.clone()))
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(read(""), Ok(Edition::FIRST..=Edition::FIRST));
+    assert_eq!(read("#! edition 1\n"), Ok(Edition::FIRST..=Edition::FIRST));
+    assert_eq!(
+        read("#! editions 1 3\n"),
+        Ok(Edition::FIRST..=Edition::PROBE)
+    );
+    assert_eq!(
+        read("#! editions 2 1\n"),
+        Ok(Edition::PROBE..=Edition::FIRST)
+    );
+    let unread = || Err(vec![("E0727", vec!["the error is `E0731`".to_owned()])]);
+    assert_eq!(read("#! edition 3\n"), unread());
+    assert_eq!(read("#! editions 3 3\n"), unread());
+    for invalid in [
+        "#! editions 1\n",
+        "#! editions 01 2\n",
+        "#! editions 1 2\n#! editions 1 2\n",
+    ] {
+        let codes = read(invalid).expect_err("the directive is refused");
+        assert!(codes.iter().all(|(code, _)| *code == "E0727"), "{invalid}");
+    }
+}
+
+fn rendering(schema: &str) -> crate::Checked {
+    let loader = crate::MemoryLoader::new().with_file("app/in.stav", "");
+    let mut host = crate::Host::new(loader);
+    host.prelude.push(crate::Source::new("schema.stav", schema));
+    let root = crate::RootSpec::new(
+        "Root",
+        vec!["app/in.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    crate::check(&host, &root).expect("the schema checks")
+}
+
+fn reread(schema: &str, text: &str) -> crate::Value {
+    let loader = crate::MemoryLoader::new().with_file("app/out.stav", text);
+    let mut host = crate::Host::new(loader);
+    host.prelude.push(crate::Source::new("schema.stav", schema));
+    let root = crate::RootSpec::new(
+        "Root",
+        vec!["app/out.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    crate::check(&host, &root)
+        .and_then(|checked| checked.eval(&crate::Limits::default()))
+        .unwrap_or_else(|errors| panic!("the written text evaluates: {errors}"))
+        .value()
+        .clone()
+}
+
+#[test]
+fn the_renderer_writes_the_text_of_the_requested_edition() {
+    let schema = "struct S { probe: Int }\nstruct Root { probe: Int, s: S }\n";
+    let checked = rendering(schema);
+    let s = crate::Value::Struct {
+        name: "S".into(),
+        fields: vec![("probe".into(), crate::Value::Int(2))],
+    };
+    let value = crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![
+            ("probe".into(), crate::Value::Int(1)),
+            ("s".into(), s.clone()),
+        ],
+    };
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    for (edition, data, source) in [
+        (
+            Edition::FIRST,
+            "probe = 1\ns     = exact({ probe = 2 })\n",
+            "probe = 1\ns { probe = 2 }\n",
+        ),
+        (
+            Edition::PROBE,
+            "#! edition 2\n\"probe\" = 1\ns       = exact({ \"probe\" = 2 })\n",
+            "#! edition 2\n\"probe\" = 1\ns { \"probe\" = 2 }\n",
+        ),
+    ] {
+        let written = checked
+            .render_stav(dest, &value, &limits, edition)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written, data);
+        assert_eq!(reread(schema, &written), value);
+        let written = checked
+            .render_stav_source(dest, &value, &limits, edition)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written, source);
+        assert_eq!(reread(schema, &written), value);
+        assert_eq!(edition_of(&written), edition);
+    }
+    let path = crate::AttrPath::new(["s"]);
+    assert_eq!(
+        checked
+            .render_stav_at(dest, &path, &s, Edition::FIRST)
+            .as_deref(),
+        Ok("{probe = 2}")
+    );
+    assert_eq!(
+        checked
+            .render_stav_at(dest, &path, &s, Edition::PROBE)
+            .as_deref(),
+        Ok("{\"probe\" = 2}")
+    );
+    let path = crate::AttrPath::new(["probe"]);
+    assert_eq!(
+        checked
+            .render_stav_at(dest, &path, &crate::Value::Int(1), Edition::PROBE)
+            .as_deref(),
+        Ok("1")
+    );
+}
+
+fn edition_of(text: &str) -> Edition {
+    edition(text).expect("the written text declares a readable edition")
+}
+
+#[test]
+fn the_renderer_refuses_names_that_the_edition_reserves_and_cannot_quote() {
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    let refused = |schema: &str, value: crate::Value| {
+        let checked = rendering(schema);
+        let first = checked.render_stav(dest, &value, &limits, Edition::FIRST);
+        assert!(first.is_ok(), "{schema}: {first:?}");
+        for result in [
+            checked.render_stav(dest, &value, &limits, Edition::PROBE),
+            checked.render_stav_source(dest, &value, &limits, Edition::PROBE),
+        ] {
+            let errors = result.expect_err("the name cannot be written");
+            let codes: Vec<_> = errors.iter().map(|d| d.diagnostic.code).collect();
+            assert_eq!(codes, ["E0807"], "{schema}: {errors}");
+        }
+    };
+    let root = |field: &str, value| crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![(field.into(), value)],
+    };
+    refused(
+        "type Mode = probe | other\nstruct Root { mode: Mode }\n",
+        root(
+            "mode",
+            crate::Value::Variant {
+                ty: "Mode".into(),
+                name: "probe".into(),
+                fields: None,
+            },
+        ),
+    );
+    refused(
+        "type Mode = on(probe: Int) | off\nstruct Root { mode: Mode }\n",
+        root(
+            "mode",
+            crate::Value::Variant {
+                ty: "Mode".into(),
+                name: "on".into(),
+                fields: Some(vec![("probe".into(), crate::Value::Int(1))]),
+            },
+        ),
+    );
+    let checked = rendering("type Mode = probe | other\nstruct Root { mode: Mode }\n");
+    let variant = crate::Value::Variant {
+        ty: "Mode".into(),
+        name: "probe".into(),
+        fields: None,
+    };
+    let errors = checked
+        .render_stav_at(
+            dest,
+            &crate::AttrPath::new(["mode"]),
+            &variant,
+            Edition::PROBE,
+        )
+        .expect_err("the variant cannot be written");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0807");
+}
+
+#[test]
+fn a_statement_payload_quotes_a_reserved_field_name() {
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    let root = |arg| crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![(
+            "mode".into(),
+            crate::Value::Variant {
+                ty: "Mode".into(),
+                name: "on".into(),
+                fields: Some(vec![("probe".into(), arg)]),
+            },
+        )],
+    };
+    let schema = "type Mode = on(probe: Int) | off\nstruct Root { mode: Mode block md }\n";
+    let value = root(crate::Value::Int(1));
+    let checked = rendering(schema);
+    let written = checked
+        .render_stav_source(dest, &value, &limits, Edition::PROBE)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(written, "#! edition 2\nmd on { \"probe\" = 1 }\n");
+    assert_eq!(reread(schema, &written), value);
+    assert_eq!(
+        checked
+            .render_stav_source(dest, &value, &limits, Edition::FIRST)
+            .as_deref(),
+        Ok("md on { probe = 1 }\n")
+    );
+
+    let schema = "struct P { n: Int }\ntype Mode = on(probe: P) | off\nstruct Root { mode: Mode block md }\n";
+    let value = root(crate::Value::Struct {
+        name: "P".into(),
+        fields: vec![("n".into(), crate::Value::Int(1))],
+    });
+    let checked = rendering(schema);
+    assert_eq!(
+        checked
+            .render_stav_source(dest, &value, &limits, Edition::FIRST)
+            .as_deref(),
+        Ok("md on { probe { n = 1 } }\n")
+    );
+    let errors = checked
+        .render_stav_source(dest, &value, &limits, Edition::PROBE)
+        .expect_err("a nested block cannot start with a reserved name");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0807");
+}
+
+#[test]
+fn the_source_intent_quotes_labels_and_refuses_reserved_block_heads() {
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    let unit = |n| crate::Value::Struct {
+        name: "Unit".into(),
+        fields: vec![("n".into(), crate::Value::Int(n))],
+    };
+    let schema = "struct Unit { n: Int }\nstruct Root { units: Map<Str, Unit> = {} block unit }\n";
+    let value = crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![(
+            "units".into(),
+            crate::Value::Map(vec![("probe".into(), unit(1))]),
+        )],
+    };
+    let checked = rendering(schema);
+    let written = checked
+        .render_stav_source(dest, &value, &limits, Edition::PROBE)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(written, "#! edition 2\nunit \"probe\" { n = 1 }\n");
+    assert_eq!(reread(schema, &written), value);
+    assert_eq!(
+        checked
+            .render_stav_source(dest, &value, &limits, Edition::FIRST)
+            .as_deref(),
+        Ok("unit probe { n = 1 }\n")
+    );
+
+    let schema = "struct Unit { n: Int }\nstruct Root { probe: Unit }\n";
+    let value = crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![("probe".into(), unit(1))],
+    };
+    let checked = rendering(schema);
+    assert_eq!(
+        checked
+            .render_stav_source(dest, &value, &limits, Edition::FIRST)
+            .as_deref(),
+        Ok("probe { n = 1 }\n")
+    );
+    let errors = checked
+        .render_stav_source(dest, &value, &limits, Edition::PROBE)
+        .expect_err("a block cannot start with a reserved name");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0807");
+}
+
+#[test]
+fn the_renderer_refuses_an_edition_that_the_root_does_not_accept() {
+    let loader = crate::MemoryLoader::new().with_file("app/in.stav", "");
+    let mut host = crate::Host::new(loader);
+    host.prelude.push(crate::Source::new(
+        "schema.stav",
+        "struct Root { n: Int }\n",
+    ));
+    let mut root = crate::RootSpec::new(
+        "Root",
+        vec!["app/in.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    root.editions = Edition::FIRST..=Edition::FIRST;
+    let checked = crate::check(&host, &root).expect("the schema checks");
+    let value = crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![("n".into(), crate::Value::Int(1))],
+    };
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    let errors = checked
+        .render_stav(dest, &value, &limits, Edition::PROBE)
+        .expect_err("the root refuses the edition");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0732");
+    assert!(
+        checked
+            .render_stav(dest, &value, &limits, Edition::FIRST)
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_renderer_writes_reserved_symbol_words_another_way() {
+    let dest = std::path::Path::new("app/out.stav");
+    let limits = crate::Limits::default();
+    let value = crate::Value::Struct {
+        name: "Root".into(),
+        fields: vec![(
+            "t".into(),
+            crate::Value::Symbol {
+                ty: "Token".into(),
+                text: "probe".into(),
+            },
+        )],
+    };
+    let program = |strings: bool, constructor: &str, entry: &str, text: &str| {
+        let loader = crate::MemoryLoader::new().with_file(entry, text);
+        let mut host = crate::Host::new(loader);
+        host.prelude.push(crate::Source::new(
+            "schema.stav",
+            "struct Root { t: Token }\n",
+        ));
+        host.symbols.push(crate::SymbolType {
+            name: "Token".into(),
+            constructor: constructor.into(),
+            words: true,
+            strings,
+            parse: |s| Ok(s.to_owned()),
+            values: Vec::new(),
+            complete: false,
+            values_from: None,
+        });
+        let root = crate::RootSpec::new(
+            "Root",
+            vec![entry.into()],
+            vec![crate::ImportRoot::new("app")],
+        );
+        crate::check(&host, &root)
+    };
+    for (strings, constructor, expected) in [
+        (true, "token", Some("#! edition 2\nt = \"probe\"\n")),
+        (false, "token", Some("#! edition 2\nt = token(\"probe\")\n")),
+        (false, "probe", None),
+    ] {
+        let checked = program(strings, constructor, "app/in.stav", "").expect("the schema checks");
+        assert_eq!(
+            checked
+                .render_stav(dest, &value, &limits, Edition::FIRST)
+                .as_deref(),
+            Ok("t = probe\n")
+        );
+        let written = checked.render_stav(dest, &value, &limits, Edition::PROBE);
+        match expected {
+            Some(expected) => {
+                let written = written.unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(written, expected);
+                let reread = program(strings, constructor, "app/out.stav", &written)
+                    .and_then(|c| c.eval(&limits))
+                    .unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(reread.value(), &value);
+            }
+            None => {
+                let errors = written.expect_err("the constructor cannot be called");
+                assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0807");
+            }
+        }
+    }
+}

@@ -4,8 +4,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 use stav::{
-    Arg, AttrPath, CallOptions, Checked, Diagnostics, Format, Host, HostModule, HostValues,
-    ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, Param, RootSpec, Signature, Source, Value,
+    Arg, AttrPath, CallOptions, Checked, Diagnostics, Edition, Format, Host, HostModule,
+    HostValues, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, Param, RootSpec, Signature,
+    Source, Value,
 };
 
 const SCHEMA: &str = "struct Root { payload: Bytes }";
@@ -31,7 +32,12 @@ fn evaluate(schema: &str, body: &str) -> stav::Evaluated {
 }
 
 fn render(checked: &Checked, value: &Value) -> Result<String, Diagnostics> {
-    checked.render_stav(Path::new("app/out.stav"), value, &Limits::default())
+    checked.render_stav(
+        Path::new("app/out.stav"),
+        value,
+        &Limits::default(),
+        Edition::FIRST,
+    )
 }
 
 fn round_trip(schema: &str, body: &str, bytes: &[u8]) -> String {

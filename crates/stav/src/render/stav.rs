@@ -9,7 +9,9 @@ use crate::check::decls::TypeItem;
 use crate::check::load::{File, Origin, Role, locate};
 use crate::check::model::{Fact, Step};
 use crate::check::types::{FieldDef, StructId, Type, TypeId, Types, VariantDef};
-use crate::value::Quoted;
+use crate::edition::Edition;
+use crate::token::TokenKind;
+use crate::value::{Quoted, string_literal};
 use crate::{
     AttrPath, Checked, Diagnostic, Diagnostics, FileDiagnostic, Limits, RelPath, SourceSpan, Span,
     Value,
@@ -26,7 +28,14 @@ enum Output {
 }
 
 impl Checked {
-    /// Renders a complete root value as formatted Stav source at `destination`.
+    /// Renders a complete root value as formatted Stav source at `destination`,
+    /// a file of `edition`.
+    ///
+    /// The text means the value in a file of `edition`. A document of an
+    /// edition after the first starts with its `#! edition` directive, and
+    /// is checked under that edition and under the editions that the root
+    /// accepts. A field name that the edition reads as a keyword is written
+    /// as a quoted key.
     ///
     /// Paths are relative to the destination file. Declare the root under its
     /// configured name in the host prelude. The schema supplies hidden defaults
@@ -61,7 +70,10 @@ impl Checked {
     /// changes the value or would call a nondeterministic host function.
     /// E0807 also identifies the field that exceeds the document size limit,
     /// including its formatted layout.
-    /// Unsupported types include references and function names.
+    /// Unsupported types include references and function names. E0807 also
+    /// reports a name that `edition` reads as a keyword where the text
+    /// cannot quote it, such as a variant or a payload field.
+    /// Returns E0732 when the root does not accept `edition`.
     /// Checking and evaluation errors include their source locations in the schema or the generated document.
     ///
     /// # Panics
@@ -75,7 +87,7 @@ impl Checked {
     ///
     /// ```
     /// use std::path::Path;
-    /// use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source};
+    /// use stav::{Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source};
     ///
     /// let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", "port = 8080"));
     /// host.prelude.push(Source::new("schema.stav", "struct Root { port: Int }"));
@@ -83,7 +95,8 @@ impl Checked {
     /// let checked = stav::check(&host, &root)?;
     /// let limits = Limits::default();
     /// let evaluated = checked.eval(&limits)?;
-    /// let source = checked.render_stav(Path::new("app/out.stav"), evaluated.value(), &limits)?;
+    /// let out = Path::new("app/out.stav");
+    /// let source = checked.render_stav(out, evaluated.value(), &limits, Edition::FIRST)?;
     /// assert_eq!(source, "port = 8080\n");
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
@@ -92,11 +105,13 @@ impl Checked {
         destination: &Path,
         value: &Value,
         limits: &Limits,
+        edition: Edition,
     ) -> Result<String, Diagnostics> {
-        self.render_document(destination, value, limits, Output::Data)
+        self.render_document(destination, value, limits, Output::Data, edition)
     }
 
-    /// Writes an editable configuration at normal priority.
+    /// Writes an editable configuration at normal priority, for a file of
+    /// `edition`.
     ///
     /// Each struct supplies its visible fields in declaration order and may
     /// omit fields that the program fills. Struct fields and labelled entries
@@ -107,8 +122,10 @@ impl Checked {
     ///
     /// Returns the checking and evaluation diagnostics of the document.
     /// Returns E0807 if a written field changes during merging, or if the
-    /// schema or value cannot be written. The destination and verification
-    /// rules of [`Self::render_stav`] apply.
+    /// schema or value cannot be written. The destination, edition and
+    /// verification rules of [`Self::render_stav`] apply. A struct field
+    /// whose name `edition` reads as a keyword cannot start a block, and is
+    /// E0807 too.
     ///
     /// # Panics
     ///
@@ -118,14 +135,15 @@ impl Checked {
     ///
     /// ```
     /// use std::path::Path;
-    /// use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+    /// use stav::{Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
     ///
     /// let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
     /// host.prelude.push(Source::new("schema.stav", "struct Root { port: Int = 80, tls: Bool = false }"));
     /// let spec = RootSpec::new("Root", vec!["app/in.stav".into()], vec![ImportRoot::new("app")]);
     /// let checked = stav::check(&host, &spec)?;
     /// let settings = Value::Struct { name: "Root".into(), fields: vec![("tls".into(), Value::Bool(true))] };
-    /// let source = checked.render_stav_source(Path::new("app/out.stav"), &settings, &Limits::default())?;
+    /// let out = Path::new("app/out.stav");
+    /// let source = checked.render_stav_source(out, &settings, &Limits::default(), Edition::FIRST)?;
     /// assert_eq!(source, "tls = true\n");
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
@@ -134,11 +152,18 @@ impl Checked {
         destination: &Path,
         value: &Value,
         limits: &Limits,
+        edition: Edition,
     ) -> Result<String, Diagnostics> {
-        self.render_document(destination, value, limits, Output::Source)
+        self.render_document(destination, value, limits, Output::Source, edition)
     }
 
-    /// Writes the value of one attribute as a Stav expression at `destination`.
+    /// Writes the value of one attribute as a Stav expression at `destination`,
+    /// a file of `edition`.
+    ///
+    /// The expression means the value in a file of `edition`, and holds no
+    /// `#! edition` directive, because it goes into a file whose directive
+    /// already stands. A field name that the edition reads as a keyword is
+    /// written as a quoted key.
     ///
     /// Path steps use declared field names, map keys, decimal indices and
     /// variant names as in [`crate::Evaluated::value_at`]. The host controls
@@ -151,8 +176,9 @@ impl Checked {
     /// # Errors
     ///
     /// Returns E0807 if the destination is outside the import roots, the
-    /// attribute is unknown or hidden, or its value has no literal of the
-    /// declared type.
+    /// attribute is unknown or hidden, its value has no literal of the
+    /// declared type, or it needs a name that `edition` reads as a keyword
+    /// where the text cannot quote it.
     ///
     /// # Panics
     ///
@@ -162,14 +188,15 @@ impl Checked {
     ///
     /// ```
     /// use std::path::Path;
-    /// use stav::{AttrPath, Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
+    /// use stav::{AttrPath, Edition, Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
     ///
     /// let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
     /// host.prelude.push(Source::new("schema.stav", "struct Root { version: Str = \"1\" }"));
     /// let spec = RootSpec::new("Root", vec!["app/in.stav".into()], vec![ImportRoot::new("app")]);
     /// let program = stav::check(&host, &spec)?;
     /// let version = Value::Str("2".into());
-    /// let text = program.render_stav_at(Path::new("app/out.stav"), &AttrPath::new(["version"]), &version)?;
+    /// let (out, path) = (Path::new("app/out.stav"), AttrPath::new(["version"]));
+    /// let text = program.render_stav_at(out, &path, &version, Edition::FIRST)?;
     /// assert_eq!(format!("version = exact({text})"), r#"version = exact("2")"#);
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
@@ -178,6 +205,7 @@ impl Checked {
         destination: &Path,
         path: &AttrPath,
         value: &Value,
+        edition: Edition,
     ) -> Result<String, Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
@@ -224,12 +252,13 @@ impl Checked {
         }
         let writer = Writer {
             intent: Output::Expression,
+            edition,
             types: &self.types,
             checked: self,
             root,
             root_value: value,
             document: &rel,
-            source: String::new(),
+            source: directive(edition),
             field_ends: Vec::new(),
         };
         match stacker::maybe_grow(PARSE_STACK, PARSE_STACK, || {
@@ -265,9 +294,10 @@ impl Checked {
         value: &Value,
         limits: &Limits,
         intent: Output,
+        edition: Edition,
     ) -> Result<String, Diagnostics> {
         stacker::maybe_grow(PARSE_STACK, PARSE_STACK, || {
-            self.write_document(destination, value, limits, intent)
+            self.write_document(destination, value, limits, intent, edition)
         })
     }
 
@@ -277,6 +307,7 @@ impl Checked {
         value: &Value,
         limits: &Limits,
         intent: Output,
+        edition: Edition,
     ) -> Result<String, Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
@@ -322,12 +353,13 @@ impl Checked {
             .map_err(|(at, message, help)| self.render_error(Some(at), message, &help))?;
         let mut writer = Writer {
             intent,
+            edition,
             types: &self.types,
             checked: self,
             root,
             root_value: value,
             document: &rel,
-            source: String::new(),
+            source: directive(edition),
             field_ends: Vec::new(),
         };
         let Value::Struct { name, fields } = value else {
@@ -385,7 +417,7 @@ impl Checked {
                             Value::Map(entries) => field.block.is_some() && !entries.is_empty(),
                             _ => false,
                         };
-                    (!block).then_some(field.name.as_str())
+                    (!block).then(|| writer.spelled(&field.name))
                 })
                 .collect();
             let index = writer.overflow_field(&assignments).map_err(layout_error)?;
@@ -713,8 +745,19 @@ fn validate_schema(
     Ok(())
 }
 
+/// Returns the first line of a document of `edition`: its `#! edition`
+/// directive after the first edition, and nothing for the first.
+fn directive(edition: Edition) -> String {
+    match edition == Edition::FIRST {
+        true => String::new(),
+        false => format!("#! edition {}\n", edition.number()),
+    }
+}
+
 struct Writer<'a> {
     intent: Output,
+    /// The edition of the file that the text goes into.
+    edition: Edition,
     types: &'a Types,
     checked: &'a Checked,
     root: usize,
@@ -732,8 +775,8 @@ impl Writer<'_> {
         ty: TypeId,
         value: &Value,
     ) -> Result<String, Refusal> {
-        self.source
-            .push_str(path.keys().first().map_or("value", String::as_str));
+        let key = self.spelled(path.keys().first().map_or("value", String::as_str));
+        self.source.push_str(&key);
         self.source.push_str(" = exact(");
         let start = self.source.len();
         self.value(value, ty, 1, true)?;
@@ -765,8 +808,37 @@ impl Writer<'_> {
         Ok(self.source.split_off(start))
     }
 
+    /// Returns whether the edition of the text reads `name` as a keyword.
+    fn reserved(&self, name: &str) -> bool {
+        TokenKind::keyword(name, self.edition).is_some()
+    }
+
+    /// Returns the attribute key that names the field `name`, a string
+    /// literal when the edition reads the name as a keyword.
+    fn spelled(&self, name: &str) -> String {
+        match self.reserved(name) {
+            true => string_literal(name),
+            false => name.to_owned(),
+        }
+    }
+
+    /// Refuses `name`, the name of `what` at a place where the text cannot
+    /// quote it, when the edition reads it as a keyword.
+    fn unquoted(&self, what: &str, name: &str) -> Result<(), Refusal> {
+        match self.reserved(name) {
+            true => Err(Refusal::new(
+                format!(
+                    "{what} `{name}` is a keyword of edition {}, which cannot be quoted here",
+                    self.edition.number()
+                ),
+                format!("rename `{name}`, or write the text for an earlier edition"),
+            )),
+            false => Ok(()),
+        }
+    }
+
     /// Finds the first field whose formatted assignment crosses the limit.
-    fn overflow_field(&self, assignments: &[Option<&str>]) -> Result<usize, Vec<Diagnostic>> {
+    fn overflow_field(&self, assignments: &[Option<String>]) -> Result<usize, Vec<Diagnostic>> {
         let mut low = 0;
         let mut high = self.field_ends.len();
         while low < high {
@@ -776,8 +848,8 @@ impl Writer<'_> {
             // Complete the final alignment run with its widest key. Its own
             // assignment has no padding, so its exact size can be discounted.
             if assignments[mid].is_some() {
-                let before = assignments[..=mid].iter().rev().map_while(|name| *name);
-                let after = assignments[mid + 1..].iter().map_while(|name| *name);
+                let before = assignments[..=mid].iter().rev().map_while(Option::as_deref);
+                let after = assignments[mid + 1..].iter().map_while(Option::as_deref);
                 if let Some(widest) = before.chain(after).max_by_key(|name| name.chars().count()) {
                     let extra = format!("{widest} = 0\n");
                     limit += extra.len();
@@ -866,7 +938,8 @@ impl Writer<'_> {
                 }
                 continue;
             }
-            self.source.push_str(&field.name);
+            let key = self.spelled(&field.name);
+            self.source.push_str(&key);
             self.source.push_str(" = ");
             let exact = self.intent == Output::Data
                 && depth == 0
@@ -928,6 +1001,7 @@ impl Writer<'_> {
             (None, Type::Struct(id), Value::Struct { name, fields })
                 if name == &self.types.structure(*id).name =>
             {
+                self.unquoted("block field", &field.name)?;
                 self.source.push_str(&field.name);
                 self.block_body(*id, fields, depth + 1)?;
             }
@@ -936,6 +1010,8 @@ impl Writer<'_> {
                 let Some((_, variant)) = sum.variant(name).filter(|_| *ty == sum.name) else {
                     return Ok(false);
                 };
+                self.unquoted("the block kind", kind)?;
+                self.unquoted("variant", name)?;
                 self.source.push_str(kind);
                 self.source.push(' ');
                 self.source.push_str(name);
@@ -963,6 +1039,7 @@ impl Writer<'_> {
                             "supply a struct of the declared type",
                         ));
                     }
+                    self.unquoted("the block kind", kind)?;
                     self.source.push_str(kind);
                     self.source.push(' ');
                     if label.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
@@ -971,7 +1048,8 @@ impl Writer<'_> {
                     if matches!(
                         crate::lexer::single_token(label),
                         Some(crate::TokenKind::Ident | crate::TokenKind::TypeIdent)
-                    ) {
+                    ) && !self.reserved(label)
+                    {
                         self.source.push_str(label);
                     } else {
                         self.quoted(label)?;
@@ -1011,7 +1089,6 @@ impl Writer<'_> {
             if i > 0 {
                 self.source.push_str(", ");
             }
-            self.source.push_str(&param.name);
             if statements
                 && let Value::Struct { name, fields } = arg
                 && let Some(id) = self
@@ -1019,8 +1096,17 @@ impl Writer<'_> {
                     .as_struct(self.types.unwrap_option(param.ty).unwrap_or(param.ty))
                 && name == &self.types.structure(id).name
             {
+                self.unquoted("payload field", &param.name)?;
+                self.source.push_str(&param.name);
                 self.block_body(id, fields, depth + 1)?;
                 continue;
+            }
+            if statements {
+                let key = self.spelled(&param.name);
+                self.source.push_str(&key);
+            } else {
+                self.unquoted("payload field", &param.name)?;
+                self.source.push_str(&param.name);
             }
             self.source.push_str(" = ");
             self.value(arg, param.ty, depth + 1, statements)?;
@@ -1269,7 +1355,7 @@ impl Writer<'_> {
                     if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
                         return Err(Refusal::SizeLimit);
                     }
-                    if symbol.words && crate::lexer::is_symbol_word(text) {
+                    if symbol.words && crate::lexer::is_symbol_word(text) && !self.reserved(text) {
                         self.source.push_str(text);
                     } else if symbol.strings {
                         self.quoted(text)?;
@@ -1278,7 +1364,8 @@ impl Writer<'_> {
                         if !matches!(
                             crate::lexer::single_token(name),
                             Some(crate::TokenKind::Ident | crate::TokenKind::TypeIdent)
-                        ) {
+                        ) || self.reserved(name)
+                        {
                             return Err(Refusal::new(
                                 format!("the constructor of `{ty}` cannot be called as `{name}`"),
                                 "use an identifier for the symbol constructor",
@@ -1378,6 +1465,7 @@ impl Writer<'_> {
                         self.source.push_str(qualifier);
                         self.source.push('.');
                     }
+                    self.unquoted("variant", &variant.name)?;
                     self.source.push_str(&variant.name);
                     if variant.fields.is_some() {
                         self.source.push('(');

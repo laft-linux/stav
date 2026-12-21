@@ -4,6 +4,7 @@
 use std::any::TypeId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -46,8 +47,16 @@ impl Host {
     /// signatures of its functions and its opaque types, the standard
     /// modules that [`Loader::std_names`] lists, and a header with the root
     /// struct, the profile, whether attributes must be unique per body, the
-    /// opaque fields, the symbol types with the values they offer, and the
-    /// host modules that packages may import.
+    /// opaque fields, the symbol types with the values they offer, the
+    /// host modules that packages may import, the edition of the sources
+    /// and the editions that `root` accepts.
+    ///
+    /// The interface is one file of one edition. Its header holds
+    /// `#! edition` with the edition of the sources unless it is the first
+    /// one, and `#! editions` with the bounds of `root` unless both are the
+    /// first edition, so an interface that needs neither is the text it was
+    /// before editions. The `#! edition` directives of the sources are left
+    /// out.
     ///
     /// A tool that reads the interface with [`Host::from_interface`] checks
     /// files as this host checks them, without evaluating them. The output
@@ -57,8 +66,12 @@ impl Host {
     /// # Errors
     ///
     /// Returns [`HostError::MissingStd`] when the loader lists a standard
-    /// module that it has no source for, and [`HostError::DirectiveInSource`]
-    /// when a source has a line comment that starts with `#! `, and
+    /// module that it has no source for, [`HostError::DirectiveInSource`]
+    /// when a source has a line comment that starts with `#! ` other than
+    /// a readable `#! edition` directive among its leading lines,
+    /// [`HostError::MixedEditions`] when two sources are of different
+    /// editions, where a source with neither a directive nor code is of
+    /// any edition, and
     /// [`HostError::InvalidSymbolValue`] when a value of a symbol type is
     /// empty or contains whitespace. Returns [`HostError::Message`] if a
     /// host signature needs built-in `Bytes` and no visible type name in
@@ -151,13 +164,49 @@ impl Host {
             out.push_str(&format!("#! package-module {path}\n"));
         }
 
-        let prelude: Vec<&str> = self.prelude.iter().map(|s| s.text.as_str()).collect();
-        for source in &self.prelude {
-            refuse_directives(&source.name, &source.text)?;
+        let mut std_names = self.loader.std_names();
+        std_names.sort();
+        std_names.dedup();
+        let std_modules: Vec<_> = std_names
+            .into_iter()
+            .map(|name| {
+                let source = self.loader.std_module(&name);
+                (name, source)
+            })
+            .collect();
+        let mut first = None;
+        let prelude_texts = self
+            .prelude
+            .iter()
+            .map(|source| without_edition(&source.name, &source.text, &mut first))
+            .collect::<Result<Vec<_>, _>>()?;
+        let module_texts = self
+            .host_modules
+            .iter()
+            .map(|module| without_edition(&module.path, &module.source, &mut first))
+            .collect::<Result<Vec<_>, _>>()?;
+        let std_texts = std_modules
+            .iter()
+            .map(|(name, source)| {
+                source
+                    .as_deref()
+                    .map(|source| without_edition(&format!("std/{name}"), source, &mut first))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let edition = first.map_or(Edition::FIRST, |(_, edition)| edition);
+        if edition != Edition::FIRST {
+            out.push_str(&format!("#! edition {}\n", edition.number()));
         }
-        if !prelude.is_empty() {
+        let (min, max) = (*root.editions.start(), *root.editions.end());
+        if (min, max) != (Edition::FIRST, Edition::FIRST) {
+            out.push_str(&format!("#! editions {} {}\n", min.number(), max.number()));
+        }
+
+        let prelude: Vec<&str> = self.prelude.iter().map(|s| s.text.as_str()).collect();
+        if !prelude_texts.is_empty() {
             out.push('\n');
-            push_source(&mut out, &prelude.join("\n\n"));
+            push_source(&mut out, &prelude_texts.join("\n\n"));
         }
 
         let declared: BTreeMap<_, _> = self
@@ -166,21 +215,12 @@ impl Host {
             .iter()
             .map(|decl| (decl.id, decl))
             .collect();
-        let mut std_names = self.loader.std_names();
-        std_names.sort();
-        std_names.dedup();
-        let mut std_modules = std_names.into_iter().map(|name| {
-            let source = self.loader.std_module(&name);
-            (name, source)
-        });
-        let mut cached_std = Vec::new();
         let prelude_shadows_bytes = std::cell::LazyCell::new(|| {
             self.symbols.iter().any(|s| s.name == "Bytes")
                 || prelude.iter().any(|s| declares_bytes(s))
         });
         let mut checked = None;
-        for module in &self.host_modules {
-            refuse_directives(&module.path, &module.source)?;
+        for (module, text) in self.host_modules.iter().zip(&module_texts) {
             out.push_str(&format!("\n#! module {}\n", module.path));
             let functions: Vec<_> = self
                 .registry
@@ -202,7 +242,7 @@ impl Host {
                         };
                         let other = decl.module.as_str();
                         if other != module.path && !aliases.contains_key(other) {
-                            let alias = fresh_alias(other, &taken, aliases.values());
+                            let alias = fresh_alias(other, &taken, aliases.values(), edition);
                             aliases.insert(other, alias);
                         }
                     }
@@ -214,8 +254,8 @@ impl Host {
             if !aliases.is_empty() {
                 out.push('\n');
             }
-            if !module.source.trim().is_empty() {
-                push_source(&mut out, &module.source);
+            if !text.trim().is_empty() {
+                push_source(&mut out, text);
                 out.push('\n');
             }
             let mut bytes = String::from("Bytes");
@@ -230,10 +270,8 @@ impl Host {
                         .iter()
                         .any(|t| t.opaque && t.module == module.path && t.name == "Bytes"))
             {
-                let checked = checked.get_or_insert_with(|| {
-                    cached_std.extend(std_modules.by_ref());
-                    self.interface_type_scopes(&cached_std)
-                });
+                let checked =
+                    checked.get_or_insert_with(|| self.interface_type_scopes(&std_modules));
                 bytes = bytes_name(checked, &module.path).ok_or_else(|| {
                     let name = match function.receiver.and_then(|id| declared.get(&id)) {
                         Some(receiver) => format!("{}.{}", receiver.name, function.name),
@@ -279,14 +317,12 @@ impl Host {
             }
         }
 
-        for (name, source) in cached_std.into_iter().chain(std_modules) {
+        for ((name, _), source) in std_modules.iter().zip(&std_texts) {
             let Some(source) = source else {
-                return Err(HostError::MissingStd { name });
+                return Err(HostError::MissingStd { name: name.clone() });
             };
-            let path = format!("std/{name}");
-            refuse_directives(&path, &source)?;
-            out.push_str(&format!("\n#! module {path}\n"));
-            push_source(&mut out, &source);
+            out.push_str(&format!("\n#! module std/{name}\n"));
+            push_source(&mut out, source);
         }
         Ok(out)
     }
@@ -331,8 +367,11 @@ impl Host {
     /// diagnostics. The loader reads files outside the interface. The
     /// interface supplies all standard modules.
     ///
-    /// The root has the root struct, the profile and the opaque fields of
-    /// the interface, and no entries or import roots, which the caller adds.
+    /// The root has the root struct, the profile, the opaque fields and the
+    /// editions of the interface, and no entries or import roots, which the
+    /// caller adds. Every section is read under the edition of the
+    /// interface. A maximum of `#! editions` beyond the editions that this
+    /// release reads stands for the newest one.
     /// The host functions of the interface have no body: a check succeeds,
     /// and an evaluation that calls one fails with `E0618`.
     ///
@@ -341,8 +380,10 @@ impl Host {
     /// Returns `E0727` when the name selects a reserved package document.
     /// Returns diagnostics in the interface file when the text is no
     /// interface of a format this crate reads, when a directive is unknown
-    /// or misplaced, when the root struct or an opaque field of the header
-    /// is not declared, and when a section has an error of its own. A note
+    /// or misplaced, when the interface or the minimum of its bounds is of
+    /// an edition that this release does not read, when the root struct or
+    /// an opaque field of the header is not declared, and when a section
+    /// has an error of its own. A note
     /// gives the code of each such error, and another says so when a newer
     /// version of Stav wrote the interface.
     ///
@@ -497,6 +538,7 @@ impl Host {
             },
         );
         let mut probe_root = interface.root();
+        probe_root.editions = Edition::FIRST..=crate::edition::newest();
         probe_root.entries = vec![PathBuf::from(PROBE_ROOT).join("probe.stav")];
         probe_root.import_roots = vec![ImportRoot::new(PROBE_ROOT)];
         if let Err(errors) = crate::check(&probe, &probe_root) {
@@ -658,12 +700,14 @@ fn render(
 }
 
 /// Returns an alias for the module `path` that no identifier of a section
-/// and no other alias uses: its last segment with the characters that an
-/// identifier cannot hold replaced, followed by a number if it is taken.
+/// and no other alias uses, and that is no keyword of `edition`: its last
+/// segment with the characters that an identifier cannot hold replaced,
+/// followed by a number if it is taken.
 fn fresh_alias<'a>(
     path: &str,
     taken: &BTreeSet<String>,
     others: impl Iterator<Item = &'a String> + Clone,
+    edition: Edition,
 ) -> String {
     let last = path.rsplit('/').next().unwrap_or(path);
     let mut base: String = last
@@ -677,7 +721,7 @@ fn fresh_alias<'a>(
         base.insert(0, 'm');
     }
     let free = |alias: &String| !taken.contains(alias) && !others.clone().any(|o| o == alias);
-    if free(&base) && TokenKind::keyword(&base, Edition::FIRST).is_none() {
+    if free(&base) && TokenKind::keyword(&base, edition).is_none() {
         return base;
     }
     (2..)
@@ -710,6 +754,54 @@ fn push_doc(out: &mut String, doc: Option<&str>) {
             false => out.push_str(&format!("## {line}\n")),
         }
     }
+}
+
+/// Returns `text`, the source named `name`, without its `#! edition`
+/// directive, which the header of the interface states once. The line of a
+/// directive after other lines stays as a blank line, which ends a doc
+/// comment above it as the directive did. `first` holds the name and the
+/// edition of the first source that has a directive or code. A source with
+/// neither reads the same in every edition, so it does not decide the
+/// edition.
+///
+/// # Errors
+///
+/// Fails when the edition of `text` is not that of the first source, when
+/// its directive cannot be read, and when it has any other directive.
+fn without_edition<'a>(
+    name: &str,
+    text: &'a str,
+    first: &mut Option<(String, Edition)>,
+) -> Result<Cow<'a, str>, HostError> {
+    let edition = crate::edition(text).map_err(|_| HostError::DirectiveInSource {
+        source: name.to_owned(),
+    })?;
+    let header = crate::edition::header(text);
+    match first {
+        _ if header.directive.is_none() && header.end == text.len() => {}
+        None => *first = Some((name.to_owned(), edition)),
+        Some((first, first_edition)) if *first_edition != edition => {
+            return Err(HostError::MixedEditions {
+                first: first.clone(),
+                first_edition: *first_edition,
+                second: name.to_owned(),
+                second_edition: edition,
+            });
+        }
+        Some(_) => {}
+    }
+    let text = match header.directive {
+        None => Cow::Borrowed(text),
+        Some(span) => {
+            let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[span.end..]
+                .find('\n')
+                .map_or(text.len(), |i| span.end + i + usize::from(start == 0));
+            Cow::Owned(format!("{}{}", &text[..start], &text[end..]))
+        }
+    };
+    refuse_directives(name, &text)?;
+    Ok(text)
 }
 
 /// Fails when `source` has a directive, which an interface that holds it
@@ -776,6 +868,12 @@ struct Interface {
     opaque: Vec<FieldName>,
     symbols: Vec<Symbol>,
     package_modules: Vec<String>,
+    /// The editions that the files checked against the interface may
+    /// declare.
+    editions: RangeInclusive<Edition>,
+    /// The `#! edition` directive of the header, which every section keeps
+    /// so that it is read under the edition of the interface.
+    edition: Option<Span>,
     /// The bytes of the prelude.
     prelude: (usize, usize),
     modules: Vec<Section>,
@@ -846,9 +944,14 @@ impl Interface {
             opaque: Vec::new(),
             symbols: Vec::new(),
             package_modules: Vec::new(),
+            editions: Edition::FIRST..=Edition::FIRST,
+            edition: None,
             prelude: (0, text.len()),
             modules: Vec::new(),
         };
+        let header = crate::edition::header(text);
+        interface.edition = header.directive;
+        errors.extend(header.diagnostics.into_iter().map(reported));
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut sections: Vec<(String, Span)> = Vec::new();
         for directive in &directives[1..] {
@@ -879,7 +982,7 @@ impl Interface {
             }
             let once = matches!(
                 keyword,
-                "root" | "library" | "profile" | "unique-attributes"
+                "root" | "library" | "profile" | "unique-attributes" | "editions"
             );
             let group = if keyword == "library" {
                 "root"
@@ -981,6 +1084,13 @@ impl Interface {
                     }
                 }
                 ["package-module", path] => interface.package_modules.push((*path).to_owned()),
+                ["edition", ..] => {}
+                ["editions", min, max] if is_number(min) && is_number(max) => {
+                    match editions(min, max) {
+                        Ok(editions) => interface.editions = editions,
+                        Err(number) => errors.push(reported(crate::edition::unread(number, span))),
+                    }
+                }
                 _ => errors.push(error(
                     span,
                     format!("the directive `#! {}` is invalid", words.join(" ")),
@@ -1029,7 +1139,10 @@ impl Interface {
             .iter()
             .filter_map(|m| {
                 let name = m.path.strip_prefix("std/")?;
-                Some((name.to_owned(), blank_outside(text, m.start, m.end)))
+                Some((
+                    name.to_owned(),
+                    blank_outside(text, m.start, m.end, self.edition),
+                ))
             })
             .collect()
     }
@@ -1077,14 +1190,14 @@ impl Interface {
         let mut host = Host::new(loader);
         let (start, end) = self.prelude;
         host.prelude
-            .push(Source::new(name, blank_outside(text, start, end)));
+            .push(Source::new(name, blank_outside(text, start, end, None)));
         host.host_modules = self
             .modules
             .iter()
             .filter(|m| !m.path.starts_with("std/"))
             .map(|m| HostModule {
                 path: m.path.clone(),
-                source: blank_outside(text, m.start, m.end),
+                source: blank_outside(text, m.start, m.end, self.edition),
             })
             .collect();
         host.symbols = self
@@ -1119,6 +1232,7 @@ impl Interface {
         root.profile = self.profile;
         root.opaque = self.opaque.clone();
         root.unique_attributes = self.unique_attributes;
+        root.editions = self.editions.clone();
         root
     }
 }
@@ -1228,13 +1342,15 @@ fn accept(text: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// Returns `text` with every character outside `start..end` replaced by
-/// spaces, except line feeds. The offsets and lines of the result are those
-/// of the interface, so a diagnostic in a section points into the interface.
-fn blank_outside(text: &str, start: usize, end: usize) -> String {
+/// Returns `text` with every character outside `start..end` and `kept`
+/// replaced by spaces, except line feeds. The offsets and lines of the
+/// result are those of the interface, so a diagnostic in a section points
+/// into the interface.
+fn blank_outside(text: &str, start: usize, end: usize, kept: Option<Span>) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, c) in text.char_indices() {
-        if (start..end).contains(&index) || c == '\n' {
+        let in_kept = kept.is_some_and(|kept| kept.range().contains(&index));
+        if (start..end).contains(&index) || in_kept || c == '\n' {
             out.push(c);
         } else {
             out.extend(std::iter::repeat_n(' ', c.len_utf8()));
@@ -1254,6 +1370,40 @@ fn valid_section(path: &str) -> bool {
         Some((namespace, module)) => namespace != "pkg" && segment(namespace) && segment(module),
         None => false,
     }
+}
+
+/// Returns whether `word` is a decimal number without a sign or a leading
+/// zero, as a directive writes an edition.
+fn is_number(word: &str) -> bool {
+    !word.is_empty()
+        && word.bytes().all(|b| b.is_ascii_digit())
+        && (word == "0" || !word.starts_with('0'))
+}
+
+/// Returns the editions from `min` to `max`, numbers that [`is_number`]
+/// accepts. A maximum beyond the editions that this release reads stands
+/// for the newest one, because a file of a newer edition is refused
+/// anyway. Returns the number that names no edition this release reads
+/// when `min` or `max` does not stand for one.
+fn editions<'a>(min: &'a str, max: &'a str) -> Result<RangeInclusive<Edition>, &'a str> {
+    let min_edition = min.parse().ok().and_then(Edition::new).ok_or(min)?;
+    let max_edition = match max.parse::<u32>() {
+        Ok(0) => return Err(max),
+        Ok(number) => Edition::new(number).unwrap_or_else(crate::edition::newest),
+        Err(_) => crate::edition::newest(),
+    };
+    Ok(min_edition..=max_edition)
+}
+
+/// Returns an error of the edition directives of an interface as an error
+/// of the interface, which notes the code of the original.
+fn reported(diagnostic: Diagnostic) -> Diagnostic {
+    let code = diagnostic.code;
+    Diagnostic {
+        code: "E0727",
+        ..diagnostic
+    }
+    .with_note(format!("the error is `{code}`"))
 }
 
 fn is_type_name(name: &str) -> bool {

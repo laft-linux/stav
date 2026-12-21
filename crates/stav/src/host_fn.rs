@@ -8,6 +8,7 @@ use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use crate::edition::Edition;
 use crate::record::{Digest, Input, Recorder};
 use crate::value::Value;
 
@@ -918,6 +919,18 @@ pub enum HostError {
         /// The value.
         value: String,
     },
+    /// Two sources that an interface would hold are of different editions,
+    /// and an interface has one edition.
+    MixedEditions {
+        /// The name of the first source, a prelude file or a module path.
+        first: String,
+        /// The edition of the first source.
+        first_edition: Edition,
+        /// The name of the first source of another edition.
+        second: String,
+        /// The edition of the second source.
+        second_edition: Edition,
+    },
 }
 
 impl From<&str> for HostError {
@@ -992,6 +1005,17 @@ impl fmt::Display for HostError {
             Self::InvalidSymbolValue { symbol, value } => write!(
                 f,
                 "the value {value:?} of the symbol type `{symbol}` is empty or contains whitespace, which an interface cannot write"
+            ),
+            Self::MixedEditions {
+                first,
+                first_edition,
+                second,
+                second_edition,
+            } => write!(
+                f,
+                "`{first}` is of edition {} and `{second}` of edition {}, but an interface has one edition",
+                first_edition.number(),
+                second_edition.number()
             ),
         }
     }
