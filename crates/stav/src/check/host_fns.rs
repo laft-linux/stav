@@ -239,6 +239,7 @@ impl Checker<'_> {
             return None;
         }
         Some(match ty {
+            StavTy::Bytes => TypeId::BYTES,
             StavTy::Str => TypeId::STR,
             StavTy::Int => TypeId::INT,
             StavTy::Float => TypeId::FLOAT,

@@ -36,6 +36,7 @@ The first digits of a code name the area it belongs to.
 | [E0112](#e0112) | a line of a multi-line string without the common indentation |
 | [E0113](#e0113) | an unexpected character |
 | [E0114](#e0114) | a carriage return |
+| [E0115](#e0115) | an invalid byte literal |
 | [E0201](#e0201) | a statement that is neither an attribute nor a block |
 | [E0202](#e0202) | a block inside a literal |
 | [E0203](#e0203) | a positional argument after a named one |
@@ -114,6 +115,7 @@ The first digits of a code name the area it belongs to.
 | [E0617](#e0617) | the depth limit was exceeded |
 | [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
+| [E0620](#e0620) | `toJson` encountered a byte sequence |
 | [E0701](#e0701) | a file or module that does not exist or cannot be read |
 | [E0702](#e0702) | a path that leaves its import root |
 | [E0703](#e0703) | an import or include cycle |
@@ -444,6 +446,28 @@ Remove the character or replace it as the help suggests.
 The file contains a carriage return. Stav files end their lines with a line feed only, so a carriage return is an error anywhere, even inside a string.
 
 Save the file with LF line endings.
+
+### E0115
+
+A [byte literal](/reference/lexical-structure#byte-literals) is malformed. Close it on the same line. In `b"..."`, write printable ASCII directly and use `\x` followed by two hexadecimal digits for every other byte. A quote inside the value is `\x22` and a backslash is `\x5c`. In `b64"..."`, use the standard base64 alphabet, zero pad bits and the required padding, without whitespace.
+
+<!-- file: e0115.stav -->
+
+```stav
+struct Root { payload: Bytes = b"\n" }
+```
+
+<!-- run: eval e0115.stav -->
+
+```text
+error[E0115]: invalid character or escape in byte literal
+  ┌─ e0115.stav:1:34
+  │
+1 │ struct Root { payload: Bytes = b"\n" }
+  │                                  ^^
+  │
+  = help: write printable ASCII directly and other bytes as a backslash, x and two hex digits
+```
 
 ## Syntax errors
 
@@ -2676,6 +2700,26 @@ An evaluation needs the value of a field that the host leaves opaque. A host mar
 
 Compute the selected attribute without the opaque field, or move what reads the field into an attribute that the host does not select.
 
+### E0620
+
+The argument to `toJson` contains `Bytes`, which has no JSON representation in Stav. The argument fits `Data`, so the error occurs during evaluation. The diagnostic identifies the path to the bytes. If the bytes represent UTF-8 text, use `decodeUtf8` and handle its `Result` before passing the text to `toJson`.
+
+<!-- file: e0620.stav -->
+
+```stav
+struct Root { report: Str = toJson({ files = [{ body = b"abc" }] }) }
+```
+
+<!-- run: eval e0620.stav -->
+
+```text
+error[E0620]: `files.0.body`: cannot render Bytes in JSON, TOML or YAML
+  ┌─ e0620.stav:1:36
+  │
+1 │ struct Root { report: Str = toJson({ files = [{ body = b"abc" }] }) }
+  │                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
 ## Files, imports and roots
 
 ### E0701
@@ -3148,7 +3192,7 @@ Give a value that meets the constraint.
 
 ### E0804
 
-The JSON, TOML or YAML renderer cannot express the value in the requested format. TOML needs a table at the top, so a list or a scalar cannot be rendered on its own, and a list cannot mix tables and other values.
+The JSON, TOML or YAML renderer cannot express the value in the requested format. All three formats refuse a `Bytes` value even inside a collection or field. The diagnostic identifies the path to the bytes. TOML needs a table at the top, so a list or a scalar cannot be rendered on its own, and a list cannot mix tables and other values.
 
 <!-- file: e0804.stav -->
 
@@ -3223,7 +3267,7 @@ Change the value so that `c` holds, change the rule, or give the field a default
 
 ### E0807
 
-The value cannot be written as a Stav document of the checked root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. Host symbol types, references and `FnName` types are unsupported. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The generated document must evaluate to the supplied value with hidden defaults and the host’s implicit parts.
+The value cannot be written as a Stav document of the checked root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. Host symbol types, references and `FnName` types are unsupported. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The whole formatted document, including field names and layout, must fit the 4 MiB source limit. If it would be larger, the diagnostic names the field and the limit. The generated document must evaluate to the supplied value with hidden defaults and the host’s implicit parts.
 
 ### E0821
 

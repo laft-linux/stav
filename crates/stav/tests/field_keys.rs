@@ -78,14 +78,14 @@ fn a_key_replaces_the_name_in_every_format() {
         json.as_str(),
         toml.as_str(),
         yaml.as_str(),
-        &evaluated.to_canonical_json(),
+        &evaluated.to_canonical_json().unwrap(),
     ] {
         assert!(!text.contains("content_type"), "{text}");
         assert!(!text.contains("base"), "{text}");
         assert!(!text.contains("only"), "{text}");
     }
     assert_eq!(
-        evaluated.to_canonical_json(),
+        evaluated.to_canonical_json().unwrap(),
         r#"{"empty":{},"headers":{"Content-Type":"application/json","url":"https://example.org/index.html"},"more":[{"Content-Type":"text/plain","url":"https://example.org/index.html"}]}"#
     );
 }
@@ -175,7 +175,7 @@ fn a_selected_evaluation_writes_keys_and_leaves_hidden_fields_out() {
         )
         .expect("it evaluates");
     assert_eq!(
-        evaluated.to_canonical_json(),
+        evaluated.to_canonical_json().unwrap(),
         r#"{"headers":{"url":"https://example.org/index.html"}}"#
     );
 }
@@ -239,7 +239,7 @@ fn a_host_value_names_fields_as_they_are_written() {
         .eval_with(&Limits::default(), &values)
         .expect("it evaluates");
     assert_eq!(
-        evaluated.to_canonical_json(),
+        evaluated.to_canonical_json().unwrap(),
         r#"{"headers":{"Content-Type":"c"}}"#
     );
 }
@@ -356,4 +356,111 @@ fn paths_go_through_a_renamed_field() {
         ),
         ["E0805 there is no attribute `outer.\"Inner Key\"`"]
     );
+}
+
+#[test]
+fn toml_list_errors_point_to_the_renamed_field() {
+    let source = r#"struct Root { values: List<Option<Int>> as "entries", entries: Int as "count" }
+entries = 1
+values = [none]
+"#;
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let evaluated = check(&host, &root())
+        .expect("the renamed fields check")
+        .eval(&Limits::default())
+        .expect("the list evaluates");
+    let diagnostics = evaluated
+        .render(Format::Toml)
+        .expect_err("TOML rejects none in a list");
+    let error = diagnostics.iter().next().expect("a render diagnostic");
+    assert_eq!(error.diagnostic.code, "E0804");
+    assert!(
+        error
+            .diagnostic
+            .message
+            .contains("cannot render `entries` as TOML")
+    );
+    assert_eq!(&source[error.diagnostic.span.range()], "[none]");
+}
+
+#[test]
+fn render_errors_find_both_renames_of_a_same_named_imported_struct() {
+    let main = r#"import "./a.stav" as a
+import "./b.stav" as b
+struct Root { left: a.Packet = a.Packet {}, right: b.Packet = b.Packet {} }
+"#;
+    let loader = MemoryLoader::new()
+        .with_file("app/main.stav", main)
+        .with_file(
+            "app/a.stav",
+            r#"struct Packet { payload: Bytes as "Wire.A" = b"a" }"#,
+        )
+        .with_file(
+            "app/b.stav",
+            r#"fn make() -> Map<Str, Bytes> = { nested = b"b" }
+struct Packet { payload: Map<Str, Bytes> as "Wire.B" = make() }"#,
+        );
+    let evaluated = check(&Host::new(loader), &root())
+        .unwrap()
+        .eval(&Limits::default())
+        .unwrap();
+    for (field, output_path, file, expression) in [
+        ("left", r#"`left."Wire.A"`"#, "app/a.stav", r#"b"a""#),
+        (
+            "right",
+            r#"`right."Wire.B".nested`"#,
+            "app/b.stav",
+            "make()",
+        ),
+    ] {
+        let path = AttrPath::new([field]);
+        for diagnostics in [
+            evaluated.render_at(&path, Format::Json).unwrap_err(),
+            evaluated.render_canonical_at(&path).unwrap_err(),
+        ] {
+            let error = diagnostics.iter().next().unwrap();
+            assert_eq!(error.diagnostic.code, "E0804");
+            assert!(error.diagnostic.message.contains(output_path));
+            let id = error.file.expect("the contributing file");
+            assert_eq!(diagnostics.file_name(id), Some(file));
+            assert_eq!(
+                &diagnostics.source(id).unwrap()[error.diagnostic.span.range()],
+                expression
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ambiguous_output_key_does_not_point_at_a_different_field() {
+    let main = r#"import "./a.stav" as a
+import "./b.stav" as b
+struct Root { left: a.Packet, right: b.Packet }
+left.raw = "other field"
+left.payload = b"a"
+right.raw = b"b"
+"#;
+    let loader = MemoryLoader::new()
+        .with_file("app/main.stav", main)
+        .with_file(
+            "app/a.stav",
+            r#"struct Packet { payload: Bytes as "raw", raw: Str as "text" }"#,
+        )
+        .with_file("app/b.stav", "struct Packet { raw: Bytes }");
+    let evaluated = check(&Host::new(loader), &root())
+        .unwrap()
+        .eval(&Limits::default())
+        .unwrap();
+    for selection in [AttrPath::root(), AttrPath::new(["left", "raw"])] {
+        let diagnostics = evaluated.render_at(&selection, Format::Json).unwrap_err();
+        let error = diagnostics.iter().next().unwrap();
+        assert_eq!(error.diagnostic.code, "E0804");
+        assert!(error.diagnostic.message.contains("`left.raw`"));
+        if let Some(file) = error.file {
+            assert_eq!(
+                &diagnostics.source(file).unwrap()[error.diagnostic.span.range()],
+                r#"b"a""#
+            );
+        }
+    }
 }

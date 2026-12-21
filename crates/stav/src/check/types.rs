@@ -85,6 +85,7 @@ pub(crate) enum Type {
     Int,
     Float,
     Str,
+    Bytes,
     Path,
     Data,
     List(TypeId),
@@ -320,6 +321,90 @@ pub(crate) struct Types {
     pub(crate) result_sum: SumId,
 }
 
+/// Whether the stored fields of a type can contain bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteContent {
+    None,
+    ThroughData,
+    Explicit,
+}
+
+/// Byte reachability by type identifier, for argument checks even with zero fuel.
+#[derive(Debug)]
+pub(crate) struct ByteTypes(Vec<ByteContent>);
+
+impl ByteTypes {
+    /// Classifies the finalized types. A 1,024-field record with identical field
+    /// types contributes one reverse edge instead of 1,024 visits per query.
+    pub(super) fn new(types: &Types) -> Self {
+        let mut parents = vec![Vec::new(); types.list.len()];
+        for (index, ty) in types.list.iter().enumerate() {
+            let parent = TypeId::new(index);
+            let mut edge = |child: TypeId| {
+                let users = &mut parents[child.index()];
+                if users.last() != Some(&parent) {
+                    users.push(parent);
+                }
+            };
+            match ty {
+                Type::List(item) | Type::Option(item) | Type::Map(_, item) => edge(*item),
+                // Argument classification resolves leading variables before
+                // peeling refinements. A variable exposed by peeling ends that walk.
+                Type::Refined(base, _) if !matches!(types.get(*base), Type::Var(_)) => edge(*base),
+                Type::Var(var) => {
+                    if let Some(binding) = types.vars[var.index()] {
+                        edge(binding);
+                    }
+                }
+                Type::Struct(id) => {
+                    for field in &types.structure(*id).fields {
+                        edge(field.ty);
+                    }
+                }
+                Type::Sum(id) => {
+                    for variant in &types.sum(*id).variants {
+                        for field in variant.fields.iter().flatten() {
+                            edge(field.ty);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Mark explicit Bytes first. Any type reached only on the second pass
+        // requires a Data value to hold bytes. Each parent list is visited once
+        // at most, including in recursive components.
+        let mut content = vec![ByteContent::None; parents.len()];
+        let mut pending = Vec::new();
+        for (seed, kind) in [
+            (TypeId::BYTES, ByteContent::Explicit),
+            (TypeId::DATA, ByteContent::ThroughData),
+        ] {
+            content[seed.index()] = kind;
+            pending.push(seed);
+            while let Some(child) = pending.pop() {
+                for &parent in &parents[child.index()] {
+                    if content[parent.index()] == ByteContent::None {
+                        content[parent.index()] = kind;
+                        pending.push(parent);
+                    }
+                }
+            }
+        }
+        Self(content)
+    }
+
+    /// Returns whether the type can store bytes, optionally through `Data`.
+    pub(crate) fn may_hold_bytes(&self, ty: TypeId, include_data: bool) -> bool {
+        match self.0.get(ty.index()) {
+            Some(ByteContent::Explicit) => true,
+            Some(ByteContent::ThroughData) => include_data,
+            _ => false,
+        }
+    }
+}
+
 /// An opaque type a host module declares.
 #[derive(Debug, Clone)]
 pub(crate) struct OpaqueDef {
@@ -344,6 +429,7 @@ impl TypeId {
     pub(crate) const STR: Self = Self(4);
     pub(crate) const PATH: Self = Self(5);
     pub(crate) const DATA: Self = Self(6);
+    pub(crate) const BYTES: Self = Self(7);
 }
 
 impl Types {
@@ -370,6 +456,7 @@ impl Types {
             Type::Str,
             Type::Path,
             Type::Data,
+            Type::Bytes,
         ] {
             types.intern(ty);
         }
@@ -860,6 +947,7 @@ impl Types {
             Type::Int => "Int".to_owned(),
             Type::Float => "Float".to_owned(),
             Type::Str => "Str".to_owned(),
+            Type::Bytes => "Bytes".to_owned(),
             Type::Path => "Path".to_owned(),
             Type::Data => "Data".to_owned(),
             Type::List(t) => format!("List<{}>", self.render(*t)),
@@ -917,3 +1005,7 @@ impl Types {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "types_tests.rs"]
+mod tests;

@@ -63,7 +63,7 @@ const stages = [
   { name: 'Check', body: 'Every file is parsed and the whole program is type checked against its root struct.' },
   { name: 'Evaluate', body: 'Statements run eagerly, in order, and each one contributes values at a path and a priority.' },
   { name: 'Merge', body: 'Contributions meet by path. The highest priority wins, collections combine, conflicts are reported.' },
-  { name: 'Render', body: 'The final value is checked once more and printed as JSON, TOML or YAML, or read into Rust types.' },
+  { name: 'Render', body: 'Read the value into Rust types, including raw bytes. Render supported values as JSON, TOML or YAML.' },
 ]
 </script>
 
@@ -81,8 +81,8 @@ const stages = [
         </h1>
         <p class="lead">
           Stav is a statically typed, eager and total configuration language with block syntax. It checks the whole
-          program before it runs any of it, merges what every file contributes by priority, and renders the result to
-          JSON, TOML or YAML.
+          program before it runs any of it and merges what every file contributes by priority. Read typed fields
+          directly or render supported values to JSON, TOML or YAML.
         </p>
         <div class="actions">
           <a class="btn brand" :href="withBase('/guide/first-program')">Write a first program</a>

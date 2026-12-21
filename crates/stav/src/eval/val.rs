@@ -29,6 +29,7 @@ pub(crate) enum Val {
     Int(i64),
     Float(f64),
     Str(Rc<str>),
+    Bytes(Rc<Vec<u8>>),
     Path(Rc<PathVal>),
     Symbol(Rc<SymbolVal>),
     Ref(Rc<RefVal>),
@@ -367,33 +368,55 @@ impl Val {
     /// Returns whether two values are structurally equal. Symbols and
     /// references compare by their text, not by where they were written.
     pub(crate) fn equals(&self, other: &Val) -> bool {
-        grow(|| match (self, other) {
-            (Val::None, Val::None) => true,
-            (Val::Bool(a), Val::Bool(b)) => a == b,
-            (Val::Int(a), Val::Int(b)) => a == b,
-            #[allow(clippy::float_cmp, reason = "equality of values is exact")]
-            (Val::Float(a), Val::Float(b)) => a == b,
-            (Val::Str(a), Val::Str(b)) => a == b,
-            (Val::FnName(a), Val::FnName(b)) => a == b,
-            (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
-            (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
-            (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
-            (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
-                all_equal(&a.items, &b.items)
-            }
-            (Val::Map(a), Val::Map(b)) => {
-                a.entries.len() == b.entries.len()
-                    && a.entries
-                        .iter()
-                        .zip(&b.entries)
-                        .all(|((k1, v1), (k2, v2))| k1.equals(k2) && v1.equals(v2))
-            }
-            (Val::Struct(a), Val::Struct(b)) => a.decl == b.decl && all_equal(&a.fields, &b.fields),
-            (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => d1 == d2 && i1 == i2,
-            (Val::Variant(a), Val::Variant(b)) => {
-                a.decl == b.decl && a.index == b.index && all_equal(&a.fields, &b.fields)
-            }
-            _ => false,
+        self.try_equals(other, &mut |a, b| Ok::<_, std::convert::Infallible>(a == b))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Compares byte payloads through the caller so an evaluation can charge
+    /// and cancel a comparison inside a collection.
+    pub(crate) fn try_equals<E>(
+        &self,
+        other: &Val,
+        bytes_equal: &mut impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        grow(|| {
+            Ok(match (self, other) {
+                (Val::None, Val::None) => true,
+                (Val::Bool(a), Val::Bool(b)) => a == b,
+                (Val::Int(a), Val::Int(b)) => a == b,
+                #[allow(clippy::float_cmp, reason = "equality of values is exact")]
+                (Val::Float(a), Val::Float(b)) => a == b,
+                (Val::Str(a), Val::Str(b)) => a == b,
+                (Val::Bytes(a), Val::Bytes(b)) => bytes_equal(a, b)?,
+                (Val::FnName(a), Val::FnName(b)) => a == b,
+                (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
+                (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
+                (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
+                (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
+                    all_equal(&a.items, &b.items, bytes_equal)?
+                }
+                (Val::Map(a), Val::Map(b)) => {
+                    if a.entries.len() != b.entries.len() {
+                        return Ok(false);
+                    }
+                    for ((k1, v1), (k2, v2)) in a.entries.iter().zip(&b.entries) {
+                        if !k1.try_equals(k2, bytes_equal)? || !v1.try_equals(v2, bytes_equal)? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                }
+                (Val::Struct(a), Val::Struct(b)) => {
+                    a.decl == b.decl && all_equal(&a.fields, &b.fields, bytes_equal)?
+                }
+                (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => d1 == d2 && i1 == i2,
+                (Val::Variant(a), Val::Variant(b)) => {
+                    a.decl == b.decl
+                        && a.index == b.index
+                        && all_equal(&a.fields, &b.fields, bytes_equal)?
+                }
+                _ => false,
+            })
         })
     }
 
@@ -417,6 +440,7 @@ impl Val {
             Val::Part(_) => 15,
             Val::Capability(_) => 16,
             Val::FnName(_) => 17,
+            Val::Bytes(_) => 18,
         }
     }
 
@@ -428,6 +452,7 @@ impl Val {
             (Val::Bool(a), Val::Bool(b)) => a.cmp(b),
             (Val::Int(a), Val::Int(b)) => a.cmp(b),
             (Val::Float(a), Val::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+            (Val::Bytes(a), Val::Bytes(b)) => a.cmp(b),
             (Val::Str(a), Val::Str(b)) => a.as_bytes().cmp(b.as_bytes()),
             (Val::FnName(a), Val::FnName(b)) => a.as_bytes().cmp(b.as_bytes()),
             (Val::Path(a), Val::Path(b)) => (a.root, &a.rel).cmp(&(b.root, &b.rel)),
@@ -490,11 +515,20 @@ impl Val {
     /// Converts the value to its public form, where a struct holds each
     /// field under its key and no hidden field.
     pub(crate) fn to_value(&self, types: &Types, roots: &[ImportRoot]) -> Value {
+        self.project(types, roots, <[u8]>::to_vec)
+    }
+
+    /// The JSON renderer needs only the presence of a byte sequence to report it.
+    pub(super) fn json_value(&self, types: &Types, roots: &[ImportRoot]) -> Value {
+        self.project(types, roots, |_| Vec::new())
+    }
+
+    fn project(&self, types: &Types, roots: &[ImportRoot], bytes: fn(&[u8]) -> Vec<u8>) -> Value {
         grow(|| {
             let fields = |defs: Vec<&str>, values: &[Val]| -> Vec<(String, Value)> {
                 defs.into_iter()
                     .zip(values)
-                    .map(|(name, v)| (name.to_owned(), v.to_value(types, roots)))
+                    .map(|(name, v)| (name.to_owned(), v.project(types, roots, bytes)))
                     .collect()
             };
             match self {
@@ -503,6 +537,7 @@ impl Val {
                 Val::Int(i) => Value::Int(*i),
                 Val::Float(f) => Value::Float(*f),
                 Val::Str(s) => Value::Str(s.to_string()),
+                Val::Bytes(payload) => Value::Bytes(bytes(payload)),
                 Val::FnName(s) => Value::Str(s.to_string()),
                 Val::Path(p) => Value::Path {
                     root: roots
@@ -519,16 +554,22 @@ impl Val {
                     text: s.text.clone(),
                 },
                 Val::Ref(r) => Value::Ref(r.label.clone()),
-                Val::List(s) => {
-                    Value::List(s.items.iter().map(|v| v.to_value(types, roots)).collect())
-                }
-                Val::Set(s) => {
-                    Value::Set(s.items.iter().map(|v| v.to_value(types, roots)).collect())
-                }
+                Val::List(s) => Value::List(
+                    s.items
+                        .iter()
+                        .map(|v| v.project(types, roots, bytes))
+                        .collect(),
+                ),
+                Val::Set(s) => Value::Set(
+                    s.items
+                        .iter()
+                        .map(|v| v.project(types, roots, bytes))
+                        .collect(),
+                ),
                 Val::Map(m) => Value::Map(
                     m.entries
                         .iter()
-                        .map(|(k, v)| (k.text(types), v.to_value(types, roots)))
+                        .map(|(k, v)| (k.text(types), v.project(types, roots, bytes)))
                         .collect(),
                 ),
                 Val::Struct(s) => {
@@ -540,7 +581,7 @@ impl Val {
                             .iter()
                             .zip(&s.fields)
                             .filter_map(|(f, v)| {
-                                Some((f.output_key()?.to_owned(), v.to_value(types, roots)))
+                                Some((f.output_key()?.to_owned(), v.project(types, roots, bytes)))
                             })
                             .collect(),
                     }
@@ -571,8 +612,20 @@ impl Val {
     }
 }
 
-fn all_equal(a: &[Val], b: &[Val]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equals(y))
+fn all_equal<E>(
+    a: &[Val],
+    b: &[Val],
+    bytes_equal: &mut impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
+) -> Result<bool, E> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (x, y) in a.iter().zip(b) {
+        if !x.try_equals(y, bytes_equal)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn order_all(a: &[Val], b: &[Val]) -> Ordering {

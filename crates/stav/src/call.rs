@@ -365,36 +365,122 @@ fn contains_opaque(ty: &StavTy) -> bool {
 pub trait Arguments: sealed::Arguments {}
 
 mod sealed {
-    use crate::host_fn::{HostValue, StavTy};
+    use super::{
+        Arguments as TypedArguments, CallError, Eval, Function, HostValue, SourceSpan, StavTy,
+        StavType, Val,
+    };
+    use crate::check::types::Type;
+    use crate::eval::input::Failure;
+    use crate::host_fn::AdapterError;
+
+    /// The evaluator and the parameter types of one typed call.
+    pub struct Inputs<'a, 'p, A, R> {
+        pub(super) eval: &'a mut Eval<'p>,
+        pub(super) function: &'a Function<'p, A, R>,
+        pub(super) values: Vec<Val>,
+        pub(super) at: SourceSpan,
+    }
+
+    impl<A: TypedArguments, R: StavType> Inputs<'_, '_, A, R> {
+        pub(super) fn error(&mut self, error: AdapterError) -> CallError {
+            match error {
+                AdapterError::Stopped(stop) => self.function.program.stopped(self.eval, stop),
+                AdapterError::Host(error) => CallError {
+                    diagnostics: self.function.argument_error(
+                        &self.eval.c.named_sources(),
+                        &error.to_string(),
+                        self.at,
+                    ),
+                    record: self.eval.take_record(),
+                },
+            }
+        }
+
+        pub(super) fn push<T: StavType>(&mut self, argument: T) -> Result<(), CallError> {
+            let ty = self.function.params[self.values.len()];
+            let value = {
+                let mut check = self.eval.typed_storage_check(self.at);
+                crate::host_fn::typed_value(
+                    argument,
+                    self.eval.checks_typed_storage(ty).then_some(&mut check),
+                )
+            };
+            let value = value.map_err(|error| self.error(error))?;
+            self.accept(value)
+        }
+
+        pub(super) fn accept(&mut self, value: HostValue) -> Result<(), CallError> {
+            self.convert(value).map_err(|error| self.error(error))
+        }
+
+        fn convert(&mut self, value: HostValue) -> Result<(), AdapterError> {
+            let index = self.values.len();
+            let ty = self.function.params[index];
+            let eval = &mut self.eval;
+            let at = self.at;
+            let value = match value {
+                HostValue::Capability(capability) => {
+                    if !matches!(eval.c.types.get(eval.c.types.peel(ty)), Type::Opaque(_)) {
+                        return Err(format!("the argument {} is a capability, but the parameter is not an opaque type", index + 1).into());
+                    }
+                    Val::Capability(capability)
+                }
+                HostValue::Data(value) => {
+                    eval.host_argument(ty, &value, at)
+                        .map_err(|error| match error {
+                            Failure::Mismatch(reason) => {
+                                format!("argument {}: {reason}", index + 1).into()
+                            }
+                            Failure::Stopped(stop) => AdapterError::Stopped(stop),
+                        })?
+                }
+            };
+            eval.refine(ty, &value, at).map_err(AdapterError::Stopped)?;
+            self.values.push(value);
+            Ok(())
+        }
+    }
 
     /// The parts of [`Arguments`] the call needs.
     pub trait Arguments {
         /// The Stav types of the elements, in order.
         fn types() -> Vec<StavTy>;
 
-        /// The elements as the values a host function receives.
+        /// Converts all arguments before checking their values.
         ///
         /// # Errors
         ///
-        /// Returns the reason a value does not fit its Stav type, such as an
-        /// `Int` beyond the range of a `u8`.
+        /// Returns the first host conversion failure.
         fn to_host(self) -> Result<Vec<HostValue>, String>;
+
+        /// Converts each argument using the remaining budget of the call.
+        ///
+        /// # Errors
+        ///
+        /// Returns the conversion or evaluation failure at the argument.
+        fn write_checked<R: StavType>(
+            self,
+            inputs: &mut Inputs<'_, '_, Self, R>,
+        ) -> Result<(), CallError>
+        where
+            Self: Sized;
     }
 }
 
 macro_rules! arguments {
-    ($($t:ident),*) => {
+    ($($t:ident => $i:tt),*) => {
         impl<$($t: crate::host_fn::StavType),*> sealed::Arguments for ($($t,)*) {
             fn types() -> Vec<crate::host_fn::StavTy> {
                 vec![$($t::ty()),*]
             }
 
-            fn to_host(self) -> Result<Vec<crate::host_fn::HostValue>, String> {
-                // The bindings are named after their types, so that the
-                // destructuring needs no indices.
-                #[allow(non_snake_case, reason = "the bindings are named after the types")]
-                let ($($t,)*) = self;
-                Ok(vec![$($t.to_stav()?,)*])
+            fn to_host(self) -> Result<Vec<HostValue>, String> {
+                Ok(vec![$(self.$i.to_stav()?,)*])
+            }
+
+            fn write_checked<R: StavType>(self, _inputs: &mut sealed::Inputs<'_, '_, Self, R>) -> Result<(), CallError> {
+                $(_inputs.push(self.$i)?;)*
+                Ok(())
             }
         }
 
@@ -403,18 +489,18 @@ macro_rules! arguments {
 }
 
 arguments!();
-arguments!(A1);
-arguments!(A1, A2);
-arguments!(A1, A2, A3);
-arguments!(A1, A2, A3, A4);
-arguments!(A1, A2, A3, A4, A5);
-arguments!(A1, A2, A3, A4, A5, A6);
-arguments!(A1, A2, A3, A4, A5, A6, A7);
-arguments!(A1, A2, A3, A4, A5, A6, A7, A8);
-arguments!(A1, A2, A3, A4, A5, A6, A7, A8, A9);
-arguments!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10);
-arguments!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11);
-arguments!(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12);
+arguments!(A1 => 0);
+arguments!(A1 => 0, A2 => 1);
+arguments!(A1 => 0, A2 => 1, A3 => 2);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6, A8 => 7);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6, A8 => 7, A9 => 8);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6, A8 => 7, A9 => 8, A10 => 9);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6, A8 => 7, A9 => 8, A10 => 9, A11 => 10);
+arguments!(A1 => 0, A2 => 1, A3 => 2, A4 => 3, A5 => 4, A6 => 5, A7 => 6, A8 => 7, A9 => 8, A10 => 9, A11 => 10, A12 => 11);
 
 /// A typed handle to one function of a [`Program`].
 pub struct Function<'p, A, R> {
@@ -450,13 +536,30 @@ impl Checked {
         let rooted = self.root.zip(self.root_ty);
         let (result, errors, frozen, records) = {
             let mut eval = Eval::new(&self, *limits, rooted, None, None);
-            let result = eval.globals_in_order(true);
+            let mut frozen = BTreeMap::new();
+            let result = eval.globals_in_order(true).and_then(|()| {
+                for (g, value) in eval.freeze() {
+                    let global = &self.globals[g.index()];
+                    if let GlobalKind::Let(binding) = &global.kind
+                        && let crate::check::decls::LetState::Done { ty, .. } = binding.state
+                        && eval.charges_boundary_copies(ty)
+                    {
+                        eval.charge_copies(
+                            &value,
+                            crate::eval::CopyTarget::Frozen,
+                            SourceSpan {
+                                file: global.file,
+                                span: global.span,
+                            },
+                        )?;
+                    }
+                    if let Some(value) = Frozen::of(&value) {
+                        frozen.insert(g, value);
+                    }
+                }
+                Ok(())
+            });
             let (frozen, records) = if result.is_ok() {
-                let frozen: BTreeMap<GlobalId, Frozen> = eval
-                    .freeze()
-                    .into_iter()
-                    .filter_map(|(g, value)| Some((g, Frozen::of(&value)?)))
-                    .collect();
                 let mut records = std::mem::take(&mut eval.records);
                 records.retain(|g, _| frozen.contains_key(g));
                 (frozen, records)
@@ -665,6 +768,7 @@ impl Program {
             global,
             address: address.to_owned(),
             params,
+            ret,
         })
     }
 
@@ -783,73 +887,28 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             span: global.span,
         };
         let files = || checked.named_sources();
-        let wanted = match args.to_host() {
-            Ok(values) => values,
-            Err(reason) => {
-                return Err(CallError {
-                    diagnostics: self.argument_error(&files(), &reason, at),
-                    record: Record::default(),
-                });
-            }
-        };
         let mut eval = self.program.evaluation(opts);
-        let mut values = Vec::with_capacity(self.params.len());
-        for (index, (ty, value)) in self.params.iter().zip(wanted).enumerate() {
-            let value = match value {
-                HostValue::Capability(capability) => {
-                    if !matches!(checked.types.get(checked.types.peel(*ty)), Type::Opaque(_)) {
-                        return Err(CallError {
-                            diagnostics: self.argument_error(
-                                &files(),
-                                &format!(
-                                    "the argument {} is a capability, but the parameter is not an opaque type",
-                                    index + 1
-                                ),
-                                at,
-                            ),
-                            record: eval.take_record(),
-                        });
-                    }
-                    Val::Capability(capability)
-                }
-                HostValue::Data(value) => match eval.host_argument(*ty, &value, at) {
-                    Ok(value) => value,
-                    Err(Failure::Mismatch(reason)) => {
-                        return Err(CallError {
-                            diagnostics: self.argument_error(
-                                &files(),
-                                &format!("argument {}: {reason}", index + 1),
-                                at,
-                            ),
-                            record: eval.take_record(),
-                        });
-                    }
-                    Err(Failure::Stopped(stop)) => {
-                        let items = match stop {
-                            Stop::Stop(stop) => vec![*stop],
-                            Stop::Return(_) => Vec::new(),
-                        };
-                        return Err(CallError {
-                            diagnostics: Diagnostics {
-                                files: files(),
-                                items,
-                            },
-                            record: eval.take_record(),
-                        });
-                    }
-                },
-            };
-            if let Err(Stop::Stop(stop)) = eval.refine(*ty, &value, at) {
-                return Err(CallError {
-                    diagnostics: Diagnostics {
-                        files: files(),
-                        items: vec![*stop],
-                    },
-                    record: eval.take_record(),
-                });
+        let mut inputs = sealed::Inputs {
+            eval: &mut eval,
+            function: self,
+            values: Vec::with_capacity(self.params.len()),
+            at,
+        };
+        if self
+            .params
+            .iter()
+            .any(|ty| inputs.eval.checks_typed_storage(*ty))
+        {
+            args.write_checked(&mut inputs)?;
+        } else {
+            let wanted = args
+                .to_host()
+                .map_err(|reason| inputs.error(reason.into()))?;
+            for value in wanted {
+                inputs.accept(value)?;
             }
-            values.push(value);
         }
+        let values = inputs.values;
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         let value = match eval.host_result(self.ret, &raw, at) {
             Ok(HostValue::Data(value)) => value,
@@ -939,6 +998,7 @@ pub struct FunctionDyn<'p> {
     global: GlobalId,
     address: String,
     params: Vec<(String, TypeId)>,
+    ret: TypeId,
 }
 
 /// A checked argument of a dynamic call, before it is converted.
@@ -988,7 +1048,9 @@ impl FunctionDyn<'_> {
     /// # Errors
     ///
     /// Returns `E0824` when an argument does not fit its parameter's type,
-    /// and the errors of the evaluation.
+    /// and the errors of the evaluation. For parameters that explicitly
+    /// contain `Bytes`, a resource limit can stop validation before it reaches
+    /// a mismatch inside a collection.
     pub fn call(&self, opts: &CallOptions<'_>, args: Vec<Arg>) -> Result<Value, Diagnostics> {
         self.call_recorded(opts, args)
             .map(|(value, _)| value)
@@ -1038,55 +1100,12 @@ impl FunctionDyn<'_> {
             });
         }
         let mut eval = self.program.evaluation(opts);
-        // Every argument is checked before any of them is converted, so a
-        // value that does not fit is `E0824` whatever the call's limits are.
-        let mut given = Vec::with_capacity(args.len());
-        for ((name, ty), arg) in self.params.iter().zip(&args) {
-            match arg {
-                Arg::Value(value) => match eval.fits(*ty, value, at) {
-                    Ok(()) => given.push(Given::Value(value)),
-                    Err(failure) => {
-                        return Err(CallError {
-                            diagnostics: self.fits_error(&files(), name, *ty, failure, at),
-                            record: eval.take_record(),
-                        });
-                    }
-                },
-                Arg::Capability(capability) => {
-                    let Type::Opaque(opaque) = checked.types.get(checked.types.peel(*ty)).clone()
-                    else {
-                        return Err(CallError {
-                            diagnostics: self.fits_error(
-                                &files(),
-                                name,
-                                *ty,
-                                Failure::Mismatch(
-                                    "the parameter is not an opaque type, so it takes a value"
-                                        .to_owned(),
-                                ),
-                                at,
-                            ),
-                            record: eval.take_record(),
-                        });
-                    };
-                    if checked.types.opaque(opaque).rust != Some(capability.type_id()) {
-                        return Err(CallError {
-                            diagnostics: self.fits_error(
-                                &files(),
-                                name,
-                                *ty,
-                                Failure::Mismatch(
-                                    "the capability is of another opaque type".to_owned(),
-                                ),
-                                at,
-                            ),
-                            record: eval.take_record(),
-                        });
-                    }
-                    given.push(Given::Capability(capability));
-                }
-            }
-        }
+        let given = self
+            .validate_arguments(&eval, &args, at)
+            .map_err(|diagnostics| CallError {
+                diagnostics,
+                record: eval.take_record(),
+            })?;
         let mut values = Vec::with_capacity(self.params.len());
         for ((_, ty), given) in self.params.iter().zip(given) {
             let value = match given {
@@ -1128,9 +1147,68 @@ impl FunctionDyn<'_> {
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         // The result is the value the language produces: each struct field
         // under its key, and no hidden field.
+        if eval.charges_boundary_copies(self.ret) {
+            eval.charge_copies(&raw, crate::eval::CopyTarget::Output, at)
+                .map_err(|stop| self.program.stopped(&mut eval, stop))?;
+        }
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
         let record = self.program.finish(&mut eval, at)?;
         Ok((value, record))
+    }
+
+    fn validate_arguments<'a>(
+        &self,
+        eval: &Eval<'_>,
+        args: &'a [Arg],
+        at: SourceSpan,
+    ) -> Result<Vec<Given<'a>>, Diagnostics> {
+        let checked = &self.program.checked;
+        let files = || checked.named_sources();
+        // Byte-bearing parameters share a noncharging storage check. Other
+        // parameters retain mismatch precedence even with an exhausted budget.
+        let mut storage = eval.argument_storage_check(at);
+        let mut given = Vec::with_capacity(args.len());
+        for ((name, ty), arg) in self.params.iter().zip(args) {
+            match arg {
+                Arg::Value(value) => {
+                    let fits = if eval.may_hold_bytes(*ty, false) {
+                        eval.fits_with_storage(*ty, value, at, &mut storage)
+                    } else {
+                        eval.fits(*ty, value, at)
+                    };
+                    fits.map_err(|failure| self.fits_error(&files(), name, *ty, failure, at))?;
+                    given.push(Given::Value(value));
+                }
+                Arg::Capability(capability) => {
+                    let Type::Opaque(opaque) = checked.types.get(checked.types.peel(*ty)).clone()
+                    else {
+                        return Err(self.fits_error(
+                            &files(),
+                            name,
+                            *ty,
+                            Failure::Mismatch(
+                                "the parameter is not an opaque type, so it takes a value"
+                                    .to_owned(),
+                            ),
+                            at,
+                        ));
+                    };
+                    if checked.types.opaque(opaque).rust != Some(capability.type_id()) {
+                        return Err(self.fits_error(
+                            &files(),
+                            name,
+                            *ty,
+                            Failure::Mismatch(
+                                "the capability is of another opaque type".to_owned(),
+                            ),
+                            at,
+                        ));
+                    }
+                    given.push(Given::Capability(capability));
+                }
+            }
+        }
+        Ok(given)
     }
 
     /// Returns the `E0824` a call stops with when an argument does not fit.
@@ -1221,6 +1299,7 @@ fn matches(checked: &Checked, declared: TypeId, stav: &StavTy) -> bool {
         (Type::Bool, StavTy::Bool)
         | (Type::Int, StavTy::Int)
         | (Type::Float, StavTy::Float)
+        | (Type::Bytes, StavTy::Bytes)
         | (Type::Str, StavTy::Str)
         | (Type::Data, StavTy::Data) => true,
         (Type::List(item), StavTy::List(stav)) => matches(checked, *item, stav),

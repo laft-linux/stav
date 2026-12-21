@@ -761,7 +761,7 @@ impl Layout {
 
 /// Returns whether a line feed after `kind` is ignored, because an
 /// expression cannot end with it.
-fn continues_after(kind: TokenKind) -> bool {
+pub(crate) fn continues_after(kind: TokenKind) -> bool {
     use TokenKind as T;
     matches!(
         kind,
@@ -803,7 +803,7 @@ fn continues_after(kind: TokenKind) -> bool {
 
 /// Returns whether a line feed before `kind` is ignored, because a
 /// statement cannot start with it.
-fn continues_before(kind: TokenKind) -> bool {
+pub(crate) fn continues_before(kind: TokenKind) -> bool {
     use TokenKind as T;
     matches!(
         kind,

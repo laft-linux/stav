@@ -181,6 +181,52 @@ fn a_type_position_offers_the_types_in_scope() {
 }
 
 #[test]
+fn a_shadowable_type_name_offers_only_its_visible_definition() {
+    for name in ["Bytes", "FnName", "Result"] {
+        let local = format!("## Local count.\ntype {name} = Int\n");
+        let prelude = format!("## Shared flag.\ntype {name} = Bool\n");
+        let field = format!("struct Root {{ item: ${name} }}\n");
+        let generic = format!("struct Box<{name}> {{ item: ${name} }}\nstruct Root {{}}\n");
+        let check = |main: &str, outer: &str, detail: String, doc: Option<&str>| {
+            let found = offered_in(&[("main.stav", main)], outer);
+            let mut matches = found.iter().filter(|item| item.label == name);
+            let item = matches.next().expect("the visible type is offered");
+            assert_eq!(item.detail, detail);
+            assert_eq!(item.doc.as_deref(), doc);
+            assert_eq!(item.kind, CompletionKind::Type);
+            assert_eq!(matches.next(), None, "{name} occurs more than once");
+        };
+        check(&field, "", format!("built-in type {name}"), None);
+        check(
+            &field,
+            &prelude,
+            format!("type {name} = Bool"),
+            Some("Shared flag."),
+        );
+        for outer in ["", prelude.as_str()] {
+            check(
+                &format!("{local}{field}"),
+                outer,
+                format!("type {name} = Int"),
+                Some("Local count."),
+            );
+        }
+        check(
+            &format!("{local}{generic}"),
+            "",
+            format!("type parameter {name}"),
+            None,
+        );
+    }
+}
+
+#[test]
+fn a_reserved_type_name_still_offers_the_builtin_inside_an_invalid_generic() {
+    let found = offered("struct Box<Int> { item: $Int }\nstruct Root {}\n");
+    assert_eq!(find(&found, "Int").detail, "built-in type Int");
+}
+
+#[test]
 fn a_struct_literal_offers_its_fields() {
     let main = "import \"./lib.stav\" as lib\nstruct Root { n: Int = 1 }\n\
                 let s = lib.Source {\n  url = \"u\"\n  $\n}\n";

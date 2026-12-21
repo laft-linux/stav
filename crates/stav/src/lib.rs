@@ -58,6 +58,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod bytes;
 mod call;
 mod check;
 mod de;

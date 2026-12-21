@@ -288,7 +288,7 @@ Terminating is not the same as finishing quickly. Nested folds can build a strin
 | Limit | Default | Error |
 |---|---|---|
 | evaluation steps | 50 000 000 | [`E0611`](/reference/error-codes#e0611) |
-| total size of the strings and collections built | 512 MiB | [`E0612`](/reference/error-codes#e0612) |
+| total size of the strings, byte sequences and collections built | 512 MiB | [`E0612`](/reference/error-codes#e0612) |
 | length of one string | 16 MiB | [`E0612`](/reference/error-codes#e0612) |
 | number of elements of one list, set or map | 10 000 000 | [`E0612`](/reference/error-codes#e0612) |
 | depth of calls and values | 1000 | [`E0617`](/reference/error-codes#e0617) |
@@ -298,7 +298,7 @@ The size limit counts every value evaluation builds, intermediate ones included,
 Evaluation counts one step for:
 
 - every expression and every statement it evaluates,
-- every element of every collection it builds, and every 64 bytes of the strings and collections it builds,
+- every element of every collection it builds, and every 64 bytes of the strings, byte sequences and collections it builds,
 - every key it checks for duplicates in a map literal or a map comprehension,
 - every entry of the `Data` maps it merges,
 - every byte of every regular expression it compiles, and every 64 bytes of every string matched against one.

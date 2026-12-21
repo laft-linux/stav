@@ -1,11 +1,11 @@
 //! Values of host module declarations supplied for one evaluation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::Component;
 use std::rc::Rc;
 
 use super::call::Field;
-use super::val::{PathVal, Val};
+use super::val::{Key, PathVal, Val};
 use super::{Eval, R, grow};
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::check::{FileId, decls};
@@ -52,7 +52,7 @@ use crate::value::Value;
 /// for arch in ["aarch64", "riscv64"] {
 ///     let values = HostValues::new().with("build/target", "arch", Value::Str(arch.to_owned()));
 ///     let evaluated = checked.eval_with(&Limits::default(), &values)?;
-///     assert_eq!(evaluated.to_canonical_json(), format!(r#"{{"triple":"{arch}-linux"}}"#));
+///     assert_eq!(evaluated.to_canonical_json().unwrap(), format!(r#"{{"triple":"{arch}-linux"}}"#));
 /// }
 /// # Ok::<(), stav::Diagnostics>(())
 /// ```
@@ -222,6 +222,7 @@ impl Eval<'_> {
                 (Type::Bool, Value::Bool(b)) => Val::Bool(*b),
                 (Type::Int, Value::Int(i)) => Val::Int(*i),
                 (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
+                (Type::Bytes, Value::Bytes(bytes)) => self.new_bytes(bytes, at).map_err(Stopped)?,
                 (Type::Str, Value::Str(s)) => self.new_str(s.clone(), at).map_err(Stopped)?,
                 (Type::FnName(f), Value::Str(address)) => {
                     match crate::check::address::find_function(
@@ -272,19 +273,21 @@ impl Eval<'_> {
                     self.reference(t, label.clone(), at)
                 }
                 (Type::List(t), Value::List(items)) => {
-                    let items = self.convert_all(t, items, at, depth)?;
-                    self.new_list(items, at).map_err(Stopped)?
+                    let out = self.input_items(items, at, |eval, item| {
+                        eval.convert(t, item, at, depth + 1)
+                    })?;
+                    self.new_list(out, at).map_err(Stopped)?
                 }
                 (Type::Set(t), Value::Set(items) | Value::List(items)) => {
-                    let items = self.convert_all(t, items, at, depth)?;
-                    self.new_set(items, at).map_err(Stopped)?
+                    self.input_set(items, at, |eval, item| eval.convert(t, item, at, depth + 1))?
                 }
                 (Type::Map(k, v), Value::Map(entries)) => {
-                    let mut out = Vec::with_capacity(entries.len());
-                    for (key, item) in entries {
-                        let key = self.input_key(k, key)?;
-                        out.push((key, self.convert(v, item, at, depth + 1)?));
-                    }
+                    let mut out = self.input_items(entries, at, |eval, (key, item)| {
+                        Ok((
+                            eval.input_key(k, key)?,
+                            eval.convert(v, item, at, depth + 1)?,
+                        ))
+                    })?;
                     self.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
                         .map_err(Stopped)?;
                     if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
@@ -293,31 +296,41 @@ impl Eval<'_> {
                     self.new_map(out, at).map_err(Stopped)?
                 }
                 (Type::Struct(s), Value::Struct { fields, .. } | Value::Map(fields)) => {
-                    let def = self.c.types.structure(s).clone();
-                    if let Some((extra, _)) = fields.iter().find(|(k, _)| def.field(k).is_none()) {
-                        return Err(Mismatch(format!("`{}` has no field `{extra}`", def.name)));
-                    }
-                    let mut out = Vec::with_capacity(def.fields.len());
-                    for field in &def.fields {
-                        let given = fields.iter().find(|(k, _)| *k == field.name);
-                        out.push(match given {
-                            Some((_, item)) => {
-                                Field::Ready(self.convert(field.ty, item, at, depth + 1)?)
-                            }
-                            None if field.default.is_some()
-                                || self.c.types.unwrap_option(field.ty).is_some() =>
-                            {
-                                Field::Pending
-                            }
-                            None => {
-                                return Err(Mismatch(format!(
-                                    "the field `{}` is missing",
-                                    field.name
-                                )));
-                            }
-                        });
-                    }
-                    self.build(s, out, at).map_err(Stopped)?
+                    let def = types.structure(s);
+                    let (values, set) = self.with_input_field_slots(
+                        ty,
+                        def.fields.len(),
+                        fields.len(),
+                        at,
+                        |eval| {
+                            let out = eval.input_fields(
+                                &def.fields,
+                                fields,
+                                &def.name,
+                                at,
+                                |field| &field.name,
+                                |eval, field, given| match given {
+                                    Some(item) => Ok(Field::Ready(eval.convert(
+                                        field.ty,
+                                        item,
+                                        at,
+                                        depth + 1,
+                                    )?)),
+                                    None if field.default.is_some()
+                                        || types.unwrap_option(field.ty).is_some() =>
+                                    {
+                                        Ok(Field::Pending)
+                                    }
+                                    None => Err(Mismatch(format!(
+                                        "the field `{}` is missing",
+                                        field.name
+                                    ))),
+                                },
+                            )?;
+                            eval.complete_fields(s, out, at).map_err(Stopped)
+                        },
+                    )?;
+                    self.new_struct_set(s, values, set, at).map_err(Stopped)?
                 }
                 (Type::Sum(s), Value::Str(name)) => {
                     let sum = self.c.types.sum(s);
@@ -334,7 +347,7 @@ impl Eval<'_> {
                     }
                 }
                 (Type::Sum(s), Value::Variant { name, fields, .. }) => {
-                    let sum = self.c.types.sum(s).clone();
+                    let sum = types.sum(s);
                     let Some((index, variant)) = sum.variant(name) else {
                         return Err(Mismatch(format!(
                             "`{name}` is no variant of `{}`",
@@ -344,23 +357,30 @@ impl Eval<'_> {
                     let payload = match (&variant.fields, fields) {
                         (None, None) => None,
                         (Some(params), Some(given)) => {
-                            if let Some((extra, _)) = given
-                                .iter()
-                                .find(|(k, _)| !params.iter().any(|p| p.name == *k))
-                            {
-                                return Err(Mismatch(format!("`{name}` has no field `{extra}`")));
-                            }
-                            let mut out = Vec::with_capacity(params.len());
-                            for param in params {
-                                let Some((_, item)) = given.iter().find(|(k, _)| *k == param.name)
-                                else {
-                                    return Err(Mismatch(format!(
-                                        "the field `{}` of `{name}` is missing",
-                                        param.name
-                                    )));
-                                };
-                                out.push(self.convert(param.ty, item, at, depth + 1)?);
-                            }
+                            let out = self.with_input_field_slots(
+                                ty,
+                                params.len(),
+                                given.len(),
+                                at,
+                                |eval| {
+                                    eval.input_fields(
+                                        params,
+                                        given,
+                                        name,
+                                        at,
+                                        |param| &param.name,
+                                        |eval, param, item| {
+                                            let item = item.ok_or_else(|| {
+                                                Mismatch(format!(
+                                                    "the field `{}` of `{name}` is missing",
+                                                    param.name
+                                                ))
+                                            })?;
+                                            eval.convert(param.ty, item, at, depth + 1)
+                                        },
+                                    )
+                                },
+                            )?;
                             Some(out)
                         }
                         (None, Some(_)) => return Err(Mismatch(format!("`{name}` has no fields"))),
@@ -370,28 +390,148 @@ impl Eval<'_> {
                     };
                     self.new_variant(s, index, payload, at).map_err(Stopped)?
                 }
-                (Type::Data, _) => self.data(value, at, depth)?,
+                (Type::Data, _) => self.data(value, at, depth, false)?,
                 _ => return Err(wrong(found)),
             };
             Ok(val)
         })
     }
 
-    fn convert_all(
+    /// Checks the minimum collection cost before reserving storage.
+    fn input_slot_cost(&self, len: usize, at: SourceSpan) -> Result<(u64, u64), Failure> {
+        self.check_cancelled(at).map_err(Stopped)?;
+        self.check_collection(len, 1, at).map_err(Stopped)?;
+        let slots = len as u64;
+        let bytes = slots.saturating_mul(16);
+        let steps = slots.saturating_add(bytes / 64);
+        // The constructor checks element steps, then storage, then allocation steps.
+        self.check_budget(slots, bytes, at).map_err(Stopped)?;
+        self.check_budget(steps, 0, at).map_err(Stopped)?;
+        Ok((steps, bytes))
+    }
+
+    /// Holds the parent's slot budget while converting its children. The
+    /// constructor charges those slots when it builds the finished value.
+    fn with_input_slots<T>(
+        &mut self,
+        len: usize,
+        at: SourceSpan,
+        build: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let (steps, bytes) = self.input_slot_cost(len, at)?;
+        self.with_held_cost(steps, bytes, build)
+    }
+
+    fn with_held_cost<T>(
+        &mut self,
+        steps: u64,
+        bytes: u64,
+        build: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let bytes = bytes.min(self.value_budget());
+        let steps = steps.min(self.limits.steps.saturating_sub(self.steps));
+        self.bytes += bytes;
+        self.steps += steps;
+        let result = build(self);
+        self.steps -= steps;
+        self.bytes -= bytes;
+        result
+    }
+
+    fn input_items<T, U>(
+        &mut self,
+        items: &[T],
+        at: SourceSpan,
+        mut convert: impl FnMut(&mut Self, &T) -> Result<U, Failure>,
+    ) -> Result<Vec<U>, Failure> {
+        self.with_input_slots(items.len(), at, |eval| {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                eval.loop_check(i, at).map_err(Stopped)?;
+                out.push(convert(eval, item)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Declared slots cover the same number of supplied names. Bound the
+    /// remaining scan for records that can carry bytes.
+    fn with_input_field_slots<T>(
         &mut self,
         ty: TypeId,
-        items: &[Value],
+        declared: usize,
+        supplied: usize,
         at: SourceSpan,
-        depth: u32,
-    ) -> Result<Vec<Val>, Failure> {
-        self.reserve(u64::try_from(items.len()).unwrap_or(u64::MAX), at)
-            .map_err(Stopped)?;
-        let mut out = Vec::with_capacity(items.len());
-        for (i, item) in items.iter().enumerate() {
+        build: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        self.with_input_slots(declared, at, |eval| {
+            let steps = eval
+                .surplus_field_steps(ty, declared, supplied, at)
+                .map_err(Stopped)?;
+            eval.charge(steps, at).map_err(Stopped)?;
+            build(eval)
+        })
+    }
+
+    /// Checks the supplied field count and returns the name scans beyond the
+    /// declared slots. Only explicitly byte-bearing types charge these scans.
+    pub(super) fn surplus_field_steps(
+        &self,
+        ty: TypeId,
+        declared: usize,
+        supplied: usize,
+        at: SourceSpan,
+    ) -> R<u64> {
+        if supplied > declared && self.may_hold_bytes(ty, false) {
+            self.check_collection(supplied, 1, at)?;
+            Ok((supplied - declared) as u64)
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn input_fields<T, U>(
+        &mut self,
+        declared: &[T],
+        given: &[(String, Value)],
+        owner: &str,
+        at: SourceSpan,
+        name: impl Fn(&T) -> &str,
+        mut convert: impl FnMut(&mut Self, &T, Option<&Value>) -> Result<U, Failure>,
+    ) -> Result<Vec<U>, Failure> {
+        let by_name = self.index_input_fields(declared.iter().map(&name), given, owner, &[], at)?;
+        let mut out = Vec::with_capacity(declared.len());
+        for (i, field) in declared.iter().enumerate() {
             self.loop_check(i, at).map_err(Stopped)?;
-            out.push(self.convert(ty, item, at, depth + 1)?);
+            out.push(convert(
+                self,
+                field,
+                by_name.get(name(field)).copied().flatten(),
+            )?);
         }
         Ok(out)
+    }
+
+    fn input_set(
+        &mut self,
+        items: &[Value],
+        at: SourceSpan,
+        mut convert: impl FnMut(&mut Self, &Value) -> Result<Val, Failure>,
+    ) -> Result<Val, Failure> {
+        self.reserve(items.len() as u64, at).map_err(Stopped)?;
+        let mut unique = BTreeMap::new();
+        for item in items {
+            let value =
+                self.with_input_slots(unique.len().max(1), at, |eval| convert(eval, item))?;
+            let next = unique.len() + 1;
+            if let Entry::Vacant(entry) = unique.entry(Key(value)) {
+                self.input_slot_cost(next, at)?;
+                entry.insert(());
+            }
+        }
+        self.input_slot_cost(unique.len(), at)?;
+        let items = unique.into_keys().map(|key| key.0).collect();
+        self.new_set(items, at).map_err(Stopped)
     }
 
     /// Converts a value to the form a host function receives: the fields of
@@ -405,21 +545,48 @@ impl Eval<'_> {
         at: SourceSpan,
         depth: u32,
     ) -> Result<Value, Failure> {
+        self.host_view_inner(ty, value, at, depth, self.charges_boundary_copies(ty))
+    }
+
+    fn host_view_inner(
+        &mut self,
+        ty: TypeId,
+        value: &Val,
+        at: SourceSpan,
+        depth: u32,
+        charge: bool,
+    ) -> Result<Value, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
         }
         grow(|| {
             let types = &self.c.types;
-            let shown = types.render_plain(ty);
-            let wrong = || Mismatch(format!("the value is not `{shown}`"));
+            let ty = types.peel(ty);
+            if let Type::Option(inner) = types.get(ty)
+                && !matches!(value, Val::None)
+            {
+                return self.host_view_inner(*inner, value, at, depth, charge);
+            }
+            if charge && ty != TypeId::DATA {
+                self.step(at).map_err(Stopped)?;
+                self.allocate(16, at).map_err(Stopped)?;
+            }
             let value = match (types.get(ty).clone(), value) {
-                (Type::Refined(base, _), _) => return self.host_view(base, value, at, depth),
                 (Type::Option(_), Val::None) => Value::None,
-                (Type::Option(inner), _) => return self.host_view(inner, value, at, depth),
                 (Type::Bool, Val::Bool(b)) => Value::Bool(*b),
                 (Type::Int, Val::Int(i)) => Value::Int(*i),
                 (Type::Float, Val::Float(f)) => Value::Float(*f),
-                (Type::Str, Val::Str(s)) => Value::Str(s.to_string()),
+                (Type::Bytes, Val::Bytes(bytes)) => {
+                    self.check_cancelled(at).map_err(Stopped)?;
+                    self.allocate(bytes.len() as u64, at).map_err(Stopped)?;
+                    Value::Bytes(bytes.to_vec())
+                }
+                (Type::Str, Val::Str(s)) => {
+                    if charge {
+                        self.allocate(s.len() as u64, at).map_err(Stopped)?;
+                    }
+                    Value::Str(s.to_string())
+                }
                 (Type::Path, Val::Path(p)) => Value::Path {
                     root: self
                         .c
@@ -441,29 +608,42 @@ impl Eval<'_> {
                     text: v.text.clone(),
                 },
                 (Type::List(inner), Val::List(seq)) => {
-                    Value::List(self.host_views(inner, &seq.items, at, depth)?)
+                    Value::List(self.host_items(seq.items.iter(), at, charge, |eval, item| {
+                        eval.host_view_inner(inner, item, at, depth + 1, charge)
+                    })?)
                 }
                 (Type::Set(inner), Val::Set(seq)) => {
-                    Value::Set(self.host_views(inner, &seq.items, at, depth)?)
+                    Value::Set(self.host_items(seq.items.iter(), at, charge, |eval, item| {
+                        eval.host_view_inner(inner, item, at, depth + 1, charge)
+                    })?)
                 }
                 (Type::Map(_key, inner), Val::Map(map)) => {
-                    let mut entries = Vec::with_capacity(map.entries.len());
-                    for (k, v) in &map.entries {
-                        let key = k.text(&self.c.types);
-                        entries.push((key, self.host_view(inner, v, at, depth + 1)?));
-                    }
+                    let entries =
+                        self.host_items(map.entries.iter(), at, charge, |eval, (k, v)| {
+                            Ok((
+                                k.text(types),
+                                eval.host_view_inner(inner, v, at, depth + 1, charge)?,
+                            ))
+                        })?;
                     Value::Map(entries)
                 }
                 (Type::Struct(s), Val::Struct(v)) => {
-                    let def = self.c.types.structure(s);
-                    let name = def.name.clone();
-                    let fields: Vec<(String, TypeId)> =
-                        def.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
-                    let mut out = Vec::with_capacity(fields.len());
-                    for ((name, ty), value) in fields.iter().zip(&v.fields) {
-                        out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
+                    let def = types.structure(s);
+                    let out = self.host_items(
+                        def.fields.iter().zip(&v.fields),
+                        at,
+                        charge,
+                        |eval, (field, value)| {
+                            Ok((
+                                field.name.clone(),
+                                eval.host_view_inner(field.ty, value, at, depth + 1, charge)?,
+                            ))
+                        },
+                    )?;
+                    Value::Struct {
+                        name: def.name.clone(),
+                        fields: out,
                     }
-                    Value::Struct { name, fields: out }
                 }
                 (Type::Sum(s), Val::Tag(..)) => Value::Variant {
                     ty: self.c.types.sum(s).name.clone(),
@@ -471,26 +651,41 @@ impl Eval<'_> {
                     fields: None,
                 },
                 (Type::Sum(s), Val::Variant(v)) => {
-                    let def = self.c.types.sum(s);
-                    let ty = def.name.clone();
-                    let variant = &def.variants.get(v.index as usize);
-                    let name = variant.map_or_else(String::new, |v| v.name.clone());
-                    let fields: Vec<(String, TypeId)> = variant
-                        .and_then(|v| v.fields.as_ref())
-                        .map(|fields| fields.iter().map(|f| (f.name.clone(), f.ty)).collect())
+                    let def = types.sum(s);
+                    let variant = def.variants.get(v.index as usize);
+                    let fields = variant
+                        .and_then(|v| v.fields.as_deref())
                         .unwrap_or_default();
-                    let mut out = Vec::with_capacity(fields.len());
-                    for ((name, ty), value) in fields.iter().zip(&v.fields) {
-                        out.push((name.clone(), self.host_view(*ty, value, at, depth + 1)?));
-                    }
+                    let out = self.host_items(
+                        fields.iter().zip(&v.fields),
+                        at,
+                        charge,
+                        |eval, (field, value)| {
+                            Ok((
+                                field.name.clone(),
+                                eval.host_view_inner(field.ty, value, at, depth + 1, charge)?,
+                            ))
+                        },
+                    )?;
                     Value::Variant {
-                        ty,
-                        name,
+                        ty: def.name.clone(),
+                        name: variant.map_or_else(String::new, |v| v.name.clone()),
                         fields: Some(out),
                     }
                 }
-                (Type::Data, _) => value.to_value(&self.c.types, &self.c.spec.import_roots),
-                _ => return Err(wrong()),
+                (Type::Data, _) => {
+                    if charge {
+                        self.charge_copies(value, super::CopyTarget::Output, at)
+                            .map_err(Stopped)?;
+                    }
+                    value.to_value(&self.c.types, &self.c.spec.import_roots)
+                }
+                _ => {
+                    return Err(Mismatch(format!(
+                        "the value is not `{}`",
+                        types.render_plain(ty)
+                    )));
+                }
             };
             Ok(value)
         })
@@ -527,12 +722,13 @@ impl Eval<'_> {
     }
 
     /// Returns the size of a value the way the cost of a host call counts
-    /// it: one unit per scalar, one per byte of a string or a symbol, and
+    /// it: one unit per scalar, one per byte of a string, byte sequence or symbol, and
     /// the sum of the parts of a collection, a struct or a variant.
     pub(crate) fn host_value_size(value: &HostValue) -> u64 {
         fn size(value: &Value) -> u64 {
-            match value {
+            grow(|| match value {
                 Value::None | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 8,
+                Value::Bytes(bytes) => bytes.len() as u64,
                 Value::Str(text) | Value::Ref(text) => text.len() as u64,
                 Value::Path { root, rel } => (root.as_os_str().len() + rel.len()) as u64,
                 Value::Symbol { ty, text } => (ty.len() + text.len()) as u64,
@@ -541,37 +737,51 @@ impl Eval<'_> {
                 }
                 Value::Map(entries) => entries
                     .iter()
-                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .map(|(key, value)| (key.len() as u64).saturating_add(size(value)))
                     .fold(8, u64::saturating_add),
                 Value::Struct { name, fields } => fields
                     .iter()
-                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .map(|(key, value)| (key.len() as u64).saturating_add(size(value)))
                     .fold(name.len() as u64, u64::saturating_add),
                 Value::Variant { ty, name, fields } => fields
                     .iter()
                     .flatten()
-                    .map(|(key, value)| key.len() as u64 + size(value))
+                    .map(|(key, value)| (key.len() as u64).saturating_add(size(value)))
                     .fold((ty.len() + name.len()) as u64, u64::saturating_add),
-            }
+            })
         }
-        let value = match value {
-            HostValue::Data(value) => value,
-            HostValue::Capability(_) => return 8,
-        };
-        grow(|| size(value))
+        match value {
+            HostValue::Data(value) => size(value),
+            HostValue::Capability(_) => 8,
+        }
     }
 
-    /// Converts each item to the form a host function receives.
-    fn host_views(
+    /// Reserves space for all children before allocating the vector. Each
+    /// child charges its own node while later siblings' slots are held.
+    fn host_items<I: ExactSizeIterator, T>(
         &mut self,
-        ty: TypeId,
-        items: &[Val],
+        items: I,
         at: SourceSpan,
-        depth: u32,
-    ) -> Result<Vec<Value>, Failure> {
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            out.push(self.host_view(ty, item, at, depth + 1)?);
+        charge: bool,
+        mut convert: impl FnMut(&mut Self, I::Item) -> Result<T, Failure>,
+    ) -> Result<Vec<T>, Failure> {
+        let len = items.len();
+        if charge {
+            self.check_cancelled(at).map_err(Stopped)?;
+            self.check_budget(len as u64, (len as u64).saturating_mul(16), at)
+                .map_err(Stopped)?;
+        }
+        let mut out = Vec::with_capacity(len);
+        for (index, item) in items.enumerate() {
+            let value = if charge {
+                let siblings = (len - index - 1) as u64;
+                self.with_held_cost(siblings, siblings.saturating_mul(16), |eval| {
+                    convert(eval, item)
+                })?
+            } else {
+                convert(self, item)?
+            };
+            out.push(value);
         }
         Ok(out)
     }
@@ -600,21 +810,29 @@ impl Eval<'_> {
         }
     }
 
+    /// Why a byte value under a host-supplied set cannot be converted.
+    pub(super) const BYTES_IN_SET: &'static str = "a set element cannot contain `Bytes`";
+
     /// Converts a value of type `Data`: maps, structs and variants become
     /// maps, and symbols, references and paths become strings.
-    fn data(&mut self, value: &Value, at: SourceSpan, depth: u32) -> Result<Val, Failure> {
+    fn data(
+        &mut self,
+        value: &Value,
+        at: SourceSpan,
+        depth: u32,
+        in_set: bool,
+    ) -> Result<Val, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
         }
         grow(|| {
             let entries = |this: &mut Self, entries: &[(String, Value)]| -> Result<Val, Failure> {
-                let mut out = Vec::with_capacity(entries.len());
-                for (key, item) in entries {
-                    out.push((
+                let mut out = this.input_items(entries, at, |eval, (key, item)| {
+                    Ok((
                         Val::Str(key.as_str().into()),
-                        this.data(item, at, depth + 1)?,
-                    ));
-                }
+                        eval.data(item, at, depth + 1, in_set)?,
+                    ))
+                })?;
                 this.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
                     .map_err(Stopped)?;
                 if out.windows(2).any(|w| w[0].0.equals(&w[1].0)) {
@@ -628,24 +846,22 @@ impl Eval<'_> {
                 Value::Int(i) => Val::Int(*i),
                 Value::Float(f) if f.is_finite() => Val::Float(*f),
                 Value::Float(_) => return Err(Mismatch("a float is not finite".to_owned())),
+                Value::Bytes(_) if in_set => return Err(Mismatch(Self::BYTES_IN_SET.to_owned())),
+                Value::Bytes(bytes) => self.new_bytes(bytes, at).map_err(Stopped)?,
                 Value::Str(s) | Value::Symbol { text: s, .. } | Value::Ref(s) => {
                     self.new_str(s.clone(), at).map_err(Stopped)?
                 }
                 Value::Path { rel, .. } => self
                     .new_str(crate::render::path_text(rel), at)
                     .map_err(Stopped)?,
-                Value::List(items) | Value::Set(items) => {
-                    self.reserve(u64::try_from(items.len()).unwrap_or(u64::MAX), at)
-                        .map_err(Stopped)?;
-                    let mut out = Vec::with_capacity(items.len());
-                    for item in items {
-                        out.push(self.data(item, at, depth + 1)?);
-                    }
-                    if matches!(value, Value::Set(_)) {
-                        self.new_set(out, at).map_err(Stopped)?
-                    } else {
-                        self.new_list(out, at).map_err(Stopped)?
-                    }
+                Value::List(items) => {
+                    let out = self.input_items(items, at, |eval, item| {
+                        eval.data(item, at, depth + 1, in_set)
+                    })?;
+                    self.new_list(out, at).map_err(Stopped)?
+                }
+                Value::Set(items) => {
+                    self.input_set(items, at, |eval, item| eval.data(item, at, depth + 1, true))?
                 }
                 Value::Map(fields) | Value::Struct { fields, .. } => entries(self, fields)?,
                 Value::Variant {
@@ -656,7 +872,7 @@ impl Eval<'_> {
                     fields: Some(fields),
                     ..
                 } => {
-                    let payload = entries(self, fields)?;
+                    let payload = self.with_input_slots(1, at, |eval| entries(eval, fields))?;
                     self.new_map(vec![(Val::Str(name.as_str().into()), payload)], at)
                         .map_err(Stopped)?
                 }
@@ -707,6 +923,7 @@ pub(super) fn kind(value: &Value) -> &'static str {
         Value::Int(_) => "an `Int`",
         Value::Float(_) => "a `Float`",
         Value::Str(_) => "a `Str`",
+        Value::Bytes(_) => "a `Bytes`",
         Value::Path { .. } => "a `Path`",
         Value::Symbol { .. } => "a symbol",
         Value::Ref(_) => "a reference",

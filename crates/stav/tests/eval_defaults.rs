@@ -16,7 +16,10 @@ fn checked(source: &str) -> stav::Checked {
 
 fn evaluate(source: &str) -> Result<Value, Diagnostics> {
     let value = checked(source).eval(&Limits::default())?;
-    Ok(serde_json::from_str(&value.to_canonical_json()).expect("canonical JSON must parse"))
+    let json = value
+        .to_canonical_json()
+        .expect("the test program produces JSON-compatible values");
+    Ok(serde_json::from_str(&json).expect("canonical JSON must parse"))
 }
 
 fn assert_value(source: &str, expected: Value) {
@@ -295,7 +298,8 @@ fn wide_nested_defaults_timing() {
             let started = std::time::Instant::now();
             let evaluated = program.eval(&Limits::default()).unwrap();
             let eval_time = started.elapsed();
-            let actual: Value = serde_json::from_str(&evaluated.to_canonical_json()).unwrap();
+            let actual: Value =
+                serde_json::from_str(&evaluated.to_canonical_json().unwrap()).unwrap();
             assert_eq!(actual, expected);
             eprintln!("size={size} coverage={coverage:?} check={check_time:?} eval={eval_time:?}");
         }
@@ -328,7 +332,7 @@ fn read_free_fragments_are_cached_across_instances_and_evaluations_are_fresh() {
     limits.steps = 30_000;
     for _ in 0..2 {
         let evaluated = program.eval(&limits).unwrap();
-        let actual: Value = serde_json::from_str(&evaluated.to_canonical_json()).unwrap();
+        let actual: Value = serde_json::from_str(&evaluated.to_canonical_json().unwrap()).unwrap();
         for i in 0..20 {
             assert_eq!(actual["items"][format!("k{i}")]["plus"], json!(499_500 + i));
             assert_eq!(actual[format!("b{i}")]["cargo"]["value"], json!(499_500));
@@ -587,7 +591,7 @@ fn wide_structural_defaults_timing() {
         let started = std::time::Instant::now();
         let evaluated = program.eval(&Limits::default()).unwrap();
         let eval_time = started.elapsed();
-        let actual: Value = serde_json::from_str(&evaluated.to_canonical_json()).unwrap();
+        let actual: Value = serde_json::from_str(&evaluated.to_canonical_json().unwrap()).unwrap();
         assert_eq!(actual, expected);
         eprintln!("size={size} structural check={check_time:?} eval={eval_time:?}");
     }
@@ -917,7 +921,8 @@ fn wide_created_defaults_timing() {
             let started = std::time::Instant::now();
             let evaluated = program.eval(&Limits::default()).unwrap();
             let eval_time = started.elapsed();
-            let actual: Value = serde_json::from_str(&evaluated.to_canonical_json()).unwrap();
+            let actual: Value =
+                serde_json::from_str(&evaluated.to_canonical_json().unwrap()).unwrap();
             for i in 0..size {
                 let creator = if first { 0 } else { size - 1 };
                 assert_eq!(

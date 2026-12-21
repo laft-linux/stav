@@ -152,3 +152,47 @@ fn values_deserialize_like_their_json_rendering() {
         ])
     );
 }
+
+#[test]
+fn host_fields_receive_exact_bytes_as_borrowed_slices_and_sequences() {
+    #[derive(Deserialize)]
+    struct Buffer<'a> {
+        borrowed: &'a [u8],
+        owned: Vec<u8>,
+        fixed: [u8; 3],
+    }
+
+    let bytes = [0, 0xff, 0x80];
+    let value = Value::Map(
+        ["borrowed", "owned", "fixed"]
+            .into_iter()
+            .map(|key| (key.to_owned(), Value::Bytes(bytes.to_vec())))
+            .collect(),
+    );
+    let buffer = Buffer::deserialize(&value).unwrap();
+    assert_eq!(buffer.borrowed, bytes);
+    assert_eq!(buffer.owned, bytes);
+    assert_eq!(buffer.fixed, bytes);
+    let value = Value::Bytes(b"abc".to_vec());
+    assert!(String::deserialize(&value).is_err());
+    assert!(<&str>::deserialize(&value).is_err());
+    assert!(<[u8; 2]>::deserialize(&value).is_err());
+}
+
+#[test]
+fn byte_buffer_visitors_receive_owned_bytes() {
+    struct Owned;
+    impl serde::de::Visitor<'_> for Owned {
+        type Value = Vec<u8>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an owned byte buffer")
+        }
+        fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(bytes)
+        }
+    }
+
+    let value = Value::Bytes(vec![0, 255]);
+    let bytes = serde::Deserializer::deserialize_byte_buf(&value, Owned).unwrap();
+    assert_eq!(bytes, [0, 255]);
+}

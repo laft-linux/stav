@@ -136,11 +136,12 @@ backup: https://b.example.org (weight 10)
 primary: https://a.example.org (weight 90)
 ```
 
-`get` reads a value as if it were deserialized from its JSON rendering, except for a `Path`:
+`get` deserializes the selected value directly through serde. These mappings apply to individual fields and to values nested inside collections.
 
 | Stav | Rust |
 | --- | --- |
 | `Bool`, `Int`, `Float`, `Str` | `bool`, `i64` or a smaller integer (range checked), `f64`, `String` |
+| `Bytes` | `Vec<u8>` or a type that deserializes bytes |
 | `List<T>`, `Set<T>` | `Vec<T>`, `BTreeSet<T>` |
 | `Map<Str, V>` | `BTreeMap<String, V>` |
 | struct | a struct with `#[derive(Deserialize)]` |
@@ -157,9 +158,28 @@ A host that needs to read the file converts the path with `get`, or reads the im
 
 `AttrPath::root()` names the whole value, and `AttrPath::new(["upstreams", "primary"])` names an attribute inside it. An element of a list or set is named by its position, counted from zero, so `AttrPath::new(["servers", "0"])` is the first element of `servers`. A payload field of a variant follows the name of the variant, so the field `cmd` of `ready = check(cmd = ["probe"])` is `ready.check.cmd`. A path that names no attribute, or a value that does not convert, is the error `E0805`.
 
-`Evaluated` can also render the value with `render(Format::Json)`, `Format::Toml` or `Format::Yaml`, give its canonical JSON with `to_canonical_json`, or hand out the `Value` tree itself with `value()`.
+`Evaluated::value()` exposes the value tree, where `Value::Bytes(Vec<u8>)` holds the original bytes. When a host supplies `Data`, set elements must be free of `Bytes` at every depth. Lists and maps outside sets can contain bytes. JSON, TOML and YAML rendering all refuse bytes at any depth and identify their path. `Value::to_canonical_json()` and `Evaluated::to_canonical_json()` both return `Result<String, RenderError>` and report the same path.
+
+```rust
+# use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, RootSpec};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let source = r#"struct Root { payload: Bytes = b64"AP8=" }"#;
+# let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+# let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+# let evaluated = stav::check(&host, &root)?.eval(&Limits::default())?;
+let path = AttrPath::new(["payload"]);
+let bytes: Vec<u8> = evaluated.get(&path)?;
+assert_eq!(bytes, [0, 255]);
+assert_eq!(evaluated.to_canonical_json().unwrap_err().path, path);
+# Ok(())
+# }
+```
 
 Use `checked.render_stav(destination, value, &limits)` to write a root value as a formatted Stav document. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
+
+The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The 4 MiB source limit applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
+
+Passing bytes directly to a host function does not render a document. The evaluation budget and the host operation's own limits apply. A document can refer to a large file by path or to stored content by digest.
 
 Declare the root under its configured name in the host prelude. The document contains only assignments, using declared field names and leaving hidden fields to their defaults. After unwrapping `Option`, a top-level field declared as a scalar or an all-nullary sum uses a plain assignment. Composite types and `Data` use `exact(...)` for every value, including scalars and `none`. When a bare variant name would resolve to another meaning or produce a warning, the renderer writes `Type.variant`. A shadowed type qualifier prevents rendering when the variant needs it.
 
@@ -221,6 +241,8 @@ let edits = update.call(&CallOptions::default(), vec![Arg::Value(settings), Arg:
 # Ok(())
 # }
 ```
+
+Use `Box<[u8]>` for a `Bytes` parameter or return type in a typed function signature. `Vec<u8>` in a typed signature stands for `List<Int>`, even though serde can read a `Bytes` field into `Vec<u8>`.
 
 A `Param::Dynamic` parameter accepts whatever the function declares, and `Param::of` names a type exactly. The lookup checks the arity, every typed parameter and the result, so a plugin whose signature changed fails when the host loads it rather than on the first call. Each argument is checked against its parameter's type before evaluation starts, and a value that does not fit is `E0824`, naming the parameter and the first path where it differs. A capability travels as `Arg::Capability`, and only a parameter typed `Param::capability::<T>()` takes one.
 
@@ -384,7 +406,10 @@ fn main() {
     let result = stav::check(&host, &root)
         .and_then(|checked| checked.eval(&Limits::default()));
     match result {
-        Ok(evaluated) => println!("{}", evaluated.to_canonical_json()),
+        Ok(evaluated) => match evaluated.to_canonical_json() {
+            Ok(json) => println!("{json}"),
+            Err(error) => eprintln!("{error}"),
+        },
         Err(diagnostics) => eprint!("{diagnostics}"),
     }
 }

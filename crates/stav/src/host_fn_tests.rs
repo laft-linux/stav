@@ -41,7 +41,11 @@ fn cost<F: HostFunction<M>, M>(
     f: HostFn<F, M>,
     args: &[HostValue],
 ) -> Result<Option<u64>, HostError> {
-    f.register().0.cost(args)
+    f.register()
+        .0
+        .cost
+        .map(|cost| cost(args.to_vec()))
+        .transpose()
 }
 
 fn is_opaque(ty: &StavTy, rust_type: &str) -> bool {
@@ -401,6 +405,227 @@ fn a_custom_cost_sees_the_converted_arguments() {
 
     let one = HostFn::new(|_cx: &CallCx| Ok(1)).cost(|_: &()| 9);
     assert_eq!(cost(one, &[]).unwrap(), Some(9));
+}
+
+#[test]
+fn a_host_function_receives_the_owned_byte_buffer() {
+    let bytes = vec![0, 255, 128];
+    let address = bytes.as_ptr().addr();
+    let function = HostFn::new(move |bytes: Box<[u8]>| {
+        assert_eq!(bytes.as_ptr().addr(), address);
+        Ok(bytes)
+    });
+    assert_eq!(
+        call(function, vec![data(Value::Bytes(bytes))]).unwrap(),
+        data(Value::Bytes(vec![0, 255, 128]))
+    );
+}
+
+#[test]
+fn a_custom_cost_can_consume_its_argument_without_affecting_invocation() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct Counter(AtomicI64);
+
+    impl StavType for Counter {
+        fn ty() -> StavTy {
+            StavTy::Int
+        }
+
+        fn declaration() -> Option<String> {
+            None
+        }
+
+        fn from_stav(value: HostValue) -> Result<Self, String> {
+            i64::from_stav(value).map(|n| Self(AtomicI64::new(n)))
+        }
+
+        fn to_stav(self) -> Result<HostValue, String> {
+            self.0.into_inner().to_stav()
+        }
+    }
+
+    let function = HostFn::new(|n: Counter| Ok(n.0.into_inner()))
+        .cost(|(n,)| n.0.swap(0, Ordering::Relaxed).unsigned_abs());
+    let checked = checked_call("", "17", function);
+    let result = checked.eval(&crate::Limits::default()).unwrap();
+    assert_eq!(result.value().get("n"), Some(&Value::Int(17)));
+}
+
+fn checked_call<F: HostFunction<M>, M>(
+    declarations: &str,
+    argument: &str,
+    function: HostFn<F, M>,
+) -> crate::Checked {
+    let source = format!(
+        "import \"ns/example\" as api\n{declarations}\nstruct Root {{ n: Int = api.count({argument}) }}\n"
+    );
+    let loader = crate::MemoryLoader::new().with_file("app/main.stav", source);
+    let mut builder = crate::HostBuilder::new(loader);
+    builder.module("ns/example").function("count", function);
+    let host = builder.build().unwrap();
+    let root = crate::RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    crate::check(&host, &root).unwrap()
+}
+
+#[test]
+fn custom_cost_charges_each_byte_copy_before_the_callback_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SIZE: usize = 4096;
+    let declaration = format!("let blob = b\"{}\"", "x".repeat(SIZE));
+    for (argument, occurrences) in [("blob", 1), ("{ chunks = [blob, blob] }", 2)] {
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = called.clone();
+        let function = HostFn::new(|_: Value| Ok(1_i64));
+        let tight = crate::Limits {
+            value_bytes: (SIZE * (2 * occurrences) + SIZE / 2) as u64,
+            ..crate::Limits::default()
+        };
+        let plain = checked_call(&declaration, argument, function);
+        assert_eq!(
+            plain.eval(&tight).unwrap().value().get("n"),
+            Some(&Value::Int(1))
+        );
+
+        let function = HostFn::new(|_: Value| Ok(1_i64)).cost(move |_| {
+            observed.store(true, Ordering::Relaxed);
+            0
+        });
+        let checked = checked_call(&declaration, argument, function);
+        let errors = checked.eval(&tight).unwrap_err();
+        assert_eq!(
+            errors.iter().next().unwrap().diagnostic.code,
+            "E0612",
+            "{errors}"
+        );
+        assert!(!called.load(Ordering::Relaxed));
+
+        let enough = crate::Limits {
+            value_bytes: tight.value_bytes + SIZE as u64,
+            ..tight
+        };
+        assert_eq!(
+            checked.eval(&enough).unwrap().value().get("n"),
+            Some(&Value::Int(1))
+        );
+        assert!(called.load(Ordering::Relaxed));
+    }
+}
+
+#[test]
+fn a_custom_cost_charges_list_elements_even_when_their_bytes_are_empty() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let argument = format!("[{}]", vec!["b\"\""; 1024].join(", "));
+    let limits = crate::Limits {
+        value_bytes: 40 * 1024,
+        ..crate::Limits::default()
+    };
+    let function = || HostFn::new(|_: Value| Ok(1_i64));
+    let plain = checked_call("", &argument, function());
+    assert_eq!(
+        plain.eval(&limits).unwrap().value().get("n"),
+        Some(&Value::Int(1))
+    );
+
+    let called = Arc::new(AtomicBool::new(false));
+    let observed = called.clone();
+    let priced = checked_call(
+        "",
+        &argument,
+        function().cost(move |_| {
+            observed.store(true, Ordering::Relaxed);
+            0
+        }),
+    );
+    let errors = priced.eval(&limits).unwrap_err();
+    assert_eq!(
+        errors.iter().next().unwrap().diagnostic.code,
+        "E0612",
+        "{errors}"
+    );
+    assert!(!called.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_custom_cost_applies_to_zero_argument_calls_with_or_without_context() {
+    let with_context = HostFn::new(|cx: &CallCx| Ok(cx.string_limit() as i64))
+        .cost(|()| 9)
+        .register()
+        .0;
+    let without_context = HostFn::new(|| Ok(3_i64)).cost(|()| 5).register().0;
+    for (function, fuel, result) in [(with_context, 9, 7), (without_context, 5, 3)] {
+        assert_eq!(function.cost.as_ref().unwrap()(vec![]).unwrap(), fuel);
+        assert_eq!(
+            function.call(&CallCx::detached(7), vec![]).unwrap(),
+            int(result)
+        );
+    }
+}
+
+#[test]
+fn a_host_destructor_panic_is_caught_when_the_call_exceeds_its_fuel() {
+    struct PanicsOnDrop;
+
+    impl StavType for PanicsOnDrop {
+        fn ty() -> StavTy {
+            StavTy::Bytes
+        }
+
+        fn declaration() -> Option<String> {
+            None
+        }
+
+        fn from_stav(value: HostValue) -> Result<Self, String> {
+            Box::<[u8]>::from_stav(value).map(|_| Self)
+        }
+
+        fn to_stav(self) -> Result<HostValue, String> {
+            Ok(data(Value::Bytes(Vec::new())))
+        }
+    }
+
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("host argument dropped")
+        }
+    }
+
+    let loader = crate::MemoryLoader::new().with_file(
+        "app/main.stav",
+        "import \"ns/bytes\" as api\nstruct Root { n: Int = api.count(b\"x\") }\n",
+    );
+    let mut builder = crate::HostBuilder::new(loader);
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = called.clone();
+    builder.module("ns/bytes").function(
+        "count",
+        HostFn::new(move |_: PanicsOnDrop| {
+            observed.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(1_i64)
+        })
+        .cost(|_| u64::MAX),
+    );
+    let host = builder.build().unwrap();
+    let root = crate::RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    let checked = crate::check(&host, &root).unwrap();
+    let errors = checked.eval(&crate::Limits::default()).unwrap_err();
+    let diagnostic = &errors.iter().next().unwrap().diagnostic;
+    assert_eq!(diagnostic.code, "E0615", "{errors}");
+    assert!(
+        diagnostic.message.contains("host argument dropped"),
+        "{errors}"
+    );
+    assert!(!called.load(std::sync::atomic::Ordering::Relaxed));
 }
 
 #[test]

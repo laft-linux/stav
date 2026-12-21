@@ -75,8 +75,9 @@ fn evaluate(source: &str) -> String {
     );
     stav::check(&host, &root)
         .and_then(|checked| checked.eval(&stav::Limits::default()))
-        .map(|evaluated| evaluated.to_canonical_json())
         .unwrap_or_else(|diagnostics| panic!("{source:?} fails:\n{diagnostics}"))
+        .to_canonical_json()
+        .expect("the formatting fixture produces JSON-compatible values")
 }
 
 #[test]

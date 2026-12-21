@@ -52,6 +52,68 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// Checks every field before starting a non-Stav rendering. Cursors keep
+/// memory proportional to nesting depth, including for wide collections.
+pub(crate) fn reject_bytes(root: &Value) -> Result<(), RenderError> {
+    enum Step<'a> {
+        Key(&'a str),
+        Index(usize),
+    }
+
+    enum Cursor<'a> {
+        Value(&'a Value),
+        Items(std::iter::Enumerate<std::slice::Iter<'a, Value>>),
+        Fields(std::slice::Iter<'a, (String, Value)>),
+    }
+
+    let mut pending = vec![(0, Cursor::Value(root))];
+    let mut path = Vec::new();
+    while let Some((depth, cursor)) = pending.pop() {
+        path.truncate(depth);
+        match cursor {
+            Cursor::Value(Value::Bytes(_)) => {
+                return Err(RenderError {
+                    path: AttrPath::new(path.iter().map(|step| match step {
+                        Step::Key(key) => (*key).to_owned(),
+                        Step::Index(index) => index.to_string(),
+                    })),
+                    message: "cannot render Bytes in JSON, TOML or YAML".to_owned(),
+                });
+            }
+            Cursor::Value(Value::List(items) | Value::Set(items)) => {
+                pending.push((depth, Cursor::Items(items.iter().enumerate())));
+            }
+            Cursor::Value(Value::Struct { fields, .. } | Value::Map(fields)) => {
+                pending.push((depth, Cursor::Fields(fields.iter())));
+            }
+            Cursor::Value(Value::Variant {
+                name,
+                fields: Some(fields),
+                ..
+            }) => {
+                path.push(Step::Key(name));
+                pending.push((depth + 1, Cursor::Fields(fields.iter())));
+            }
+            Cursor::Value(_) => {}
+            Cursor::Items(mut items) => {
+                if let Some((index, item)) = items.next() {
+                    pending.push((depth, Cursor::Items(items)));
+                    path.push(Step::Index(index));
+                    pending.push((depth + 1, Cursor::Value(item)));
+                }
+            }
+            Cursor::Fields(mut fields) => {
+                if let Some((key, item)) = fields.next() {
+                    pending.push((depth, Cursor::Fields(fields)));
+                    path.push(Step::Key(key));
+                    pending.push((depth + 1, Cursor::Value(item)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The string representation of a string, symbol, reference, path or nullary
 /// variant in JSON, TOML and YAML.
 pub(crate) fn text(value: &Value) -> Option<std::borrow::Cow<'_, str>> {

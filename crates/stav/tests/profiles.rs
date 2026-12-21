@@ -117,7 +117,10 @@ fn a_script_root_allows_a_guarded_recursive_type() {
     let evaluated = checked
         .eval(&Limits::default())
         .expect("the defaults stop at `[]`");
-    assert_eq!(evaluated.to_canonical_json(), r#"{"tree":{"kids":[]}}"#);
+    assert_eq!(
+        evaluated.to_canonical_json().unwrap(),
+        r#"{"tree":{"kids":[]}}"#
+    );
 }
 
 #[test]
@@ -172,7 +175,7 @@ fn a_script_root_allows_a_sum_with_a_base_variant() {
     let evaluated = checked
         .eval(&Limits::default())
         .expect("the value is finite");
-    assert_eq!(evaluated.to_canonical_json(), r#"{"s":{"t":"b"}}"#);
+    assert_eq!(evaluated.to_canonical_json().unwrap(), r#"{"s":{"t":"b"}}"#);
 }
 
 #[test]

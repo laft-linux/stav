@@ -30,8 +30,10 @@ fn evaluate(source: &str) -> Result<Evaluated, Diagnostics> {
 fn assert_value(source: &str, pointer: &str, expected: Value) {
     let evaluated = evaluate(source)
         .unwrap_or_else(|diagnostics| panic!("the program must evaluate:\n{diagnostics}"));
-    let actual: Value =
-        serde_json::from_str(&evaluated.to_canonical_json()).expect("canonical JSON must be valid");
+    let json = evaluated
+        .to_canonical_json()
+        .expect("the test program produces JSON-compatible values");
+    let actual: Value = serde_json::from_str(&json).expect("canonical JSON must be valid");
     assert_eq!(actual.pointer(pointer), Some(&expected), "{source}");
 }
 

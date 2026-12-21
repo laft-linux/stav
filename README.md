@@ -1,6 +1,6 @@
 # Stav
 
-Stav is a statically typed, eager and total configuration language. A program is a set of `.stav` files written in block syntax. Stav type checks the whole program before it evaluates anything, merges the contributions of every file by priority, and produces a value that renders to JSON, TOML or YAML or converts to Rust types through serde.
+Stav is a statically typed, eager and total configuration language. A program is a set of `.stav` files written in block syntax. Stav type checks the whole program before it evaluates anything, merges the contributions of every file by priority, and produces a value that hosts can read through serde. JSON, TOML and YAML output is available for values those formats can express.
 
 - **Total.** Under the default `config` profile, evaluation always terminates. Functions cannot call themselves, types cannot be recursive and loops run over finite collections. Step, size and depth limits stop evaluations that are finite but too large, and they bound the `script` profile, which allows recursion.
 - **Deterministic.** Evaluation reads only what the host provides, and the `stav` command provides nothing but the source files. The same inputs give the same value, byte for byte. A host that registers a function that is not deterministic, such as one that reads the clock, learns when a program uses it.
@@ -85,6 +85,8 @@ This installs the `stav` command. Building it needs Rust 1.89 or newer.
 - `stav check <ENTRY>` type checks a program and reports its errors and warnings.
 - `stav fetch [DIR]` downloads the dependencies of a package's `stav.pkg.stav` into the cache and writes `stav.lock.stav`. `--update [NAME]` re-resolves them.
 - `stav eval <ENTRY>` type checks and evaluates a program and prints its value as JSON. `-o toml` and `-o yaml` select another format, `--canonical` prints canonical JSON (RFC 8785) on one line, and `--path upstreams.dev` prints a single attribute.
+
+A `Bytes` field holds arbitrary bytes, including invalid UTF-8. Hosts can read it as `Vec<u8>` or write it as a byte literal with the checked Stav source renderer. JSON, TOML and YAML output report the path of a `Bytes` value anywhere in the selected output.
 
 `check` and `eval` take the root struct `Root` from the entry file, and `--root` names another one. Imports and part files cannot leave the directory of the entry file unless `--root-dir` names a wider one. `--std <DIR>` serves the modules `std/<name>` from the files `<DIR>/<name>.stav`. `--message-format json` writes diagnostics as one JSON object per line.
 

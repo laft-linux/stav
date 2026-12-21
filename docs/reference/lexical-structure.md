@@ -1,6 +1,6 @@
 # Lexical structure
 
-This page describes how Stav source text is split into tokens: the encoding of a file, comments, names, numbers, strings and paths, and where a line break ends a statement.
+This page describes how Stav source text is split into tokens: the encoding of a file, comments, names, numbers, strings, byte literals and paths, and where a line break ends a statement.
 
 ## Source files
 
@@ -155,7 +155,7 @@ port = 1
 
 `absent` is a keyword because it deletes a map entry instead of giving a value.
 
-The names of the built-in types are not keywords, and most are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301). The names added later, `FnName` and `Result`, are not reserved: a declaration shadows them, with warning [W0301](/reference/error-codes#w0301).
+The names of the built-in types are not keywords, and most are reserved. Declaring a struct or a sum type named `Bool`, `Int`, `Float`, `Str`, `Path`, `Data`, `List`, `Set`, `Map`, `Option`, `Ref`, `Part` or `Fn` is [E0301](/reference/error-codes#e0301). A declaration named `Bytes`, `FnName` or `Result` shadows the built-in type in that file, with warning [W0301](/reference/error-codes#w0301).
 
 ## Symbol words
 
@@ -426,7 +426,7 @@ script  = r#"""
 | a symbol type | the canonical text of the symbol |
 | `Ref<T>` | the label the reference names |
 
-Any other type is [E0421](/reference/error-codes#e0421). To insert a list, join it into a string first with [`join`](/reference/builtins). Line breaks inside `#{ }` are ignored, so a long expression may span several lines.
+Any other type is [E0421](/reference/error-codes#e0421). To insert UTF-8 bytes, first handle the result of [`decodeUtf8`](/reference/builtins#conversion) and interpolate the decoded string. To insert a list, join it into a string first with [`join`](/reference/builtins). Line breaks inside `#{ }` are ignored, so a long expression may span several lines.
 
 <!-- file: interpolation.stav -->
 
@@ -476,6 +476,37 @@ text = "#{1} #{-2} #{2.5} #{0.1} #{1e-7} #{true} #{Level.warn} #{join(hosts, ","
 {
   "text": "1 -2 2.5 0.1 1e-7 true warn a,b"
 }
+```
+
+## Byte literals
+
+Both forms produce a value of type `Bytes`. The prefix touches the opening quote, and the closing quote must be on the same line. In a block header, a quote touching the block name `b` or `b64` starts a string label, and in an expression the same prefix starts a byte literal.
+
+| Form | Contents |
+|---|---|
+| `b"..."` | Printable ASCII from space through `~`, with `\xNN` for any byte. Each escape takes exactly two hexadecimal digits. Write `\x22` for `"` and `\x5c` for `\`. |
+| `b64"..."` | Standard base64 with `+` and `/`, zero pad bits and the required `=` padding. Whitespace is an error. |
+
+`b""` is empty. In `b"#{x}"` the four characters between the quotes are literal bytes. Neither form interpolates. An invalid byte literal is [E0115](/reference/error-codes#e0115).
+
+The formatter and the checked Stav source renderer use the shorter spelling, counting the prefix, quotes, escapes and padding. In the escaped spelling they leave printable ASCII as written except for the quote and backslash, and use lowercase hex digits for every escape. On a tie they use the escaped spelling.
+
+Here the two NUL bytes take less space in base64. For NUL followed by `ab`, both spellings take nine characters.
+
+<!-- file: literals.stav -->
+
+```stav
+let empty = b64""
+let zeroes = b"\x00\x00"
+let tied = b64"AGFi"
+```
+
+<!-- run: fmt - < literals.stav -->
+
+```stav
+let empty = b""
+let zeroes = b64"AAA="
+let tied = b"\x00ab"
 ```
 
 ## Path literals

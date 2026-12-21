@@ -2457,3 +2457,50 @@ proptest! {
         assert_valid_tree(&parts.concat());
     }
 }
+
+#[test]
+fn compact_block_labels_check_as_strings() {
+    use crate::{Host, ImportRoot, MemoryLoader, RootSpec};
+
+    let source = r##"
+struct Item {}
+struct Root {
+  first: Map<Str, Item> = {} block b
+  second: Map<Str, Item> = {} block b64
+}
+b"x" {}
+b64"x" {}
+if let x = true, y = x in y { b"escaped\n" {}, b64"#{ "nested" }" {} }
+b r#"raw\n"# {}
+"##;
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let value = crate::check(&host, &root)
+        .unwrap()
+        .eval(&crate::Limits::default())
+        .unwrap();
+    let first = value.value().get("first").unwrap();
+    let second = value.value().get("second").unwrap();
+    for key in ["x", "escaped\n", r"raw\n"] {
+        assert!(first.get(key).is_some(), "{key:?}");
+    }
+    for key in ["x", "nested"] {
+        assert!(second.get(key).is_some(), "{key:?}");
+    }
+}
+
+#[test]
+fn byte_expressions_before_braces_keep_their_escape_rules() {
+    for source in [
+        r#"if b"\n" {}"#,
+        "if x ==\n b\"\\n\" {}",
+        r#"value = match b64"x" { _ => 0 }"#,
+        r#"value = if true { b"\n" } else { b"" }"#,
+    ] {
+        assert_eq!(codes(source), ["E0115"], "{source}");
+    }
+}

@@ -30,7 +30,7 @@ Diagnostics always go to standard error, and values and file lists to standard o
 
 ## `stav fmt`
 
-`stav fmt` rewrites files in their canonical layout.
+`stav fmt` rewrites files in their canonical layout and uses the [canonical spelling](/reference/lexical-structure#byte-literals) for byte literals.
 
 ```sh
 stav fmt app.stav lib/       # format files and directories in place
@@ -228,6 +228,8 @@ A path that names no attribute is [`E0805`](/reference/error-codes#e0805):
 ```text
 error[E0805]: there is no attribute `owner`
 ```
+
+JSON (including `--canonical`), TOML and YAML all refuse a `Bytes` value anywhere in the selected output. The diagnostic names its path, and the command prints no partial document.
 
 TOML needs a table at the top, so an attribute that is not a struct or a map cannot be printed as TOML ([`E0804`](/reference/error-codes#e0804)):
 

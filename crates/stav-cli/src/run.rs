@@ -484,8 +484,7 @@ pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
         Err(error) => {
             writeln!(
                 io::stderr().lock(),
-                "error: cannot render the result as {format}: {}",
-                error.message
+                "error: cannot render the result as {format}: {error}"
             )?;
             Ok(Status::Failure)
         }
@@ -551,20 +550,14 @@ pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
         }
     };
     let contributions = evaluated.contributions(&args.path);
-    let value = evaluated.value_at(&args.path);
-    if contributions.is_empty()
-        && let Err(diagnostics) = &value
-    {
-        emitter.diagnostics(diagnostics)?;
-        return Ok(Status::Failure);
-    }
-    if let Ok(value) = &value {
-        writeln!(
-            io::stdout().lock(),
-            "{} = {}",
-            args.path,
-            value.to_canonical_json()
-        )?;
+    match evaluated.render_canonical_at(&args.path) {
+        Ok(text) => writeln!(io::stdout().lock(), "{} = {text}", args.path)?,
+        // Hidden fields and deleted entries still have contributions to explain.
+        Err(_) if !contributions.is_empty() && evaluated.value_at(&args.path).is_err() => {}
+        Err(diagnostics) => {
+            emitter.diagnostics(&diagnostics)?;
+            return Ok(Status::Failure);
+        }
     }
     let diagnostics = evaluated.diagnostics([]);
     emitter.why(&diagnostics, &contributions)?;
@@ -739,7 +732,7 @@ fn entry_location(entry: &Path) -> Result<PathBuf, (&Path, io::Error)> {
 fn render(evaluated: &Evaluated, args: &EvalArgs) -> Result<String, Diagnostics> {
     let path = args.path.clone().unwrap_or_default();
     if args.canonical {
-        let mut text = evaluated.value_at(&path)?.to_canonical_json();
+        let mut text = evaluated.render_canonical_at(&path)?;
         text.push('\n');
         return Ok(text);
     }

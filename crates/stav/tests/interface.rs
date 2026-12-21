@@ -164,6 +164,163 @@ fn a_file_checks_against_an_interface_as_against_the_host() {
     assert!(checked.is_ok(), "{}", checked.err().unwrap());
 }
 
+fn bytes_root(source: &str) -> (MemoryLoader, RootSpec) {
+    let loader = MemoryLoader::new().with_file("etc/lib.stav", source);
+    let root = RootSpec::library(vec!["etc/lib.stav".into()], vec![ImportRoot::new("etc")]);
+    (loader, root)
+}
+
+#[test]
+fn shadowed_byte_signatures_use_an_existing_alias() {
+    let source = r#"import "app/io" as io
+let data = io.current().copy([b"abc"])
+let length = len(data ?? b"")
+let number: io.Bytes = io.number
+"#;
+    for (prelude, module, spelling) in [
+        (
+            "type Packet = Bytes",
+            "type Bytes = Int\nlet number = 7",
+            "Packet",
+        ),
+        (
+            "type Packet<T> = Bytes",
+            "type Bytes = Int\nlet number = 7",
+            "Packet<Data>",
+        ),
+        (
+            "",
+            "import \"app/types\" as t\ntype Bytes = Int\nlet number = t.n",
+            "t.Raw",
+        ),
+        (
+            "",
+            "import \"app/types\" as t\ntype Bytes = t.Raw\nlet number = b\"ok\"",
+            "Bytes",
+        ),
+    ] {
+        let (loader, root) = bytes_root(source);
+        let mut builder = HostBuilder::new(loader);
+        builder.prelude.push(Source::new("types.stav", prelude));
+        builder
+            .module("app/types")
+            .source("type Raw = Bytes\nlet n = 1");
+        builder
+            .module("app/io")
+            .source(module)
+            .function("current", HostFn::new(|| Ok(Capability::new(Buffer))))
+            .opaque::<Buffer>("Buffer")
+            .method(
+                "copy",
+                HostFn::new(|_: Capability<Buffer>, v: Vec<Box<[u8]>>| Ok(v.into_iter().next())),
+            );
+        let host = builder.build().unwrap();
+        check(&host, &root).unwrap();
+        let text = host.interface(&root).unwrap();
+        assert!(
+            text.contains(&format!(
+                "fn Buffer.copy(List<{spelling}>) -> Option<{spelling}>"
+            )),
+            "{text}"
+        );
+        check_library(&text, source).unwrap();
+
+        let wrong = source.replace("[b\"abc\"]", "[7]");
+        let (loader, _) = bytes_root(&wrong);
+        let mut host = host;
+        host.loader = Box::new(loader);
+        let live = check(&host, &root).unwrap_err();
+        let exported = check_library(&text, &wrong).unwrap_err();
+        assert!(codes(&live).contains(&"E0401"), "{live}");
+        assert_eq!(codes(&live), codes(&exported));
+    }
+}
+
+#[test]
+fn unspellable_byte_arguments_and_results_stop_export() {
+    for prelude in [true, false] {
+        for result in [true, false] {
+            let source = if result {
+                "import \"app/io\" as io\nlet n = len(io.bytes() ?? b\"\")"
+            } else {
+                "import \"app/io\" as io\nlet n = io.bytes([b\"\"])"
+            };
+            let (loader, root) = bytes_root(source);
+            let mut builder = HostBuilder::new(loader);
+            if prelude {
+                builder
+                    .prelude
+                    .push(Source::new("types.stav", "type Bytes = Int"));
+            } else {
+                builder.module("app/io").source("type Bytes = Int");
+            }
+            if result {
+                builder
+                    .module("app/io")
+                    .function("bytes", HostFn::new(|| Ok(Some(Box::<[u8]>::default()))));
+            } else {
+                builder
+                    .module("app/io")
+                    .function("bytes", HostFn::new(|_: Vec<Box<[u8]>>| Ok(1_i64)));
+            }
+            let host = builder.build().unwrap();
+            check(&host, &root).unwrap();
+            assert_eq!(
+                host.interface(&root).unwrap_err().to_string(),
+                "cannot export `app/io::bytes`: `Bytes` is shadowed and no visible alias preserves the built-in type for callers"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unused_import_cannot_supply_the_only_spelling_of_bytes() {
+    let source = "import \"app/io\" as io\nlet n = len(io.read())";
+    let (loader, root) = bytes_root(source);
+    let mut builder = HostBuilder::new(loader);
+    builder.module("app/types").source("type Raw = Bytes");
+    builder
+        .module("app/io")
+        .source("import \"app/types\" as types\ntype Bytes = Int")
+        .function("read", HostFn::new(|| Ok(Box::<[u8]>::default())));
+    let host = builder.build().unwrap();
+    check(&host, &root).unwrap();
+    let error = host.interface(&root).unwrap_err();
+    assert!(error.to_string().contains("app/io::read"), "{error}");
+}
+
+#[test]
+fn an_opaque_bytes_name_and_builtin_bytes_keep_their_separate_scopes() {
+    let source = r#"import "app/handles" as handles
+import "app/io" as io
+let handle: handles.Bytes = handles.open()
+let n = len(io.echo(handles.read(handle)))
+"#;
+    let (loader, root) = bytes_root(source);
+    let mut builder = HostBuilder::new(loader);
+    builder
+        .prelude
+        .push(Source::new("types.stav", "type Payload = Bytes"));
+    builder
+        .module("app/handles")
+        .opaque::<Buffer>("Bytes")
+        .function("open", HostFn::new(|| Ok(Capability::new(Buffer))))
+        .function(
+            "read",
+            HostFn::new(|_: Capability<Buffer>| Ok(Box::<[u8]>::default())),
+        );
+    builder
+        .module("app/io")
+        .function("echo", HostFn::new(|data: Box<[u8]>| Ok(data)));
+    let host = builder.build().unwrap();
+    check(&host, &root).unwrap();
+    let text = host.interface(&root).unwrap();
+    check_library(&text, source).unwrap();
+    assert!(text.contains("fn open() -> Bytes"), "{text}");
+    assert!(text.contains("fn read(Bytes) -> Payload"), "{text}");
+    assert!(text.contains("fn echo(Bytes) -> Bytes"), "{text}");
+}
+
 #[test]
 fn a_type_error_against_an_interface_is_reported() {
     let text = interface();
@@ -522,7 +679,7 @@ fn a_parameter_name_may_start_with_an_uppercase_letter() {
     let value = checked
         .eval(&stav::Limits::default())
         .expect("it evaluates");
-    assert_eq!(value.value().to_canonical_json(), "{\"a\":2}");
+    assert_eq!(value.value().to_canonical_json().unwrap(), "{\"a\":2}");
 }
 
 #[test]

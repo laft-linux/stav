@@ -716,3 +716,19 @@ fn every_body_is_compared_on_its_own() {
         ["`a` is already set in this body"]
     );
 }
+
+#[test]
+fn byte_literals_retain_their_source_spelling_as_scalar_expressions() {
+    for spelling in [r#"b"\xFF""#, r#"b64"/w==""#] {
+        let parsed = parse(&format!("x = {spelling}"));
+        assert!(parsed.diagnostics.is_empty());
+        let Some(Item::Stmt(Stmt::Attr(attr))) = parsed.file().items().next() else {
+            panic!("expected an attribute");
+        };
+        let Some(Expr::Literal(literal)) = attr.value() else {
+            panic!("expected a literal expression");
+        };
+        assert_eq!(literal.kind(), Some(LiteralKind::Bytes));
+        assert_eq!(text(literal.token()), spelling);
+    }
+}

@@ -351,8 +351,9 @@ fn canonical(text: &str) -> Result<String, String> {
     let checked = check(&fixture.host, &fixture.root).map_err(|d| d.to_string())?;
     checked
         .eval(&fixture.limits)
-        .map(|e| e.to_canonical_json())
-        .map_err(|d| d.to_string())
+        .map_err(|d| d.to_string())?
+        .to_canonical_json()
+        .map_err(|error| error.to_string())
 }
 
 fn evaluate(text: &str) -> stav::Evaluated {
@@ -431,7 +432,8 @@ fn renderings_parse_back_to_the_same_data() {
         let text = fs::read_to_string(&path).expect("the fixture is readable");
         let evaluated = evaluate(&text);
         let expected = numeric(
-            serde_json::from_str(&evaluated.to_canonical_json()).expect("canonical JSON parses"),
+            serde_json::from_str(&evaluated.to_canonical_json().unwrap())
+                .expect("canonical JSON parses"),
         );
         let json = numeric(
             serde_json::from_str(&evaluated.render(Format::Json).expect("JSON renders"))
@@ -462,7 +464,7 @@ fn renderings_parse_back_to_the_same_data() {
 fn paths_render_relative_to_their_import_root_and_convert_to_host_paths() {
     let evaluated = evaluate("struct Root { p: Path = ./files/x.conf, r: Path = ./ }\n");
     assert_eq!(
-        evaluated.to_canonical_json(),
+        evaluated.to_canonical_json().unwrap(),
         r#"{"p":"./files/x.conf","r":"."}"#
     );
     let p: PathBuf = evaluated
@@ -807,7 +809,8 @@ fn contributions_at_a_deleted_entry_and_at_a_removal_that_removed_nothing() {
         evaluated
             .value_at(&"ports".parse().unwrap())
             .unwrap()
-            .to_canonical_json(),
+            .to_canonical_json()
+            .unwrap(),
         "[]"
     );
 }
@@ -967,7 +970,7 @@ fn one_check_evaluates_with_different_host_values() {
         .eval(&Limits::default())
         .expect("the program evaluates");
     assert_eq!(
-        plain.to_canonical_json(),
+        plain.to_canonical_json().unwrap(),
         r#"{"features":[],"jobs":2,"triple":"x86_64-linux"}"#
     );
     let targets = [
@@ -997,7 +1000,7 @@ fn one_check_evaluates_with_different_host_values() {
         let evaluated = checked
             .eval_with(&Limits::default(), &values)
             .expect("the program evaluates");
-        assert_eq!(evaluated.to_canonical_json(), expected);
+        assert_eq!(evaluated.to_canonical_json().unwrap(), expected);
     }
 }
 
@@ -1056,7 +1059,7 @@ fn host_values_for_modules_the_program_does_not_import_are_ignored() {
         .eval_with(&Limits::default(), &values)
         .expect("the values are ignored");
     assert_eq!(
-        evaluated.to_canonical_json(),
+        evaluated.to_canonical_json().unwrap(),
         r#"{"features":[],"jobs":2,"triple":"x86_64-linux"}"#
     );
 }
@@ -1116,7 +1119,7 @@ fn host_struct_values_take_the_defaults_of_omitted_fields() {
         let evaluated = checked
             .eval_with(&Limits::default(), &values)
             .expect("the program evaluates");
-        assert_eq!(evaluated.to_canonical_json(), expected);
+        assert_eq!(evaluated.to_canonical_json().unwrap(), expected);
     }
 }
 
@@ -1225,7 +1228,7 @@ fn long_chains_of_equal_parts_merge_once_without_overflowing_the_stack() {
                 include chain(2000)\ninclude chain(2000)\n";
     let json = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
-        .spawn(move || evaluate(text).to_canonical_json())
+        .spawn(move || evaluate(text).to_canonical_json().unwrap())
         .expect("the thread starts")
         .join()
         .expect("evaluation does not overflow the stack");
@@ -1313,7 +1316,9 @@ mod random {
         let fixture = fixture(text);
         let checked = check(&fixture.host, &fixture.root).ok()?;
         Some(match checked.eval(&fixture.limits) {
-            Ok(evaluated) => evaluated.to_canonical_json(),
+            Ok(evaluated) => evaluated
+                .to_canonical_json()
+                .expect("the generated root contains only JSON-compatible values"),
             Err(diagnostics) => diagnostics.to_string(),
         })
     }

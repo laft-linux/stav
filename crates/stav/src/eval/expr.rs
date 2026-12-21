@@ -428,6 +428,13 @@ impl<'c> Eval<'c> {
                     Val::Int(value)
                 }
             }
+            LiteralKind::Bytes => {
+                let len = crate::bytes::decoded_len(text).ok_or_else(bug)?;
+                let mut bytes = self.byte_buffer(len, at)?;
+                crate::bytes::decode_into(text, &mut bytes)
+                    .ok_or_else(|| self.bug(cx.file, at.span, "a literal is malformed"))?;
+                Val::Bytes(Rc::new(bytes))
+            }
             LiteralKind::Float => Val::Float(parse_float(text).ok_or_else(bug)?),
             LiteralKind::True => Val::Bool(true),
             LiteralKind::False => Val::Bool(false),
@@ -674,7 +681,7 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Evaluates a slice of a list or a string. A bound left out is the
+    /// Evaluates a slice of a list, string or byte sequence. A bound left out is the
     /// start or the end of the collection.
     fn sliced(
         &mut self,
@@ -683,7 +690,11 @@ impl<'c> Eval<'c> {
         bounds: [Option<Val>; 2],
         at: SourceSpan,
     ) -> R<Val> {
-        let is_str = matches!(base, Val::Str(_));
+        let unit = match &base {
+            Val::Bytes(_) => "bytes",
+            Val::Str(_) => "characters",
+            _ => "elements",
+        };
         let len = length(&base);
         let [start, end] = bounds;
         let start = start.unwrap_or(Val::Int(0));
@@ -692,13 +703,12 @@ impl<'c> Eval<'c> {
             return Err(self.bug(cx.file, at.span, "a slice has the wrong bounds"));
         };
         let out_of_range = || {
-            let what = if is_str { "characters" } else { "elements" };
             self.stop(
                 at,
                 Diagnostic::error(
                     "E0604",
                     at.span,
-                    format!("the slice {start}..{end} is out of range for {len} {what}"),
+                    format!("the slice {start}..{end} is out of range for {len} {unit}"),
                 )
                 .with_help(format!(
                     "the bounds must satisfy 0 <= start <= end <= {len}"
@@ -712,6 +722,7 @@ impl<'c> Eval<'c> {
             return Err(out_of_range());
         }
         match &base {
+            Val::Bytes(bytes) => self.new_bytes(&bytes[start..end], at),
             Val::List(list) => self.new_list(list.items[start..end].to_vec(), at),
             Val::Str(s) => {
                 let text: String = s.chars().skip(start).take(end - start).collect();
@@ -876,13 +887,23 @@ impl<'c> Eval<'c> {
         let a = self.expr(cx, lhs)?;
         let b = self.expr(cx, rhs)?;
         match op {
-            BinaryOp::Eq => Ok(Val::Bool(a.equals(&b))),
-            BinaryOp::NotEq => Ok(Val::Bool(!a.equals(&b))),
+            BinaryOp::Eq => Ok(Val::Bool(self.equals(&a, &b, op_at)?)),
+            BinaryOp::NotEq => Ok(Val::Bool(!self.equals(&a, &b, op_at)?)),
             BinaryOp::Lt => Ok(Val::Bool(a.order(&b).is_lt())),
             BinaryOp::LtEq => Ok(Val::Bool(a.order(&b).is_le())),
             BinaryOp::Gt => Ok(Val::Bool(a.order(&b).is_gt())),
             BinaryOp::GtEq => Ok(Val::Bool(a.order(&b).is_ge())),
             BinaryOp::Concat => match (&a, &b) {
+                (Val::Bytes(x), Val::Bytes(y)) => {
+                    let len = x
+                        .len()
+                        .checked_add(y.len())
+                        .ok_or_else(|| self.size_limit(at))?;
+                    let mut bytes = self.byte_buffer(len, at)?;
+                    bytes.extend_from_slice(x);
+                    bytes.extend_from_slice(y);
+                    Ok(Val::Bytes(Rc::new(bytes)))
+                }
                 (Val::Str(x), Val::Str(y)) => {
                     self.reserve_str(x.len().saturating_add(y.len()), at)?;
                     self.new_str(format!("{x}{y}"), at)

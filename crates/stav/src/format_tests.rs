@@ -860,3 +860,85 @@ fn a_long_alias_breaks_inside_its_type_without_a_bar() {
         "type Name = Str where matches(\n  r\"[a-z][a-z0-9_-]*[a-z0-9]\",\n) && nonEmpty && isLowercaseAndShortEnoughForUs\n"
     );
 }
+
+#[test]
+fn byte_literals_format_canonically_and_keep_string_layout() {
+    let source = r##"x=[b64"YQ==",b"\x00\x00",b64"AGFi",b"\xFF"][0..2]
+y=" b64\"YQ==\" #{ len( b64"YQ==" ) } "
+"##;
+    let expected = r##"x = [b"a", b64"AAA=", b"\x00ab", b"\xff"][0..2]
+y = " b64\"YQ==\" #{ len( b"a" ) } "
+"##;
+    let formatted = format(source).expect("valid literals");
+    assert_eq!(formatted, expected);
+    assert_eq!(
+        format(&formatted).expect("valid formatted literals"),
+        expected
+    );
+}
+
+#[test]
+fn byte_literals_preserve_mebibyte_payloads_through_formatting() {
+    fn check(bytes: &[u8]) {
+        let literal = crate::bytes::literal(bytes);
+        let source = format!("payload = {literal}\n");
+        let formatted = format(&source).expect("valid byte literal");
+        assert_eq!(formatted, source);
+        let lexed = crate::lex(&formatted);
+        assert!(lexed.diagnostics.is_empty());
+        let token = lexed
+            .tokens
+            .iter()
+            .find(|token| token.kind == TokenKind::Bytes)
+            .expect("the payload is a byte literal");
+        assert_eq!(
+            crate::bytes::decode(token.text(&formatted)).as_deref(),
+            Some(bytes)
+        );
+    }
+
+    let mut sequence = vec![0; 1024 * 1024];
+    for byte in [0, b'"', b'\\'] {
+        sequence.fill(byte);
+        check(&sequence);
+    }
+    blake3::Hasher::new().finalize_xof().fill(&mut sequence);
+    check(&sequence);
+}
+
+#[test]
+fn compact_block_labels_format_like_spaced_string_labels() {
+    for name in ["b", "b64"] {
+        for label in [
+            r#""x""#,
+            r#""YQ==""#,
+            r#""say \"hello\"\n""#,
+            r##""#{ "quoted" }""##,
+            r##""#{ f(part { b64"say \"hello\"" {} }, b"#{") }""##,
+            "\"\"\"\nlabel\n\"\"\"",
+        ] {
+            let spaced = format!("{name} {label} {{}}");
+            let compact = format!("{name}{label} {{}}");
+            assert_eq!(fmt(&compact), fmt(&spaced));
+        }
+    }
+}
+
+#[test]
+fn struct_checks_keep_byte_literals_in_conditional_branches() {
+    let predicate =
+        r#"if true { b64"I3s=".len() == 2 } else { if "" == "" { true } else { false } }"#;
+    for declaration in [
+        "struct Plain {",
+        "struct Pair<A, B> { a: A, b: B,",
+        "struct Nested<A,\n B> { check: Map<A, List<B>>,",
+    ] {
+        let source = format!(r#"{declaration} check {predicate} : "bad" }}"#);
+        let formatted = format(&source).expect("the check parses");
+        assert!(formatted.contains(r##"b"#{""##));
+        assert_eq!(
+            format(&formatted).expect("the formatted check parses"),
+            formatted
+        );
+    }
+}

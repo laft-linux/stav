@@ -1438,3 +1438,91 @@ proptest! {
         assert_lossless(&parts.concat());
     }
 }
+
+#[test]
+fn byte_literals_are_single_tokens_only_after_an_exact_prefix() {
+    use TokenKind as T;
+    let source = r##"b"$#{}" b64"+/8=" b b64 xb"txt" b64x"txt" ./b"txt" r#"b"txt""#"##;
+    let lexed = lex(source);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    assert_eq!(
+        lexed
+            .tokens
+            .iter()
+            .filter(|t| t.kind == T::Bytes)
+            .map(|t| t.text(source))
+            .collect::<Vec<_>>(),
+        [r##"b"$#{}""##, r#"b64"+/8=""#]
+    );
+    assert_lossless(source);
+}
+
+#[test]
+fn byte_literals_report_precise_spans_and_recover_at_the_next_line() {
+    for (source, bad) in [
+        (r#"b"a\x7!z""#, r"\x7!"),
+        (r#"b"a\"z""#, r#"\""#),
+        ("b\"λ\"", "λ"),
+        ("b\"a\tb\"", "\t"),
+        ("b\"\u{7f}\"", "\u{7f}"),
+        ("b64\"AAλA\"", "λ"),
+        ("b64\"AB==\"", "B"),
+        ("b\"abc", "b\""),
+        ("b64\"YWJj", "b64\""),
+    ] {
+        let combined = format!("{source}\nx = 1");
+        assert_lossless(&combined);
+        let lexed = lex(&combined);
+        assert_eq!(lexed.diagnostics.len(), 1, "{combined:?}");
+        let error = &lexed.diagnostics[0];
+        assert_eq!(error.code, "E0115");
+        assert_eq!(&combined[error.span.range()], bad, "{combined:?}");
+        assert_eq!(lexed.tokens[0].text(&combined), source);
+        assert_eq!(lexed.tokens[1].kind, TokenKind::Newline);
+        assert_eq!(lexed.tokens[2].kind, TokenKind::Ident);
+    }
+}
+
+#[test]
+fn byte_expressions_keep_literal_interpolation_markers_beside_blocks() {
+    for source in [
+        r##"x = if true { b"#{" } else { if ref == b"}" { b"" } else { b"" } }
+b64"say \"hello\"" {}"##,
+        r##"for x in if true { b"#{" } else { if ref == b"}" { b"" } else { b"" } } { b"x" {} }"##,
+        r##"x = let a = 1, b = a
+in if true { b"#{" } else { if ref == b"}" { b"" } else { b"" } }, b64"x" {}"##,
+    ] {
+        let lexed = lex(source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{source}: {:?}",
+            lexed.diagnostics
+        );
+        let literals: Vec<_> = lexed
+            .tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Bytes)
+            .map(|t| t.text(source))
+            .collect();
+        assert_eq!(
+            literals,
+            [r##"b"#{""##, r#"b"}""#, r#"b"""#, r#"b"""#],
+            "{source}"
+        );
+        assert_lossless(source);
+    }
+}
+
+#[test]
+fn adjacent_interpolated_blocks_keep_their_byte_fields() {
+    let block = r##"b64"#{ "x" }" { v = b"#{" }"##;
+    let source = vec![block; 4096].join(", ");
+    let lexed = lex(&source);
+    assert!(lexed.diagnostics.is_empty());
+    let count = lexed
+        .tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Bytes && t.text(&source) == r##"b"#{""##)
+        .count();
+    assert_eq!(count, 4096);
+}

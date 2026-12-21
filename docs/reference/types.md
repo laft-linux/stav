@@ -10,6 +10,7 @@ Every Stav expression has a type, and the whole program is type checked before a
 | `Int` | signed 64-bit integers | overflow is [E0601](/reference/error-codes#e0601) |
 | `Float` | finite binary64 numbers | a result that is not finite is [E0602](/reference/error-codes#e0602) |
 | `Str` | UTF-8 strings | |
+| `Bytes` | finite sequences of arbitrary bytes | see [byte literals](/reference/lexical-structure#byte-literals) |
 | `Path` | paths inside an import root | see the spelling in source and output under [path literals](/reference/lexical-structure#path-literals) |
 | `Data` | any data value | see [`Data`](#data) |
 | `List<T>` | ordered sequences | |
@@ -54,7 +55,7 @@ A type is identified by the file that declares it and its name, so a type import
 
 ## Key types
 
-A key type can be a `Set` element. Key types are `Bool`, `Int`, `Str`, `Path`, sum types whose variants have no payload, symbol types and `Ref<T>`. `Float`, collections, structs and sum types with payloads are not key types.
+A key type can be a `Set` element. Key types are `Bool`, `Int`, `Str`, `Path`, sum types whose variants have no payload, symbol types and `Ref<T>`. `Float`, `Bytes`, collections, structs and sum types with payloads are not key types.
 
 Map keys are stricter. A map key is `Str` or a sum type whose variants have no payload. Anything else is [E0411](/reference/error-codes#e0411):
 
@@ -496,7 +497,9 @@ A value changes its type implicitly only where an expected type asks for it, and
 | any data value | `Data` | see [`Data`](#data) |
 | an identifier or `alias.name` naming a top-level function | `FnName<F>` | the function's name |
 
-There are no other conversions. An `Int` never becomes a `Str`, and arithmetic never mixes `Int` and `Float` ([E0431](/reference/error-codes#e0431)). Use [`toFloat`, `toInt` and `toStr`](/reference/builtins) to convert explicitly.
+`Bytes`, `Str` and `List<Int>` are distinct types. Passing a `Str` where `Bytes` is expected or a `Bytes` where `Str` is expected is [E0401](/reference/error-codes#e0401). Converting between bytes and text requires [`encodeUtf8` or `decodeUtf8`](/reference/builtins#conversion).
+
+There are no other implicit conversions. An `Int` never becomes a `Str`, and arithmetic never mixes `Int` and `Float` ([E0431](/reference/error-codes#e0431)). Use [`toFloat`, `toInt` and `toStr`](/reference/builtins) to convert explicitly.
 
 <!-- file: coercions.stav -->
 
@@ -678,7 +681,7 @@ error[E0802]: `units.api.after` refers to `cahce`, which is not a declared `unit
 
 - Functions, parts and capabilities cannot be stored in `Data`. The [Stav source renderer](/guide/embedding#check-evaluate-read) supports plain values in a `Data` field and reports [E0807](/reference/error-codes#e0807) for unsupported shapes.
 - Where `Data` is expected, literals are checked element by element against `Data`, so lists and maps may mix types. The identifier keys of such a map literal are strings.
-- `none` is a valid `Data` value.
+- Both `none` and byte sequences fit `Data`. Bytes keep their contents, including invalid UTF-8. JSON, TOML and YAML output report an error if a `Data` value contains bytes at any depth.
 - A `Data` value can be stored, merged, compared and rendered, and nothing else. It has no fields and no operators, and it cannot be matched.
 - Two `Data` values merge by their shape: maps merge per key, lists concatenate and scalars follow priorities. The details are on the [merging](/reference/merging) page.
 

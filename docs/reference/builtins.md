@@ -1,6 +1,6 @@
 # Builtins
 
-Stav has 50 built-in functions. They are in scope in every file without an import, and they are the only generic functions in the language: the types of their earlier arguments decide what the later ones are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
+Built-in functions are in scope in every file without an import. For a generic builtin, the types of earlier arguments decide what later arguments are checked against. Every builtin is total. Where a result may not exist, such as the first element of an empty list, the builtin returns an `Option` instead of failing.
 
 ## Calling builtins
 
@@ -97,11 +97,54 @@ error[E0608]: evaluation failed: production needs an explicit port
 | `toStr<T>(x: T) -> Str` | The text of `x`, the same text that `#{x}` interpolates. `T` is `Str`, `Int`, `Float`, `Bool`, a sum type without payloads, a symbol type or `Ref<U>`. |
 | `toFloat(x: Int) -> Float` | The nearest `Float`. |
 | `toInt(x: Float) -> Int` | `x` truncated toward zero. A result outside the range of `Int` is [`E0601`](/reference/error-codes#e0601). |
+| `encodeUtf8(s: Str) -> Bytes` | The UTF-8 bytes of `s`. |
+| `decodeUtf8(b: Bytes) -> Result<Str, Str>` | `ok` with the decoded text for valid UTF-8, or `err` with a message for invalid UTF-8. |
 | `parseInt(s: Str) -> Option<Int>` | The decimal integer in `s`, or `none`. |
+
+For bare calls to `encodeUtf8` or `decodeUtf8`, a host symbol constructor of the same name takes precedence over the builtin. For method calls on an opaque value, a method of that name on the receiver's type takes precedence over the builtin.
 
 `toStr` writes integers in decimal, floats in the shortest form that reads back as the same number, booleans as `true` or `false`, variants by name, symbols by their canonical text and references by their label. Any other type is [`E0421`](/reference/error-codes#e0421).
 
 `parseInt` accepts ASCII digits with an optional leading `-` and nothing else: no `+`, no spaces, no separators and no other bases. A number outside the range of `Int` gives `none`.
+
+The UTF-8 encoding of `é` takes two bytes. Cutting between them gives `err`.
+
+<!-- file: utf8.stav -->
+
+```stav
+struct Root {
+  length:    Int
+  prefix:    Result<Str, Str>
+  same:      Bool
+  truncated: Result<Str, Str>
+}
+
+let bytes = encodeUtf8("café") ++ b"!"
+
+length    = len(bytes)
+prefix    = decodeUtf8(bytes[..5])
+same      = bytes[3..5] == b64"w6k="
+truncated = decodeUtf8(bytes[..4])
+```
+
+<!-- run: eval utf8.stav -->
+
+```json
+{
+  "length": 6,
+  "prefix": {
+    "ok": {
+      "value": "café"
+    }
+  },
+  "same": true,
+  "truncated": {
+    "err": {
+      "error": "invalid UTF-8 at byte 3"
+    }
+  }
+}
+```
 
 <!-- file: conversion.stav -->
 
@@ -216,12 +259,13 @@ Parsing counts toward the [limits](/reference/totality#limits) like any other ev
 
 A struct field with an opaque field is built by the parse, so the parse [reads the opaque field](/guide/self#defaults-in-constructed-values) when the struct holds one.
 
-`toJson` writes canonical JSON as defined by RFC 8785: object keys in sorting order, no whitespace, one line and no final line feed. Integers are written exactly, also beyond the range a double holds without loss. It is the text that `stav eval --canonical` prints, without the line feed the command ends it with. A `none` is `null`, a variant without payload is its name and a variant with payload is an object with that one entry. `Data` accepts every type that has a JSON form: a struct, a map, a list, a set, a sum, an `Option`, a `Path`, a symbol, a `FnName`, a `Ref`, a scalar or `Data` itself.
+`toJson` writes canonical JSON as defined by RFC 8785: object keys in sorting order, no whitespace, one line and no final line feed. Integers are written exactly, also beyond the range a double holds without loss. It is the text that `stav eval --canonical` prints, without the line feed the command ends it with. A `none` is `null`, a variant without payload is its name and a variant with payload is an object with that one entry. A `Bytes` value fits `Data`, so passing it to `toJson` type checks. If the argument contains bytes, evaluation stops with [E0620](/reference/error-codes#e0620) and reports the path to the bytes, including nested fields, keys and list positions.
 
 ## Strings
 
 | Signature | Description |
 |---|---|
+| `len(b: Bytes) -> Int` | The number of bytes. |
 | `len(s: Str) -> Int` | The number of Unicode scalar values. Also counts the elements of a list, set or map. |
 | `nonEmpty(s: Str) -> Bool` | Whether `len(s)` is at least 1. Also takes a list, set or map. |
 | `join(xs: List<Str>, sep: Str) -> Str` | The elements of `xs` with `sep` between them. |

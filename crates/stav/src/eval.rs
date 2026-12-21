@@ -70,10 +70,12 @@ pub struct Limits {
     /// per key it checks for duplicates in a map literal or comprehension,
     /// one per entry of the `Data` maps it merges, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
-    /// matched against one. Crossing it is `E0611`.
+    /// matched against one. Comparing byte sequences costs a step per
+    /// 64 bytes examined. Crossing the limit is `E0611`.
     pub steps: u64,
-    /// The total size in bytes of the strings and collections evaluation
-    /// builds, counting every intermediate value. This bounds the memory
+    /// The total size in bytes of the strings, byte sequences and collections evaluation
+    /// builds, counting intermediate values and owned copies of byte
+    /// sequences passed to the host. This bounds the memory
     /// that live values can take. Crossing it is `E0612`.
     pub value_bytes: u64,
     /// The length in bytes of one string. Crossing it is `E0612`.
@@ -204,13 +206,14 @@ impl Drop for Evaluated {
     }
 }
 
-/// The fields of each struct that has a renamed or a hidden field: from
-/// the name of every field to its key in the value, or to `None`
-/// when it is hidden. A path names a field by its name, and the public
-/// value holds keys, so the table translates one into the other. A field
-/// whose key is its name is looked up as written.
+/// Declared field names and output keys for structs with renamed or hidden fields.
 #[derive(Debug, Clone, Default)]
-struct FieldKeys(BTreeMap<String, BTreeMap<String, Option<String>>>);
+struct FieldKeys {
+    /// Hidden fields have no key. Conflicting keys fall back to the declared name.
+    by_field: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// An output key has no source name if declarations disagree about which field wrote it.
+    by_key: BTreeMap<String, BTreeMap<String, Option<String>>>,
+}
 
 /// How a path step names a field of a struct that has a renamed or a
 /// hidden field.
@@ -237,7 +240,7 @@ impl FieldKeys {
             .filter(annotated)
             .map(|s| s.name.as_str())
             .collect();
-        let mut table: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+        let mut table = Self::default();
         for s in types
             .structs
             .iter()
@@ -255,7 +258,18 @@ impl FieldKeys {
                     (f.name.clone(), key)
                 })
                 .collect();
-            match table.entry(s.name.clone()) {
+            let sources = table.by_key.entry(s.name.clone()).or_default();
+            for (field, key) in &fields {
+                if let Some(key) = key {
+                    let source = sources
+                        .entry(key.clone())
+                        .or_insert_with(|| Some(field.clone()));
+                    if source.as_ref() != Some(field) {
+                        *source = None;
+                    }
+                }
+            }
+            match table.by_field.entry(s.name.clone()) {
                 Entry::Vacant(e) => {
                     e.insert(fields);
                 }
@@ -274,7 +288,7 @@ impl FieldKeys {
                 }
             }
         }
-        Self(table)
+        table
     }
 
     /// Returns how to look up the declared field `name` in `value`.
@@ -282,7 +296,7 @@ impl FieldKeys {
         let Value::Struct { name: struct_, .. } = value else {
             return Step::Written;
         };
-        let Some(fields) = self.0.get(struct_) else {
+        let Some(fields) = self.by_field.get(struct_) else {
             return Step::Written;
         };
         match fields.get(name) {
@@ -291,6 +305,50 @@ impl FieldKeys {
             Some(Some(key)) if key.as_str() == name => Step::Written,
             Some(Some(key)) => Step::Key(key),
         }
+    }
+
+    /// Finds the declared path through a selection and the keys its renderer reported.
+    /// Returns `None` if the path cannot be traced to a unique field at every step.
+    fn source_path(
+        &self,
+        prefix: &[String],
+        mut value: &Value,
+        relative: &AttrPath,
+    ) -> Option<AttrPath> {
+        let mut source = Vec::new();
+        let mut keys = prefix.iter().chain(relative.keys()).enumerate();
+        while let Some((index, step)) = keys.next() {
+            let mut key = step.as_str();
+            if let Value::Variant { name, .. } = value
+                && key == name
+            {
+                source.push(name.clone());
+                let Some((_, field)) = keys.next() else { break };
+                key = field;
+            }
+            // The selection uses declared names. A same-named struct may have
+            // resolved one as written even when that key came from another field.
+            if index < prefix.len()
+                && let Step::Key(output) = self.step(value, key)
+            {
+                key = output;
+            }
+            let field = if let Value::Struct { name, .. } = value
+                && let Some(fields) = self.by_key.get(name)
+            {
+                fields.get(key)?.as_deref()?
+            } else {
+                key
+            };
+            source.push(field.to_owned());
+            value = match value {
+                Value::List(items) | Value::Set(items) => {
+                    key.parse::<usize>().ok().and_then(|i| items.get(i))
+                }
+                _ => value.get(key),
+            }?;
+        }
+        Some(AttrPath::new(source))
     }
 }
 
@@ -347,8 +405,8 @@ impl Evaluated {
             })
     }
 
-    /// Converts the value at `path` to `T`, as if `T` were deserialized
-    /// from the JSON rendering of that value.
+    /// Deserializes the value at `path` into `T`. A `Bytes` value can be
+    /// read as raw bytes or as a sequence of byte values.
     ///
     /// # Errors
     ///
@@ -583,19 +641,68 @@ impl Evaluated {
     /// at the source of the attribute that cannot be rendered. Its path is
     /// written from the root of the value.
     pub fn render_at(&self, path: &AttrPath, format: Format) -> Result<String, Diagnostics> {
-        self.value_at(path)?.render(format).map_err(|e| {
-            let full = AttrPath::new(path.keys().iter().chain(e.path.keys()).cloned());
-            self.error(
-                &full,
+        let value = self.value_at(path)?;
+        value
+            .render(format)
+            .map_err(|e| self.render_error(path, value, format, e))
+    }
+
+    /// Renders the attribute at `path` as canonical JSON, as
+    /// [`Value::to_canonical_json`] describes. The path uses declared field names.
+    ///
+    /// # Errors
+    ///
+    /// Returns `E0805` for a missing or hidden attribute and `E0804` at
+    /// the source of a byte sequence in the selected value.
+    pub fn render_canonical_at(&self, path: &AttrPath) -> Result<String, Diagnostics> {
+        let value = self.value_at(path)?;
+        value
+            .to_canonical_json()
+            .map_err(|e| self.render_error(path, value, Format::Json, e))
+    }
+
+    fn render_error(
+        &self,
+        path: &AttrPath,
+        value: &Value,
+        format: Format,
+        error: crate::RenderError,
+    ) -> Diagnostics {
+        let mut prefix = path.keys();
+        // Selecting the variant tag returns the variant itself. Its rendering
+        // includes that tag again before the first payload field.
+        if let Value::Variant { name, .. } = value
+            && let Some((last, parent)) = prefix.split_last()
+            && last == name
+            && error.path.keys().first() == Some(name)
+            && self
+                .at(&AttrPath::new(parent))
+                .is_some_and(|v| std::ptr::eq(v, value))
+        {
+            prefix = parent;
+        }
+        let full = AttrPath::new(prefix.iter().chain(error.path.keys()).cloned());
+        let span = self
+            .keys
+            .source_path(prefix, &self.value, &error.path)
+            .and_then(|source| self.spans.spans(&source, true).first().copied());
+        self.diagnostics([FileDiagnostic {
+            file: span.map(|s| s.file),
+            diagnostic: Diagnostic::error(
                 "E0804",
-                format!("cannot render `{full}` as {format}: {}", e.message),
-            )
-        })
+                span.map_or(Span { start: 0, end: 0 }, |s| s.span),
+                format!("cannot render `{full}` as {format}: {}", error.message),
+            ),
+        }])
     }
 
     /// Returns the value as canonical JSON, as
     /// [`Value::to_canonical_json`] describes.
-    pub fn to_canonical_json(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`crate::RenderError`] identifying the path of a byte sequence.
+    pub fn to_canonical_json(&self) -> Result<String, crate::RenderError> {
         self.value.to_canonical_json()
     }
 
@@ -655,7 +762,7 @@ impl Checked {
     ///     vec![ImportRoot::new("app")],
     /// );
     /// let evaluated = stav::check(&Host::new(loader), &root)?.eval(&Limits::default())?;
-    /// assert_eq!(evaluated.to_canonical_json(), r#"{"port":443}"#);
+    /// assert_eq!(evaluated.to_canonical_json().unwrap(), r#"{"port":443}"#);
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn eval(&self, limits: &Limits) -> Result<Evaluated, Diagnostics> {
@@ -937,6 +1044,15 @@ fn sorted(mut items: Vec<FileDiagnostic>) -> Vec<FileDiagnostic> {
     items
 }
 
+/// Which fields and byte payloads an owned copy retains.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyTarget {
+    Output,
+    Frozen,
+    /// A byte marker suffices for the canonical JSON renderer to report its path.
+    Json,
+}
+
 /// The state of one evaluation.
 pub(crate) struct Eval<'c> {
     pub(crate) c: &'c Checked,
@@ -950,6 +1066,8 @@ pub(crate) struct Eval<'c> {
     require_determinism: bool,
     steps: u64,
     bytes: u64,
+    /// Whether this evaluation has constructed or thawed a byte sequence.
+    built_bytes: bool,
     pub(crate) nesting: u32,
     /// The deadline of the call, when the host gave one.
     pub(crate) deadline: Option<std::time::Instant>,
@@ -1034,6 +1152,7 @@ impl<'c> Eval<'c> {
             require_determinism: false,
             steps: 0,
             bytes: 0,
+            built_bytes: false,
             nesting: 0,
             calls: Vec::new(),
             file_units,
@@ -1388,6 +1507,109 @@ impl<'c> Eval<'c> {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn equals(&mut self, lhs: &Val, rhs: &Val, at: SourceSpan) -> R<bool> {
+        lhs.try_equals(rhs, &mut |a, b| {
+            self.step(at)?;
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            if std::ptr::eq(a, b) {
+                return Ok(true);
+            }
+            for (x, y) in a.chunks(4096).zip(b.chunks(4096)) {
+                self.check_cancelled(at)?;
+                self.charge((x.len() as u64).div_ceil(64), at)?;
+                if x != y {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Whether an owned boundary conversion must account for the expanded tree.
+    pub(crate) fn charges_boundary_copies(&self, ty: TypeId) -> bool {
+        self.built_bytes || self.may_hold_bytes(ty, false)
+    }
+
+    /// Charges for the owned nodes and byte payloads at each occurrence
+    /// when expanding a tree that may contain shared byte sequences.
+    pub(crate) fn charge_byte_copies(
+        &mut self,
+        value: &Val,
+        target: CopyTarget,
+        at: SourceSpan,
+    ) -> R<()> {
+        if !self.built_bytes {
+            return Ok(());
+        }
+        self.charge_copies(value, target, at)
+    }
+
+    /// Charges every owned occurrence in an expanded copy.
+    pub(crate) fn charge_copies(
+        &mut self,
+        value: &Val,
+        target: CopyTarget,
+        at: SourceSpan,
+    ) -> R<()> {
+        grow(|| {
+            self.step(at)?;
+            self.allocate(16, at)?;
+            match value {
+                Val::Bytes(bytes) if target != CopyTarget::Json => {
+                    self.allocate(bytes.len() as u64, at)?
+                }
+                Val::Str(text) | Val::FnName(text) => self.allocate(text.len() as u64, at)?,
+                Val::List(seq) | Val::Set(seq) => {
+                    for child in &seq.items {
+                        self.charge_copies(child, target, at)?;
+                    }
+                }
+                Val::Map(map) => {
+                    for (key, child) in &map.entries {
+                        self.charge_copies(key, target, at)?;
+                        self.charge_copies(child, target, at)?;
+                    }
+                }
+                Val::Struct(s) => {
+                    let fields = &self.c.types.structure(s.id).fields;
+                    for (field, child) in fields.iter().zip(&s.fields) {
+                        if target == CopyTarget::Frozen || !field.hidden {
+                            self.charge_copies(child, target, at)?;
+                        }
+                    }
+                }
+                Val::Variant(v) => {
+                    for child in &v.fields {
+                        self.charge_copies(child, target, at)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// Reserves a single byte payload after charging its exact size and checking cancellation.
+    fn byte_buffer(&mut self, len: usize, at: SourceSpan) -> R<Vec<u8>> {
+        self.check_cancelled(at)?;
+        self.allocate(len as u64, at)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| self.size_limit(at))?;
+        self.built_bytes = true;
+        Ok(bytes)
+    }
+
+    /// Copies a byte sequence after charging its size to the value budget.
+    pub(crate) fn new_bytes(&mut self, source: &[u8], at: SourceSpan) -> R<Val> {
+        let mut bytes = self.byte_buffer(source.len(), at)?;
+        bytes.extend_from_slice(source);
+        Ok(Val::Bytes(Rc::new(bytes)))
     }
 
     pub(crate) fn new_str(&mut self, text: String, at: SourceSpan) -> R<Val> {

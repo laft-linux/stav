@@ -21,7 +21,7 @@ The prefix operators `!`, `-` and `try` bind tighter than every binary operator,
 |---|---|---|
 | `+ - * /` | two `Int` or two `Float` | arithmetic. `Int` division truncates toward zero. Division by zero is [E0603](/reference/error-codes#e0603), and `Int` overflow is [E0601](/reference/error-codes#e0601). |
 | `%` | two `Int` | the remainder, with the sign of the dividend |
-| `++` | two `Str` or two `List<T>` | concatenation |
+| `++` | two `Str`, two `Bytes` or two `List<T>` | concatenation |
 | `==` `!=` | two values of one type, other than functions and parts | structural equality |
 | `<` `<=` `>` `>=` | two `Int`, two `Float`, two `Str` compared byte by byte, or two variants of a sum type without payloads, in declaration order | `Bool` |
 | `&&` `\|\|` | two `Bool` | short-circuit logic |
@@ -32,10 +32,12 @@ The prefix operators `!`, `-` and `try` bind tighter than every binary operator,
 | `a?.f` | an `Option` of a struct | the field wrapped in an `Option`, or `none` when `a` is `none` |
 | `a ?? b` | `Option<T>` and `T` | the value inside `a`, or `b` when `a` is `none` |
 | `a[i]` | `List<T>` and `Int`, or `Map<K, V>` and `K` | the element. An index out of range or a missing key is [E0604](/reference/error-codes#e0604). Use [`get`](/reference/builtins) for an `Option` instead. |
-| `xs[i..j]` | a `List<T>` or a `Str`, with two `Int` bounds | the slice from `i` up to `j`, without `j`. Either bound may be left out, and `xs[..]` is a copy of `xs`. Bounds outside `0 <= i <= j <= len(xs)` are [E0604](/reference/error-codes#e0604). |
+| `xs[i..j]` | a `List<T>`, `Str` or `Bytes`, with `Int` bounds | the slice from `i` up to `j`, without `j`. Either bound may be left out, and `xs[..]` is a copy of `xs`. Bounds outside `0 <= i <= j <= len(xs)` are [E0604](/reference/error-codes#e0604). |
 | `a with { f = v }` | a struct | a copy of `a` with the fields in the braces replaced. The result has the type of `a`, and a name that is no field of it is [E0302](/reference/error-codes#e0302). |
 
-The bounds of a slice count elements for a list and Unicode scalar values for a string, as `len` does. The end is exclusive, as in `range`:
+Two `Bytes` values compare equal when they contain the same bytes in the same order, whichever literal spelling they use. Use a slice such as `payload[i..i + 1]` to keep one byte as `Bytes`. The type has no ordering comparison or single-byte indexing operator.
+
+The bounds of a slice count list elements, Unicode scalar values in a `Str`, or bytes in a `Bytes` value, as `len` does. The end is exclusive, as in `range`:
 
 <!-- file: slices.stav -->
 
@@ -325,7 +327,7 @@ described = [
 
 ### Exhaustiveness
 
-The arms without guards must cover every possible value. A sum type needs every variant, `Bool` needs both values, an `Option<T>` needs `none` and the cases of `T`, and `Int`, `Float`, `Str` and collections need a `_` or a binding arm. A missing case is [E0434](/reference/error-codes#e0434), and the diagnostic names what is missing. An arm that can never match because earlier arms cover it is warning [W0434](/reference/error-codes#w0434).
+The arms without guards must cover every possible value. A sum type needs every variant, `Bool` needs both values, an `Option<T>` needs `none` and the cases of `T`, and `Int`, `Float`, `Str`, `Bytes` and collections need a `_` or a binding arm. A missing case is [E0434](/reference/error-codes#e0434), and the diagnostic names what is missing. An arm that can never match because earlier arms cover it is warning [W0434](/reference/error-codes#w0434).
 
 <!-- file: exhaustive.stav -->
 

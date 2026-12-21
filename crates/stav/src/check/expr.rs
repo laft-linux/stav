@@ -20,6 +20,34 @@ use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
 
+/// The type supplied by the enclosing expression. A hint guides inference
+/// while allowing a method receiver to synthesize its own opaque type.
+#[derive(Clone, Copy)]
+pub(super) enum Expected {
+    /// Check against the type, or synthesize when it is absent.
+    Check(Option<TypeId>),
+    /// Use this type where inference needs context.
+    Hint(TypeId),
+}
+
+impl Expected {
+    /// The type available for contextual inference.
+    pub(super) fn ty(self) -> Option<TypeId> {
+        match self {
+            Self::Check(ty) => ty,
+            Self::Hint(ty) => Some(ty),
+        }
+    }
+
+    /// The type the result must fit.
+    pub(super) fn required(self) -> Option<TypeId> {
+        match self {
+            Self::Check(ty) => ty,
+            Self::Hint(_) => None,
+        }
+    }
+}
+
 /// What a static path such as `alias.Type.variant` names.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum PathItem {
@@ -38,13 +66,23 @@ impl<'p> Checker<'p> {
     /// is expected, and records what the evaluator needs to know about it.
     /// Returns the type of the expression in its position.
     pub(super) fn expr(&mut self, cx: &mut Cx, e: Expr<'p>, expected: Option<TypeId>) -> TypeId {
+        self.expr_in_context(cx, e, Expected::Check(expected))
+    }
+
+    /// Checks or synthesizes the expression in the supplied context.
+    pub(super) fn expr_in_context(
+        &mut self,
+        cx: &mut Cx,
+        e: Expr<'p>,
+        context: Expected,
+    ) -> TypeId {
         if cx.unchecked.is_some() {
             return TypeId::ERROR;
         }
         let start = cx.reads.len();
-        let (ty, meaning) = self.expr_kind(cx, e, expected);
+        let (ty, meaning) = self.expr_kind(cx, e, context);
         let reads = cx.reads[start..].to_vec();
-        self.coerce(cx, e, ty, meaning, expected, reads)
+        self.coerce(cx, e, ty, meaning, context.required(), reads)
     }
 
     fn coerce(
@@ -151,13 +189,9 @@ impl<'p> Checker<'p> {
         )
     }
 
-    pub(super) fn expr_kind(
-        &mut self,
-        cx: &mut Cx,
-        e: Expr<'p>,
-        expected: Option<TypeId>,
-    ) -> (TypeId, Meaning) {
+    fn expr_kind(&mut self, cx: &mut Cx, e: Expr<'p>, context: Expected) -> (TypeId, Meaning) {
         let partial = std::mem::take(&mut cx.partial);
+        let expected = context.ty();
         let want = self.look_through(expected);
         match e {
             Expr::Literal(literal) => self.literal(cx, literal, expected, want),
@@ -188,18 +222,18 @@ impl<'p> Checker<'p> {
             Expr::Paren(paren) => match paren.expr() {
                 Some(inner) => {
                     cx.partial = partial;
-                    (self.expr(cx, inner, expected), Meaning::Plain)
+                    (self.expr_in_context(cx, inner, context), Meaning::Plain)
                 }
                 None => (TypeId::ERROR, Meaning::Plain),
             },
-            Expr::Call(call) => self.call(cx, call, expected, want),
+            Expr::Call(call) => self.call(cx, call, context, want),
             Expr::Field(field) => self.field(cx, field, expected),
             Expr::Index(index) => self.index(cx, index),
             Expr::Binary(binary) => self.binary(cx, binary, expected),
             Expr::Unary(unary) => self.unary(cx, unary, want),
-            Expr::If(branch) => self.if_expr(cx, branch, expected),
-            Expr::Match(m) => self.match_expr(cx, m, expected),
-            Expr::Let(l) => self.let_expr(cx, l, expected),
+            Expr::If(branch) => self.if_expr(cx, branch, context),
+            Expr::Match(m) => self.match_expr(cx, m, context),
+            Expr::Let(l) => self.let_expr(cx, l, context),
             Expr::Lambda(lambda) => self.lambda(cx, lambda, want),
             Expr::Part(part) => self.part_expr(cx, part, want),
             Expr::Try(t) => self.try_expr(cx, t),
@@ -326,6 +360,7 @@ impl<'p> Checker<'p> {
         match kind {
             LiteralKind::Int if want == Some(TypeId::FLOAT) => (TypeId::FLOAT, Meaning::Plain),
             LiteralKind::Int => (TypeId::INT, Meaning::Plain),
+            LiteralKind::Bytes => (TypeId::BYTES, Meaning::Plain),
             LiteralKind::Float => (TypeId::FLOAT, Meaning::Plain),
             LiteralKind::True | LiteralKind::False => (TypeId::BOOL, Meaning::Plain),
             LiteralKind::Path => {
@@ -2420,8 +2455,7 @@ impl<'p> Checker<'p> {
         (value, Meaning::Plain)
     }
 
-    /// Types a slice, `base[start..end]`, which has the type of a list or
-    /// a string base.
+    /// Types a slice, `base[start..end]`, which preserves the base type.
     fn slice(
         &mut self,
         cx: &mut Cx,
@@ -2430,7 +2464,7 @@ impl<'p> Checker<'p> {
         bounds: [Option<Expr<'p>>; 2],
     ) -> (TypeId, Meaning) {
         let ty = match self.types.get(self.types.peel(base)).clone() {
-            Type::List(_) | Type::Str => self.types.peel(base),
+            Type::List(_) | Type::Str | Type::Bytes => self.types.peel(base),
             Type::Error => TypeId::ERROR,
             _ => {
                 let ty = self.types.render_plain(base);
@@ -2511,11 +2545,7 @@ impl<'p> Checker<'p> {
             BinaryOp::Concat => {
                 let l = self.expr(cx, lhs, None);
                 match self.types.get(self.types.peel(l)) {
-                    Type::Str => {
-                        self.expr(cx, rhs, Some(TypeId::STR));
-                        TypeId::STR
-                    }
-                    Type::List(_) => {
+                    Type::List(_) | Type::Str | Type::Bytes => {
                         let l = self.types.peel(l);
                         self.expr(cx, rhs, Some(l));
                         l
@@ -2532,7 +2562,7 @@ impl<'p> Checker<'p> {
                             Diagnostic::error(
                                 "E0401",
                                 span,
-                                format!("`++` joins strings or lists, not `{ty}`"),
+                                format!("`++` joins strings, byte sequences or lists, not `{ty}`"),
                             ),
                         );
                         TypeId::ERROR
@@ -2652,13 +2682,13 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         branch: ast::IfExpr<'p>,
-        expected: Option<TypeId>,
+        context: Expected,
     ) -> (TypeId, Meaning) {
         if let Some(condition) = branch.condition() {
             self.expr(cx, condition, Some(TypeId::BOOL));
         }
         let (then, otherwise) = (branch.then_branch(), branch.else_branch());
-        let ty = match expected {
+        let ty = match context.required() {
             Some(exp) => {
                 for e in [then, otherwise].into_iter().flatten() {
                     self.expr(cx, e, Some(exp));
@@ -2666,7 +2696,7 @@ impl<'p> Checker<'p> {
                 exp
             }
             None => {
-                let ty = then.map_or(TypeId::ERROR, |e| self.expr(cx, e, None));
+                let ty = then.map_or(TypeId::ERROR, |e| self.expr_in_context(cx, e, context));
                 if let Some(e) = otherwise {
                     self.expr(cx, e, Some(ty));
                 }
@@ -2680,7 +2710,7 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         l: ast::LetExpr<'p>,
-        expected: Option<TypeId>,
+        context: Expected,
     ) -> (TypeId, Meaning) {
         let mark = cx.scope.len();
         let bindings: Vec<ast::Binding<'p>> = l.bindings().collect();
@@ -2708,7 +2738,7 @@ impl<'p> Checker<'p> {
         }
         let mut ty = TypeId::ERROR;
         if let Some(body) = l.body() {
-            let returned = self.expr(cx, body, expected);
+            let returned = self.expr_in_context(cx, body, context);
             ty = self.units[cx.unit.index()]
                 .facts
                 .get(body.syntax().index())

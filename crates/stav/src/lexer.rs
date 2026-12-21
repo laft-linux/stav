@@ -88,6 +88,14 @@ pub fn lex(source: &str) -> Lexed {
         modes: Vec::new(),
         single_line_from: None,
         layout_splits: Vec::new(),
+        label_line: None,
+        block_labels: BlockLabels {
+            scope: LabelScope {
+                statements: true,
+                ..LabelScope::default()
+            },
+            ..BlockLabels::default()
+        },
     };
     lexer.run();
     let mut diagnostics = lexer.diagnostics;
@@ -108,6 +116,10 @@ struct Lexer<'a> {
     /// last. Nesting is tracked here rather than by recursion so that deeply
     /// nested input cannot overflow the stack.
     modes: Vec<Mode>,
+    /// The last possible closing quote before a block body on the current
+    /// line. A quoted interpolation may contain further quoted strings.
+    label_line: Option<(usize, Option<usize>)>,
+    block_labels: BlockLabels,
     /// The index in `modes` of the outermost open single-line string. Every
     /// mode from there on ends at the next line feed.
     single_line_from: Option<usize>,
@@ -118,6 +130,150 @@ struct Lexer<'a> {
     /// applied in one pass at the end, because rewriting tokens when each
     /// string closes is quadratic in the nesting depth.
     layout_splits: Vec<(usize, usize)>,
+}
+
+/// A compact label can only start a statement. Track delimiter and statement
+/// context up to each byte prefix without rescanning earlier tokens.
+#[derive(Default)]
+struct BlockLabels {
+    scope: LabelScope,
+    parents: Vec<LabelScope>,
+    scanned: usize,
+    previous: Option<TokenKind>,
+    newline: bool,
+    last_body: bool,
+}
+
+impl BlockLabels {
+    fn at_statement_boundary(&mut self, tokens: &[Token]) -> bool {
+        use TokenKind as T;
+        for token in &tokens[self.scanned..] {
+            if !token.kind.is_trivia() {
+                self.observe(token.kind);
+            }
+        }
+        self.scanned = tokens.len();
+        self.scope.statements
+            && self.scope.accepts_separator()
+            && (self.newline || matches!(self.previous, None | Some(T::LBrace | T::Comma)))
+    }
+
+    fn observe(&mut self, k: TokenKind) {
+        use TokenKind as T;
+        if k == T::Newline {
+            self.newline = self
+                .previous
+                .is_none_or(|prev| !crate::parser::continues_after(prev));
+            return;
+        }
+        if self.newline && self.scope.accepts_separator() && !crate::parser::continues_before(k) {
+            self.scope.start_element();
+        }
+        self.newline = false;
+        match k {
+            T::LBrace | T::LParen | T::LBracket | T::InterpStart => {
+                let statements =
+                    k == T::LBrace && self.scope.opens_body(self.previous, self.last_body);
+                self.parents.push(std::mem::replace(
+                    &mut self.scope,
+                    LabelScope {
+                        statements,
+                        ..LabelScope::default()
+                    },
+                ));
+            }
+            T::RBrace | T::RParen | T::RBracket | T::InterpEnd => {
+                if let Some(outer) = self.parents.pop() {
+                    self.last_body = self.scope.statements;
+                    self.scope = outer;
+                }
+            }
+            T::ForKw if self.scope.head.is_none() => {
+                self.scope.head = Some(k);
+                self.scope.bindings = 1;
+            }
+            T::IfKw | T::MatchKw if self.scope.control() && self.scope.bindings == 0 => {
+                if self.previous != Some(T::ElseKw) || !self.last_body {
+                    self.scope.conditions += 1;
+                }
+            }
+            T::LetKw if self.scope.head.is_some() => {
+                self.scope.bindings += 1;
+            }
+            T::InKw => self.scope.bindings = self.scope.bindings.saturating_sub(1),
+            T::Lt if self.scope.in_type_header() => self.scope.type_angles += 1,
+            T::Gt if self.scope.type_angles > 0 => self.scope.type_angles -= 1,
+            T::Comma if self.scope.accepts_separator() => self.scope.start_element(),
+            T::Eq => self.scope.assigned = true,
+            _ => {
+                self.scope.head.get_or_insert(k);
+            }
+        }
+        self.previous = Some(k);
+    }
+}
+
+#[derive(Default)]
+struct LabelScope {
+    statements: bool,
+    head: Option<TokenKind>,
+    assigned: bool,
+    bindings: usize,
+    conditions: usize,
+    type_angles: usize,
+}
+
+impl LabelScope {
+    fn accepts_separator(&self) -> bool {
+        self.bindings == 0 && self.type_angles == 0
+    }
+
+    // Commas and newlines inside type lists cannot separate statements.
+    // In value expressions the same angle brackets are comparisons.
+    fn in_type_header(&self) -> bool {
+        use TokenKind as T;
+        self.head == Some(T::TypeKw)
+            || (!self.assigned && matches!(self.head, Some(T::StructKw | T::FnKw | T::LetKw)))
+    }
+
+    fn control(&self) -> bool {
+        matches!(
+            self.head,
+            Some(TokenKind::IfKw | TokenKind::ForKw | TokenKind::ElseKw)
+        )
+    }
+
+    fn start_element(&mut self) {
+        *self = Self {
+            statements: self.statements,
+            ..Self::default()
+        };
+    }
+
+    fn opens_body(&mut self, previous: Option<TokenKind>, last_body: bool) -> bool {
+        use TokenKind as T;
+        match previous {
+            Some(T::PartKw) => true,
+            Some(T::ElseKw) => last_body,
+            _ if !self.statements || !self.accepts_separator() => false,
+            _ if self.control() => {
+                let complete = previous.is_some_and(|kind| {
+                    !crate::parser::continues_after(kind)
+                        && !matches!(
+                            kind,
+                            T::IfKw | T::MatchKw | T::LetKw | T::DotDot | T::DotDotEq | T::Gt
+                        )
+                });
+                if complete && self.conditions > 0 {
+                    self.conditions -= 1;
+                    false
+                } else {
+                    complete
+                }
+            }
+            _ => !self.assigned && matches!(self.head, Some(T::Ident | T::TypeIdent)),
+        }
+    }
 }
 
 enum Mode {
@@ -254,6 +410,16 @@ impl<'a> Lexer<'a> {
             '#' => return self.lex_comment(),
             '"' if self.at("\"\"\"") => return self.open_string(StrForm::Multi, 0),
             '"' => return self.open_string(StrForm::Plain, 0),
+            'b' if self.at("b\"") || self.at("b64\"") => {
+                let base64 = next == Some(b'6');
+                let quote = start + if base64 { 3 } else { 1 };
+                if self.block_labels.at_statement_boundary(&self.tokens)
+                    && self.block_label_at(quote)
+                {
+                    return self.lex_word();
+                }
+                return self.lex_bytes(base64);
+            }
             'r' => {
                 if let Some((form, hashes)) = self.raw_string() {
                     return self.open_string(form, hashes);
@@ -314,6 +480,102 @@ impl<'a> Lexer<'a> {
         };
         self.pos += len;
         self.push(kind, start);
+    }
+
+    fn block_label_at(&mut self, quote: usize) -> bool {
+        let rest = &self.src[quote + 1..];
+        if rest.starts_with("\"\"") {
+            return true;
+        }
+        let mut chars = rest.char_indices();
+        while let Some((offset, ch)) = chars.next() {
+            match ch {
+                '"' => {
+                    return rest[offset + 1..]
+                        .trim_start_matches([' ', '\t'])
+                        .starts_with('{');
+                }
+                '\n' => break,
+                '\\' => {
+                    if matches!(chars.next(), None | Some((_, '\n'))) {
+                        break;
+                    }
+                }
+                '#' if rest[offset + 1..].starts_with('{') => {
+                    return self.interpolated_block_label_at(quote);
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn interpolated_block_label_at(&mut self, quote: usize) -> bool {
+        if self.label_line.is_none_or(|(end, _)| quote >= end) {
+            let line = self.src[quote..].split('\n').next().unwrap_or_default();
+            let closing = line.match_indices('"').rfind(|(index, _)| {
+                line[index + 1..]
+                    .trim_start_matches([' ', '\t'])
+                    .starts_with('{')
+            });
+            self.label_line = Some((quote + line.len(), closing.map(|(index, _)| quote + index)));
+        }
+        self.label_line
+            .is_some_and(|(_, close)| close.is_some_and(|end| end > quote))
+    }
+
+    fn lex_bytes(&mut self, base64: bool) {
+        let start = self.pos;
+        self.pos += if base64 { 4 } else { 2 };
+        let body_start = self.pos;
+        while let Some(byte) = self.peek(0) {
+            match byte {
+                b'"' | b'\n' => break,
+                // Consume an invalid escape as a unit so its quote does not
+                // start another literal while recovering.
+                b'\\' if !base64 => {
+                    self.pos += 1;
+                    if !matches!(self.peek(0), None | Some(b'\n')) {
+                        self.bump_char();
+                    }
+                }
+                _ => self.bump_char(),
+            }
+        }
+        let body = self.slice(body_start, self.pos);
+        let closed = self.peek(0) == Some(b'"');
+        self.pos += usize::from(closed);
+        self.push(TokenKind::Bytes, start);
+        let (result, message, help) = if base64 {
+            (
+                crate::bytes::base64(body),
+                "invalid base64 byte literal",
+                "use the standard base64 alphabet and include the required padding",
+            )
+        } else {
+            (
+                crate::bytes::escaped(body),
+                "invalid character or escape in byte literal",
+                "write printable ASCII directly and other bytes as a backslash, x and two hex digits",
+            )
+        };
+        if let Err(range) = result {
+            self.error(
+                "E0115",
+                body_start + range.start,
+                body_start + range.end,
+                message.to_owned(),
+                Some(help.to_owned()),
+            );
+        } else if !closed {
+            self.error(
+                "E0115",
+                start,
+                body_start,
+                "unterminated byte literal".to_owned(),
+                Some("close the literal with a double quote before the end of the line".to_owned()),
+            );
+        }
     }
 
     fn lex_unexpected(&mut self, c: char) {

@@ -14,18 +14,19 @@ use crate::value::Value;
 mod sealed {
     use std::marker::PhantomData;
 
-    use super::{CallCx, HostError, HostValue, StavTy};
+    use super::{AdapterError, CallCx, HostValue, StavTy, StorageCheck};
 
     /// A host function after the types of its parameters were erased, which
     /// is the form the evaluator calls.
     pub(crate) trait Callable: Send + Sync {
-        /// Returns the fuel one call charges for `args`, or `None` when the
-        /// host gave no cost and the default applies.
-        fn cost(&self, args: &[HostValue]) -> Result<Option<u64>, HostError>;
-
         /// Calls the function with exactly as many `args` as the signature
         /// has parameters, each converted to its Rust type.
-        fn call(&self, cx: &CallCx<'_>, args: Vec<HostValue>) -> Result<HostValue, HostError>;
+        fn call(
+            &self,
+            cx: &CallCx<'_>,
+            args: Vec<HostValue>,
+            check: Option<&mut StorageCheck<'_>>,
+        ) -> Result<HostValue, AdapterError>;
 
         /// Returns the Stav types of the parameters and of the result.
         fn signature(&self) -> (Vec<StavTy>, StavTy);
@@ -45,12 +46,11 @@ mod sealed {
     /// What a call charges, computed from the converted arguments as a tuple.
     pub(super) type Cost<A> = Option<Box<dyn Fn(&A) -> u64 + Send + Sync>>;
 
-    /// A host function with its parameter types erased, except in its cost.
+    /// A host function with its parameter types erased.
     /// `M` is the signature of the closure, as a `fn` pointer type, and tells
     /// a closure that takes a [`CallCx`] first from one that does not.
     pub(super) struct Erased<F, A: 'static, M: 'static> {
         pub function: F,
-        pub cost: Cost<A>,
         pub args: PhantomData<fn() -> A>,
         pub marker: PhantomData<fn() -> M>,
     }
@@ -61,23 +61,96 @@ mod sealed {
 /// and a checked program holds a share of it, so that the host and every
 /// evaluation of it call the same closure.
 #[derive(Clone)]
-pub struct ErasedFn(pub(crate) std::sync::Arc<dyn sealed::Callable>);
+pub struct ErasedFn {
+    callable: Arc<dyn sealed::Callable>,
+    /// Computes the custom fuel charge from a separate set of arguments.
+    pub(crate) cost: Option<Arc<ErasedCost>>,
+}
+
+type ErasedCost = dyn Fn(Vec<HostValue>) -> Result<u64, HostError> + Send + Sync;
+
+impl<F, A: 'static, M: 'static> sealed::Erased<F, A, M>
+where
+    Self: sealed::Callable + 'static,
+{
+    fn register(
+        function: F,
+        cost: sealed::Cost<A>,
+        convert: fn(Vec<HostValue>) -> Result<A, HostError>,
+    ) -> ErasedFn {
+        ErasedFn {
+            callable: Arc::new(Self {
+                function,
+                args: PhantomData,
+                marker: PhantomData,
+            }),
+            cost: cost
+                .map(|cost| Arc::new(move |args| Ok(cost(&convert(args)?))) as Arc<ErasedCost>),
+        }
+    }
+}
+
+/// A check of collection slots and byte payloads before a typed conversion.
+pub(crate) type StorageCheck<'a> = dyn FnMut(u32, usize, usize) -> crate::eval::R<()> + 'a;
+
+/// A host conversion failure or an evaluator limit reached before conversion.
+pub(crate) enum AdapterError {
+    /// The host function or its conversion failed.
+    Host(HostError),
+    /// The evaluation cannot accommodate the typed value.
+    Stopped(crate::eval::Stop),
+}
+
+impl From<HostError> for AdapterError {
+    fn from(error: HostError) -> Self {
+        Self::Host(error)
+    }
+}
+
+impl From<String> for AdapterError {
+    fn from(reason: String) -> Self {
+        Self::Host(reason.into())
+    }
+}
+
+/// Converts an owned Rust value after checking the applicable evaluator limits.
+pub(crate) fn typed_value<T: StavType>(
+    value: T,
+    check: Option<&mut StorageCheck<'_>>,
+) -> Result<HostValue, AdapterError> {
+    if let Some(check) = check {
+        value
+            .check_stav_storage(0, check)
+            .map_err(AdapterError::Stopped)?;
+    }
+    value.to_stav().map_err(Into::into)
+}
 
 impl ErasedFn {
-    pub(crate) fn cost(&self, args: &[HostValue]) -> Result<Option<u64>, HostError> {
-        self.0.cost(args)
-    }
-
+    #[cfg(test)]
     pub(crate) fn call(
         &self,
         cx: &CallCx<'_>,
         args: Vec<HostValue>,
     ) -> Result<HostValue, HostError> {
-        self.0.call(cx, args)
+        match self.call_checked(cx, args, None) {
+            Ok(value) => Ok(value),
+            Err(AdapterError::Host(error)) => Err(error),
+            Err(AdapterError::Stopped(_)) => Err("a detached call unexpectedly stopped".into()),
+        }
+    }
+
+    pub(crate) fn call_checked(
+        &self,
+        cx: &CallCx<'_>,
+        args: Vec<HostValue>,
+        check: Option<&mut StorageCheck<'_>>,
+    ) -> Result<HostValue, AdapterError> {
+        self.callable.call(cx, args, check)
     }
 
     pub(crate) fn signature(&self) -> (Vec<StavTy>, StavTy) {
-        self.0.signature()
+        self.callable.signature()
     }
 }
 
@@ -122,11 +195,14 @@ pub enum StavTy {
         /// The name of the Rust type, such as `Dir`.
         rust_type: String,
     },
+    /// A byte sequence, represented by `Box<[u8]>`.
+    Bytes,
 }
 
 impl fmt::Display for StavTy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Bytes => f.write_str("Bytes"),
             Self::Str => f.write_str("Str"),
             Self::Int => f.write_str("Int"),
             Self::Float => f.write_str("Float"),
@@ -166,7 +242,9 @@ impl StavTy {
     /// Returns every nominal and opaque type inside this one.
     pub(crate) fn leaves(&self) -> Vec<&StavTy> {
         match self {
-            Self::Str | Self::Int | Self::Float | Self::Bool | Self::Data => Vec::new(),
+            Self::Bytes | Self::Str | Self::Int | Self::Float | Self::Bool | Self::Data => {
+                Vec::new()
+            }
             Self::List(t) | Self::Set(t) | Self::Map(t) | Self::Option(t) => t.leaves(),
             Self::Nominal { .. } | Self::Opaque { .. } => vec![self],
         }
@@ -266,7 +344,7 @@ impl<T: ?Sized + fmt::Debug> fmt::Debug for Capability<T> {
 /// A Rust type that stands for a Stav type at the boundary with the host.
 ///
 /// The built-in types implement it: `String` is `Str`, `i64` is `Int`, `f64`
-/// is `Float`, `bool` is `Bool`, `Vec<T>` is `List<T>`, `BTreeSet<T>` is
+/// is `Float`, `bool` is `Bool`, `Box<[u8]>` is `Bytes`, `Vec<T>` is `List<T>`, `BTreeSet<T>` is
 /// `Set<T>` for an ordered `T`, `BTreeMap<String, T>` is `Map<Str, T>`, `Option<T>` is
 /// `Option<T>`, and [`Value`] is `Data`, for a type the program declares
 /// itself. [`Capability<T>`] implements it for an opaque type `T`. The other
@@ -300,6 +378,23 @@ pub trait StavType: Sized + Send + Sync + 'static {
     /// declared type, so a function that returns a wrong value is `E0618`
     /// too.
     fn to_stav(self) -> Result<HostValue, String>;
+
+    /// Checks the storage needed by a typed adapter before conversion.
+    /// Lists and maps report their nesting depth and element count to
+    /// `check(depth, elements, payload_bytes)` before visiting children.
+    /// Bytes report their payload length. Options preserve the depth of
+    /// their contents. Custom converters need not report any storage.
+    ///
+    /// # Errors
+    ///
+    /// Propagates an error returned by the caller's storage check.
+    fn check_stav_storage<E>(
+        &self,
+        _depth: u32,
+        _check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        Ok(())
+    }
 }
 
 /// Returns the name of the Rust type `T` without any path, as `String` for
@@ -334,6 +429,22 @@ fn data(value: Value) -> HostValue {
 
 fn from_items<T: StavType>(values: Vec<Value>) -> Result<Vec<T>, String> {
     values.into_iter().map(|v| T::from_stav(data(v))).collect()
+}
+
+fn check_items<'a, T: StavType, E>(
+    items: impl ExactSizeIterator<Item = &'a T>,
+    depth: u32,
+    check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let depth = depth.saturating_add(1);
+    check(depth, items.len(), 0)?;
+    for (i, item) in items.enumerate() {
+        if i != 0 && i.is_multiple_of(4096) {
+            check(depth, 0, 0)?;
+        }
+        item.check_stav_storage(depth, check)?;
+    }
+    Ok(())
 }
 
 fn to_values<T: StavType>(items: Vec<T>, what: &str) -> Result<Vec<Value>, String> {
@@ -479,6 +590,35 @@ impl StavType for String {
     }
 }
 
+impl StavType for Box<[u8]> {
+    fn ty() -> StavTy {
+        StavTy::Bytes
+    }
+
+    fn declaration() -> Option<String> {
+        None
+    }
+
+    fn from_stav(value: HostValue) -> Result<Self, String> {
+        match value {
+            HostValue::Data(Value::Bytes(bytes)) => Ok(bytes.into_boxed_slice()),
+            _ => Err(expected("Bytes")),
+        }
+    }
+
+    fn to_stav(self) -> Result<HostValue, String> {
+        Ok(data(Value::Bytes(self.into_vec())))
+    }
+
+    fn check_stav_storage<E>(
+        &self,
+        depth: u32,
+        check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        check(depth, 0, self.len())
+    }
+}
+
 impl StavType for Value {
     fn ty() -> StavTy {
         StavTy::Data
@@ -497,6 +637,17 @@ impl StavType for Value {
 
     fn to_stav(self) -> Result<HostValue, String> {
         Ok(data(self))
+    }
+
+    fn check_stav_storage<E>(
+        &self,
+        depth: u32,
+        check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if let Value::Bytes(bytes) = self {
+            check(depth, 0, bytes.len())?;
+        }
+        Ok(())
     }
 }
 
@@ -518,6 +669,14 @@ impl<T: StavType> StavType for Vec<T> {
 
     fn to_stav(self) -> Result<HostValue, String> {
         Ok(data(Value::List(to_values(self, "a list")?)))
+    }
+
+    fn check_stav_storage<E>(
+        &self,
+        depth: u32,
+        check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        check_items(self.iter(), depth, check)
     }
 }
 
@@ -576,6 +735,14 @@ impl<T: StavType> StavType for BTreeMap<String, T> {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(data(Value::Map(entries)))
     }
+
+    fn check_stav_storage<E>(
+        &self,
+        depth: u32,
+        check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        check_items(self.values(), depth, check)
+    }
 }
 
 impl<T: StavType> StavType for Option<T> {
@@ -598,6 +765,17 @@ impl<T: StavType> StavType for Option<T> {
         match self {
             None => Ok(data(Value::None)),
             Some(value) => value.to_stav(),
+        }
+    }
+
+    fn check_stav_storage<E>(
+        &self,
+        depth: u32,
+        check: &mut dyn FnMut(u32, usize, usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Some(value) => value.check_stav_storage(depth, check),
+            None => Ok(()),
         }
     }
 }
@@ -967,10 +1145,11 @@ where
     }
 
     /// Sets the fuel one call charges, computed from the arguments as a
-    /// tuple of references: `&(String,)` for one parameter,
-    /// `&(&Capability<Dir>, &String)` in the order of the parameters. The
-    /// default is 1 plus the size of the arguments. The size of every value a
-    /// function returns is charged to the memory limit on top.
+    /// borrowed tuple, such as `&(String,)` or `&(Capability<Dir>, String)`,
+    /// in parameter order. The default is 1 plus the size of the arguments.
+    /// The cost and the function receive independently converted arguments.
+    /// Each owned copy of a byte payload counts toward the memory limit,
+    /// as does the size of the result.
     pub fn cost<C>(mut self, cost: C) -> Self
     where
         C: Fn(&<F as sealed::Sealed<M>>::Args) -> u64 + Send + Sync + 'static,
@@ -1034,12 +1213,7 @@ macro_rules! host_functions {
                 self,
                 cost: sealed::Cost<Self::Args>,
             ) -> ErasedFn {
-                ErasedFn(std::sync::Arc::new(sealed::Erased::<Self, Self::Args, fn(&CallCx<'_>, $($t),+) -> Result<R, HostError>> {
-                    function: self,
-                    cost,
-                    args: PhantomData,
-                    marker: PhantomData,
-                }))
+                host_functions!(@register self, cost, fn(&CallCx<'_>, $($t),+) -> Result<R, HostError>)
             }
         }
 
@@ -1053,18 +1227,7 @@ macro_rules! host_functions {
             $($t: StavType,)+
             R: StavType,
         {
-            fn cost(&self, args: &[HostValue]) -> Result<Option<u64>, HostError> {
-                let Some(cost) = &self.cost else {
-                    return Ok(None);
-                };
-                Ok(Some(cost(&self.convert(args)?)))
-            }
-
-            fn call(&self, cx: &CallCx<'_>, args: Vec<HostValue>) -> Result<HostValue, HostError> {
-                let args = self.convert(&args)?;
-                let result = (self.function)(cx, $(args.$i),+)?;
-                R::to_stav(result).map_err(HostError::from)
-            }
+            host_functions!(@calls self, cx, args => (self.function)(cx, $(args.$i),+));
 
             fn signature(&self) -> (Vec<StavTy>, StavTy) {
                 (vec![$($t::ty()),+], R::ty())
@@ -1086,12 +1249,7 @@ macro_rules! host_functions {
                 self,
                 cost: sealed::Cost<Self::Args>,
             ) -> ErasedFn {
-                ErasedFn(std::sync::Arc::new(sealed::Erased::<Self, Self::Args, fn($($t),+) -> Result<R, HostError>> {
-                    function: self,
-                    cost,
-                    args: PhantomData,
-                    marker: PhantomData,
-                }))
+                host_functions!(@register self, cost, fn($($t),+) -> Result<R, HostError>)
             }
         }
 
@@ -1102,22 +1260,24 @@ macro_rules! host_functions {
             $($t: StavType,)+
             R: StavType,
         {
-            fn cost(&self, args: &[HostValue]) -> Result<Option<u64>, HostError> {
-                let Some(cost) = &self.cost else {
-                    return Ok(None);
-                };
-                Ok(Some(cost(&self.convert(args)?)))
-            }
-
-            fn call(&self, _cx: &CallCx<'_>, args: Vec<HostValue>) -> Result<HostValue, HostError> {
-                let args = self.convert(&args)?;
-                let result = (self.function)($(args.$i),+)?;
-                R::to_stav(result).map_err(HostError::from)
-            }
+            host_functions!(@calls self, _cx, args => (self.function)($(args.$i),+));
 
             fn signature(&self) -> (Vec<StavTy>, StavTy) {
                 (vec![$($t::ty()),+], R::ty())
             }
+        }
+    };
+    (@register $this:ident, $cost:ident, $signature:ty) => {
+        sealed::Erased::<Self, Self::Args, $signature>::register(
+            $this,
+            $cost,
+            sealed::Erased::<Self, Self::Args, $signature>::convert,
+        )
+    };
+    (@calls $this:ident, $cx:ident, $args:ident => $invoke:expr) => {
+        fn call(&$this, $cx: &CallCx<'_>, values: Vec<HostValue>, check: Option<&mut StorageCheck<'_>>) -> Result<HostValue, AdapterError> {
+            let $args = Self::convert(values)?;
+            typed_value(($invoke)?, check)
         }
     };
     (@convert $($t:ident => $i:tt),+) => {
@@ -1125,8 +1285,9 @@ macro_rules! host_functions {
         where
             $($t: StavType,)+
         {
-            fn convert(&self, args: &[HostValue]) -> Result<($($t,)+), HostError> {
-                Ok(($($t::from_stav(args[$i].clone()).map_err(HostError::from)?,)+))
+            fn convert(args: Vec<HostValue>) -> Result<($($t,)+), HostError> {
+                let mut args = args.into_iter();
+                Ok(($($t::from_stav(args.next().ok_or("missing host function argument")?)?,)+))
             }
         }
     };
@@ -1153,16 +1314,11 @@ where
     type Args = ();
 
     fn into_callable(self, cost: sealed::Cost<Self::Args>) -> ErasedFn {
-        ErasedFn(std::sync::Arc::new(sealed::Erased::<
-            Self,
-            Self::Args,
-            fn(&CallCx<'_>) -> Result<R, HostError>,
-        > {
-            function: self,
+        sealed::Erased::<Self, (), fn(&CallCx<'_>) -> Result<R, HostError>>::register(
+            self,
             cost,
-            args: PhantomData,
-            marker: PhantomData,
-        }))
+            |_| Ok(()),
+        )
     }
 }
 
@@ -1171,12 +1327,13 @@ where
     F: for<'c, 'a> Fn(&'c CallCx<'a>) -> Result<R, HostError> + Send + Sync + 'static,
     R: StavType,
 {
-    fn cost(&self, _args: &[HostValue]) -> Result<Option<u64>, HostError> {
-        Ok(self.cost.as_ref().map(|cost| cost(&())))
-    }
-
-    fn call(&self, cx: &CallCx<'_>, _args: Vec<HostValue>) -> Result<HostValue, HostError> {
-        R::to_stav((self.function)(cx)?).map_err(HostError::from)
+    fn call(
+        &self,
+        cx: &CallCx<'_>,
+        _args: Vec<HostValue>,
+        check: Option<&mut StorageCheck<'_>>,
+    ) -> Result<HostValue, AdapterError> {
+        typed_value((self.function)(cx)?, check)
     }
 
     fn signature(&self) -> (Vec<StavTy>, StavTy) {
@@ -1192,16 +1349,7 @@ where
     type Args = ();
 
     fn into_callable(self, cost: sealed::Cost<Self::Args>) -> ErasedFn {
-        ErasedFn(std::sync::Arc::new(sealed::Erased::<
-            Self,
-            Self::Args,
-            fn() -> Result<R, HostError>,
-        > {
-            function: self,
-            cost,
-            args: PhantomData,
-            marker: PhantomData,
-        }))
+        sealed::Erased::<Self, (), fn() -> Result<R, HostError>>::register(self, cost, |_| Ok(()))
     }
 }
 
@@ -1210,12 +1358,13 @@ where
     F: Fn() -> Result<R, HostError> + Send + Sync + 'static,
     R: StavType,
 {
-    fn cost(&self, _args: &[HostValue]) -> Result<Option<u64>, HostError> {
-        Ok(self.cost.as_ref().map(|cost| cost(&())))
-    }
-
-    fn call(&self, _cx: &CallCx<'_>, _args: Vec<HostValue>) -> Result<HostValue, HostError> {
-        R::to_stav((self.function)()?).map_err(HostError::from)
+    fn call(
+        &self,
+        _cx: &CallCx<'_>,
+        _args: Vec<HostValue>,
+        check: Option<&mut StorageCheck<'_>>,
+    ) -> Result<HostValue, AdapterError> {
+        typed_value((self.function)()?, check)
     }
 
     fn signature(&self) -> (Vec<StavTy>, StavTy) {
@@ -1227,15 +1376,16 @@ where
 struct Declared;
 
 impl sealed::Callable for Declared {
-    fn cost(&self, _args: &[HostValue]) -> Result<Option<u64>, HostError> {
-        Ok(None)
-    }
-
-    fn call(&self, _cx: &CallCx<'_>, _args: Vec<HostValue>) -> Result<HostValue, HostError> {
+    fn call(
+        &self,
+        _cx: &CallCx<'_>,
+        _args: Vec<HostValue>,
+        _check: Option<&mut StorageCheck<'_>>,
+    ) -> Result<HostValue, AdapterError> {
         Err(HostError::Message(
             "the function is declared by a host interface and has no body; evaluate with the application"
                 .to_owned(),
-        ))
+        ).into())
     }
 
     fn signature(&self) -> (Vec<StavTy>, StavTy) {
@@ -1247,7 +1397,10 @@ impl ErasedFn {
     /// Returns a function that fails whenever it is called, for a host
     /// function that an interface declares.
     pub(crate) fn declared() -> Self {
-        Self(std::sync::Arc::new(Declared))
+        Self {
+            callable: Arc::new(Declared),
+            cost: None,
+        }
     }
 }
 

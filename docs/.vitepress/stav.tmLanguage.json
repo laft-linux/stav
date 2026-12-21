@@ -26,6 +26,34 @@
           "include": "#attribute-path"
         },
         {
+          "comment": "An operand can start after blank lines and comments. Keep conditional branches in expression context until the operand ends.",
+          "begin": "([=!<>]=|=>|->|\\+\\+|&&|\\|\\||\\?\\?|\\?\\.|[=<!|+*/%.:-]|\\b(?:if|match|in|try|import|include|as|where)\\b)(?=[ \\t]*(?:if\\b|(?:#(?!\\{).*)?$))",
+          "beginCaptures": {
+            "1": {
+              "patterns": [
+                {
+                  "include": "#expressions"
+                }
+              ]
+            }
+          },
+          "end": "(?<=[\"}])|(?=[^ \\t\\n#])(?!if\\b(?!-[A-Za-z0-9_]|\\.[0-9])|b(?:64)?\"|\\{)",
+          "patterns": [
+            {
+              "include": "#if-expression"
+            },
+            {
+              "include": "#nested-braces"
+            },
+            {
+              "include": "#byte-literals"
+            },
+            {
+              "include": "#comments"
+            }
+          ]
+        },
+        {
           "include": "#expressions"
         }
       ]
@@ -34,7 +62,7 @@
       "patterns": [
         {
           "name": "comment.line.documentation.stav",
-          "match": "##(?= |$).*$",
+          "match": "##(?= |$).*\\n?",
           "captures": {
             "0": {
               "patterns": [
@@ -47,7 +75,7 @@
         },
         {
           "name": "comment.line.number-sign.stav",
-          "match": "#(?!\\{).*$"
+          "match": "#(?!\\{).*\\n?"
         }
       ]
     },
@@ -77,10 +105,30 @@
           }
         },
         {
-          "match": "\\b(struct|type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "begin": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.struct.stav"
+            },
+            "2": {
+              "name": "entity.name.type.declaration.stav"
+            }
+          },
+          "end": "(?<=\\})",
+          "patterns": [
+            {
+              "include": "#nested-braces"
+            },
+            {
+              "include": "#expressions"
+            }
+          ]
+        },
+        {
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "storage.type.$1.stav"
+              "name": "storage.type.type.stav"
             },
             "2": {
               "name": "entity.name.type.declaration.stav"
@@ -110,17 +158,6 @@
           }
         },
         {
-          "match": "\\b(block)\\s+([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
-          "captures": {
-            "1": {
-              "name": "keyword.other.block.stav"
-            },
-            "2": {
-              "name": "entity.name.tag.block.stav"
-            }
-          }
-        },
-        {
           "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)\\s*(:)(?=\\s)",
           "captures": {
             "1": {
@@ -135,6 +172,15 @@
     },
     "block-headers": {
       "patterns": [
+        {
+          "comment": "Only inspect the header line. After an interpolation opener, quotes can belong to its expression. The string rules handle the label itself.",
+          "match": "(?:^|(?<=[{,]))[ \\t]*(b(?:64)?)[ \\t]*(?=\"\"\"|\"(?:[^\"\\\\#\\n]++|\\\\.|#(?!\\{))*+(?:#\\{[^}\\n]*+\\}[^\\n]*?)?\"[ \\t]*\\{)",
+          "captures": {
+            "1": {
+              "name": "entity.name.tag.block.stav"
+            }
+          }
+        },
         {
           "match": "(?:^|(?<=\\{))\\s*(?!(?:let|fn|struct|type|match|if|else|for|in|import|include|as|part|self|true|false|none|absent|where|block)\\b)([a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)\\s+(?!(?:in)\\b)([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*)\\s*(?=\\{)",
           "captures": {
@@ -195,6 +241,26 @@
       "patterns": [
         {
           "include": "#comments"
+        },
+        {
+          "include": "#grouped-expressions"
+        },
+        {
+          "include": "#part-body"
+        },
+        {
+          "match": "\\b(block)\\s+([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.block.stav"
+            },
+            "2": {
+              "name": "entity.name.tag.block.stav"
+            }
+          }
+        },
+        {
+          "include": "#byte-literals"
         },
         {
           "include": "#strings"
@@ -263,7 +329,7 @@
       "patterns": [
         {
           "name": "support.type.builtin.stav",
-          "match": "\\b(Bool|Int|Float|Str|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Result|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
+          "match": "\\b(Bool|Int|Float|Str|Bytes|Path|Data|List|Set|Map|Option|Ref|Part|FnName|Result|Fn)\\b(?!-[0-9A-Za-z]|\\.[0-9])"
         },
         {
           "name": "entity.name.type.stav",
@@ -279,7 +345,7 @@
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|encodeUtf8|decodeUtf8|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",
@@ -362,6 +428,52 @@
         {
           "name": "string.unquoted.path.stav",
           "match": "(?<![A-Za-z0-9_.)\\]])\\.\\.?/[A-Za-z0-9._\\-+@=,/]*"
+        }
+      ]
+    },
+    "byte-literals": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bytes.stav",
+          "begin": "\\b(b\"(?!(?:[^\"\\\\\\n]++|\\\\.)*+\"))|\\bb\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "name": "constant.character.escape.stav",
+              "match": "\\\\x[0-9A-Fa-f]{2}"
+            },
+            {
+              "name": "invalid.illegal.character.stav",
+              "match": "\\\\.?|[^ -~\\n]"
+            }
+          ],
+          "beginCaptures": {
+            "1": {
+              "name": "invalid.illegal.character.stav"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.double.base64.stav",
+          "begin": "\\b(b64\"(?![^\"\\n]*+\"))|\\bb64\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "match": "(?:[A-Za-z0-9+/]{4})++"
+            },
+            {
+              "match": "(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)(?=\")"
+            },
+            {
+              "name": "invalid.illegal.character.stav",
+              "match": "[^\"\\n]+"
+            }
+          ],
+          "beginCaptures": {
+            "1": {
+              "name": "invalid.illegal.character.stav"
+            }
+          }
         }
       ]
     },
@@ -604,6 +716,101 @@
         {
           "name": "variable.other.stav",
           "match": "\\b[a-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+|\\.[0-9]+)*"
+        }
+      ]
+    },
+    "if-expression": {
+      "comment": "After else, the operand continues with a braced expression or another if.",
+      "begin": "\\bif\\b(?!-[A-Za-z0-9_]|\\.[0-9])",
+      "beginCaptures": {
+        "0": {
+          "name": "keyword.control.stav"
+        }
+      },
+      "end": "\\belse\\b(?!-[A-Za-z0-9_]|\\.[0-9])",
+      "endCaptures": {
+        "0": {
+          "name": "keyword.control.stav"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#if-expression"
+        },
+        {
+          "include": "#nested-braces"
+        },
+        {
+          "include": "#expressions"
+        }
+      ]
+    },
+    "part-body": {
+      "begin": "\\bpart(?=[ \\t]*(?:\\{|#(?!\\{)|$))",
+      "beginCaptures": {
+        "0": {
+          "name": "keyword.other.stav"
+        }
+      },
+      "end": "(?<=\\})|(?=[^\\s#{])",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#item-braces"
+        }
+      ]
+    },
+    "item-braces": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.stav"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.stav"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#item-braces"
+        },
+        {
+          "include": "#items"
+        }
+      ]
+    },
+    "grouped-expressions": {
+      "begin": "[\\[(]",
+      "beginCaptures": {
+        "0": {
+          "patterns": [
+            {
+              "include": "#punctuation"
+            }
+          ]
+        }
+      },
+      "end": "[\\])]",
+      "endCaptures": {
+        "0": {
+          "patterns": [
+            {
+              "include": "#punctuation"
+            }
+          ]
+        }
+      },
+      "patterns": [
+        {
+          "include": "#nested-braces"
+        },
+        {
+          "include": "#expressions"
         }
       ]
     }

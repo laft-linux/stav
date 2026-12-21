@@ -15,7 +15,7 @@ use crate::check::decls::GlobalKind;
 use crate::check::model::{CallFact, Callee, Fact, Meaning};
 use crate::check::types::{GlobalId, HostId, ParamDef, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Label};
-use crate::host_fn::{CallCx, HostValue};
+use crate::host_fn::{AdapterError, CallCx, HostValue};
 use crate::record::Call;
 use crate::span::SourceSpan;
 use crate::syntax::NodeKind;
@@ -81,7 +81,8 @@ impl<'c> Eval<'c> {
             }
             Callee::Builtin(b) => self.builtin(cx, b, &fact.args, at, fact.ret),
             Callee::Host(h) => {
-                let params = self.c.host_fns.function(h).params.clone();
+                let function = self.c.host_fns.function(h);
+                let params = &function.params;
                 if fact.args.len() != params.len() {
                     return Err(self.bug(
                         cx.file,
@@ -90,6 +91,7 @@ impl<'c> Eval<'c> {
                     ));
                 }
                 let mut args = Vec::with_capacity(params.len());
+                let mut cost_inputs = Vec::new();
                 for (param, node) in params.iter().zip(&fact.args) {
                     let Some(node) = *node else {
                         return Err(self.bug(
@@ -102,8 +104,11 @@ impl<'c> Eval<'c> {
                     let value = self.expr(cx, e)?;
                     let value_at = cx.at(e.syntax().span());
                     args.push(self.host_value(*param, &value, value_at)?);
+                    if function.callable.cost.is_some() {
+                        cost_inputs.push((value, value_at));
+                    }
                 }
-                self.host_call(h, args, at)
+                self.host_call(h, args, cost_inputs, at)
             }
             Callee::Constructor(s) => {
                 let Some(Some(node)) = fact.args.first() else {
@@ -180,11 +185,69 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Standard list and map adapters build slots before converting their children.
+    pub(crate) fn checks_typed_storage(&self, ty: TypeId) -> bool {
+        let types = &self.c.types;
+        let ty = types.unwrap_option(ty).unwrap_or(ty);
+        match types.get(types.peel(ty)) {
+            Type::List(item) | Type::Map(_, item) => self.may_hold_bytes(*item, true),
+            _ => false,
+        }
+    }
+
+    /// Returns whether the checked type can hold bytes in its stored fields.
+    /// Typed adapters can also receive bytes through a declared `Data` element.
+    pub(crate) fn may_hold_bytes(&self, ty: TypeId, include_data: bool) -> bool {
+        self.c.byte_types.may_hold_bytes(ty, include_data)
+    }
+
+    /// Checks the cumulative minimum cost of the intermediate Rust conversion.
+    /// The evaluator charges the corresponding constructors once it consumes it.
+    pub(crate) fn typed_storage_check(
+        &self,
+        at: SourceSpan,
+    ) -> impl FnMut(u32, usize, usize) -> R<()> + '_ {
+        let mut check = self.argument_storage_check(at);
+        move |depth, slots, payload| check(depth, slots, payload, None)
+    }
+
+    /// Shares the cost of stored values and surplus field scans across arguments.
+    pub(crate) fn argument_storage_check(
+        &self,
+        at: SourceSpan,
+    ) -> impl FnMut(u32, usize, usize, Option<(TypeId, usize)>) -> R<()> + '_ {
+        let mut steps = 0u64;
+        let mut bytes = 0u64;
+        move |depth, slots, payload, fields| {
+            self.check_cancelled(at)?;
+            self.check_collection(slots, depth, at)?;
+            let storage = (slots as u64)
+                .saturating_mul(16)
+                .saturating_add(payload as u64);
+            steps = steps.saturating_add(slots as u64);
+            bytes = bytes.saturating_add(storage);
+            self.check_budget(steps, bytes, at)?;
+            steps = steps.saturating_add(storage / 64);
+            self.check_budget(steps, 0, at)?;
+            if let Some((ty, supplied)) = fields {
+                steps = steps.saturating_add(self.surplus_field_steps(ty, slots, supplied, at)?);
+                self.check_budget(steps, 0, at)?;
+            }
+            Ok(())
+        }
+    }
+
     /// Calls the host function `id` with `args`, and converts its result to
     /// a value of the declared result type. It charges the cost the host
     /// declared, or 1 plus the size of the arguments. A host error is
     /// `E0618` and a panic in the host, which is caught here, is `E0615`.
-    fn host_call(&mut self, id: HostId, args: Vec<HostValue>, at: SourceSpan) -> R<Val> {
+    fn host_call(
+        &mut self,
+        id: HostId,
+        args: Vec<HostValue>,
+        cost_inputs: impl IntoIterator<Item = (Val, SourceSpan)>,
+        at: SourceSpan,
+    ) -> R<Val> {
         let function = self.c.host_fns.function(id);
         if self.require_determinism && !function.deterministic {
             return Err(self.stop(
@@ -206,8 +269,12 @@ impl<'c> Eval<'c> {
             function.result,
             function.callable.clone(),
         );
-        let cost =
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callable.cost(&args))) {
+        let cost = if let Some(cost) = &callable.cost {
+            let mut copies = Vec::with_capacity(args.len());
+            for (&param, (value, value_at)) in function.params.iter().zip(cost_inputs) {
+                copies.push(self.host_value(param, &value, value_at)?);
+            }
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cost(copies))) {
                 Ok(Ok(cost)) => cost,
                 Ok(Err(error)) => {
                     return Err(self.stop(
@@ -220,12 +287,12 @@ impl<'c> Eval<'c> {
                     ));
                 }
                 Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
-            };
-        let cost = cost.unwrap_or_else(|| {
+            }
+        } else {
             args.iter()
                 .map(Eval::host_value_size)
                 .fold(1, u64::saturating_add)
-        });
+        };
         self.charge(cost, at)?;
         if !function.deterministic {
             self.record.call(Call {
@@ -234,14 +301,17 @@ impl<'c> Eval<'c> {
             });
         }
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            callable.call(
-                &CallCx::new(
-                    self.deadline,
-                    self.cancel.clone(),
-                    Some(&self.record),
-                    self.limits.string_bytes,
-                ),
+            let cx = CallCx::new(
+                self.deadline,
+                self.cancel.clone(),
+                Some(&self.record),
+                self.limits.string_bytes,
+            );
+            let mut check = self.typed_storage_check(at);
+            callable.call_checked(
+                &cx,
                 args,
+                self.checks_typed_storage(result).then_some(&mut check),
             )
         }));
         // A token tripped while the host ran stops the call with `E0616`,
@@ -264,7 +334,8 @@ impl<'c> Eval<'c> {
                     ),
                 ));
             }
-            Ok(Err(error)) => {
+            Ok(Err(AdapterError::Stopped(stop))) => return Err(stop),
+            Ok(Err(AdapterError::Host(error))) => {
                 return Err(self.stop(
                     at,
                     Diagnostic::error(
@@ -578,7 +649,7 @@ impl<'c> Eval<'c> {
                 for (param, value) in params.iter().zip(&args) {
                     values.push(self.host_value(*param, value, at)?);
                 }
-                self.host_call(*h, values, at)
+                self.host_call(*h, values, args.into_iter().map(|value| (value, at)), at)
             }
             FnVal::Lambda { unit, node, env } => {
                 let file = self.unit_file(*unit);
@@ -702,29 +773,40 @@ impl<'c> Eval<'c> {
             set[index] = true;
         }
         let fields: Vec<Field> = values.into_iter().map(Field::Ready).collect();
-        self.build_with_set(id, fields, set, at)
+        let values = self.checked_fields(id, fields, &set, at)?;
+        self.new_struct_set(id, values, set, at)
     }
 
     /// Builds a struct value from the fields a literal sets, evaluating
     /// the defaults of the others and checking them against the
     /// refinements of their fields.
     pub(crate) fn build(&mut self, id: StructId, fields: Vec<Field>, at: SourceSpan) -> R<Val> {
+        let (values, set) = self.complete_fields(id, fields, at)?;
+        self.new_struct_set(id, values, set, at)
+    }
+
+    /// Resolves pending fields and checks the struct before its slots are charged.
+    pub(super) fn complete_fields(
+        &mut self,
+        id: StructId,
+        fields: Vec<Field>,
+        at: SourceSpan,
+    ) -> R<(Vec<Val>, Vec<bool>)> {
         let set: Vec<bool> = fields
             .iter()
             .map(|f| matches!(f, Field::Ready(_)))
             .collect();
-        self.build_with_set(id, fields, set, at)
+        let values = self.checked_fields(id, fields, &set, at)?;
+        Ok((values, set))
     }
 
-    /// Builds a struct value from fields that are all set, using the given
-    /// set flags, which a record update carries from the value it copies.
-    pub(crate) fn build_with_set(
+    fn checked_fields(
         &mut self,
         id: StructId,
         fields: Vec<Field>,
-        set: Vec<bool>,
+        set: &[bool],
         at: SourceSpan,
-    ) -> R<Val> {
+    ) -> R<Vec<Val>> {
         let count = fields.len();
         let index = self.caches.building.len();
         self.caches.building.push(Building { id, fields });
@@ -753,7 +835,7 @@ impl<'c> Eval<'c> {
         if let Some(first) = found.into_iter().next() {
             return Err(self.stop(at, first));
         }
-        self.new_struct_set(id, values, set, at)
+        Ok(values)
     }
 
     /// Returns a field of a struct value being built, evaluating its

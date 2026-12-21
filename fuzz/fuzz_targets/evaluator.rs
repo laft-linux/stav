@@ -1,7 +1,7 @@
 //! Checks arbitrary UTF-8 as a program and evaluates it when it checks,
 //! with small limits, whole and with fields of the schema left opaque for
 //! selected attributes. Evaluation must never panic and always terminate,
-//! every diagnostic must point into its file, every value must render,
+//! every diagnostic must point into its file, only supported values may render,
 //! and evaluating twice must give the same result.
 //!
 //! The input is split at lines `#-` into the entry file, a file the entry
@@ -71,12 +71,23 @@ fn points_into_its_file(evaluated: &Evaluated, span: SourceSpan) -> bool {
 fn run(checked: &Checked, limits: &Limits, paths: &[AttrPath]) -> String {
     match checked.eval_selected(limits, &HostValues::new(), paths) {
         Ok(evaluated) => {
-            let mut out = evaluated.to_canonical_json();
+            let canonical = evaluated.to_canonical_json();
+            let has_bytes = canonical.is_err();
+            let mut out = canonical.unwrap_or_else(|error| {
+                assert!(matches!(
+                    evaluated.value().at(&error.path),
+                    Some(stav::Value::Bytes(_))
+                ));
+                error.to_string()
+            });
             for format in [Format::Json, Format::Toml, Format::Yaml] {
                 match evaluated.render(format) {
-                    Ok(text) => out.push_str(&text),
+                    Ok(text) => {
+                        assert!(!has_bytes);
+                        out.push_str(&text);
+                    }
                     Err(errors) => {
-                        assert!(format == Format::Toml, "only TOML may fail to render");
+                        assert!(has_bytes || format == Format::Toml);
                         out.push_str(&errors.to_string());
                     }
                 }

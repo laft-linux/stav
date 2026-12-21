@@ -96,7 +96,7 @@ fn json_keeps_field_order_and_tags_payload_variants() {
 #[test]
 fn canonical_json_sorts_keys_and_drops_whitespace() {
     let expected = r#"{"build":{"native":{"features":["simd"]}},"listen":"127.0.0.1:8080","log_level":"warn","note":null,"upstreams":{"backup":{"url":"https://b.example.org","weight":10},"primary":{"url":"https://a.example.org","weight":90}}}"#;
-    assert_eq!(app().to_canonical_json(), expected);
+    assert_eq!(app().to_canonical_json().unwrap(), expected);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn canonical_json_sorts_keys_by_utf16_code_units() {
         ("\u{1f600}", Value::Int(2)),
         ("\u{ff61}", Value::Int(3)),
     ]));
-    let text = value.to_canonical_json();
+    let text = value.to_canonical_json().unwrap();
     let keys: Vec<usize> = ["\u{e9}", "\u{1f600}", "\u{ff61}"]
         .iter()
         .map(|k| text.find(k).unwrap())
@@ -119,7 +119,7 @@ fn json_escapes_control_characters() {
     let bell = char::from(7).to_string();
     let value = s(&format!("a\"b\\c\nd{bell}"));
     let escaped = format!("\"a\\\"b\\\\c\\nd{}u0007\"", '\\');
-    assert_eq!(value.to_canonical_json(), escaped);
+    assert_eq!(value.to_canonical_json().unwrap(), escaped);
 }
 
 #[test]
@@ -298,15 +298,192 @@ fn yaml_nests_sequences_and_mappings() {
 #[test]
 fn canonical_json_keeps_large_integers_exact() {
     assert_eq!(
-        Value::Int(9_007_199_254_740_993).to_canonical_json(),
+        Value::Int(9_007_199_254_740_993)
+            .to_canonical_json()
+            .unwrap(),
         "9007199254740993"
     );
     assert_eq!(
-        Value::Int(i64::MAX).to_canonical_json(),
+        Value::Int(i64::MAX).to_canonical_json().unwrap(),
         "9223372036854775807"
     );
     assert_eq!(
-        Value::Int(i64::MIN).to_canonical_json(),
+        Value::Int(i64::MIN).to_canonical_json().unwrap(),
         "-9223372036854775808"
+    );
+}
+
+#[test]
+fn byte_refusals_name_the_same_nested_path_in_every_format() {
+    let bytes = Value::Variant {
+        ty: "Part".into(),
+        name: "file".into(),
+        fields: Some(entries(&[("body", Value::Bytes(vec![0, 255]))])),
+    };
+    let value = structure(
+        "Root",
+        &[(
+            "items",
+            Value::Map(entries(&[(
+                "key.\"\\",
+                Value::List(vec![Value::None, bytes]),
+            )])),
+        )],
+    );
+    let error = value.to_canonical_json().unwrap_err();
+    assert_eq!(
+        error.path,
+        AttrPath::new(["items", "key.\"\\", "1", "file", "body"])
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(r#"items."key.\"\\".1.file.body"#)
+    );
+    assert!(error.message.contains("Bytes"));
+    for format in [Format::Json, Format::Yaml, Format::Toml] {
+        assert_eq!(value.render(format).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn deeply_nested_bytes_are_refused_without_recursing() {
+    let value = (0..10_000).fold(Value::Bytes(vec![]), |child, _| Value::List(vec![child]));
+    let error = value.to_canonical_json().unwrap_err();
+    value.drop_deep();
+    assert_eq!(error.path.keys().len(), 10_000);
+}
+
+fn byte_schema(schema: &str, body: &str) -> crate::Checked {
+    let mut host = crate::Host::new(crate::MemoryLoader::new().with_file("app/input.stav", body));
+    host.prelude.push(crate::Source::new("schema.stav", schema));
+    let spec = crate::RootSpec::new(
+        "Root",
+        vec!["app/input.stav".into()],
+        vec![crate::ImportRoot::new("app")],
+    );
+    crate::check(&host, &spec).unwrap()
+}
+
+#[test]
+fn checked_byte_fields_and_overrides_round_trip_in_canonical_form() {
+    let schema = r#"
+        struct Root {
+            bytes: Bytes = b"default"
+            maybe: Option<Bytes>
+            dynamic: Data
+            items: Map<Str, List<Bytes>>
+        }
+    "#;
+    let body = r#"
+        bytes = b64"eA=="
+        maybe = b""
+        dynamic = exact({ "a" = [b"\xff"] })
+        items = exact({ "k" = [b"\x00\xff\x80", b"abc"] })
+    "#;
+    let checked = byte_schema(schema, body);
+    let limits = crate::Limits::default();
+    let dest = std::path::Path::new("app/out.stav");
+    let value = checked.eval(&limits).unwrap();
+    let source = checked.render_stav(dest, value.value(), &limits).unwrap();
+    assert!(source.contains(r#"= b"x""#), "{source}");
+    assert!(source.contains(r#"b64"AP+A""#), "{source}");
+    assert_eq!(crate::format(&source).unwrap(), source);
+    let checked = byte_schema(schema, &source);
+    let reread = checked.eval(&limits).unwrap();
+    assert_eq!(reread.value(), value.value());
+    assert_eq!(
+        checked.render_stav(dest, reread.value(), &limits).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn source_limits_name_the_field_including_alignment_and_closing_delimiters() {
+    let checked = byte_schema(
+        "struct Root { a: Bytes, second: List<Bytes>, after: Option<Int> }",
+        "",
+    );
+    let dest = std::path::Path::new("app/out.stav");
+    // The compact form fits. Alignment and the broken list push the second field over.
+    let value = structure(
+        "Root",
+        &[
+            ("a", Value::Bytes(vec![b'x'; crate::MAX_SOURCE_LEN - 160])),
+            ("second", Value::List(vec![Value::Bytes(vec![b'x'; 124])])),
+            ("after", Value::None),
+        ],
+    );
+    let errors = checked
+        .render_stav(dest, &value, &crate::Limits::default())
+        .unwrap_err();
+    let diagnostic = &errors.iter().next().unwrap().diagnostic;
+    assert_eq!(diagnostic.code, "E0807");
+    assert!(diagnostic.message.contains("Root.second"), "{errors}");
+    assert!(
+        diagnostic
+            .message
+            .contains(&crate::MAX_SOURCE_LEN.to_string()),
+        "{errors}"
+    );
+}
+
+#[test]
+fn oversized_text_reports_the_field_and_limit_with_bytes_in_either_order() {
+    for bytes_first in [false, true] {
+        let bytes = ("chunks".into(), Value::List(vec![Value::Bytes(vec![])]));
+        let text = (
+            "lines".into(),
+            Value::List(vec![Value::Str("x".repeat(crate::MAX_SOURCE_LEN))]),
+        );
+        let (schema, fields) = if bytes_first {
+            (
+                "struct Root { chunks: List<Bytes>, lines: List<Str> }",
+                vec![bytes, text],
+            )
+        } else {
+            (
+                "struct Root { lines: List<Str>, chunks: List<Bytes> }",
+                vec![text, bytes],
+            )
+        };
+        let value = Value::Struct {
+            name: "Root".into(),
+            fields,
+        };
+        let errors = byte_schema(schema, "")
+            .render_stav(
+                std::path::Path::new("app/out.stav"),
+                &value,
+                &crate::Limits::default(),
+            )
+            .unwrap_err();
+        let diagnostic = &errors.iter().next().unwrap().diagnostic;
+        assert_eq!(diagnostic.code, "E0807");
+        assert!(diagnostic.message.contains("Root.lines"), "{errors}");
+        assert!(diagnostic.message.contains("4194304"), "{errors}");
+    }
+}
+
+#[test]
+fn final_newline_counts_toward_the_byte_field_limit() {
+    let checked = byte_schema("struct Root { body: Bytes }", "");
+    let dest = std::path::Path::new("app/out.stav");
+    let value = structure(
+        "Root",
+        &[(
+            "body",
+            Value::Bytes(vec![b'x'; crate::MAX_SOURCE_LEN - r#"body = b"""#.len()]),
+        )],
+    );
+    let errors = checked
+        .render_stav(dest, &value, &crate::Limits::default())
+        .unwrap_err();
+    assert!(errors.to_string().contains("Root.body"), "{errors}");
+    assert!(
+        errors
+            .to_string()
+            .contains(&crate::MAX_SOURCE_LEN.to_string()),
+        "{errors}"
     );
 }

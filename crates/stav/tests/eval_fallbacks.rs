@@ -46,7 +46,7 @@ fn optional_map_created_entries_keep_sibling_defaults() {
     for result in ["{}", "{ k0 = P { b = 7 } }", "none"] {
         let source = optional_map_program(96, result, true);
         let value = checked(&source).eval(&Limits::default()).unwrap();
-        let actual: Value = serde_json::from_str(&value.to_canonical_json()).unwrap();
+        let actual: Value = serde_json::from_str(&value.to_canonical_json().unwrap()).unwrap();
         assert_entries(&actual, 96, result.contains("k0"));
     }
 }
@@ -66,7 +66,7 @@ fn fixed_map_shapes_replace_suspended_optional_defaults_across_entries() {
     w.m.y.a = force(2)
     "#;
     let value = checked(source).eval(&Limits::default()).unwrap();
-    let actual: Value = serde_json::from_str(&value.to_canonical_json()).unwrap();
+    let actual: Value = serde_json::from_str(&value.to_canonical_json().unwrap()).unwrap();
     assert_eq!(
         actual,
         json!({"seed": 0, "w": {"m": {
@@ -88,7 +88,7 @@ fn newly_registered_defaults_create_nested_optional_instances() {
              o = mk(self.seed)\no.seed = force(1)"
         );
         let value = checked(&source).eval(&Limits::default()).unwrap();
-        let actual: Value = serde_json::from_str(&value.to_canonical_json()).unwrap();
+        let actual: Value = serde_json::from_str(&value.to_canonical_json().unwrap()).unwrap();
         assert_eq!(
             actual,
             json!({"seed": 0, "o": {"seed": 1,
@@ -134,7 +134,7 @@ fn optional_map_fallback_timing() {
             let started = std::time::Instant::now();
             let value = program.eval(&Limits::default()).unwrap();
             let eval_time = started.elapsed();
-            let actual: Value = serde_json::from_str(&value.to_canonical_json()).unwrap();
+            let actual: Value = serde_json::from_str(&value.to_canonical_json().unwrap()).unwrap();
             assert_entries(&actual, size, false);
             eprintln!("size={size} whole={whole} check={check_time:?} eval={eval_time:?}");
         }

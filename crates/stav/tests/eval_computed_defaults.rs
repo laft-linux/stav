@@ -13,7 +13,10 @@ fn evaluate(source: &str) -> Result<Value, Diagnostics> {
     let checked = check(&host, &root)
         .unwrap_or_else(|diagnostics| panic!("the program must check:\n{diagnostics}\n{source}"));
     let value = checked.eval(&Limits::default())?;
-    Ok(serde_json::from_str(&value.to_canonical_json()).expect("canonical JSON must parse"))
+    let json = value
+        .to_canonical_json()
+        .expect("the test program produces JSON-compatible values");
+    Ok(serde_json::from_str(&json).expect("canonical JSON must parse"))
 }
 
 fn assert_value(source: &str, expected: Value) {

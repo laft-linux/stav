@@ -22,6 +22,7 @@ pub(crate) enum Frozen {
     Int(i64),
     Float(f64),
     Str(String),
+    Bytes(Vec<u8>),
     /// The canonical address of a top-level function.
     FnName(String),
     Path {
@@ -129,6 +130,7 @@ impl Frozen {
                 Val::Bool(b) => Frozen::Bool(*b),
                 Val::Int(i) => Frozen::Int(*i),
                 Val::Float(f) => Frozen::Float(*f),
+                Val::Bytes(bytes) => Frozen::Bytes(bytes.to_vec()),
                 Val::Str(s) => Frozen::Str(s.to_string()),
                 Val::FnName(s) => Frozen::FnName(s.to_string()),
                 Val::Path(p) => Frozen::Path {
@@ -180,6 +182,7 @@ impl Frozen {
                 Frozen::Bool(b) => Val::Bool(*b),
                 Frozen::Int(i) => Val::Int(*i),
                 Frozen::Float(f) => Val::Float(*f),
+                Frozen::Bytes(bytes) => eval.new_bytes(bytes, at)?,
                 Frozen::Str(s) => eval.new_str(s.clone(), at)?,
                 Frozen::FnName(s) => eval.new_fn_name(s.clone(), at)?,
                 Frozen::Path { root, rel } => Val::Path(Rc::new(PathVal {
@@ -268,6 +271,7 @@ impl Frozen {
     ) -> R<(u32, u64, u64)> {
         grow(|| {
             Ok(match self {
+                Frozen::Bytes(bytes) => (0, bytes.len() as u64 / 64, bytes.len() as u64),
                 Frozen::Str(text) | Frozen::FnName(text) => {
                     eval.check_string(text.len(), at)?;
                     *max_string = (*max_string).max(text.len());

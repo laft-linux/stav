@@ -127,7 +127,10 @@ fn round(host: &Host, root: &RootSpec) -> Result<(Duration, Duration, usize), St
         .eval(&Limits::default())
         .map_err(|diagnostics| diagnostics.to_string())?;
     let total = start.elapsed();
-    Ok((checked_at, total, evaluated.to_canonical_json().len()))
+    let json = evaluated
+        .to_canonical_json()
+        .map_err(|error| error.to_string())?;
+    Ok((checked_at, total, json.len()))
 }
 
 /// The peak resident set size of this process in bytes, from the high water

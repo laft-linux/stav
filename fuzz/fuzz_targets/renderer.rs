@@ -8,11 +8,11 @@ use std::path::Path;
 use libfuzzer_sys::fuzz_target;
 use stav::{Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Source, Value};
 
-fn string_document_exceeds_limit(input: &str) -> bool {
+fn first_oversized_field(input: &str) -> Option<&'static str> {
     if input.len() > MAX_SOURCE_LEN {
-        return true;
+        return Some("Root.text");
     }
-    let mut len = "text = \"\"\ndata = exact(none)\n".len();
+    let mut len = "text = \"\"\n".len();
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
         len += match c {
@@ -22,10 +22,10 @@ fn string_document_exceeds_limit(input: &str) -> bool {
             c => c.len_utf8(),
         };
         if len > MAX_SOURCE_LEN {
-            return true;
+            return Some("Root.text");
         }
     }
-    false
+    (len + "data = exact(none)\n".len() > MAX_SOURCE_LEN).then_some("Root.data")
 }
 
 fuzz_target!(|input: &str| {
@@ -63,18 +63,19 @@ fuzz_target!(|input: &str| {
             ],
         };
         let rendered = checked.render_stav(dest, &text, &limits);
-        if string_document_exceeds_limit(input) {
+        if let Some(field) = first_oversized_field(input) {
             let errors = rendered.expect_err("the escaped document exceeds the source limit");
             assert_eq!(errors.len(), 1, "{errors}");
             let error = &errors.iter().next().unwrap().diagnostic;
             assert_eq!(error.code, "E0807", "{errors}");
             assert!(
-                matches!(
-                    error.message.as_str(),
-                    "field `Root.text`: the quoted text exceeds the source file size limit"
-                        | "field `Root.data`: the none exceeds the source file limits"
-                        | "the root value exceeds the source file size limit"
-                ),
+                error.message
+                    == format!(
+                        "the root value exceeds the source file size limit of {MAX_SOURCE_LEN} bytes at field `{field}`"
+                    )
+                    || (input.len() >= MAX_SOURCE_LEN
+                        && error.message
+                            == "field `Root.text`: the quoted text exceeds the source file size limit"),
                 "{errors}"
             );
             return;

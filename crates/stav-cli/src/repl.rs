@@ -181,7 +181,7 @@ impl Session {
             return self.declare(line, emitter);
         }
         match self.value(line, emitter)? {
-            Ok(value) => self.print(&value)?,
+            Ok(value) => self.print(&value, false)?,
             Err(diagnostics) => {
                 if let Some(diagnostics) = diagnostics {
                     emitter.diagnostics(&diagnostics)?;
@@ -271,7 +271,7 @@ impl Session {
             return Ok(Flow::Continue);
         }
         match self.value(&name, emitter)? {
-            Ok(value) => self.echo(&value)?,
+            Ok(value) => self.print(&value, true)?,
             // A binding that holds a function or a part has no data form,
             // and the session keeps it without printing it.
             Err(Some(diagnostics)) if only_unknown_data(&diagnostics) => {}
@@ -314,17 +314,6 @@ impl Session {
             .any(|item| item.file == Some(session) && item.diagnostic.span.start >= offset)
         {
             emitter.diagnostics(warnings)?;
-        }
-        Ok(())
-    }
-
-    /// Writes the value of a `let`, which a format that cannot express it
-    /// leaves out.
-    fn echo(&mut self, value: &Value) -> io::Result<()> {
-        let format = format_of(self.output);
-        if let Ok(text) = value.render(format) {
-            io::stdout().lock().write_all(text.as_bytes())?;
-            io::stdout().lock().flush()?;
         }
         Ok(())
     }
@@ -394,15 +383,20 @@ impl Session {
     }
 
     /// Writes a value to standard output in the chosen format.
-    fn print(&mut self, value: &Value) -> io::Result<()> {
+    fn print(&mut self, value: &Value, echo_binding: bool) -> io::Result<()> {
         let format = format_of(self.output);
         let text = match value.render(format) {
             Ok(text) => text,
+            // A binding that TOML cannot display still stays in the session.
+            Err(error)
+                if echo_binding
+                    && format == stav::Format::Toml
+                    && !matches!(value.at(&error.path), Some(Value::Bytes(_))) =>
+            {
+                return Ok(());
+            }
             Err(error) => {
-                self.report(&format!(
-                    "cannot render the value as {format}: {}",
-                    error.message
-                ))?;
+                self.report(&format!("cannot render the value as {format}: {error}"))?;
                 return Ok(());
             }
         };

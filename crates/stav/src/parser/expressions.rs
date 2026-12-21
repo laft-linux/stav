@@ -187,7 +187,14 @@ impl Parser<'_> {
     fn primary(&mut self, no_struct: bool) -> bool {
         let kind = self.current();
         match kind {
-            T::Int | T::Float | T::Path | T::TrueKw | T::FalseKw | T::NoneKw | T::AbsentKw => {
+            T::Int
+            | T::Float
+            | T::Bytes
+            | T::Path
+            | T::TrueKw
+            | T::FalseKw
+            | T::NoneKw
+            | T::AbsentKw => {
                 self.single(NodeKind::Literal);
             }
             T::SymWord => self.single(NodeKind::Symbol),
@@ -644,6 +651,7 @@ fn is_expr_start(kind: T) -> bool {
             kind,
             T::Int
                 | T::Float
+                | T::Bytes
                 | T::Path
                 | T::TrueKw
                 | T::FalseKw

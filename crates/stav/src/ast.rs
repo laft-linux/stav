@@ -980,7 +980,7 @@ fn loop_names(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxToken<'_>> {
 choice! {
     /// An expression.
     Expr {
-        /// An integer, float, path, `true`, `false`, `none` or `absent`.
+        /// An integer, float, byte sequence, path, `true`, `false`, `none` or `absent`.
         Literal(Literal),
         /// A string.
         Str(Str),
@@ -1030,7 +1030,7 @@ choice! {
 }
 
 node! {
-    /// An integer, float, path, `true`, `false`, `none` or `absent`.
+    /// An integer, float, byte sequence, path, `true`, `false`, `none` or `absent`.
     Literal = Literal
 }
 
@@ -1041,6 +1041,8 @@ pub enum LiteralKind {
     Int,
     /// A float such as `0.5`.
     Float,
+    /// A sequence of bytes in either literal form.
+    Bytes,
     /// A relative path such as `./fix.patch`.
     Path,
     /// `true`.
@@ -1064,6 +1066,7 @@ impl<'a> Literal<'a> {
         Some(match self.token()?.kind() {
             TokenKind::Int => LiteralKind::Int,
             TokenKind::Float => LiteralKind::Float,
+            TokenKind::Bytes => LiteralKind::Bytes,
             TokenKind::Path => LiteralKind::Path,
             TokenKind::TrueKw => LiteralKind::True,
             TokenKind::FalseKw => LiteralKind::False,

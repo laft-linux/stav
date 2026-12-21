@@ -2079,34 +2079,46 @@ impl<'c> Eval<'c> {
         match self.c.types.get(inner) {
             Type::Data => self.merge_data(n, &mut Vec::new(), values, at).map(Some),
             Type::List(_) | Type::Set(_) if values.iter().all(|(v, _)| !v.is_none()) => {
-                let items: Vec<Val> = values
-                    .iter()
-                    .flat_map(|(v, _)| v.items().iter().cloned())
-                    .filter(|item| !removed.iter().any(|x| x.equals(item)))
-                    .collect();
+                let mut items = Vec::new();
+                'items: for item in values.iter().flat_map(|(v, _)| v.items()) {
+                    for other in &removed {
+                        if self.equals(item, other, at)? {
+                            continue 'items;
+                        }
+                    }
+                    items.push(item.clone());
+                }
                 if matches!(self.c.types.get(inner), Type::Set(_)) {
                     self.new_set(items, at).map(Some)
                 } else {
                     self.new_list(items, at).map(Some)
                 }
             }
-            _ => Ok(Some(self.scalar(n, &[], values))),
+            _ => self.scalar(n, &[], values, at).map(Some),
         }
     }
 
     /// Returns the value of equal winners, or reports `E0501` and returns
     /// the first.
-    fn scalar(&mut self, n: NodeId, keys: &[String], values: Vec<(Val, u32)>) -> Val {
+    fn scalar(
+        &mut self,
+        n: NodeId,
+        keys: &[String],
+        values: Vec<(Val, u32)>,
+        at: SourceSpan,
+    ) -> R<Val> {
         let Some(first) = values.first().map(|(v, _)| v.clone()) else {
-            return Val::None;
+            return Ok(Val::None);
         };
-        if values.iter().all(|(v, _)| v.equals(&first)) {
-            return first;
+        for (value, _) in &values {
+            if !self.equals(value, &first, at)? {
+                let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
+                let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
+                self.report_conflict(n, keys, &ids, Some(&shown), "E0501");
+                break;
+            }
         }
-        let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
-        let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
-        self.report_conflict(n, keys, &ids, Some(&shown), "E0501");
-        first
+        Ok(first)
     }
 
     /// Merges `Data` values by their shape: maps and structs per key,
@@ -2192,7 +2204,7 @@ impl<'c> Eval<'c> {
                         .collect();
                     self.new_set(items, at)
                 }
-                _ => Ok(self.scalar(n, keys, values)),
+                _ => self.scalar(n, keys, values, at),
             }
         })
     }
@@ -2281,7 +2293,16 @@ impl<'c> Eval<'c> {
                 continue;
             }
             let what = match (values.and_then(|v| v.get(i)), &contrib.kind) {
-                (Some(value), _) | (None, Kind::Value(value)) => self.describe(value, code),
+                (Some(value), _) | (None, Kind::Value(value)) => {
+                    match self.describe(value, code, contrib.at()) {
+                        Ok(text) => text,
+                        Err(Stop::Stop(stop)) => {
+                            self.errors.push(*stop);
+                            return;
+                        }
+                        Err(Stop::Return(_)) => return,
+                    }
+                }
                 (None, Kind::Select(v)) => {
                     let name = self.variant_name(n, *v);
                     format!("`{name}`")
@@ -2304,19 +2325,17 @@ impl<'c> Eval<'c> {
         });
     }
 
-    fn describe(&self, value: &Val, code: &str) -> String {
+    fn describe(&mut self, value: &Val, code: &str, at: SourceSpan) -> R<String> {
         if code == "E0503" {
-            return match value {
+            return Ok(match value {
                 Val::Map(_) | Val::Struct(_) => "a map",
                 Val::List(_) => "a list",
                 Val::Set(_) => "a set",
                 _ => "a scalar",
             }
-            .to_owned();
+            .to_owned());
         }
-        value
-            .to_value(&self.c.types, &self.c.spec.import_roots)
-            .describe()
+        self.describe_value(value, at)
     }
 
     fn variant_name(&self, n: NodeId, variant: u32) -> String {

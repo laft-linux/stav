@@ -76,6 +76,8 @@ pub enum TokenKind {
     ///
     /// A `_` may separate two digits, as in a [`TokenKind::Int`].
     Float,
+    /// A byte literal in escaped ASCII or padded base64 form.
+    Bytes,
     /// A relative path such as `./fix.patch` or `../files/a.conf`.
     ///
     /// After `./` or `../`, a path continues with ASCII letters, digits and

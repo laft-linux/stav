@@ -13,7 +13,10 @@ fn evaluate(source: &str) -> Result<Value, Diagnostics> {
     let checked = check(&host, &root)
         .unwrap_or_else(|diagnostics| panic!("the program must check:\n{diagnostics}"));
     let value = checked.eval(&Limits::default())?;
-    Ok(serde_json::from_str(&value.to_canonical_json()).expect("canonical JSON must parse"))
+    let json = value
+        .to_canonical_json()
+        .expect("the test program produces JSON-compatible values");
+    Ok(serde_json::from_str(&json).expect("canonical JSON must parse"))
 }
 
 fn assert_error(source: &str, code: &str, edges: &[&str]) {
@@ -667,7 +670,7 @@ fn imported_nullary_sum_types_merge_as_scalars_inside_options() {
     let value = checked
         .eval(&Limits::default())
         .expect("equal winners merge");
-    let value: Value = serde_json::from_str(&value.to_canonical_json()).unwrap();
+    let value: Value = serde_json::from_str(&value.to_canonical_json().unwrap()).unwrap();
     assert_eq!(value["mode"], json!("fast"));
     assert_eq!(value["o"], json!("fast"));
 }

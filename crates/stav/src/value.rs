@@ -28,6 +28,8 @@ pub enum Value {
     Float(f64),
     /// A `Str`.
     Str(String),
+    /// A byte sequence. Serde exposes the bytes directly or as a sequence of integers.
+    Bytes(Vec<u8>),
     /// A `Path`: a path inside the import root of the file that wrote it.
     ///
     /// JSON, TOML and YAML represent it relative to its import root.
@@ -168,10 +170,9 @@ impl Value {
     ///
     /// # Errors
     ///
-    /// Returns a [`RenderError`] when the value cannot be expressed in TOML:
-    /// when it is not a table, or when it contains a list that mixes tables
-    /// with other values or that holds `none`. JSON and YAML can express
-    /// every value.
+    /// Returns a [`RenderError`] naming the path of a `Bytes` value at any depth.
+    /// TOML also requires a table at the root and rejects lists that mix
+    /// tables with other values or contain `none`.
     ///
     /// # Examples
     ///
@@ -186,6 +187,7 @@ impl Value {
     /// assert_eq!(value.render(Format::Yaml).unwrap(), "name: forge\nport: 22\n");
     /// ```
     pub fn render(&self, format: Format) -> Result<String, RenderError> {
+        render::reject_bytes(self)?;
         match format {
             Format::Json => Ok(render::json::pretty(self)),
             Format::Toml => render::toml::render(self),
@@ -200,8 +202,13 @@ impl Value {
     ///
     /// The same value always gives the same text, so hosts can hash its
     /// bytes.
-    pub fn to_canonical_json(&self) -> String {
-        render::json::canonical(self)
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RenderError`] naming the path of a `Bytes` value at any depth.
+    pub fn to_canonical_json(&self) -> Result<String, RenderError> {
+        render::reject_bytes(self)?;
+        Ok(render::json::canonical(self))
     }
 
     /// Drops the value without recursing through the thread's stack.
@@ -303,6 +310,7 @@ fn describe(value: &Value, out: &mut String) {
         Value::Int(i) => out.push_str(&i.to_string()),
         Value::Float(f) => out.push_str(&format!("{f:?}")),
         Value::Str(s) => out.push_str(&format!("{s:?}")),
+        Value::Bytes(bytes) => out.push_str(&format!("{} bytes", bytes.len())),
         Value::Path { rel, .. } => out.push_str(&render::path_text(rel)),
         Value::Symbol { text, .. } => out.push_str(text),
         Value::Ref(label) => out.push_str(label),

@@ -64,7 +64,7 @@ pub enum NodeKind {
     /// `for name in collection { body }`.
     ForStmt,
 
-    /// A literal token: an integer, a float, a path, `true`, `false` or
+    /// A literal token: an integer, a float, a byte sequence, a path, `true`, `false` or
     /// `none`.
     Literal,
     /// A string in any of its forms, including its interpolations.

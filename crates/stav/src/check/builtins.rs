@@ -4,6 +4,7 @@
 //! hand: the types of earlier arguments decide what later arguments are
 //! checked against.
 
+use super::expr::Expected;
 use super::model::ReadKind;
 use super::types::{Type, TypeId};
 use super::{Checker, Cx};
@@ -96,9 +97,11 @@ pub(crate) enum Builtin {
     ParseJson,
     ParseToml,
     ToJson,
+    EncodeUtf8,
+    DecodeUtf8,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 53] = [
+const BUILTINS: [(&str, Builtin, usize); 55] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
     ("exact", Builtin::Exact, 1),
@@ -151,6 +154,8 @@ const BUILTINS: [(&str, Builtin, usize); 53] = [
     ("abs", Builtin::Abs, 1),
     ("parseJson", Builtin::ParseJson, 1),
     ("parseToml", Builtin::ParseToml, 1),
+    ("encodeUtf8", Builtin::EncodeUtf8, 1),
+    ("decodeUtf8", Builtin::DecodeUtf8, 1),
     ("toJson", Builtin::ToJson, 1),
 ];
 
@@ -181,6 +186,16 @@ impl Builtin {
             .iter()
             .find(|(_, b, _)| *b == self)
             .map_or("", |(n, ..)| n)
+    }
+
+    /// The expected input of a UTF-8 conversion. Host callables can shadow
+    /// these two built-ins.
+    pub(super) fn utf8_input(self) -> Option<TypeId> {
+        match self {
+            Self::EncodeUtf8 => Some(TypeId::STR),
+            Self::DecodeUtf8 => Some(TypeId::BYTES),
+            _ => None,
+        }
     }
 
     fn arity(self) -> usize {
@@ -236,10 +251,11 @@ impl<'p> Checker<'p> {
         cx: &mut Cx,
         b: Builtin,
         args: &[ast::Arg<'p>],
-        expected: Option<TypeId>,
+        context: Expected,
         span: Span,
         receiver: Option<super::call::Receiver<'p>>,
     ) -> TypeId {
+        let expected = context.ty();
         let name = format!("`{}`", b.name());
         if !self.arity(cx, args, b.arity(), &name, span, receiver) {
             return match b {
@@ -253,7 +269,20 @@ impl<'p> Checker<'p> {
         values.extend(receiver.map(|(base, _)| Some(base)));
         values.extend(args.iter().map(|a| a.value()));
         let mut arg = |this: &mut Self, cx: &mut Cx, i: usize, ty: Option<TypeId>| match values[i] {
-            Some(e) => this.expr(cx, e, ty),
+            Some(e) => {
+                if i == 0
+                    && let Some((_, Some(found))) = receiver
+                {
+                    if let Some(expected) = ty
+                        && !this.unify(found, expected)
+                    {
+                        this.mismatch(cx.file, e.syntax().span(), expected, found);
+                    }
+                    found
+                } else {
+                    this.expr(cx, e, ty)
+                }
+            }
             None => TypeId::ERROR,
         };
         let s = Some(TypeId::STR);
@@ -315,7 +344,9 @@ impl<'p> Checker<'p> {
             }
             Builtin::Len | Builtin::NonEmpty => {
                 let t = arg(self, cx, 0, None);
-                if matches!(self.shape(t), Shape::Other) {
+                if matches!(self.shape(t), Shape::Other)
+                    && !(b == Builtin::Len && self.types.peel(t) == TypeId::BYTES)
+                {
                     self.builtin_mismatch(cx, span, &name, t, "a string or a collection");
                 }
                 if b == Builtin::Len {
@@ -429,7 +460,8 @@ impl<'p> Checker<'p> {
             Builtin::Fold => {
                 let t = arg(self, cx, 0, None);
                 let elem = self.list_elem(cx, span, &name, t).unwrap_or(TypeId::ERROR);
-                let init = arg(self, cx, 1, expected);
+                let init =
+                    values[1].map_or(TypeId::ERROR, |e| self.expr_in_context(cx, e, context));
                 let f = self.fn_arg(cx, &mut arg, 2, &[init, elem]);
                 let ret = self.fn_ret(cx, values[2], f, &[init, elem]);
                 if !self.types.fits(ret, init) {
@@ -600,6 +632,21 @@ impl<'p> Checker<'p> {
             Builtin::ParseJson | Builtin::ParseToml => {
                 arg(self, cx, 0, s);
                 self.parse_result(cx, b, expected, span)
+            }
+            Builtin::EncodeUtf8 => {
+                arg(self, cx, 0, s);
+                TypeId::BYTES
+            }
+            Builtin::DecodeUtf8 => {
+                arg(self, cx, 0, Some(TypeId::BYTES));
+                self.specialize_sum(
+                    self.types.result_sum,
+                    &[TypeId::STR, TypeId::STR],
+                    &[],
+                    cx.file,
+                    span,
+                    false,
+                )
             }
             Builtin::ToJson => {
                 arg(self, cx, 0, Some(TypeId::DATA));

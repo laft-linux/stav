@@ -357,7 +357,14 @@ fn not_a_reply(value: &Value) -> String {
     let text = match value {
         Value::Variant { name, .. } => name.clone(),
         value => {
-            let mut text = value.to_canonical_json();
+            let mut text = match value.to_canonical_json() {
+                Ok(text) => text,
+                Err(error) => {
+                    return format!(
+                        "the function did not return a `Reply` to drive with a fixture, and its result cannot be displayed: {error}"
+                    );
+                }
+            };
             if text.chars().count() > QUOTED {
                 text = text.chars().take(QUOTED - 3).collect();
                 text.push_str("...");

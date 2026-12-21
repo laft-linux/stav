@@ -37,6 +37,9 @@ impl<'c> Eval<'c> {
             .iter()
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
+            if self.charges_boundary_copies(self.node_type(NodeId::ROOT)) {
+                self.charge_copies(root, super::CopyTarget::Output, self.node_at(NodeId::ROOT))?;
+            }
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, &value);
@@ -59,21 +62,39 @@ impl<'c> Eval<'c> {
             };
             return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
         };
-        for (_, end) in &ends {
-            if let End::Value(value) = end {
-                self.check_capabilities(value)?;
-            }
-        }
-        let value = self.partial(root, &ends);
         let nodes: Vec<NodeId> = found
             .iter()
             .filter_map(|(selected, _)| match selected {
                 Selected::Node(n) => Some(*n),
+                Selected::Absent(_, n) if self.charges_boundary_copies(self.node_type(*n)) => {
+                    Some(*n)
+                }
                 _ => None,
             })
             .collect();
-        let mut roots: Vec<(Vec<u32>, NodeId)> = self
-            .outermost(&nodes)
+        // Several paths can select the same value, including the same absent
+        // option. Only the outermost selection contributes its owned copy.
+        let mut copies = self.outermost(&nodes).into_iter().peekable();
+        let mut roots = Vec::new();
+        for (selected, value) in found {
+            match *selected {
+                Selected::Node(n) => {
+                    if copies.next_if_eq(&n).is_some() {
+                        if self.charges_boundary_copies(self.node_type(n)) {
+                            self.charge_copies(value, super::CopyTarget::Output, self.node_at(n))?;
+                        }
+                        roots.push(n);
+                    }
+                    self.check_capabilities(value)?;
+                }
+                Selected::Absent(_, n) if copies.next_if_eq(&n).is_some() => {
+                    self.charge_copies(&Val::None, super::CopyTarget::Output, self.node_at(n))?;
+                }
+                _ => {}
+            }
+        }
+        let value = self.partial(root, &ends);
+        let mut roots: Vec<(Vec<u32>, NodeId)> = roots
             .into_iter()
             .map(|n| (self.field_indexes(n), n))
             .collect();
@@ -376,6 +397,14 @@ impl<'c> Eval<'c> {
         }
     }
 
+    pub(super) fn describe_value(&mut self, value: &Val, at: SourceSpan) -> R<String> {
+        self.charge_byte_copies(value, super::CopyTarget::Output, at)?;
+        let value = value.to_value(&self.c.types, &self.c.spec.import_roots);
+        let text = value.describe();
+        value.drop_deep();
+        Ok(text)
+    }
+
     /// Returns what is wrong when `value` violates `predicate`.
     fn predicate(
         &mut self,
@@ -384,11 +413,6 @@ impl<'c> Eval<'c> {
         declared_in: crate::check::FileId,
         at: SourceSpan,
     ) -> R<Option<String>> {
-        let shown = || {
-            value
-                .to_value(&self.c.types, &self.c.spec.import_roots)
-                .describe()
-        };
         match predicate {
             Predicate::Range {
                 start,
@@ -429,19 +453,24 @@ impl<'c> Eval<'c> {
                 Ok(Some(if *measured {
                     format!("the length {} is not in {range}", number(x))
                 } else {
-                    format!("{} is not in {range}", shown())
+                    format!("{} is not in {range}", self.describe_value(value, at)?)
                 }))
             }
-            Predicate::NonEmpty => {
-                Ok((length(value) == 0).then(|| format!("{} is empty", shown())))
-            }
+            Predicate::NonEmpty => Ok(if length(value) == 0 {
+                Some(format!("{} is empty", self.describe_value(value, at)?))
+            } else {
+                None
+            }),
             Predicate::Matches(pattern) => {
                 let Val::Str(text) = value else {
                     return Ok(None);
                 };
                 match self.regex(pattern, at)? {
                     Some(regex) if regex.is_match(text) => Ok(None),
-                    _ => Ok(Some(format!("{} does not match `{pattern}`", shown()))),
+                    _ => Ok(Some(format!(
+                        "{} does not match `{pattern}`",
+                        self.describe_value(value, at)?
+                    ))),
                 }
             }
             Predicate::Call { function, args } => {
@@ -461,7 +490,10 @@ impl<'c> Eval<'c> {
                 }
                 let name = self.c.globals[function.index()].name.clone();
                 match self.call_global(*function, values, at)? {
-                    Val::Bool(false) => Ok(Some(format!("`{name}` is false for {}", shown()))),
+                    Val::Bool(false) => Ok(Some(format!(
+                        "`{name}` is false for {}",
+                        self.describe_value(value, at)?
+                    ))),
                     _ => Ok(None),
                 }
             }

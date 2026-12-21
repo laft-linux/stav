@@ -33,6 +33,26 @@ impl<'c> Eval<'c> {
             values.push(self.expr(cx, e)?);
         }
         match b {
+            Builtin::DecodeUtf8 => {
+                let (Some(Val::Bytes(bytes)), Some(sum)) =
+                    (values.first(), self.c.types.as_sum(ret))
+                else {
+                    return Err(self.wrong(at));
+                };
+                self.charge(bytes.len() as u64 / 64, at)?;
+                self.check_cancelled(at)?;
+                let (index, text) = match std::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        self.reserve_str(text.len(), at)?;
+                        let len = text.len() as u64;
+                        self.check_budget(len / 64, len, at)?;
+                        (0, text.to_owned())
+                    }
+                    Err(error) => (1, format!("invalid UTF-8 at byte {}", error.valid_up_to())),
+                };
+                let value = self.new_str(text, at)?;
+                self.new_variant(sum, index, Some(vec![value]), at)
+            }
             Builtin::Map
             | Builtin::Filter
             | Builtin::Any
@@ -140,14 +160,26 @@ impl<'c> Eval<'c> {
         let (a, b0, c0) = (arg(0), arg(1), arg(2));
         match b {
             Builtin::Default | Builtin::Force | Builtin::Exact | Builtin::Remove => Ok(a),
-            Builtin::ParseJson | Builtin::ParseToml => {
-                Err(self.bug(at.file, at.span, "a parse reached the first-order builtins"))
+            Builtin::DecodeUtf8 | Builtin::ParseJson | Builtin::ParseToml => Err(self.bug(
+                at.file,
+                at.span,
+                "a result constructor reached the first-order builtins",
+            )),
+            Builtin::EncodeUtf8 => {
+                let Val::Str(s) = &a else {
+                    return Err(self.wrong(at));
+                };
+                self.new_bytes(s.as_bytes(), at)
             }
             Builtin::ToJson => {
-                let value = a.to_value(&self.c.types, &self.c.spec.import_roots);
+                self.charge_byte_copies(&a, super::CopyTarget::Json, span(0))?;
+                let value = a.json_value(&self.c.types, &self.c.spec.import_roots);
                 let json = value.to_canonical_json();
                 value.drop_deep();
-                self.new_str(json, at)
+                self.new_str(
+                    json.map_err(|e| self.fail(span(0), "E0620", e.to_string()))?,
+                    at,
+                )
             }
             Builtin::Fail => {
                 let message = a.text(&self.c.types);
@@ -254,7 +286,7 @@ impl<'c> Eval<'c> {
                     let mut found = false;
                     for (i, value) in list.items.iter().enumerate() {
                         self.loop_check(i, at)?;
-                        if value.equals(needle) {
+                        if self.equals(value, needle, at)? {
                             found = true;
                             break;
                         }
@@ -560,11 +592,12 @@ impl<'c> Eval<'c> {
     }
 }
 
-/// Returns the length of a string in Unicode scalar values, or the number
-/// of elements of a collection.
+/// Counts Unicode scalar values in text, bytes in a byte sequence, or
+/// elements in a collection.
 pub(crate) fn length(value: &Val) -> i64 {
     let len = match value {
         Val::Str(s) => s.chars().count(),
+        Val::Bytes(bytes) => bytes.len(),
         Val::List(s) | Val::Set(s) => s.items.len(),
         Val::Map(m) => m.entries.len(),
         _ => 0,

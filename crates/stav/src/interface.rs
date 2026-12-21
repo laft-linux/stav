@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::check::decls::TypeItem;
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
-use crate::host_builder::Registry;
+use crate::host_builder::{RegisteredType, Registry};
 use crate::host_fn::{HostError, StavTy};
 use crate::lexer::lex;
 use crate::span::Span;
@@ -58,7 +59,10 @@ impl Host {
     /// module that it has no source for, and [`HostError::DirectiveInSource`]
     /// when a source has a line comment that starts with `#! `, and
     /// [`HostError::InvalidSymbolValue`] when a value of a symbol type is
-    /// empty or contains whitespace.
+    /// empty or contains whitespace. Returns [`HostError::Message`] if a
+    /// host signature needs built-in `Bytes` and no visible type name in
+    /// its module denotes it. Rename the shadowing declaration or provide
+    /// a type alias where the built-in name is in scope.
     ///
     /// # Examples
     ///
@@ -155,18 +159,25 @@ impl Host {
             push_source(&mut out, &prelude.join("\n\n"));
         }
 
-        let modules: BTreeMap<TypeId, &str> = self
+        let declared: BTreeMap<_, _> = self
             .registry
             .types
             .iter()
-            .map(|decl| (decl.id, decl.module.as_str()))
+            .map(|decl| (decl.id, decl))
             .collect();
-        let names: BTreeMap<TypeId, &str> = self
-            .registry
-            .types
-            .iter()
-            .map(|decl| (decl.id, decl.name.as_str()))
-            .collect();
+        let mut std_names = self.loader.std_names();
+        std_names.sort();
+        std_names.dedup();
+        let mut std_modules = std_names.into_iter().map(|name| {
+            let source = self.loader.std_module(&name);
+            (name, source)
+        });
+        let mut cached_std = Vec::new();
+        let prelude_shadows_bytes = std::cell::LazyCell::new(|| {
+            self.symbols.iter().any(|s| s.name == "Bytes")
+                || prelude.iter().any(|s| declares_bytes(s))
+        });
+        let mut checked = None;
         for module in &self.host_modules {
             refuse_directives(&module.path, &module.source)?;
             out.push_str(&format!("\n#! module {}\n", module.path));
@@ -185,9 +196,10 @@ impl Host {
                             StavTy::Nominal { id, .. } | StavTy::Opaque { id, .. } => id,
                             _ => continue,
                         };
-                        let Some(&other) = modules.get(id) else {
+                        let Some(decl) = declared.get(id) else {
                             continue;
                         };
+                        let other = decl.module.as_str();
                         if other != module.path && !aliases.contains_key(other) {
                             let alias = fresh_alias(other, &taken, aliases.values());
                             aliases.insert(other, alias);
@@ -205,7 +217,34 @@ impl Host {
                 push_source(&mut out, &module.source);
                 out.push('\n');
             }
-            let render = |ty: &StavTy| render(ty, &modules, &aliases);
+            let mut bytes = String::from("Bytes");
+            if let Some(function) = functions
+                .iter()
+                .find(|f| f.params.iter().chain([&f.result]).any(holds_bytes))
+                && (*prelude_shadows_bytes
+                    || declares_bytes(&module.source)
+                    || self
+                        .registry
+                        .types
+                        .iter()
+                        .any(|t| t.opaque && t.module == module.path && t.name == "Bytes"))
+            {
+                let checked = checked.get_or_insert_with(|| {
+                    cached_std.extend(std_modules.by_ref());
+                    self.interface_type_scopes(&cached_std)
+                });
+                bytes = bytes_name(checked, &module.path).ok_or_else(|| {
+                    let name = match function.receiver.and_then(|id| declared.get(&id)) {
+                        Some(receiver) => format!("{}.{}", receiver.name, function.name),
+                        None => function.name.clone(),
+                    };
+                    HostError::Message(format!(
+                        "cannot export `{}::{name}`: `Bytes` is shadowed and no visible alias preserves the built-in type for callers",
+                        module.path
+                    ))
+                })?;
+            }
+            let render = |ty: &StavTy| render(ty, &declared, &aliases, &bytes);
             for function in functions.iter().filter(|f| f.receiver.is_none()) {
                 push_doc(&mut out, function.doc.as_deref());
                 let params: Vec<String> = function.params.iter().map(render).collect();
@@ -230,7 +269,7 @@ impl Host {
                     let params: Vec<String> = method.params.iter().skip(1).map(render).collect();
                     out.push_str(&format!(
                         "fn {}.{}({}) -> {}\n",
-                        names.get(&opaque.id).copied().unwrap_or_default(),
+                        opaque.name,
                         method.name,
                         params.join(", "),
                         render(&method.result)
@@ -239,11 +278,8 @@ impl Host {
             }
         }
 
-        let mut std_names = self.loader.std_names();
-        std_names.sort();
-        std_names.dedup();
-        for name in std_names {
-            let Some(source) = self.loader.std_module(&name) else {
+        for (name, source) in cached_std.into_iter().chain(std_modules) {
+            let Some(source) = source else {
                 return Err(HostError::MissingStd { name });
             };
             let path = format!("std/{name}");
@@ -252,6 +288,40 @@ impl Host {
             push_source(&mut out, &source);
         }
         Ok(out)
+    }
+
+    /// Resolves type names in the same preludes and modules that the interface exports.
+    fn interface_type_scopes(
+        &self,
+        std_modules: &[(String, Option<Cow<'static, str>>)],
+    ) -> crate::Checked {
+        let mut imports = String::new();
+        for (index, module) in self.host_modules.iter().enumerate() {
+            imports.push_str(&format!("import \"{}\" as m{index}\n", module.path));
+        }
+        let entry = PathBuf::from(PROBE_ROOT).join("types.stav");
+        let mut loader = crate::MemoryLoader::new().with_file(&entry, imports);
+        for (name, source) in std_modules {
+            if let Some(source) = source {
+                loader = loader.with_std(name, source.as_ref());
+            }
+        }
+        let host = Host {
+            prelude: self.prelude.clone(),
+            host_modules: self.host_modules.clone(),
+            symbols: self
+                .symbols
+                .iter()
+                .map(|symbol| SymbolType {
+                    parse: accept,
+                    ..symbol.clone()
+                })
+                .collect(),
+            registry: self.registry.clone(),
+            ..Host::new(loader)
+        };
+        let root = RootSpec::library(vec![entry], vec![ImportRoot::new(PROBE_ROOT)]);
+        crate::analyze(&host, &root)
     }
 
     /// Reads the interface `text` and returns a host and a root that check
@@ -470,23 +540,116 @@ impl Host {
     }
 }
 
+fn declares_bytes(source: &str) -> bool {
+    use crate::ast::Item;
+    source.contains("Bytes")
+        && crate::parse(source).file().items().any(|item| {
+            let name = match item {
+                Item::Type(decl) => decl.name(),
+                Item::Struct(decl) => decl.name(),
+                Item::Opaque(decl) => decl.name(),
+                _ => None,
+            };
+            name.is_some_and(|name| name.text() == "Bytes")
+        })
+}
+
+fn holds_bytes(mut ty: &StavTy) -> bool {
+    while let StavTy::List(t) | StavTy::Map(t) | StavTy::Set(t) | StavTy::Option(t) = ty {
+        ty = t;
+    }
+    matches!(ty, StavTy::Bytes)
+}
+
+/// Finds a spelling in the module's existing scope without adding public names
+/// or making the signature depend on an additional module import.
+fn bytes_name(checked: &crate::Checked, module: &str) -> Option<String> {
+    let file = *checked.host_module_files(module).first()?;
+    let local = &checked.scopes[file.index()].types;
+    let prelude = &checked.prelude.types;
+    let byte_alias = |name: &str, item: &TypeItem| {
+        let TypeItem::Alias(id) = item else {
+            return None;
+        };
+        let alias = &checked.aliases[id.index()];
+        if alias.ty != Some(crate::check::types::TypeId::BYTES) {
+            return None;
+        }
+        let decl =
+            crate::ast::TypeDecl::cast(checked.syntax(alias.file)?.cover(alias.span.start)?)?;
+        Some(match decl.type_params() {
+            None => name.to_owned(),
+            Some(params) => {
+                let args: Vec<_> = params.params().map(|_| "Data").collect();
+                format!("{name}<{}>", args.join(", "))
+            }
+        })
+    };
+    let Some(binding) = local.get("Bytes").or_else(|| prelude.get("Bytes")) else {
+        return Some("Bytes".to_owned());
+    };
+    if let Some(name) = byte_alias("Bytes", binding) {
+        return Some(name);
+    }
+    for (name, item) in local
+        .iter()
+        .chain(prelude.iter().filter(|(n, _)| !local.contains_key(*n)))
+    {
+        if let Some(name) = byte_alias(name, item) {
+            return Some(name);
+        }
+    }
+    let source = &checked.program.file(file).parsed;
+    // An import used only by a signature does not load its target when a caller
+    // imports this module alone. Only reuse imports the section itself needs.
+    let used: BTreeSet<_> = source
+        .tree
+        .tokens()
+        .filter(|token| matches!(token.kind(), TokenKind::Ident | TokenKind::TypeIdent))
+        .filter(|token| {
+            !token
+                .parent()
+                .ancestors()
+                .any(|n| n.kind() == crate::NodeKind::Import)
+        })
+        .map(|token| token.text())
+        .collect();
+    for import in &checked.program.file(file).imports {
+        if used.contains(import.alias.as_str())
+            && let Some(target) = import.target
+            && let Some(name) = checked.scopes[target.index()]
+                .types
+                .iter()
+                .find_map(|(name, item)| byte_alias(name, item))
+        {
+            return Some(format!("{}.{name}", import.alias));
+        }
+    }
+    None
+}
+
 /// Writes the type `ty` of a signature, naming a type of another module
 /// through its alias in `aliases`.
 fn render(
     ty: &StavTy,
-    modules: &BTreeMap<TypeId, &str>,
+    declared: &BTreeMap<TypeId, &RegisteredType>,
     aliases: &BTreeMap<&str, String>,
+    bytes_name: &str,
 ) -> String {
-    let inner = |t: &StavTy| render(t, modules, aliases);
+    let inner = |t: &StavTy| render(t, declared, aliases, bytes_name);
     match ty {
+        StavTy::Bytes => bytes_name.to_owned(),
         StavTy::List(t) => format!("List<{}>", inner(t)),
         StavTy::Set(t) => format!("Set<{}>", inner(t)),
         StavTy::Map(t) => format!("Map<Str, {}>", inner(t)),
         StavTy::Option(t) => format!("Option<{}>", inner(t)),
         StavTy::Nominal { id, name, .. } | StavTy::Opaque { id, name, .. } => {
-            match modules.get(id).and_then(|other| aliases.get(other)) {
-                Some(alias) => format!("{alias}.{name}"),
-                None => name.clone(),
+            let Some(decl) = declared.get(id) else {
+                return name.clone();
+            };
+            match aliases.get(decl.module.as_str()) {
+                Some(alias) => format!("{alias}.{}", decl.name),
+                None => decl.name.clone(),
             }
         }
         other => other.to_string(),

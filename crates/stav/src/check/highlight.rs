@@ -33,7 +33,7 @@ pub enum HighlightKind {
     Comment,
     /// A `##` doc comment.
     DocComment,
-    /// A string, a path literal or a part of either.
+    /// A string, byte or path literal, including the tokens of a string.
     String,
     /// An integer or a float.
     Number,
@@ -202,7 +202,8 @@ impl Highlight {
             TokenKind::Comment => HighlightKind::Comment,
             TokenKind::DocComment => HighlightKind::DocComment,
             TokenKind::Int | TokenKind::Float => HighlightKind::Number,
-            TokenKind::Path
+            TokenKind::Bytes
+            | TokenKind::Path
             | TokenKind::StrStart
             | TokenKind::MStrStart
             | TokenKind::RawStrStart

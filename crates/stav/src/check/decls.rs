@@ -29,7 +29,7 @@ pub(crate) const BUILTIN_TYPE_NAMES: [&str; 13] = [
 
 /// The built-in type names that a file may shadow, which the checker then
 /// reports as `W0301`.
-pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 2] = ["FnName", "Result"];
+pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 3] = ["FnName", "Result", "Bytes"];
 
 /// Whether `name` is the name of a reserved built-in type, which a file
 /// cannot declare.
@@ -1856,6 +1856,7 @@ impl<'p> Checker<'p> {
             "Int" => TypeId::INT,
             "Float" => TypeId::FLOAT,
             "Str" => TypeId::STR,
+            "Bytes" => TypeId::BYTES,
             "Path" => TypeId::PATH,
             "Data" => TypeId::DATA,
             "List" => self.types.list(resolved[0]),

@@ -656,6 +656,19 @@ impl Checked {
         {
             found.extend(self.values(scope));
         }
+        for symbol in &self.types.symbols {
+            if builtins::lookup(&symbol.constructor)
+                .and_then(builtins::Builtin::utf8_input)
+                .is_some()
+            {
+                found.push(completion(
+                    &symbol.constructor,
+                    CompletionKind::Function,
+                    format!("fn {}(Str) -> {}", symbol.constructor, symbol.name),
+                    None,
+                ));
+            }
+        }
         found.extend(builtins::names().map(|name| Completion {
             label: name.to_owned(),
             kind: CompletionKind::Function,
@@ -688,6 +701,7 @@ impl Checked {
                     })
                     .collect::<Vec<_>>()
             })
+            .filter(|name| !BUILTIN_TYPE_NAMES.contains(name))
             .map(|name| {
                 completion(
                     name,
@@ -697,20 +711,25 @@ impl Checked {
                 )
             });
         let mut found: Vec<Completion> = params.collect();
+        let scope = self.scopes.get(file.index());
+        let unshadowed = UNRESERVED_TYPE_NAMES.into_iter().filter(|name| {
+            !scope.is_some_and(|s| s.types.contains_key(*name))
+                && !self.prelude.types.contains_key(*name)
+        });
         found.extend(
             BUILTIN_TYPE_NAMES
-                .iter()
-                .chain(UNRESERVED_TYPE_NAMES.iter())
+                .into_iter()
+                .chain(unshadowed)
                 .map(|name| Completion {
-                    label: (*name).to_owned(),
+                    label: name.to_owned(),
                     kind: CompletionKind::Type,
                     detail: format!("built-in type {name}"),
                     doc: None,
                 }),
         );
-        found.extend(self.types_of_scope(self.scopes.get(file.index())));
+        found.extend(self.types_of_scope(scope));
         found.extend(self.types_of_scope(Some(&self.prelude)));
-        if let Some(scope) = self.scopes.get(file.index()) {
+        if let Some(scope) = scope {
             found.extend(
                 self.values(scope)
                     .into_iter()
@@ -1017,6 +1036,7 @@ fn in_text(root: SyntaxNode<'_>, offset: usize) -> bool {
                     let text = match token.kind() {
                         TokenKind::Comment
                         | TokenKind::DocComment
+                        | TokenKind::Bytes
                         | TokenKind::StrText
                         | TokenKind::StrEscape
                         | TokenKind::StrLayout => inside,

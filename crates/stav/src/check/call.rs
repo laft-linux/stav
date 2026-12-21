@@ -4,7 +4,7 @@
 
 use super::builtins::{self, Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::decls::{GlobalKind, ValueItem};
-use super::expr::PathItem;
+use super::expr::{Expected, PathItem};
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
 use super::totality::Node;
 use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId};
@@ -39,9 +39,10 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         call: ast::Call<'p>,
-        expected: Option<TypeId>,
+        context: Expected,
         want: Option<TypeId>,
     ) -> (TypeId, Meaning) {
+        let expected = context.ty();
         let args: Vec<ast::Arg<'p>> = call.args().map(|a| a.args().collect()).unwrap_or_default();
         let span = call.syntax().span();
         let (target, receiver) = match call.callee() {
@@ -245,7 +246,7 @@ impl<'p> Checker<'p> {
                 (ret, Meaning::Call(fact))
             }
             CallTarget::Builtin(b) => {
-                let ty = self.builtin(cx, b, &args, expected, span, receiver);
+                let ty = self.builtin(cx, b, &args, context, span, receiver);
                 let fact = CallFact {
                     callee: Callee::Builtin(b),
                     args: positional(&args, receiver),
@@ -367,7 +368,7 @@ impl<'p> Checker<'p> {
         args: &[ast::Arg<'p>],
         receiver: Option<Receiver<'p>>,
     ) {
-        if let Some((base, _)) = receiver {
+        if let Some((base, None)) = receiver {
             self.expr(cx, base, Some(TypeId::ERROR));
         }
         for arg in args {
@@ -492,10 +493,9 @@ impl<'p> Checker<'p> {
                 {
                     return (CallTarget::Variant(s, index), None);
                 }
-                if let Some(b) = builtins::lookup(text) {
-                    return (CallTarget::Builtin(b), None);
-                }
+                let builtin = builtins::lookup(text);
                 if !marker
+                    && builtin.is_none_or(|b| b.utf8_input().is_some())
                     && let Some(i) = self
                         .types
                         .symbols
@@ -503,6 +503,9 @@ impl<'p> Checker<'p> {
                         .position(|s| s.constructor == text)
                 {
                     return (CallTarget::Constructor(SymbolId::new(i)), None);
+                }
+                if let Some(b) = builtin {
+                    return (CallTarget::Builtin(b), None);
                 }
                 if self.lookup_type(cx.file, text).is_some() {
                     self.error(
@@ -651,20 +654,21 @@ impl<'p> Checker<'p> {
             return (CallTarget::Error, None);
         }
         let found = self.lookup_value(cx.file, text);
-        let function = match found {
-            Some(ValueItem::Global(g))
-                if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)) =>
-            {
-                Some(CallTarget::Global(g))
-            }
-            _ => builtins::lookup(text).map(CallTarget::Builtin),
-        };
-        if let Some(target) = function {
-            return (target, Some((base, None)));
+        if let Some(ValueItem::Global(g)) = found
+            && matches!(self.globals[g.index()].kind, GlobalKind::Fn(_))
+        {
+            return (CallTarget::Global(g), Some((base, None)));
         }
-        // No top-level function or builtin has the name: the base may be a
-        // capability whose opaque type registers a method.
-        let ty = self.expr(cx, base, None);
+        let builtin = builtins::lookup(text);
+        let context = if let Some(b) = builtin {
+            let Some(input) = b.utf8_input() else {
+                return (CallTarget::Builtin(b), Some((base, None)));
+            };
+            Expected::Hint(input)
+        } else {
+            Expected::Check(None)
+        };
+        let ty = self.expr_in_context(cx, base, context);
         if let Type::Opaque(opaque) = self.types.get(self.types.peel(ty)).clone()
             && let Some(h) = self.host_fns.method(opaque, text)
         {
@@ -672,6 +676,9 @@ impl<'p> Checker<'p> {
                 self.nondeterministic = true;
             }
             return (CallTarget::Host(h), Some((base, Some(ty))));
+        }
+        if let Some(b) = builtin {
+            return (CallTarget::Builtin(b), Some((base, Some(ty))));
         }
         self.unknown_method(cx, base, text, span, found, ty);
         (CallTarget::Error, None)

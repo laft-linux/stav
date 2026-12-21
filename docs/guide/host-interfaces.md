@@ -119,3 +119,5 @@ Current and legacy package manifests and locks cannot supply block labels. A too
 ## Writing the interface of an application
 
 An application does not write its interface by hand. `Host::interface` writes it from the host that the application checks with, so it cannot drift from what the application provides, as [Embedding in Rust](./embedding#host-interfaces) shows. The application then offers a command that prints it and one that installs it into `$XDG_DATA_HOME/stav/hosts/`, and its package installs it into `/usr/share/stav/hosts/`.
+
+When a host function signature needs the built-in `Bytes` type and a declaration shadows that name, `Host::interface` uses a visible alias that preserves the type for callers. If it cannot find one, export fails with an error naming the module and function. Rename the shadowing declaration or define an alias where the built-in type is in scope and make it visible in the function's module.

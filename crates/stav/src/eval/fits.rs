@@ -1,12 +1,50 @@
 //! Whether a value a host passes fits the type it is passed for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::input::{Failure, kind};
 use super::{Eval, grow};
 use crate::check::types::{Type, TypeId};
 use crate::span::SourceSpan;
 use crate::value::{AttrPath, Value};
+
+/// Checks storage and, for record fields, the supplied names before a scan.
+type StorageCheck<'a> = dyn FnMut(u32, usize, usize, Option<(TypeId, usize)>) -> super::R<()> + 'a;
+
+struct Storage<'a, 'b> {
+    callback: Option<&'a mut StorageCheck<'b>>,
+}
+
+impl Storage<'_, '_> {
+    fn check(
+        &mut self,
+        depth: u32,
+        slots: usize,
+        bytes: usize,
+        fields: Option<(TypeId, usize)>,
+    ) -> Result<(), Failure> {
+        if let Some(check) = &mut self.callback {
+            check(depth, slots, bytes, fields).map_err(Failure::Stopped)?;
+        }
+        Ok(())
+    }
+
+    fn set(
+        &mut self,
+        eval: &Eval<'_>,
+        len: usize,
+        depth: u32,
+        at: SourceSpan,
+    ) -> Result<(), Failure> {
+        if self.callback.is_some() {
+            // Conversion scans all supplied elements but stores only distinct ones.
+            eval.check_collection(len, depth, at)
+                .map_err(Failure::Stopped)?;
+            self.check(depth, usize::from(len != 0), 0, None)?;
+        }
+        Ok(())
+    }
+}
 
 impl Eval<'_> {
     /// Returns whether `value` fits `ty`, reporting the first place it does
@@ -17,8 +55,34 @@ impl Eval<'_> {
     /// the path inside the value where the two differ, empty for the value
     /// itself. A value that nests deeper than the depth limit does not fit.
     pub(crate) fn fits(&self, ty: TypeId, value: &Value, at: SourceSpan) -> Result<(), Failure> {
-        let mut path = Vec::new();
-        self.fits_at(ty, value, &mut path, at, 0)
+        self.fits_at(
+            ty,
+            value,
+            &mut Vec::new(),
+            at,
+            0,
+            &mut Storage { callback: None },
+        )
+    }
+
+    /// Checks the minimum conversion cost before visiting a collection's children.
+    pub(crate) fn fits_with_storage(
+        &self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+        check: &mut StorageCheck<'_>,
+    ) -> Result<(), Failure> {
+        self.fits_at(
+            ty,
+            value,
+            &mut Vec::new(),
+            at,
+            0,
+            &mut Storage {
+                callback: Some(check),
+            },
+        )
     }
 
     fn fits_at(
@@ -28,6 +92,7 @@ impl Eval<'_> {
         path: &mut Vec<String>,
         at: SourceSpan,
         depth: u32,
+        storage: &mut Storage<'_, '_>,
     ) -> Result<(), Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
@@ -36,10 +101,11 @@ impl Eval<'_> {
             let types = &self.c.types;
             match (types.get(types.peel(ty)).clone(), value) {
                 (Type::Option(_), Value::None) => Ok(()),
-                (Type::Option(inner), _) => self.fits_at(inner, value, path, at, depth),
+                (Type::Option(inner), _) => self.fits_at(inner, value, path, at, depth, storage),
                 (Type::Bool, Value::Bool(_))
                 | (Type::Int, Value::Int(_))
                 | (Type::Str, Value::Str(_)) => Ok(()),
+                (Type::Bytes, Value::Bytes(bytes)) => storage.check(depth, 0, bytes.len(), None),
                 (Type::FnName(f), Value::Str(address)) => {
                     match crate::check::address::find_function(
                         &self.c.program,
@@ -111,14 +177,18 @@ impl Eval<'_> {
                 }
                 (Type::Ref(_), Value::Str(_) | Value::Ref(_)) => Ok(()),
                 (Type::List(inner), Value::List(items)) => {
-                    self.fits_items(inner, items, path, at, depth)
+                    storage.check(depth + 1, items.len(), 0, None)?;
+                    self.fits_items(inner, items, path, at, depth, storage)
                 }
                 (Type::Set(inner), Value::Set(items) | Value::List(items)) => {
-                    self.fits_items(inner, items, path, at, depth)
+                    storage.set(self, items.len(), depth + 1, at)?;
+                    self.fits_items(inner, items, path, at, depth, storage)
                 }
                 (Type::Map(key, inner), Value::Map(entries)) => {
+                    storage.check(depth + 1, entries.len(), 0, None)?;
                     let mut seen = BTreeSet::new();
-                    for (name, item) in entries {
+                    for (i, (name, item)) in entries.iter().enumerate() {
+                        self.loop_check(i, at).map_err(Failure::Stopped)?;
                         if let Type::Sum(s) = types.get(types.peel(key)) {
                             let sum = types.sum(*s);
                             match sum.variant(name) {
@@ -135,7 +205,7 @@ impl Eval<'_> {
                             return Err(misfit(path, "a key appears twice"));
                         }
                         path.push(name.clone());
-                        let result = self.fits_at(inner, item, path, at, depth + 1);
+                        let result = self.fits_at(inner, item, path, at, depth + 1, storage);
                         path.pop();
                         result?;
                     }
@@ -143,18 +213,21 @@ impl Eval<'_> {
                 }
                 (Type::Struct(s), Value::Struct { fields, .. } | Value::Map(fields)) => {
                     let def = types.structure(s);
-                    if let Some((extra, _)) =
-                        fields.iter().find(|(name, _)| def.field(name).is_none())
-                    {
-                        return Err(misfit(
-                            path,
-                            format!("`{}` has no field `{extra}`", def.name),
-                        ));
-                    }
-                    for field in &def.fields {
+                    storage.check(depth + 1, def.fields.len(), 0, Some((ty, fields.len())))?;
+                    let by_name = self.index_input_fields(
+                        def.fields.iter().map(|f| f.name.as_str()),
+                        fields,
+                        &def.name,
+                        path,
+                        at,
+                    )?;
+                    for (i, field) in def.fields.iter().enumerate() {
+                        self.loop_check(i, at).map_err(Failure::Stopped)?;
                         path.push(field.name.clone());
-                        let result = match fields.iter().find(|(name, _)| *name == field.name) {
-                            Some((_, item)) => self.fits_at(field.ty, item, path, at, depth + 1),
+                        let result = match by_name.get(field.name.as_str()).copied().flatten() {
+                            Some(item) => {
+                                self.fits_at(field.ty, item, path, at, depth + 1, storage)
+                            }
                             None if field.default.is_some()
                                 || types.unwrap_option(field.ty).is_some() =>
                             {
@@ -193,22 +266,25 @@ impl Eval<'_> {
                         (None, Some(_)) => Err(misfit(path, format!("`{name}` has no fields"))),
                         (Some(_), None) => Err(misfit(path, format!("`{name}` needs its fields"))),
                         (Some(params), Some(given)) => {
+                            storage.check(depth + 1, params.len(), 0, Some((ty, given.len())))?;
                             path.push(name.clone());
-                            if let Some((extra, _)) = given
-                                .iter()
-                                .find(|(key, _)| !params.iter().any(|param| param.name == *key))
-                            {
-                                return Err(misfit(
-                                    path,
-                                    format!("`{name}` has no field `{extra}`"),
-                                ));
-                            }
-                            for param in params {
+                            let by_name = self.index_input_fields(
+                                params.iter().map(|p| p.name.as_str()),
+                                given,
+                                name,
+                                path,
+                                at,
+                            )?;
+                            for (i, param) in params.iter().enumerate() {
+                                self.loop_check(i, at).map_err(Failure::Stopped)?;
                                 path.push(param.name.clone());
-                                let result = match given.iter().find(|(key, _)| *key == param.name)
+                                let result = match by_name
+                                    .get(param.name.as_str())
+                                    .copied()
+                                    .flatten()
                                 {
-                                    Some((_, item)) => {
-                                        self.fits_at(param.ty, item, path, at, depth + 1)
+                                    Some(item) => {
+                                        self.fits_at(param.ty, item, path, at, depth + 1, storage)
                                     }
                                     None => Err(misfit(
                                         path,
@@ -226,7 +302,7 @@ impl Eval<'_> {
                         }
                     }
                 }
-                (Type::Data, _) => self.fits_data(value, path, at, depth),
+                (Type::Data, _) => self.fits_data(value, path, at, depth, false, storage),
                 _ => Err(misfit(
                     path,
                     format!(
@@ -239,6 +315,31 @@ impl Eval<'_> {
         })
     }
 
+    /// Indexes the first supplied value for each declared name.
+    /// Reports the first unknown field at its enclosing path, or cancellation.
+    pub(super) fn index_input_fields<'a, 'b>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        given: &'b [(String, Value)],
+        owner: &str,
+        path: &[String],
+        at: SourceSpan,
+    ) -> Result<BTreeMap<&'a str, Option<&'b Value>>, Failure> {
+        let mut by_name = BTreeMap::new();
+        for (i, name) in names.enumerate() {
+            self.loop_check(i, at).map_err(Failure::Stopped)?;
+            by_name.insert(name, None);
+        }
+        for (i, (key, item)) in given.iter().enumerate() {
+            self.loop_check(i, at).map_err(Failure::Stopped)?;
+            let Some(slot) = by_name.get_mut(key.as_str()) else {
+                return Err(misfit(path, format!("`{owner}` has no field `{key}`")));
+            };
+            slot.get_or_insert(item);
+        }
+        Ok(by_name)
+    }
+
     fn fits_items(
         &self,
         ty: TypeId,
@@ -246,30 +347,35 @@ impl Eval<'_> {
         path: &mut Vec<String>,
         at: SourceSpan,
         depth: u32,
+        storage: &mut Storage<'_, '_>,
     ) -> Result<(), Failure> {
         for (index, item) in items.iter().enumerate() {
+            self.loop_check(index, at).map_err(Failure::Stopped)?;
             path.push(index.to_string());
-            let result = self.fits_at(ty, item, path, at, depth + 1);
+            let result = self.fits_at(ty, item, path, at, depth + 1, storage);
             path.pop();
             result?;
         }
         Ok(())
     }
 
-    /// Returns whether `value` fits `Data`, which every value but a
-    /// non-finite float does, wherever it stands.
+    /// Checks a host `Data` value, preserving the path to the first mismatch.
     fn fits_data(
         &self,
         value: &Value,
         path: &mut Vec<String>,
         at: SourceSpan,
         depth: u32,
+        in_set: bool,
+        storage: &mut Storage<'_, '_>,
     ) -> Result<(), Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
         }
         grow(|| match value {
             Value::Float(f) if !f.is_finite() => Err(misfit(path, "a float is not finite")),
+            Value::Bytes(_) if in_set => Err(misfit(path, Self::BYTES_IN_SET)),
+            Value::Bytes(bytes) => storage.check(depth, 0, bytes.len(), None),
             Value::None
             | Value::Bool(_)
             | Value::Int(_)
@@ -280,9 +386,17 @@ impl Eval<'_> {
             | Value::Ref(_)
             | Value::Variant { fields: None, .. } => Ok(()),
             Value::List(items) | Value::Set(items) => {
+                let set = matches!(value, Value::Set(_));
+                if set {
+                    storage.set(self, items.len(), depth + 1, at)?;
+                } else {
+                    storage.check(depth + 1, items.len(), 0, None)?;
+                }
+                let in_set = in_set || set;
                 for (index, item) in items.iter().enumerate() {
+                    self.loop_check(index, at).map_err(Failure::Stopped)?;
                     path.push(index.to_string());
-                    let result = self.fits_data(item, path, at, depth + 1);
+                    let result = self.fits_data(item, path, at, depth + 1, in_set, storage);
                     path.pop();
                     result?;
                 }
@@ -291,14 +405,17 @@ impl Eval<'_> {
             Value::Map(entries)
             | Value::Struct {
                 fields: entries, ..
-            } => self.fits_entries(entries, path, at, depth),
+            } => self.fits_entries(entries, path, at, depth, in_set, storage),
             Value::Variant {
                 name,
                 fields: Some(fields),
                 ..
             } => {
+                // Conversion wraps the payload map in a single-entry variant map.
+                storage.check(depth + 1, 1, 0, None)?;
+                let payload_depth = depth + u32::from(storage.callback.is_some());
                 path.push(name.clone());
-                let result = self.fits_entries(fields, path, at, depth);
+                let result = self.fits_entries(fields, path, at, payload_depth, in_set, storage);
                 path.pop();
                 result
             }
@@ -311,14 +428,18 @@ impl Eval<'_> {
         path: &mut Vec<String>,
         at: SourceSpan,
         depth: u32,
+        in_set: bool,
+        storage: &mut Storage<'_, '_>,
     ) -> Result<(), Failure> {
+        storage.check(depth + 1, entries.len(), 0, None)?;
         let mut seen = BTreeSet::new();
-        for (name, item) in entries {
+        for (i, (name, item)) in entries.iter().enumerate() {
+            self.loop_check(i, at).map_err(Failure::Stopped)?;
             if !seen.insert(name.as_str()) {
                 return Err(misfit(path, "a key appears twice"));
             }
             path.push(name.clone());
-            let result = self.fits_data(item, path, at, depth + 1);
+            let result = self.fits_data(item, path, at, depth + 1, in_set, storage);
             path.pop();
             result?;
         }

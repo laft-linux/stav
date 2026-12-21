@@ -3,6 +3,7 @@
 //! A [`Value`] is a [`serde::Deserializer`] whose data model follows the
 //! JSON rendering: a type that deserializes from the JSON form of a value
 //! also deserializes from the value directly, without rendering it.
+//! Byte sequences are available directly through serde.
 
 use std::fmt;
 
@@ -50,6 +51,7 @@ impl de::Error for ConvertError {
 /// sequences, a variant without payload is a string or a unit variant, and
 /// a variant with payload is a map with one entry, as an externally tagged
 /// enum expects. Integers convert to every integer type that holds them.
+/// A `Bytes` value supplies borrowed bytes or a sequence of unsigned bytes.
 ///
 /// # Examples
 ///
@@ -67,6 +69,7 @@ impl<'de> Deserializer<'de> for &'de Value {
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
         match self {
             Value::None => visitor.visit_unit(),
+            Value::Bytes(bytes) => visitor.visit_borrowed_bytes(bytes),
             Value::Bool(b) => visitor.visit_bool(*b),
             Value::Int(i) => visitor.visit_i64(*i),
             Value::Float(f) => visitor.visit_f64(*f),
@@ -98,6 +101,55 @@ impl<'de> Deserializer<'de> for &'de Value {
                 payload: fields,
             }),
         }
+    }
+
+    fn deserialize_byte_buf<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
+        match self {
+            Value::Bytes(bytes) => visitor.visit_byte_buf(bytes.clone()),
+            _ => self.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
+        match self {
+            Value::Bytes(bytes) => {
+                visitor.visit_seq(de::value::SeqDeserializer::new(bytes.iter().copied()))
+            }
+            _ => self.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_tuple<V: Visitor<'de>>(
+        self,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, ConvertError> {
+        if let Value::Bytes(bytes) = self
+            && bytes.len() != len
+        {
+            return Err(de::Error::invalid_length(bytes.len(), &visitor));
+        }
+        self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, ConvertError> {
+        self.deserialize_tuple(len, visitor)
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
+        match self {
+            Value::Bytes(_) => Err(de::Error::custom("expected a string, found bytes")),
+            _ => self.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
+        self.deserialize_str(visitor)
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ConvertError> {
@@ -151,8 +203,8 @@ impl<'de> Deserializer<'de> for &'de Value {
     }
 
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char
+        bytes unit unit_struct map struct
         identifier ignored_any
     }
 }
@@ -160,6 +212,7 @@ impl<'de> Deserializer<'de> for &'de Value {
 fn kind(value: &Value) -> &'static str {
     match value {
         Value::None => "`none`",
+        Value::Bytes(_) => "bytes",
         Value::Bool(_) => "a boolean",
         Value::Int(_) => "an integer",
         Value::Float(_) => "a float",

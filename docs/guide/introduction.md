@@ -1,7 +1,7 @@
 # What Stav is
 
 <p class="lead">
-Stav is a statically typed, eager and total configuration language. A program is a set of <code>.stav</code> files written in block syntax. Stav checks the whole program, evaluates it, merges what every file contributes, and hands over one value that renders to JSON, TOML or YAML or converts into Rust types.
+Stav is a statically typed, eager and total configuration language. A program is a set of <code>.stav</code> files written in block syntax. Stav checks the whole program, evaluates it, merges what every file contributes, and hands the resulting value to the host. Hosts can read typed fields directly or render values in a supported output format.
 </p>
 
 A configuration file starts out small and simple, and then it grows. It gains a second environment, a shared base, a few computed values and an override for one machine. At that point the file is a program, and it deserves what programs have: names, types, functions and reuse. It also needs guarantees that ordinary programs do not give. A configuration must never hang, never depend on where or when it runs, and never fail halfway through with an error that a checker could have reported up front.
@@ -54,7 +54,7 @@ The other half of Stav is about how configuration is organized.
 
 Stav has two kinds of users.
 
-The `stav` command evaluates a program and prints its value as JSON, TOML or YAML. Any application that reads one of these formats gets a typed, checked configuration source without linking anything.
+The `stav` command offers JSON, TOML and YAML output. All three formats report the field path if the selected value contains `Bytes`. Any application that reads one of these formats gets a typed, checked configuration source without linking anything.
 
 A Rust program can embed the `stav` crate instead. The host program supplies the source files, and it can add a prelude of schemas, standard modules, domain types of its own and validation after evaluation. It then reads the evaluated value straight into its own types through serde.
 

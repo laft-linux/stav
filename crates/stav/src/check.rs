@@ -65,6 +65,8 @@ use crate::syntax::SyntaxNode;
 pub struct Checked {
     pub(crate) program: Program,
     pub(crate) types: Types,
+    /// Reachability of byte values in the finalized type graph.
+    pub(crate) byte_types: types::ByteTypes,
     pub(crate) globals: Vec<Global>,
     pub(crate) units: Vec<Unit>,
     /// The profile this root was checked under.
@@ -560,6 +562,7 @@ fn check_loaded(
         .map(|root| types.intern(types::Type::Struct(root)));
     Checked {
         program,
+        byte_types: types::ByteTypes::new(&types),
         types,
         profile: root.profile,
         root_ty,

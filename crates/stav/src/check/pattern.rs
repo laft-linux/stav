@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::decls::{TypeItem, ValueItem};
+use super::expr::Expected;
 use super::model::{Fact, LocalId, Meaning, PatternFact};
 use super::suggest::closest;
 use super::types::{SumId, Type, TypeId};
@@ -97,7 +98,7 @@ impl<'p> Checker<'p> {
         &mut self,
         cx: &mut Cx,
         m: ast::MatchExpr<'p>,
-        expected: Option<TypeId>,
+        context: Expected,
     ) -> (TypeId, Meaning) {
         let mut scrutinee = match m.scrutinee() {
             Some(e) => self.expr(cx, e, None),
@@ -129,8 +130,8 @@ impl<'p> Checker<'p> {
                 self.expr(cx, guard, Some(TypeId::BOOL));
             }
             if let Some(value) = arm.value() {
-                let target = expected.or(first);
-                let ty = self.expr(cx, value, target);
+                let target = first.map_or(context, |ty| Expected::Check(Some(ty)));
+                let ty = self.expr_in_context(cx, value, target);
                 first.get_or_insert(ty);
             }
             cx.scope.truncate(mark);
@@ -152,7 +153,10 @@ impl<'p> Checker<'p> {
         if !self.types.has_error(scrutinee) {
             self.exhaustive(cx, scrutinee, &rows, span);
         }
-        (expected.or(first).unwrap_or(TypeId::ERROR), Meaning::Plain)
+        (
+            context.required().or(first).unwrap_or(TypeId::ERROR),
+            Meaning::Plain,
+        )
     }
 
     /// Creates the locals of an arm's bindings and records the pattern facts
@@ -677,7 +681,10 @@ fn literal_ctor(expr: Expr<'_>) -> Option<(Ctor, TypeId)> {
                 LiteralKind::False => (Ctor::False, TypeId::BOOL),
                 LiteralKind::None => (Ctor::None, TypeId::ERROR),
                 LiteralKind::Int => (Ctor::Int(parse_int(text).unwrap_or(0)), TypeId::INT),
-                LiteralKind::Float | LiteralKind::Path | LiteralKind::Absent => return None,
+                LiteralKind::Bytes
+                | LiteralKind::Float
+                | LiteralKind::Path
+                | LiteralKind::Absent => return None,
             })
         }
         Expr::Unary(unary) if unary.op() == Some(UnaryOp::Neg) => {

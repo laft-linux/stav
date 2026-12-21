@@ -461,7 +461,7 @@ The merge walks the root struct from the top and merges every attribute by its t
 
 | Type | Rule |
 |---|---|
-| `Bool`, `Int`, `Float`, `Str`, `Path`, nullary sum types, symbol types, `Ref<T>` | The winners must be equal. Different values are [`E0501`](/reference/error-codes#e0501). |
+| `Bool`, `Int`, `Float`, `Str`, `Bytes`, `Path`, nullary sum types, symbol types, `Ref<T>` | The winners must be equal. Different values are [`E0501`](/reference/error-codes#e0501). |
 | sum type with payloads, set as a whole value | Like a scalar. |
 | sum type with payloads, set by tagged blocks | The variant is selected like a scalar, then the payload merges field by field. See [tagged blocks](#tagged-blocks). |
 | `List<T>` | The winners are concatenated in order. |

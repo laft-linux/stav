@@ -132,7 +132,9 @@ fn run(data: &[u8]) {
     };
     evaluating.store(true, Ordering::Relaxed);
     if let Ok(evaluated) = checked.eval(&Limits::default()) {
-        let _ = evaluated.to_canonical_json();
+        evaluated
+            .to_canonical_json()
+            .expect("the generated values render as JSON");
     }
 }
 

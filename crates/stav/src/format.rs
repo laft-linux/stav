@@ -41,8 +41,9 @@ const MAX_ALIGNED_KEY: usize = 24;
 /// Formatting never changes what the source means and never reorders
 /// anything. Comments are kept, blank lines between elements are kept and
 /// collapsed to one, and strings are kept byte for byte, including
-/// multi-line strings and the expressions they interpolate. Formatting the
-/// result again returns it unchanged.
+/// multi-line strings and interpolation layout. Byte literals use their
+/// shortest spelling, including inside interpolations. Formatting the result
+/// again returns it unchanged.
 ///
 /// # Errors
 ///
@@ -73,6 +74,33 @@ pub(crate) fn format_bounded(
     limit: usize,
 ) -> Result<Option<String>, Vec<Diagnostic>> {
     let parsed = parse(source);
+    if !parsed.diagnostics.is_empty() {
+        return Err(parsed.diagnostics);
+    }
+    // Layout also borrows whole strings with their original interpolation
+    // layout. Give it canonical token text everywhere before measuring columns.
+    let mut canonical = String::new();
+    let mut copied = 0;
+    for token in parsed
+        .tree
+        .tokens()
+        .filter(|token| token.kind() == T::Bytes)
+    {
+        let bytes = crate::bytes::decode(token.text())
+            .expect("a byte token without lexical diagnostics is valid");
+        let literal = crate::bytes::literal(&bytes);
+        if literal != token.text() {
+            canonical.push_str(&source[copied..token.span().start]);
+            canonical.push_str(&literal);
+            copied = token.span().end;
+        }
+    }
+    if copied == 0 {
+        return Ok(doc::print(&file(parsed.tree.root()), limit));
+    }
+    drop(parsed);
+    canonical.push_str(&source[copied..]);
+    let parsed = parse(&canonical);
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }

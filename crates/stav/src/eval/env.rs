@@ -195,6 +195,17 @@ pub(crate) fn identity(a: &Env, b: &Env, work: &Cell<u64>) -> Ordering {
                 },
                 (x, y) => matches!(x, Node::Leaf(_)).cmp(&matches!(y, Node::Leaf(_))),
             },
+            Pair::Val(Val::Bytes(x), Val::Bytes(y)) => {
+                if Rc::ptr_eq(x, y) {
+                    Ordering::Equal
+                } else {
+                    work.set(
+                        work.get()
+                            .saturating_add((x.len().min(y.len()) as u64).div_ceil(64)),
+                    );
+                    x.cmp(y)
+                }
+            }
             Pair::Val(x, y) => compare_val(x, y, &mut stack),
         };
         if found != Ordering::Equal {

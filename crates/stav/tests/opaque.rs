@@ -155,7 +155,10 @@ fn json(evaluated: &Evaluated, at: &str) -> Json {
     let value = evaluated
         .value_at(&path(at))
         .unwrap_or_else(|d| panic!("`{at}` must be in the value:\n{d}"));
-    serde_json::from_str(&value.to_canonical_json()).expect("canonical JSON is valid")
+    let json = value
+        .to_canonical_json()
+        .expect("the selected test value is JSON-compatible");
+    serde_json::from_str(&json).expect("canonical JSON is valid")
 }
 
 /// Returns the one error of a failed evaluation.
@@ -558,7 +561,8 @@ fn a_struct_that_holds_an_opaque_field_cannot_be_built() {
 fn a_selection_holds_only_the_selected_attributes() {
     let checked = Root::new(entry("", CORE)).first();
     let found = select(&checked, &["system.repos"]).expect("the repositories evaluate");
-    let value: Json = serde_json::from_str(&found.to_canonical_json()).expect("valid JSON");
+    let value: Json =
+        serde_json::from_str(&found.to_canonical_json().unwrap()).expect("valid JSON");
     assert_eq!(
         value,
         json!({"system": {"repos": {"core": {"url": "https://example.org/core"}}}})
@@ -637,8 +641,8 @@ fn an_option_on_the_way_that_is_none_is_none_in_the_value() {
         for (list, absent) in lists {
             let found = select(&checked, &list)
                 .unwrap_or_else(|d| panic!("`{body}` selects `{}`:\n{d}", list.join(", ")));
-            let value: Json =
-                serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+            let value: Json = serde_json::from_str(&found.to_canonical_json().unwrap())
+                .expect("the value is valid JSON");
             let mut expected = match at {
                 "system.extra" => json!({"system": {"extra": null}}),
                 _ => json!({"system": {"inner": {"deep": null}}}),
@@ -702,8 +706,8 @@ fn an_attribute_under_a_struct_that_a_deferred_value_supplies_is_selected() {
             .unwrap_or_else(|d| panic!("`{body}` evaluates:\n{d}"));
         let found = select(&checked, &["system.extra.whole.req"])
             .unwrap_or_else(|d| panic!("`{body}` selects:\n{d}"));
-        let value: Json =
-            serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+        let value: Json = serde_json::from_str(&found.to_canonical_json().unwrap())
+            .expect("the value is valid JSON");
         assert_eq!(value, expected, "`{body}`");
         if expected["system"]["extra"].is_null() {
             let missing = found.value_at(&at).expect_err("the `Option` is `none`");
@@ -868,8 +872,8 @@ fn a_selected_attribute_that_has_no_value_is_absent() {
         );
         let found = select(&checked, &[absent])
             .unwrap_or_else(|d| panic!("nothing is needed for `{absent}`:\n{d}"));
-        let found_value: Json =
-            serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+        let found_value: Json = serde_json::from_str(&found.to_canonical_json().unwrap())
+            .expect("the value is valid JSON");
         assert_eq!(found_value, value, "`{absent}`");
         let missing = found
             .value_at(&path(absent))
@@ -910,7 +914,7 @@ fn an_attribute_that_names_nothing_needs_nothing_around_it() {
     let found = select(&checked, &["system.extra.req"])
         .unwrap_or_else(|d| panic!("nothing around `system.extra.req` is needed:\n{d}"));
     let value: Json =
-        serde_json::from_str(&found.to_canonical_json()).expect("the value is valid JSON");
+        serde_json::from_str(&found.to_canonical_json().unwrap()).expect("the value is valid JSON");
     assert_eq!(value, json!({"system": {"extra": {}}}), "{found:?}");
     let missing = found
         .value_at(&path("system.extra.req"))
@@ -1161,7 +1165,10 @@ fn a_repeated_selection_gives_the_same_value_and_steps() {
     let paths = [path("system.repos")];
     let a = select(&checked, &["system.repos"]).expect("the selection evaluates");
     let b = select(&checked, &["system.repos"]).expect("the selection evaluates");
-    assert_eq!(a.to_canonical_json(), b.to_canonical_json());
+    assert_eq!(
+        a.to_canonical_json().unwrap(),
+        b.to_canonical_json().unwrap()
+    );
     assert_eq!(
         fewest_steps(&checked, &paths),
         fewest_steps(&checked, &paths)

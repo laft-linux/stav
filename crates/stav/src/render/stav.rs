@@ -46,6 +46,8 @@ impl Checked {
     /// Returns E0704 when the destination names a current or legacy package manifest or lock.
     /// Returns E0807 for an unsupported schema or value, or when evaluation
     /// changes the value or would call a nondeterministic host function.
+    /// E0807 also identifies the field that exceeds the document size limit,
+    /// including its formatted layout.
     /// Unsupported types include host symbols, references and function names.
     /// Checking and evaluation errors include their source locations in the schema or the generated document.
     ///
@@ -143,11 +145,12 @@ impl Checked {
             )
         })?;
         validate_schema(&self.types, self.types.get(ty), at)
-            .map_err(|(at, why)| error(Some(at), why.message, &why.help))?;
+            .map_err(|(at, message, help)| error(Some(at), message, &help))?;
         let mut writer = Writer {
             types: &self.types,
             checked: self,
             root: self.spec.import_roots[root].path(),
+            root_value: value,
             document: &rel,
             source: String::new(),
         };
@@ -165,31 +168,52 @@ impl Checked {
                 "pass a value of the checked root type",
             ));
         }
-        writer
-            .fields(id, fields, 0)
-            .map_err(|why| error(Some(at), why.message, &why.help))?;
-        let too_large = || {
+        let layout_error = |errors: Vec<Diagnostic>| {
             error(
                 Some(at),
-                "the root value exceeds the source file size limit".into(),
-                "reduce the size of the root value",
+                errors.first().map_or_else(
+                    || "cannot format the root value".into(),
+                    |first| format!("cannot format the root value: {}", first.message),
+                ),
+                "check the literal spellings and nesting of the root value",
             )
         };
-        if writer.source.len() > crate::MAX_SOURCE_LEN {
-            return Err(too_large());
-        }
-        let source = crate::format::format_bounded(&writer.source, crate::MAX_SOURCE_LEN)
-            .map_err(|errors| {
-                error(
-                    Some(at),
-                    errors.first().map_or_else(
-                        || "cannot format the root value".into(),
-                        |first| format!("cannot format the root value: {}", first.message),
-                    ),
-                    "check the literal spellings and nesting of the root value",
-                )
-            })?
-            .ok_or_else(too_large)?;
+        let source = match writer.fields(id, fields, 0) {
+            Ok(()) => crate::format::format_bounded(&writer.source, crate::MAX_SOURCE_LEN)
+                .map_err(layout_error)?,
+            Err(Refusal::SizeLimit) => None,
+            Err(Refusal::Invalid { message, help }) => return Err(error(Some(at), message, &help)),
+        };
+        let Some(source) = source else {
+            let visible: Vec<_> = def
+                .fields
+                .iter()
+                .filter(|f| f.output_key().is_some())
+                .collect();
+            let longest = visible
+                .iter()
+                .map(|f| f.name.as_str())
+                .max_by_key(|name| name.chars().count())
+                .unwrap_or_default();
+            let index = writer.overflow_field(longest).map_err(layout_error)?;
+            let field = visible.get(index);
+            let location = field.map_or(at, |field| SourceSpan {
+                file: def.file,
+                span: field.span,
+            });
+            let label = field.map_or_else(
+                || def.name.clone(),
+                |field| format!("{}.{}", def.name, field.name),
+            );
+            return Err(error(
+                Some(location),
+                format!(
+                    "the root value exceeds the source file size limit of {} bytes at field `{label}`",
+                    crate::MAX_SOURCE_LEN
+                ),
+                "reduce the size of the root value",
+            ));
+        };
 
         let entry = File {
             name: destination.display().to_string(),
@@ -333,14 +357,14 @@ fn differing_path(
     AttrPath::new(keys)
 }
 
-struct Refusal {
-    message: String,
-    help: String,
+enum Refusal {
+    Invalid { message: String, help: String },
+    SizeLimit,
 }
 
 impl Refusal {
     fn new(message: impl Into<String>, help: impl Into<String>) -> Self {
-        Self {
+        Self::Invalid {
             message: message.into(),
             help: help.into(),
         }
@@ -351,7 +375,7 @@ fn validate_schema(
     types: &Types,
     root: &Type,
     at: SourceSpan,
-) -> Result<(), (SourceSpan, Refusal)> {
+) -> Result<(), (SourceSpan, String, String)> {
     let mut pending = vec![(root, at)];
     let mut seen_structs = BTreeSet::new();
     let mut seen_sums = BTreeSet::new();
@@ -371,22 +395,15 @@ fn validate_schema(
                     if field.hidden && field.is_required(types) {
                         return Err((
                             at,
-                            Refusal::new(
-                                format!(
-                                    "hidden field `{}.{}` has no default",
-                                    def.name, field.name
-                                ),
-                                format!("give `{}.{}` a default", def.name, field.name),
-                            ),
+                            format!("hidden field `{}.{}` has no default", def.name, field.name),
+                            format!("give `{}.{}` a default", def.name, field.name),
                         ));
                     }
                     if field.opaque {
                         return Err((
                             at,
-                            Refusal::new(
-                                format!("field `{}.{}` has an opaque type", def.name, field.name),
-                                "declare the field with a renderable data type",
-                            ),
+                            format!("field `{}.{}` has an opaque type", def.name, field.name),
+                            "declare the field with a renderable data type".into(),
                         ));
                     }
                     pending.push((base(field.ty), at));
@@ -411,7 +428,13 @@ fn validate_schema(
             }
             Type::List(t) | Type::Set(t) | Type::Option(t) => pending.push((base(*t), at)),
             Type::Map(k, v) => pending.extend([(base(*k), at), (base(*v), at)]),
-            Type::Data | Type::Int | Type::Bool | Type::Float | Type::Str | Type::Path => {}
+            Type::Data
+            | Type::Int
+            | Type::Bool
+            | Type::Float
+            | Type::Str
+            | Type::Bytes
+            | Type::Path => {}
             other => {
                 let why = match other {
                     Type::Symbol(id) => format!(
@@ -427,7 +450,8 @@ fn validate_schema(
                 };
                 return Err((
                     at,
-                    Refusal::new(why, "use a data type with a Stav literal in the schema"),
+                    why,
+                    "use a data type with a Stav literal in the schema".into(),
                 ));
             }
         }
@@ -439,11 +463,40 @@ struct Writer<'a> {
     types: &'a Types,
     checked: &'a Checked,
     root: &'a Path,
+    root_value: &'a Value,
     document: &'a RelPath,
     source: String,
 }
 
 impl Writer<'_> {
+    /// Finds the first field whose formatted assignment crosses the limit.
+    /// A prefix keeps the alignment of the whole document by including its
+    /// widest field name. That extra assignment needs no alignment padding.
+    fn overflow_field(&self, longest: &str) -> Result<usize, Vec<Diagnostic>> {
+        let header = format!("{longest} = 0\n");
+        let limit = crate::MAX_SOURCE_LEN + header.len();
+        let mut low = 0;
+        // Every assignment occupies one line before formatting. Literal line feeds
+        // in strings, paths and bytes have already been escaped.
+        let ends: Vec<_> = self
+            .source
+            .match_indices('\n')
+            .map(|(end, _)| end + 1)
+            .collect();
+        let mut high = ends.len();
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let mut prefix = header.clone();
+            prefix.push_str(&self.source[..ends[mid]]);
+            if crate::format::format_bounded(&prefix, limit)?.is_some() {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(low)
+    }
+
     fn quoted(&mut self, text: &str) -> Result<(), Refusal> {
         let too_large = || {
             Refusal::new(
@@ -451,12 +504,19 @@ impl Writer<'_> {
                 "shorten the text or its relative path spelling",
             )
         };
-        if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+        if text.len() >= crate::MAX_SOURCE_LEN {
+            // Bytes anywhere in the document require the field and numeric limit.
+            if super::reject_bytes(self.root_value).is_err() {
+                return Err(Refusal::SizeLimit);
+            }
             return Err(too_large());
+        }
+        if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+            return Err(Refusal::SizeLimit);
         }
         write!(self.source, "{}", Quoted(text)).map_err(|_| too_large())?;
         if self.source.len() > crate::MAX_SOURCE_LEN {
-            return Err(too_large());
+            return Err(Refusal::SizeLimit);
         }
         Ok(())
     }
@@ -514,17 +574,22 @@ impl Writer<'_> {
                 }
                 self.source.push_str("exact(");
             }
-            self.value(value, field.ty, depth + 1).map_err(|why| {
-                Refusal::new(
-                    format!("field `{}.{}`: {}", def.name, field.name, why.message),
-                    why.help,
-                )
-            })?;
+            self.value(value, field.ty, depth + 1)
+                .map_err(|why| match why {
+                    Refusal::Invalid { message, help } => Refusal::new(
+                        format!("field `{}.{}`: {}", def.name, field.name, message),
+                        help,
+                    ),
+                    Refusal::SizeLimit => Refusal::SizeLimit,
+                })?;
             if exact {
                 self.source.push(')');
             }
             if depth == 0 {
                 self.source.push('\n');
+                if self.source.len() > crate::MAX_SOURCE_LEN {
+                    return Err(Refusal::SizeLimit);
+                }
             }
         }
         if let Some((key, _)) = visible.next() {
@@ -591,7 +656,10 @@ impl Writer<'_> {
     }
 
     fn literal(&mut self, value: &Value, expected: &Type, depth: usize) -> Result<(), Refusal> {
-        if depth > crate::MAX_DEPTH || self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > crate::MAX_SOURCE_LEN {
+            return Err(Refusal::SizeLimit);
+        }
+        if depth > crate::MAX_DEPTH {
             return Err(Refusal::new(
                 format!("the {} exceeds the source file limits", kind(value)),
                 "reduce the size or nesting depth of this value",
@@ -670,6 +738,13 @@ impl Writer<'_> {
                         "a non-finite float has no literal",
                         "supply a finite float",
                     ));
+                }
+                (Value::Bytes(bytes), _) => {
+                    let remaining = crate::MAX_SOURCE_LEN - self.source.len();
+                    if bytes.len() > remaining || crate::bytes::literal_len(bytes) > remaining {
+                        return Err(Refusal::SizeLimit);
+                    }
+                    self.source.push_str(&crate::bytes::literal(bytes));
                 }
                 (Value::Str(s), _) => self.quoted(s)?,
                 (Value::Path { root, rel }, _) => {
@@ -852,6 +927,7 @@ fn kind(value: &Value) -> &'static str {
         Value::Int(_) => "integer",
         Value::Float(_) => "float",
         Value::Str(_) => "string",
+        Value::Bytes(_) => "bytes",
         Value::Path { .. } => "path",
         Value::Symbol { .. } => "host symbol",
         Value::Ref(_) => "reference",
