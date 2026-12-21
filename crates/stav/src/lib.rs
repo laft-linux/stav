@@ -66,6 +66,7 @@ mod diagnostic;
 mod edition;
 mod eval;
 mod explain;
+mod fix;
 mod format;
 mod host_builder;
 mod host_directive;

@@ -105,6 +105,9 @@ pub struct Checked {
     pub(crate) nondeterministic: bool,
     /// The host functions of those modules, with their signatures.
     pub(crate) host_fns: HostFns,
+    /// The operator of every `/` whose operands are both `Int`s, by file
+    /// and the start of the operator.
+    pub(crate) int_divisions: BTreeSet<(FileId, usize)>,
 }
 
 impl Checked {
@@ -259,6 +262,21 @@ impl Checked {
             .files
             .get(file.index())
             .and_then(|f| f.parsed.tree.edition())
+    }
+
+    /// Returns the path of a file of the program that lies inside one of
+    /// its import roots: the directory of the import root joined with the
+    /// path of the file inside it. Returns `None` for any other file, such
+    /// as a standard module, a file of a package, a host module or a source
+    /// that the host passed in, and for a `FileId` of another program.
+    pub fn path(&self, file: FileId) -> Option<PathBuf> {
+        match &self.program.files.get(file.index())?.origin {
+            Origin::Path { root, rel } => {
+                let root = self.spec.import_roots.get(*root)?;
+                Some(root.path().join(rel.to_path()))
+            }
+            _ => None,
+        }
     }
 
     /// Returns every input the program was read from, once each and ordered
@@ -646,6 +664,7 @@ fn check_loaded(
         spec: root.clone(),
         nondeterministic: parts.nondeterministic,
         host_fns: parts.host_fns,
+        int_divisions: parts.int_divisions,
         aliases: parts.aliases,
         type_refs: parts.type_refs,
         field_refs: parts.field_refs,
@@ -669,6 +688,7 @@ struct Parts {
     alias_names: Vec<String>,
     host_fns: HostFns,
     nondeterministic: bool,
+    int_divisions: BTreeSet<(FileId, usize)>,
     aliases: Vec<AliasDef>,
     type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     field_refs: Vec<(FileId, usize, model::FieldRef)>,
@@ -883,6 +903,9 @@ struct Checker<'p> {
     host_fns: HostFns,
     /// Whether the program names a host function that is not deterministic.
     nondeterministic: bool,
+    /// The operator of every `/` whose operands are both `Int`s, by file
+    /// and the start of the operator.
+    int_divisions: BTreeSet<(FileId, usize)>,
     /// The span of the argument of a host call whose signature the note of
     /// a diagnostic about it shows, with the note.
     signature_note: Option<(Span, String)>,
@@ -955,6 +978,7 @@ impl<'p> Checker<'p> {
             holders: (Vec::new(), Vec::new()),
             host_fns: HostFns::default(),
             nondeterministic: false,
+            int_divisions: BTreeSet::new(),
             signature_note: None,
             param_scope: Vec::new(),
             decl_stack: Vec::new(),
@@ -1086,6 +1110,7 @@ impl<'p> Checker<'p> {
             ref_targets: self.ref_targets,
             host_fns: self.host_fns,
             nondeterministic: self.nondeterministic,
+            int_divisions: self.int_divisions,
             aliases,
             type_refs: self.type_refs,
             field_refs: self.field_refs,

@@ -11,6 +11,7 @@
 mod cache;
 mod exchange;
 mod fetch;
+mod fix;
 mod fmt;
 mod hosted;
 mod repl;
@@ -65,6 +66,9 @@ enum Command {
     /// Explains the value of an attribute: every contribution to it, with
     /// its priority and where it was written.
     Why(run::WhyArgs),
+    /// Moves a file and the other files of its program inside its import
+    /// root to a newer edition, and proves that the value stays the same.
+    Fix(fix::FixArgs),
     /// Resolves the manifest's dependencies and writes `stav.lock.stav`.
     ///
     /// Converts a legacy `stav.lock` from JSON and preserves its pins.
@@ -104,6 +108,7 @@ fn main() -> ExitCode {
         Command::Eval(args) => run::eval(args, &emitter),
         Command::Call(args) => run::call(args, &emitter),
         Command::Why(args) => run::why(args, &emitter),
+        Command::Fix(args) => fix::run(args, &emitter),
         Command::Repl(args) => repl::run(args, &emitter),
         Command::Fetch(args) => fetch::run(args, &emitter),
         Command::Lsp(args) => return lsp(args),

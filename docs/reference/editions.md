@@ -68,6 +68,10 @@ A field `port: Int` that `schema.stav` declares therefore merges by the edition 
 
 Changing the edition of one file therefore changes at most the meaning of its own text and how the fields that it declares merge. A program whose files keep their text evaluates to the same value in every later release.
 
+## Moving a file
+
+A file never has to move to a newer edition. When it should, [`stav fix`](/reference/cli#stav-fix) moves it one edition at a time and proves that the program keeps its value, as [moving to a new edition](/guide/moving-editions) explains.
+
 ## The editions
 
 | Edition | Changes |

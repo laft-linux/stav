@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{Checked, Diagnostic, ImportRoot, Span};
+use stav::{Checked, Diagnostic, Host, ImportRoot, RootSpec, Span};
 use stav_caps::DiskLoader;
 use stav_lsp::interface::{self, Named, NamingError, Reference, Site, Store};
 
@@ -127,6 +127,27 @@ pub(crate) fn checked(
     offline: bool,
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
+    match program(args, named, offline, emitter)? {
+        Some((host, root)) => check_root(&host, root, emitter),
+        None => Ok(None),
+    }
+}
+
+/// Returns the host that the interface `named` describes and the root of
+/// the entry file under it, after revalidating a copy that a URL names
+/// unless `offline` is set. Returns `None` after reporting why the
+/// interface cannot be used.
+///
+/// # Errors
+///
+/// Returns an error when the entry file cannot be read or a diagnostic
+/// cannot be written.
+pub(crate) fn program(
+    args: &SourceArgs,
+    named: &Named,
+    offline: bool,
+    emitter: &Emitter,
+) -> io::Result<Option<(Host, RootSpec)>> {
     let entry_text = fs::read_to_string(&args.entry).map_err(|e| read_error(&args.entry, &e))?;
     let report = |diagnostic: Diagnostic| {
         emitter.source(
@@ -198,7 +219,7 @@ pub(crate) fn checked(
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
-    check_root(&host, root, emitter)
+    Ok(Some((host, root)))
 }
 
 /// Returns the entry and the import root of `entry`, whose import root is

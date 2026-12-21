@@ -8,6 +8,7 @@ stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
 stav call [OPTIONS] <ENTRY> <FUNCTION>
 stav why [OPTIONS] <ENTRY> <PATH>
+stav fix [OPTIONS] <ENTRY> --edition <N>
 stav repl [OPTIONS]
 stav explain <CODE>
 stav fetch [OPTIONS] [DIR]
@@ -541,6 +542,33 @@ The explanation is text in every `--message-format`, and `--color auto` colors i
 error[E0805]: there is no attribute `owner`
 ```
 
+## `stav fix`
+
+`stav fix <ENTRY> --edition <N>` moves the entry file to [edition](/reference/editions) `N`, together with every other file of its program that lies inside the root directory and is of an edition before `N`, such as the modules that it imports and the part files that it includes. The files of packages and the standard modules are never changed. A file that is already of edition `N` or a later one is left as it is.
+
+The files move one edition at a time, by the rewrite rules of each edition, which keep every byte that the edition does not change. After every step, the command checks the program, evaluates it as `stav eval` does, and compares its value with the value before. A program that names a [host interface](/guide/host-interfaces) is checked only, because only the application evaluates it, and a note says that no value was compared. The files are written only when every step of every file succeeded, each to a temporary file beside it that is then renamed over it, so a file is never left half written. A symbolic link stays a link, and the file it names is written. Like `stav fmt`, the command refuses a read-only file, and then it writes no file at all.
+
+A construct that no rule can rewrite is [E0733](/reference/error-codes#e0733), and a program whose value changed is [E0734](/reference/error-codes#e0734). In both cases the command reports every such error, changes no file and exits with status 1. A program that does not check or evaluate before the move is reported the same way. An edition that this release of Stav does not read is a usage error. [Moving to a new edition](/guide/moving-editions) explains the rules and what to do with each error.
+
+| Option | Meaning |
+|---|---|
+| `--edition <N>` | The edition to move the files to. |
+| `--offline` | Checks against the cached copy of an interface that a URL names, as [`stav check`](#stav-check) does. |
+
+<!-- file: fix-main.stav -->
+
+```stav
+struct Root { port: Int = 80 }
+
+port = 8080
+```
+
+<!-- run: fix fix-main.stav --edition 99 -->
+
+```text
+error: this release of Stav reads only edition 1, not edition 99
+```
+
 ## `stav explain`
 
 `stav explain` prints the explanation of a diagnostic code: when it is reported, a small program that reports it with the output, and how to fix it. The text is the entry of the code in [Error codes](/reference/error-codes), in Markdown.
@@ -799,8 +827,8 @@ A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0
 | Status | Meaning |
 |---|---|
 | 0 | Success. Warnings do not change the status. |
-| 1 | A diagnostic is an error, `fmt --check` found a file that would change, or `fetch` could not resolve, download or verify a dependency. |
-| 2 | The command line is wrong, for example an unknown option or value, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
+| 1 | A diagnostic is an error, `fmt --check` found a file that would change, `fix` found a construct that needs a manual change, or `fetch` could not resolve, download or verify a dependency. |
+| 2 | The command line is wrong, for example an unknown option or value, an edition that `fix` cannot move a file to, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
 | 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file, an arguments file that is not a JSON array, or a fixture that does not answer the requests of an exchange. |
 
 <!-- run: eval missing.stav -->

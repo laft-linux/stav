@@ -139,6 +139,8 @@ The first digits of a code name the area it belongs to.
 | [E0730](#e0730) | a malformed, repeated or misplaced `#! edition` directive |
 | [E0731](#e0731) | an edition that this release of Stav does not read |
 | [E0732](#e0732) | a file of an edition that its program does not accept |
+| [E0733](#e0733) | a construct that moving a file to the next edition cannot rewrite |
+| [E0734](#e0734) | a program that evaluates to another value after its files moved to a newer edition |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -3152,6 +3154,18 @@ Update `stav`, or the application that embeds it, to a release that reads the ed
 A file declares an edition that this release of Stav reads but that its program does not accept. A host bounds the [editions](/reference/editions) of the files that it checks: the entries, the files that they import and include, and the files of packages. The host's own sources are not bounded. The error stands at the `#! edition` directive, or at the start of a file without one, which is of edition 1. When an `import` or an `include` reached the file, a label points at it. A [host interface](/guide/host-interfaces) carries the bounds of the application in its `#! editions` directive, so `stav check` and the language server refuse the same files as the application.
 
 Write the file in an edition that the program accepts, or have the host accept the edition of the file. The message gives the editions that the program accepts.
+
+### E0733
+
+A file cannot be moved to the next [edition](/reference/editions) as it is written, because it has a construct whose meaning the next edition changes and that no rewrite can keep. `stav fix` and `Checked::fix` rewrite every construct that they can, such as a name that the next edition reads as a keyword, which they quote where the grammar takes a string in its place: an attribute key, the key of a map or struct literal entry, and the label of a block. A name that the next edition reserves anywhere else, such as a field, a binding, a function, a parameter, a variant or an import alias, cannot be quoted, and neither can an operator whose result the next edition changes. Each such construct is reported, and the file is not moved at all, so no file is ever moved halfway.
+
+The help names a form that means the same in both editions. Rewrite the construct in that form in the current edition, for example by renaming the name everywhere it is used, check that the program still gives its value, and move the file again.
+
+### E0734
+
+`stav fix` moved the files of a program to a newer [edition](/reference/editions), and the program evaluates to another value than before. The message names the first attribute whose value differs. The rewrite rules of an edition are made to keep the value of every program, so a difference is a mistake in a rule of Stav, and not in the program. No file is changed.
+
+Report the program so that the rule can be fixed, and move the file by hand in the meantime: change its directive, and rewrite what the edition changes as [moving to a new edition](/guide/moving-editions) describes.
 
 ## Final value and rendering
 

@@ -138,9 +138,32 @@ pub fn lex(source: &str) -> Lexed {
 /// an edition that this release does not read.
 pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
     let header = edition::header(source);
+    let lexer = finished(source, header.edition.unwrap_or(Edition::FIRST));
+    let mut diagnostics = match header.edition {
+        Some(_) => lexer.diagnostics,
+        None => Vec::new(),
+    };
+    diagnostics.extend(header.diagnostics);
+    diagnostics.extend(edition::misplaced(source, &lexer.tokens, header.end));
+    diagnostics.sort_by_key(|d| d.span.start);
+    let lexed = Lexed {
+        tokens: lexer.tokens,
+        diagnostics,
+    };
+    (lexed, header.edition)
+}
+
+/// Splits `source` into tokens as a file of `edition` reads it, whatever
+/// its own directive says.
+pub(crate) fn lex_as(source: &str, edition: Edition) -> Vec<Token> {
+    finished(source, edition).tokens
+}
+
+/// Lexes `source` under `edition` and returns the finished lexer.
+fn finished(source: &str, edition: Edition) -> Lexer<'_> {
     let mut lexer = Lexer {
         src: source,
-        edition: header.edition.unwrap_or(Edition::FIRST),
+        edition,
         bytes: source.as_bytes(),
         pos: 0,
         tokens: Vec::new(),
@@ -158,18 +181,7 @@ pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
         },
     };
     lexer.run();
-    let mut diagnostics = match header.edition {
-        Some(_) => lexer.diagnostics,
-        None => Vec::new(),
-    };
-    diagnostics.extend(header.diagnostics);
-    diagnostics.extend(edition::misplaced(source, &lexer.tokens, header.end));
-    diagnostics.sort_by_key(|d| d.span.start);
-    let lexed = Lexed {
-        tokens: lexer.tokens,
-        diagnostics,
-    };
-    (lexed, header.edition)
+    lexer
 }
 
 struct Lexer<'a> {

@@ -21,3 +21,7 @@ mod two_phase_hosts {}
 #[cfg(doctest)]
 #[doc = include_str!("../../guide/effects.md")]
 mod effects {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../../guide/moving-editions.md")]
+mod moving_editions {}

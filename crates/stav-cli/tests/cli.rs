@@ -5200,3 +5200,94 @@ fn a_file_that_names_an_interface_checks_from_inside_its_repository() {
     assert!(output.contains("error[E0401]"), "{output}");
     assert!(output.contains("/repo/conf/editor.stav:3:13"), "{output}");
 }
+
+const FIX: &[(&str, &str)] = &[
+    (
+        "main.stav",
+        "import \"./lib/m.stav\" as m\nstruct Root { a: Int, b: Int }\na = m.half(7)\ninclude \"./part.stav\"\n",
+    ),
+    ("lib/m.stav", "fn half(x: Int) -> Int = x / 2\n"),
+    ("part.stav", "#! edition 1\nb = -7 / 2\n"),
+];
+
+fn unchanged(dir: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let found = fs::read_to_string(dir.join(name)).expect("the file is readable");
+        assert_eq!(found, *text, "{name}");
+    }
+}
+
+#[test]
+fn fix_to_the_edition_of_the_files_changes_nothing() {
+    let dir = fixture("fix_to_the_edition_of_the_files", FIX);
+    assert_snapshot!(stav(&dir, &["fix", "main.stav", "--edition", "1"], ""), @"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    unchanged(&dir, FIX);
+}
+
+#[test]
+fn fix_to_an_edition_that_is_not_read_is_a_usage_error() {
+    let dir = fixture("fix_to_an_edition_that_is_not_read", FIX);
+    assert_snapshot!(stav(&dir, &["fix", "main.stav", "--edition", "99"], ""), @"
+    status: 2
+    --- stdout
+    --- stderr
+    error: this release of Stav reads only edition 1, not edition 99
+    ");
+    assert_snapshot!(stav(&dir, &["fix", "main.stav", "--edition", "0"], ""), @"
+    status: 2
+    --- stdout
+    --- stderr
+    error: this release of Stav reads only edition 1, not edition 0
+    ");
+    unchanged(&dir, FIX);
+}
+
+#[test]
+fn fix_reports_a_program_that_does_not_check_and_changes_nothing() {
+    let files = [("main.stav", "struct Root { a: Int }\na = = 1\n")];
+    let dir = fixture("fix_reports_a_program_that_does_not_check", &files);
+    assert_snapshot!(stav(&dir, &["fix", "main.stav", "--edition", "1"], ""), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0210]: expected an expression, found `=`
+      ┌─ main.stav:2:5
+      │
+    2 │ a = = 1
+      │     ^
+    ");
+    unchanged(&dir, &files);
+    let files = [("main.stav", "#! edition 7\nstruct Root { a: Int }\n")];
+    let dir = fixture("fix_reports_an_unread_edition", &files);
+    assert_snapshot!(stav(&dir, &["fix", "main.stav", "--edition", "1"], ""), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0731]: this release of Stav reads only edition 1, not edition 7
+      ┌─ main.stav:1:12
+      │
+    1 │ #! edition 7
+      │            ^
+      │
+      = help: a newer release of Stav reads newer editions
+    ");
+    unchanged(&dir, &files);
+}
+
+#[test]
+fn fix_refuses_a_package_document() {
+    let files = [("stav.pkg.stav", "name = \"app\"\n")];
+    let dir = fixture("fix_refuses_a_package_document", &files);
+    assert_snapshot!(stav(&dir, &["fix", "stav.pkg.stav", "--edition", "1"], ""), @"
+    status: 2
+    --- stdout
+    --- stderr
+    error[E0704]: a package manifest cannot be moved to another edition: `stav.pkg.stav`
+     = help: use `stav check` to check the manifest
+    ");
+    unchanged(&dir, &files);
+}

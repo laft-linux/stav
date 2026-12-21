@@ -567,6 +567,15 @@ pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
 /// Loads and type checks a configuration root, or reports why it does not
 /// check.
 fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
+    match program(args, emitter)? {
+        Some((host, root)) => check_root(&host, root, emitter),
+        None => Ok(None),
+    }
+}
+
+/// Returns the host and the root of a configuration root, or `None` after
+/// reporting why its packages cannot be used.
+pub(crate) fn program(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<(Host, RootSpec)>> {
     let (entry, import_root) = source_of(&args.source)?;
     let mut root = RootSpec::new(
         args.root.clone(),
@@ -577,7 +586,7 @@ fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
-    check_root(&host_of(&args.source), root, emitter)
+    Ok(Some((host_of(&args.source), root)))
 }
 
 /// Loads and type checks a library root, or reports why it does not check.

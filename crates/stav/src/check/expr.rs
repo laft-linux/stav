@@ -2614,7 +2614,12 @@ impl<'p> Checker<'p> {
             _ => "%",
         };
         match (pl, pr) {
-            (TypeId::INT, TypeId::INT) => TypeId::INT,
+            (TypeId::INT, TypeId::INT) => {
+                if op == BinaryOp::Div {
+                    self.int_divisions.insert((cx.file, span.start));
+                }
+                TypeId::INT
+            }
             (TypeId::FLOAT, TypeId::FLOAT) if op != BinaryOp::Rem => TypeId::FLOAT,
             (TypeId::INT, TypeId::FLOAT) | (TypeId::FLOAT, TypeId::INT) if op != BinaryOp::Rem => {
                 self.error(
