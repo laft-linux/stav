@@ -1817,10 +1817,11 @@ impl Packages {
                     let requested = directory.join(manifest::FILE_NAME);
                     let canonical = tree.join(manifest::FILE_NAME);
                     let (path, buffer) = match open(&requested) {
-                        None if requested.as_os_str() != canonical.as_os_str()
-                            && let Some(buffer) = open(&canonical) =>
-                        {
-                            (canonical, Some(buffer))
+                        None if requested.as_os_str() != canonical.as_os_str() => {
+                            match open(&canonical) {
+                                Some(buffer) => (canonical, Some(buffer)),
+                                None => (requested, None),
+                            }
                         }
                         buffer => (requested, buffer),
                     };
