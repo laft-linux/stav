@@ -41,6 +41,33 @@ The edition is read before the rest of the file, because how the file is lexed a
 
 A program that embeds Stav reads the edition of a text with `stav::edition`, before it checks the text, and the edition of every file of a checked program with `Checked::edition`.
 
+## Editions across files
+
+Files of different editions form one program. They import and include each other, and their contributions merge, because values and types are the same in every edition. A value that a file of one edition builds is a value of the same type in a file of any other edition, and equal values are equal whichever files built them.
+
+Every construct takes its meaning from the edition of exactly one file, so the edition of each file is enough to know what a program means:
+
+| Construct | Decided by the edition of |
+| --- | --- |
+| Lexing, parsing and formatting | the file |
+| An expression, statement, pattern or type, with the built-ins and operators that it calls | the file that holds its text |
+| The body of a function or a lambda, wherever it is called | the file that declares the function or holds the lambda |
+| The field defaults, payload defaults, [refinements](/reference/types#refinements) and [checks](/reference/types#checks) of a struct or sum type, wherever a value of it is built or checked | the file that declares the type |
+| The statements of a part, wherever it is included | the file that holds the part: the part file, or the file of the `part` expression |
+| What a statement contributes: its path, its value, its priority and what it removes | the file that holds the statement |
+| How the contributions at one path [merge](/reference/merging) | the file that declares the nearest field at or above the path |
+| Values, types, rendering, canonical JSON, the conversion to Rust types and the error codes | no edition, because they are the same in every edition |
+
+A function that a file of one edition declares therefore computes the same result when a file of another edition calls it, and a type keeps the defaults and checks of its own file wherever it is used.
+
+### How contributions merge
+
+How the contributions at a path merge follows the declaration of the field and never the files that contribute. That covers the order of priorities, the rules for declared defaults and conflicts, and the order of list elements. The nearest field at or above a path is the struct field or the payload field at the path itself. For a path inside a map, list, set or `Data` value, it is the field that holds that value, and for the root it is the root struct.
+
+A field `port: Int` that `schema.stav` declares therefore merges by the edition of `schema.stav`, even when every contribution to `port` comes from files of other editions. The value at a path does not depend on how many files contribute to it, in which order, or of which edition, and adding a file of a newer edition to a program never changes how the contributions of the older files combine. The file that declares a schema decides when its fields take the merge rules of a newer edition, by moving to it.
+
+Changing the edition of one file therefore changes at most the meaning of its own text and how the fields that it declares merge. A program whose files keep their text evaluates to the same value in every later release.
+
 ## The editions
 
 | Edition | Changes |

@@ -26,6 +26,7 @@ use crate::check::graph;
 use crate::check::model::{SelfRead, UnitId};
 use crate::check::types::{StructId, SumId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::edition::Edition;
 use crate::span::{SourceSpan, Span};
 use crate::value::AttrPath;
 
@@ -2229,11 +2230,55 @@ impl<'c> Eval<'c> {
                     self.new_list(items, at).map(Some)
                 }
             }
+            Type::Int
+                if values.len() > 1
+                    && self.c.types.unwrap_option(ty).is_none()
+                    && self.merge_edition(n).larger_int_wins() =>
+            {
+                let largest = values.iter().filter_map(|(v, _)| match v {
+                    Val::Int(i) => Some(*i),
+                    _ => None,
+                });
+                match largest.max() {
+                    Some(i) => Ok(Some(Val::Int(i))),
+                    None => self.scalar(n, &[], values, at).map(Some),
+                }
+            }
             _ => match self.earlier_dropped_equal(n, &values, at)? {
                 Some(value) => Ok(Some(value)),
                 None => self.scalar(n, &[], values, at).map(Some),
             },
         }
+    }
+
+    /// Returns the edition that decides how the contributions at `n` merge:
+    /// the edition of the file that declares the nearest field at or above
+    /// `n`, which is the file of the root struct for the root. The files
+    /// that contribute never decide it.
+    fn merge_edition(&self, n: NodeId) -> Edition {
+        let types = &self.c.types;
+        let mut current = n;
+        let declaring = loop {
+            let node = self.merge.node(current);
+            match (&node.seg, node.parent) {
+                (Some(Seg::Field(_)), Some(parent)) => break self.merge.node(parent),
+                (_, Some(parent)) => current = parent,
+                (_, None) => break node,
+            }
+        };
+        let file = match declaring.shape {
+            Shape::Payload(s, _) => {
+                let sum = types.sum(types.sum(s).decl.unwrap_or(s));
+                (!sum.builtin).then_some(sum.file)
+            }
+            _ => {
+                let ty = declaring.ty;
+                let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+                types.as_struct(inner).map(|s| types.structure(s).file)
+            }
+        };
+        file.and_then(|f| self.c.edition(f))
+            .unwrap_or(Edition::FIRST)
     }
 
     /// Returns the value of the earliest winner at `n` that an including

@@ -61,6 +61,21 @@ impl Edition {
     pub fn next(self) -> Option<Edition> {
         self.0.checked_add(1).and_then(Edition::new)
     }
+
+    /// Returns whether `/` of two `Int`s rounds toward negative infinity in
+    /// the files of this edition, instead of toward zero. Only the probe
+    /// edition of the unit tests does.
+    pub(crate) fn floors_division(self) -> bool {
+        self > Self::LATEST
+    }
+
+    /// Returns whether contributions of one priority with different `Int`
+    /// values give the largest of them, instead of a conflict, at a path
+    /// whose merge this edition decides. Only the probe edition of the unit
+    /// tests does.
+    pub(crate) fn larger_int_wins(self) -> bool {
+        self > Self::LATEST
+    }
 }
 
 /// Returns the newest edition that this build reads, which is the probe

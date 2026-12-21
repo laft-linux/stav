@@ -1,5 +1,6 @@
 //! Tokens produced by the lexer.
 
+use crate::edition::Edition;
 use crate::span::Span;
 
 /// One token of source text: its kind and the exact bytes it covers.
@@ -156,6 +157,10 @@ pub enum TokenKind {
     WhereKw,
     /// The keyword `block`.
     BlockKw,
+    /// The keyword `probe`, which only the files of the probe edition of
+    /// the unit tests reserve.
+    #[cfg(test)]
+    ProbeKw,
 
     /// `{`
     LBrace,
@@ -242,8 +247,10 @@ impl TokenKind {
         matches!(self, Self::Whitespace | Self::Comment | Self::DocComment)
     }
 
-    pub(crate) fn keyword(word: &str) -> Option<Self> {
-        Some(match word {
+    /// Returns the keyword that `word` is in the files of `edition`, or
+    /// `None` when it is a name there.
+    pub(crate) fn keyword(word: &str, edition: Edition) -> Option<Self> {
+        let keyword = match word {
             "let" => Self::LetKw,
             "fn" => Self::FnKw,
             "struct" => Self::StructKw,
@@ -265,7 +272,19 @@ impl TokenKind {
             "absent" => Self::AbsentKw,
             "where" => Self::WhereKw,
             "block" => Self::BlockKw,
+            #[cfg(test)]
+            "probe" => Self::ProbeKw,
             _ => return None,
-        })
+        };
+        (keyword.reserved_since() <= edition).then_some(keyword)
+    }
+
+    /// Returns the first edition whose files read the keyword as one.
+    fn reserved_since(self) -> Edition {
+        #[cfg(test)]
+        if self == Self::ProbeKw {
+            return Edition::PROBE;
+        }
+        Edition::FIRST
     }
 }

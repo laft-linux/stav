@@ -6,6 +6,7 @@ use crate::check::decls::{
 };
 use crate::check::model::{Fact, FieldRef, LetFact, Target};
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
+use crate::edition::Edition;
 use crate::lexer::is_symbol_word;
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
@@ -96,11 +97,12 @@ impl Checked {
         if in_text(root, offset) {
             return Vec::new();
         }
+        let edition = self.edition(file).unwrap_or(Edition::FIRST);
         let mut tokens = Vec::new();
         collect_tokens(root, offset, &mut tokens);
         if tokens
             .last()
-            .is_some_and(|t| t.span().end == offset && is_prefix(*t))
+            .is_some_and(|t| t.span().end == offset && is_prefix(*t, edition))
         {
             tokens.pop();
         }
@@ -936,9 +938,9 @@ fn is_word(kind: TokenKind) -> bool {
 }
 
 /// Returns whether `token` can be the start of a word being typed: a name,
-/// or a keyword that a longer name begins with.
-fn is_prefix(token: SyntaxToken<'_>) -> bool {
-    is_word(token.kind()) || TokenKind::keyword(token.text()) == Some(token.kind())
+/// or a keyword of the edition of its file that a longer name begins with.
+fn is_prefix(token: SyntaxToken<'_>, edition: Edition) -> bool {
+    is_word(token.kind()) || TokenKind::keyword(token.text(), edition) == Some(token.kind())
 }
 
 /// Returns whether the text after `prev` up to `offset` names something

@@ -16,6 +16,7 @@ use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, SelfRead, Uni
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
+use crate::edition::Edition;
 use crate::lexer::{parse_float, parse_int};
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxToken;
@@ -918,11 +919,19 @@ impl<'c> Eval<'c> {
                 }
                 _ => Err(self.bug(cx.file, op_at.span, "`++` has the wrong operands")),
             },
-            _ => self.arithmetic(op, &a, &b, op_at),
+            _ => self.arithmetic(op, &a, &b, op_at, binary.syntax().edition()),
         }
     }
 
-    fn arithmetic(&mut self, op: BinaryOp, a: &Val, b: &Val, at: SourceSpan) -> R<Val> {
+    /// Applies an arithmetic operator that a file of `edition` writes.
+    fn arithmetic(
+        &mut self,
+        op: BinaryOp,
+        a: &Val,
+        b: &Val,
+        at: SourceSpan,
+        edition: Edition,
+    ) -> R<Val> {
         match (a, b) {
             (Val::Int(x), Val::Int(y)) => {
                 let (x, y) = (*x, *y);
@@ -933,6 +942,13 @@ impl<'c> Eval<'c> {
                     BinaryOp::Add => x.checked_add(y),
                     BinaryOp::Sub => x.checked_sub(y),
                     BinaryOp::Mul => x.checked_mul(y),
+                    BinaryOp::Div if edition.floors_division() => x.checked_div(y).map(|q| {
+                        if x.wrapping_rem(y) != 0 && (x < 0) != (y < 0) {
+                            q - 1
+                        } else {
+                            q
+                        }
+                    }),
                     BinaryOp::Div => x.checked_div(y),
                     _ => Some(x.wrapping_rem(y)),
                 };

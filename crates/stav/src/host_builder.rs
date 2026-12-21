@@ -8,6 +8,7 @@ use std::fmt;
 use crate::check::{
     Host, HostModule, ImplicitRefs, Loader, Source, SymbolType, decls::BUILTIN_TYPE_NAMES,
 };
+use crate::edition::Edition;
 use crate::host_fn::{ErasedFn, HostError, HostFn, HostFunction, StavTy, StavType, rust_name};
 use crate::lexer::MAX_IDENT_LEN;
 use crate::token::TokenKind;
@@ -489,7 +490,7 @@ fn writable_name(name: &str, uppercase: bool) -> bool {
     starts_kind
         && name.len() <= MAX_IDENT_LEN
         && is_ident_rest(rest)
-        && TokenKind::keyword(name).is_none()
+        && TokenKind::keyword(name, Edition::FIRST).is_none()
         && !(uppercase && BUILTIN_TYPE_NAMES.contains(&name))
 }
 

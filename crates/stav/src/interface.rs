@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use crate::check::decls::TypeItem;
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
+use crate::edition::Edition;
 use crate::host_builder::{RegisteredType, Registry};
 use crate::host_fn::{HostError, StavTy};
 use crate::lexer::{directive, lex};
@@ -676,7 +677,7 @@ fn fresh_alias<'a>(
         base.insert(0, 'm');
     }
     let free = |alias: &String| !taken.contains(alias) && !others.clone().any(|o| o == alias);
-    if free(&base) && TokenKind::keyword(&base).is_none() {
+    if free(&base) && TokenKind::keyword(&base, Edition::FIRST).is_none() {
         return base;
     }
     (2..)

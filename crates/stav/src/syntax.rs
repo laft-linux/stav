@@ -242,6 +242,13 @@ pub struct SyntaxNode<'a> {
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Returns the edition of the file that holds the node, which decides
+    /// what its text means. A file whose directive cannot be read was
+    /// parsed under the first edition.
+    pub(crate) fn edition(self) -> Edition {
+        self.tree.edition.unwrap_or(Edition::FIRST)
+    }
+
     /// Returns what construct the node is.
     pub fn kind(self) -> NodeKind {
         self.data().kind

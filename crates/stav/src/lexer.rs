@@ -140,6 +140,7 @@ pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
     let header = edition::header(source);
     let mut lexer = Lexer {
         src: source,
+        edition: header.edition.unwrap_or(Edition::FIRST),
         bytes: source.as_bytes(),
         pos: 0,
         tokens: Vec::new(),
@@ -173,6 +174,8 @@ pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
 
 struct Lexer<'a> {
     src: &'a str,
+    /// The edition whose keywords the lexer reads.
+    edition: Edition,
     bytes: &'a [u8],
     pos: usize,
     tokens: Vec<Token>,
@@ -704,7 +707,7 @@ impl<'a> Lexer<'a> {
         self.pos += 1;
         self.eat_word_rest();
         let ident_end = self.pos;
-        if let Some(keyword) = TokenKind::keyword(self.slice(start, ident_end)) {
+        if let Some(keyword) = TokenKind::keyword(self.slice(start, ident_end), self.edition) {
             return self.push(keyword, start);
         }
         if ident_end - start > MAX_IDENT_LEN {
