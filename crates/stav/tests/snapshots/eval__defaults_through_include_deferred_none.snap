@@ -1,0 +1,23 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "present": [
+    2
+  ],
+  "gone": null,
+  "set": [
+    2
+  ],
+  "both": [
+    1,
+    2
+  ],
+  "entry": [
+    3
+  ],
+  "one": 1,
+  "zero": 0
+}

@@ -68,7 +68,9 @@ pub struct Limits {
     /// expression and per statement evaluated, one per element of every
     /// collection it builds and per 64 bytes that `value_bytes` counts, one
     /// per key it checks for duplicates in a map literal or comprehension,
-    /// one per entry of the `Data` maps it merges, one per byte of every
+    /// one per entry of the `Data` maps it merges, one per `include` from
+    /// one body to another that it follows to find the `default(...)`
+    /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
     /// matched against one. Comparing byte sequences costs a step per
     /// 64 bytes examined. Crossing the limit is `E0611`.
@@ -168,7 +170,9 @@ pub struct Contribution {
     /// Whether the contribution takes part in the final value. On an
     /// attribute that merges as a whole, such as a scalar, a list or a
     /// set, the contributions of the winning priority take part and the
-    /// others lost. On a struct, a map or an `Option`, every contribution
+    /// others lost. A `default(...)` of the winning priority lost when
+    /// the body of another winner, such as a part, includes the body that
+    /// wrote it. On a struct, a map or an `Option`, every contribution
     /// takes part unless a higher `exact(...)` replaced it or an `absent`
     /// deleted the attribute, since its fields and keys merge one by one;
     /// a declared default counts there even when every field inside it
@@ -1144,6 +1148,9 @@ pub(crate) struct Eval<'c> {
     /// The parts included into the blocks of the root so far, by the path
     /// of the block.
     pub(crate) included: BTreeSet<(Vec<merge::Seg>, val::PartId)>,
+    /// The bodies that contribute to the root, and which of them each
+    /// body includes.
+    pub(crate) bodies: body::Bodies,
     /// The identity of every part value evaluated so far.
     pub(crate) part_ids: BTreeMap<body::PartKey, u32>,
     /// The steps taken comparing the keys of `part_ids`, not counted yet.
@@ -1213,6 +1220,7 @@ impl<'c> Eval<'c> {
             inputs: BTreeMap::new(),
             parts: Vec::new(),
             included: BTreeSet::new(),
+            bodies: body::Bodies::default(),
             part_ids: BTreeMap::new(),
             work: Rc::default(),
             errors: Vec::new(),

@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -202,6 +202,10 @@ pub(crate) struct Contrib {
     pub(crate) complete: bool,
     /// The instance declaring a default, preserved through literal splitting.
     pub(crate) default_owner: Option<Rc<[Seg]>>,
+    /// The body whose statement made the contribution, by its index in
+    /// [`Bodies`]. A declared default has none, and so has a contribution
+    /// of a part until the part is included into a block of the root.
+    pub(crate) body: Option<u32>,
 }
 
 /// One part of a value that a literal wrote.
@@ -364,6 +368,9 @@ pub(crate) struct Body {
     pub(crate) frames: Vec<Vec<Seg>>,
     pub(crate) env: super::env::Env,
     pub(crate) via: Option<Rc<Vec<SourceSpan>>>,
+    /// The body the statements belong to, by its index in [`Bodies`], or
+    /// none inside a part that is not included into the root yet.
+    pub(crate) body: Option<u32>,
     /// Keeps fallback literal children unevaluated until they fill a field.
     pub(crate) defer_values: bool,
 }
@@ -389,7 +396,85 @@ impl Body {
             parts: None,
             complete: false,
             default_owner: None,
+            body: self.body,
         }
+    }
+}
+
+/// The bodies whose statements contribute to the root, and the bodies that
+/// each of them includes.
+///
+/// A body is an entry file, an implicit part, a part file included into one
+/// block of the root, or a part value, which is one body however many
+/// blocks it is included into. A body includes another when one of its
+/// `include` statements, in a nested block too, names the other, also when
+/// that part was already included into the block and adds nothing, so the
+/// relation never depends on the order of statements.
+#[derive(Debug, Default)]
+pub(crate) struct Bodies {
+    parts: BTreeMap<(Vec<Seg>, PartId), u32>,
+    /// The bodies that each body includes directly.
+    includes: Vec<BTreeSet<u32>>,
+    /// The bodies that each body includes directly or through other
+    /// bodies, for the bodies asked about since the last inclusion was
+    /// recorded.
+    reach: BTreeMap<u32, BTreeSet<u32>>,
+}
+
+impl Bodies {
+    /// Returns a new body that no other body includes: an entry file or an
+    /// implicit part.
+    pub(crate) fn root(&mut self) -> u32 {
+        let id = u32::try_from(self.includes.len()).unwrap_or(u32::MAX);
+        self.includes.push(BTreeSet::new());
+        id
+    }
+
+    /// Returns the body of the part `part` included into the block at
+    /// `base` of the root. A part file has one body per block, and a part
+    /// value has one body for every block.
+    pub(crate) fn part(&mut self, base: &[Seg], part: PartId) -> u32 {
+        let base = match part {
+            PartId::File(_) => base.to_vec(),
+            PartId::Value(_) => Vec::new(),
+        };
+        let key = (base, part);
+        if let Some(&id) = self.parts.get(&key) {
+            return id;
+        }
+        let id = self.root();
+        self.parts.insert(key, id);
+        id
+    }
+
+    /// Records that the body `from` includes the body `to` directly.
+    pub(crate) fn include(&mut self, from: u32, to: u32) {
+        if let Some(includes) = self.includes.get_mut(from as usize) {
+            includes.insert(to);
+        }
+        self.reach.clear();
+    }
+
+    /// Returns the bodies that `from` includes, directly or through other
+    /// bodies, and the number of inclusions followed to find them. The
+    /// bodies are found once, so the number is zero when they were asked
+    /// for before.
+    pub(crate) fn reached_by(&mut self, from: u32) -> (&BTreeSet<u32>, u64) {
+        let mut followed = 0u64;
+        if !self.reach.contains_key(&from) {
+            let mut reached = BTreeSet::new();
+            let mut queue = VecDeque::from([from]);
+            while let Some(body) = queue.pop_front() {
+                for &next in self.includes.get(body as usize).into_iter().flatten() {
+                    followed += 1;
+                    if reached.insert(next) {
+                        queue.push_back(next);
+                    }
+                }
+            }
+            self.reach.insert(from, reached);
+        }
+        (self.reach.entry(from).or_default(), followed)
     }
 }
 
@@ -399,7 +484,8 @@ impl<'c> Eval<'c> {
     pub(crate) fn bodies(&mut self) -> R<Vec<Pending>> {
         let mut out = Vec::new();
         for &unit in &self.c.implicit_parts {
-            self.part_file(unit, Vec::new(), None, &mut out)?;
+            let body = self.bodies.root();
+            self.part_file(unit, Vec::new(), None, Some(body), &mut out)?;
         }
         for &unit in &self.c.entries {
             let file = self.unit_file(unit);
@@ -410,6 +496,7 @@ impl<'c> Eval<'c> {
                 frames: vec![Vec::new()],
                 env: Env::default(),
                 via: None,
+                body: Some(self.bodies.root()),
                 defer_values: false,
             };
             let statements = self
@@ -434,12 +521,14 @@ impl<'c> Eval<'c> {
         Ok(out)
     }
 
-    /// Evaluates the statements of a part file included at `base`.
+    /// Evaluates the statements of a part file included at `base`, as the
+    /// body `id` when it is included into the root.
     fn part_file(
         &mut self,
         unit: UnitId,
         base: Vec<Seg>,
         via: Option<Rc<Vec<SourceSpan>>>,
+        id: Option<u32>,
         out: &mut Vec<Pending>,
     ) -> R<()> {
         let file = self.unit_file(unit);
@@ -450,6 +539,7 @@ impl<'c> Eval<'c> {
             base,
             env: Env::default(),
             via,
+            body: id,
             defer_values: false,
         };
         let statements = self
@@ -950,6 +1040,7 @@ impl<'c> Eval<'c> {
             frames: deferred.frames.iter().map(|path| path.to_vec()).collect(),
             env: deferred.env.clone(),
             via: template.via.clone(),
+            body: template.body,
             defer_values: true,
         };
         let mut out = Vec::new();
@@ -1130,10 +1221,14 @@ impl<'c> Eval<'c> {
                     chain.insert(0, site);
                     let via = Some(Rc::new(chain));
                     let Some(frame) = self.parts.last_mut() else {
+                        let part = self.bodies.part(&body.base, id);
+                        if let Some(from) = body.body {
+                            self.bodies.include(from, part);
+                        }
                         if !self.first_include(&body.base, id) {
                             return Ok(());
                         }
-                        return self.part_file(unit, body.base.clone(), via, out);
+                        return self.part_file(unit, body.base.clone(), via, Some(part), out);
                     };
                     let index = frame.nested.len();
                     frame.nested.push(Nested {
@@ -1143,7 +1238,7 @@ impl<'c> Eval<'c> {
                         range: out.len()..out.len(),
                     });
                     frame.open.push(index);
-                    self.part_file(unit, body.base.clone(), via, out)?;
+                    self.part_file(unit, body.base.clone(), via, None, out)?;
                     if let Some(frame) = self.parts.last_mut() {
                         frame.open.pop();
                         if let Some(nested) = frame.nested.get_mut(index) {
@@ -1165,7 +1260,7 @@ impl<'c> Eval<'c> {
                     };
                     let size = part.contributions.len() + part.nested.len();
                     self.charge(u64::try_from(size).unwrap_or(u64::MAX), site)?;
-                    let keep = match self.parts.last_mut() {
+                    let (keep, owners) = match self.parts.last_mut() {
                         Some(frame) => {
                             let own = frame.nested.len();
                             let start = out.len();
@@ -1185,19 +1280,29 @@ impl<'c> Eval<'c> {
                                     range: start + n.range.start..start + n.range.end,
                                 }
                             }));
-                            vec![true; part.contributions.len()]
+                            (vec![true; part.contributions.len()], Vec::new())
                         }
                         None => {
+                            let own = self.bodies.part(&body.base, PartId::Value(part.id));
+                            if let Some(from) = body.body {
+                                self.bodies.include(from, own);
+                            }
                             if !self.first_include(&body.base, PartId::Value(part.id)) {
                                 return Ok(());
                             }
-                            self.unseen(&body.base, &part)
+                            self.unseen(&body.base, &part, own)
                         }
                     };
                     chain.insert(0, site);
-                    let kept = part.contributions.iter().zip(keep).filter(|(_, k)| *k);
-                    for (pending, _) in kept {
-                        out.push(self.relocate(&body.base, pending, &chain));
+                    for (i, pending) in part.contributions.iter().enumerate() {
+                        if !keep.get(i).copied().unwrap_or(true) {
+                            continue;
+                        }
+                        let mut pending = self.relocate(&body.base, pending, &chain);
+                        if let Some(&owner) = owners.get(i) {
+                            pending.contrib.body = Some(owner);
+                        }
+                        out.push(pending);
                     }
                     Ok(())
                 }
@@ -1213,12 +1318,25 @@ impl<'c> Eval<'c> {
     }
 
     /// Records the parts included into `part`, which is included into the
-    /// block at `base` of the root, and returns which of its contributions
-    /// come from parts not included into their blocks before.
-    fn unseen(&mut self, base: &[Seg], part: &PartVal) -> Vec<bool> {
+    /// block at `base` of the root as the body `own`, and the bodies that
+    /// include them. Returns which of its contributions come from parts not
+    /// included into their blocks before, and the body of each
+    /// contribution.
+    fn unseen(&mut self, base: &[Seg], part: &PartVal, own: u32) -> (Vec<bool>, Vec<u32>) {
         let mut keep = vec![true; part.contributions.len()];
+        let mut owners = vec![own; part.contributions.len()];
         let mut skipped = vec![false; part.nested.len()];
+        let mut bodies = Vec::with_capacity(part.nested.len());
         for (i, nested) in part.nested.iter().enumerate() {
+            let mut full = base.to_vec();
+            full.extend(nested.base.iter().cloned());
+            let id = self.bodies.part(&full, nested.part);
+            let parent = nested.parent.and_then(|p| bodies.get(p).copied());
+            self.bodies.include(parent.unwrap_or(own), id);
+            bodies.push(id);
+            if let Some(range) = owners.get_mut(nested.range.clone()) {
+                range.fill(id);
+            }
             if nested
                 .parent
                 .is_some_and(|p| skipped.get(p).copied().unwrap_or(false))
@@ -1226,8 +1344,6 @@ impl<'c> Eval<'c> {
                 skipped[i] = true;
                 continue;
             }
-            let mut full = base.to_vec();
-            full.extend(nested.base.iter().cloned());
             if !self.first_include(&full, nested.part) {
                 skipped[i] = true;
                 if let Some(range) = keep.get_mut(nested.range.clone()) {
@@ -1235,7 +1351,7 @@ impl<'c> Eval<'c> {
                 }
             }
         }
-        keep
+        (keep, owners)
     }
 
     /// Returns a contribution of a part, included into the block at `base`
@@ -1312,6 +1428,7 @@ impl<'c> Eval<'c> {
             frames: vec![Vec::new()],
             env: cx.env.clone(),
             via: None,
+            body: None,
             defer_values: false,
         };
         let mut out = Vec::new();
@@ -1391,6 +1508,7 @@ impl<'c> Eval<'c> {
                 frames: deferred.frames.iter().map(|path| path.to_vec()).collect(),
                 env: deferred.env.clone(),
                 via: template.via.clone(),
+                body: template.body,
                 defer_values: true,
             };
             let mut out = Vec::new();

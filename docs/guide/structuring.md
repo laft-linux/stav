@@ -261,7 +261,7 @@ RUST_LOG = "info"
 The part sets `replicas` with `default(...)`. That lets the plain `replicas = 8` in `server api` win without a conflict and without `force`. This is the rule for anything shared:
 
 ::: tip Writing parts that others include
-Set single values with `default(...)`, so that the user's plain assignments win. Contribute to lists, sets and maps at plain priority. A `default(...)` contribution to a list would be dropped as soon as the user adds a plain entry, and the part's entries would disappear.
+Set single values with `default(...)`, so that the user's plain assignments win. Contribute to lists, sets and maps at plain priority. A `default(...)` contribution to a list would be dropped as soon as the user adds a plain entry, and the part's entries would disappear. A part that includes another part can override its defaults with `default(...)` of its own, as [below](#a-part-overrides-the-parts-it-includes) shows.
 :::
 
 A part does not see the final value it contributes to. Everything it depends on arrives as a parameter. If two parts need the same input, pass it to both, usually from a top-level `let`.
@@ -300,6 +300,78 @@ packages = ["bus", "mixer", "radio"]
 ```
 
 Both `audio()` and `bluetooth()` include `bus()`, and `"bus"` is still in the list once. Calling the same function with equal arguments gives the same part, so `bus()` counts once. A function called with different arguments gives a different part, and each of them is merged. The same holds for part files. [Merging rules](/reference/merging#a-part-merges-once-per-block) state the exact rule.
+
+### A part overrides the parts it includes
+
+A part often builds on another one and changes a few of its suggestions. A toolkit part suggests a theme, and a framework part that includes the toolkit suggests a different one. Both use `default(...)`, so that the user can still override them with a plain assignment:
+
+<!-- file: lib/types.stav -->
+
+```stav
+struct App {
+  theme:    Str = "plain"
+  features: List<Str> = []
+}
+```
+
+<!-- file: lib/toolkit.stav -->
+
+```stav
+import "./types.stav" as types
+
+fn preset() -> Part<types.App> = part {
+  theme    = default("light")
+  features = ["toolkit"]
+}
+```
+
+<!-- file: lib/framework.stav -->
+
+```stav
+import "./types.stav" as types
+import "./toolkit.stav" as toolkit
+
+fn preset() -> Part<types.App> = part {
+  include toolkit.preset()
+  theme    = default("dark")
+  features = ["framework"]
+}
+```
+
+<!-- file: ui.stav -->
+
+```stav
+import "./lib/types.stav" as types
+import "./lib/framework.stav" as framework
+
+struct Root {
+  app:    types.App = {}
+  custom: types.App = {}
+}
+
+app { include framework.preset() }
+
+custom {
+  include framework.preset()
+  theme = "contrast"
+}
+```
+
+<!-- run: eval -o toml ui.stav -->
+
+```toml
+[app]
+theme = "dark"
+features = ["toolkit", "framework"]
+
+[custom]
+theme = "contrast"
+features = ["toolkit", "framework"]
+```
+
+Two `default(...)` values for one attribute would conflict, but the framework includes the toolkit, so its `"dark"` wins. The framework is the more specific of the two, as a plain assignment is more specific than a default. The lists of both parts are kept, because lists, sets and maps combine as usual. The plain `theme = "contrast"` wins over both defaults.
+
+The rule follows what includes what, not the order of statements: a block that includes the toolkit and the framework gets `"dark"` in either order. Two parts of which neither includes the other still conflict, and a plain assignment settles it. [Merging rules](/reference/merging#defaults-through-include) state the exact rule.
 
 ## Part files
 

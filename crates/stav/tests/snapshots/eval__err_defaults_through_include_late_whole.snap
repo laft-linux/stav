@@ -1,0 +1,25 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0504]: a late whole value for `early` has other contributions at equal or lower priority
+  --> app/main.stav:13:19
+  label: app/main.stav:13:19: a value that reads `self` (default), included from app/main.stav:20:3
+  label: app/main.stav:21:19: meson(o = 3) (default), included from app/main.stav:27:1
+  help: remove the other contributions, raise their priority, or compute the whole value without `self`
+error[E0504]: a late whole value for `both` has other contributions at equal or lower priority
+  --> app/main.stav:15:19
+  label: app/main.stav:15:19: a value that reads `self` (default), included from app/main.stav:20:3
+  label: app/main.stav:23:19: a value that reads `self` (default), included from app/main.stav:27:1
+  help: remove the other contributions, raise their priority, or compute the whole value without `self`
+error[E0504]: a late whole value for `maybe` has other contributions at equal or lower priority
+  --> app/main.stav:16:19
+  label: app/main.stav:16:19: a value that reads `self` (default), included from app/main.stav:20:3
+  label: app/main.stav:24:19: a value that reads `self` (default), included from app/main.stav:27:1
+  help: remove the other contributions, raise their priority, or compute the whole value without `self`
+error[E0504]: a late whole value for `late` has other contributions at equal or lower priority
+  --> app/main.stav:22:19
+  label: app/main.stav:22:19: a value that reads `self` (default), included from app/main.stav:27:1
+  label: app/main.stav:14:19: meson(o = 3) (default), included from app/main.stav:20:3
+  help: remove the other contributions, raise their priority, or compute the whole value without `self`

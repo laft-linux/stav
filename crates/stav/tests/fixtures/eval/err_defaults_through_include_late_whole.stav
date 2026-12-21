@@ -1,0 +1,27 @@
+type Build = cargo(n: Int = 1, k: Int = 4) | meson(o: Int = 0)
+struct Root {
+  z:     Int = 0
+  early: Build = meson()
+  late:  Build = meson()
+  both:  Build = meson()
+  maybe: Option<Build>
+}
+
+fn mk(z: Int) -> Build = cargo(n = z)
+
+fn toolkit() -> Part<Root> = part {
+  early = default(mk(self.z))
+  late  = default(meson(o = 3))
+  both  = default(mk(self.z))
+  maybe = default(mk(self.z))
+}
+
+fn framework() -> Part<Root> = part {
+  include toolkit()
+  early = default(meson(o = 3))
+  late  = default(mk(self.z))
+  both  = default(mk(self.z))
+  maybe = default(mk(self.z))
+}
+
+include framework()

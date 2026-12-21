@@ -1,0 +1,9 @@
+struct Root { d: Data = {} }
+
+fn toolkit() -> Part<Root> = part { d = default({ a = 1 }) }
+fn framework() -> Part<Root> = part {
+  include toolkit()
+  d = default({ a = 2 })
+}
+
+include framework()

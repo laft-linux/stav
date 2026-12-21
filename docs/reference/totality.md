@@ -301,6 +301,7 @@ Evaluation counts one step for:
 - every element of every collection it builds, and every 64 bytes of the strings, byte sequences and collections it builds,
 - every key it checks for duplicates in a map literal or a map comprehension,
 - every entry of the `Data` maps it merges,
+- every `include` from one body to another that it follows to find the `default(...)` winners that an including body overrides, once from each body however many attributes have such winners, and every body it then tests at an attribute against the bodies that another winner's body includes ([merging](/reference/merging#defaults-through-include)),
 - every byte of every regular expression it compiles, and every 64 bytes of every string matched against one.
 
 The depth limit counts calls and expressions, and every collection that holds another. Stav grows the stack of its own walks as it needs to, so the limit describes the shape of a program rather than the stack of the host's thread. A host sets the limit through `Limits::depth`, and a host that drops a deep value on a small stack calls `Value::drop_deep` instead of dropping it directly.

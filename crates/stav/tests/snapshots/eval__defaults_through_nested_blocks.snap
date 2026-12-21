@@ -1,0 +1,11 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "inner": {
+    "v": "outer",
+    "w": "tool"
+  }
+}

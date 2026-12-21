@@ -1,0 +1,25 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "theme": "dark",
+  "depth": "a",
+  "env": {
+    "A": "2",
+    "B": "t"
+  },
+  "n": null,
+  "m": 4,
+  "build": {
+    "meson": {
+      "o": 0
+    }
+  },
+  "level": "low",
+  "plain": "toolkit",
+  "a": "fa",
+  "b": "fa",
+  "c": "fa-c"
+}

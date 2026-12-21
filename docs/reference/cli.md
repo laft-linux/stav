@@ -380,7 +380,7 @@ The exit status is 0 when every line succeeded and 1 when any line was reported,
 
 ## `stav why`
 
-`stav why <ENTRY> <PATH>` type checks and evaluates the program, then explains the value of one attribute: its value, and every contribution to it with its priority, whether it takes part in the value, and the `include` statements it came through. The contributions are listed with the winning priority first, then in the order of the statements.
+`stav why <ENTRY> <PATH>` type checks and evaluates the program, then explains the value of one attribute: its value, and every contribution to it with its priority, whether it takes part in the value, and the `include` statements it came through. The contributions are listed with the winning priority first, then in the order of the statements. A `default(...)` that the default of an including part overrides has the winning priority but is listed as lost, as [merging](/reference/merging#defaults-through-include) shows.
 
 | Option | Meaning |
 |---|---|

@@ -69,7 +69,7 @@ Each contribution has one of five priorities, from lowest to highest:
 | `force` | `attribute = force(expr)` |
 | `exact` | `attribute = exact(expr)` |
 
-At every scalar or collection leaf, only the contributions with the highest priority present take part in the merge. Structs merge per field and maps per key, so a higher contribution does not discard unmentioned fields or keys. Priorities are known before deferred values run, so a losing value that reads `self` is never evaluated and adds no dependency. An eager value still runs when its statement is evaluated, even if it later loses. The [`self` guide](/guide/self#how-it-fits-with-eager-evaluation) demonstrates both cases.
+At every scalar or collection leaf, only the contributions with the highest priority present take part in the merge. When that priority is `default`, a part's value first overrides the values of the parts it includes, as [defaults through `include`](#defaults-through-include) describes. Structs merge per field and maps per key, so a higher contribution does not discard unmentioned fields or keys. Priorities are known before deferred values run, so a losing value that reads `self` is never evaluated and adds no dependency. An eager value still runs when its statement is evaluated, even if it later loses. The [`self` guide](/guide/self#how-it-fits-with-eager-evaluation) demonstrates both cases.
 
 <!-- file: priorities.stav -->
 
@@ -309,6 +309,175 @@ forced = force(remove(80))
 
 `x` may read `self`, and it is evaluated only when the removal takes part. A removal alone does not create the entry of a map: `m.k = remove(1)` leaves `k` out when nothing else sets it.
 
+### Defaults through `include`
+
+A part that builds on another part can change the `default(...)` values of the part it includes. The rule speaks of **bodies**. A body is an entry file, an implicit part of the host, a part file included into one block, or a part value. A part file included into two blocks is two bodies, while a part value is one body however many blocks it is included into. A body **includes** another when an `include` statement anywhere in it, in a nested block too, includes the other, directly or through the bodies that it includes. An `include` that adds nothing, because its part was already included into that block, counts as well, so the relation never depends on the order of statements.
+
+At an attribute whose winners have the priority `default`, a winner whose body is included by the body of another winner takes no part. It is dropped when the winners are chosen, before any deferred winner is evaluated, so a dropped value that reads `self` is never evaluated, cannot fail and adds no dependency, like any contribution that loses. The rule applies where the winners merge as one value:
+
+- a scalar, and a sum type with payloads set as a whole value,
+- whether an `Option` is present. Its `none` contributions and the contributions at or under it count as its winners, so a `none` of an included body gives way to a field that the including body sets, and a field of an included body gives way to a `none` of the including body.
+
+Lists, sets, maps, structs and `Data` merge their winners as before, so the list additions and map entries of a part still combine with those of the parts it includes. A map entry merges as its value, so a scalar entry follows the rule. Two bodies of which neither includes the other still conflict, as [`E0501`](/reference/error-codes#e0501), and a plain assignment in a body that includes both settles it. The rule never resolves [`E0504`](/reference/error-codes#e0504): a late whole value conflicts with the other contributions at or under its path as it would without the rule, even when one body includes the other.
+
+When the dropped winners and the winners that remain are equal, the value is the earliest of them, as it would be if none were dropped. A dropped deferred default is not evaluated, so of two equal values such as `0.0` and `-0.0` the kept one is used.
+
+In the next program, a framework part builds on a toolkit part and changes its theme:
+
+<!-- file: lib/types.stav -->
+
+```stav
+struct App {
+  theme:    Str = "plain"
+  features: List<Str> = []
+}
+```
+
+<!-- file: lib/toolkit.stav -->
+
+```stav
+import "./types.stav" as types
+
+fn preset() -> Part<types.App> = part {
+  theme    = default("light")
+  features = ["toolkit"]
+}
+```
+
+<!-- file: lib/framework.stav -->
+
+```stav
+import "./types.stav" as types
+import "./toolkit.stav" as toolkit
+
+fn preset() -> Part<types.App> = part {
+  include toolkit.preset()
+  theme    = default("dark")
+  features = ["framework"]
+}
+```
+
+<!-- file: presets.stav -->
+
+```stav
+import "./lib/types.stav" as types
+import "./lib/toolkit.stav" as toolkit
+import "./lib/framework.stav" as framework
+
+struct Root {
+  app:  types.App = {}
+  both: types.App = {}
+  user: types.App = {}
+}
+
+app { include framework.preset() }
+
+both {
+  include toolkit.preset()
+  include framework.preset()
+}
+
+user {
+  include framework.preset()
+  theme = "contrast"
+}
+```
+
+<!-- run: eval -o toml presets.stav -->
+
+```toml
+[app]
+theme = "dark"
+features = ["toolkit", "framework"]
+
+[both]
+theme = "dark"
+features = ["toolkit", "framework"]
+
+[user]
+theme = "contrast"
+features = ["toolkit", "framework"]
+```
+
+The framework's `"dark"` wins over the toolkit's `"light"`, also in `both`, where the block includes the toolkit itself before the framework includes it again. The features of both parts are kept, because lists combine. The plain `theme = "contrast"` wins over both defaults. [`stav why`](/reference/cli#stav-why) lists the toolkit's default as one that lost:
+
+<!-- run: why presets.stav app.theme -->
+
+```text
+app.theme = "dark"
+note: default, lost
+   ┌─ lib/toolkit.stav:4:22
+   │
+ 4 │   theme    = default("light")
+   │                      ^^^^^^^
+   │
+   ┌─ lib/framework.stav:5:3
+   │
+ 5 │   include toolkit.preset()
+   │   ------------------------ included here
+   │
+   ┌─ presets.stav:11:7
+   │
+11 │ app { include framework.preset() }
+   │       -------------------------- included here
+
+note: default, takes part in the value
+   ┌─ lib/framework.stav:6:22
+   │
+ 6 │   theme    = default("dark")
+   │                      ^^^^^^
+   │
+   ┌─ presets.stav:11:7
+   │
+11 │ app { include framework.preset() }
+   │       -------------------------- included here
+
+note: declared default, lost
+  ┌─ lib/types.stav:2:19
+  │
+2 │   theme:    Str = "plain"
+  │                   ^^^^^^^
+```
+
+A third part that neither preset includes conflicts with the framework:
+
+<!-- file: unrelated.stav -->
+
+```stav
+import "./lib/types.stav" as types
+import "./lib/framework.stav" as framework
+
+struct Root { app: types.App = {} }
+
+fn blue() -> Part<types.App> = part {
+  theme = default("blue")
+}
+
+app {
+  include framework.preset()
+  include blue()
+}
+```
+
+<!-- run: eval unrelated.stav -->
+
+```text
+error[E0501]: conflicting values for `app.theme`
+  ┌─ lib/framework.stav:6:22
+  │
+6 │   theme    = default("dark")
+  │                      ^^^^^^
+  │                      │
+  │                      "dark" (default), included from unrelated.stav:11:3
+  │
+  ┌─ unrelated.stav:7:19
+  │
+7 │   theme = default("blue")
+  │                   ------ "blue" (default), included from unrelated.stav:12:3
+  │
+  = help: keep one of them, or mark the one that should win with `force(...)`
+```
+
 ## Declared defaults
 
 A declared default that fills a merged struct or tagged-block payload field is evaluated only when it may fill a field, and at most once per field it fills. Whether it may is decided statically from contributions, before any deferred value runs. This applies even without `self` and outside late whole values. A default that loses to another contribution at its own path never runs, so it cannot fail:
@@ -461,7 +630,7 @@ The merge walks the root struct from the top and merges every attribute by its t
 
 | Type | Rule |
 |---|---|
-| `Bool`, `Int`, `Float`, `Str`, `Bytes`, `Path`, nullary sum types, symbol types, `Ref<T>` | The winners must be equal. Different values are [`E0501`](/reference/error-codes#e0501). |
+| `Bool`, `Int`, `Float`, `Str`, `Bytes`, `Path`, nullary sum types, symbol types, `Ref<T>` | The winners must be equal. Different values are [`E0501`](/reference/error-codes#e0501). At priority `default`, the winners that an including body overrides take no part ([defaults through `include`](#defaults-through-include)). |
 | sum type with payloads, set as a whole value | Like a scalar. |
 | sum type with payloads, set by tagged blocks | The variant is selected like a scalar, then the payload merges field by field. See [tagged blocks](#tagged-blocks). |
 | `List<T>` | The winners are concatenated in order. |
@@ -805,9 +974,9 @@ The whole struct supplies `w`. Both whole values contribute map keys, but neithe
 
 ### Options
 
-An `Option<T>` attribute is present when a contribution sets it or anything inside it, and that contribution outranks every `none`. A present option then merges as a `T`, with declared defaults filling fields of instances that no whole value supplies. An option that nothing sets is `none`, and so is an option whose highest contribution is `none`. A late whole value counts as present when presence is decided, before its result is known. If it evaluates to `none`, only higher contributions below the path remain. Without any, the result is `none`. Otherwise they merge as `T`, with declared defaults filling fields of instances that no whole value supplies, as described under [late whole values](#late-whole-values).
+An `Option<T>` attribute is present when a contribution sets it or anything inside it, and that contribution outranks every `none`. At priority `default`, the contributions that an including body overrides take no part in this decision ([defaults through `include`](#defaults-through-include)). A present option then merges as a `T`, with declared defaults filling fields of instances that no whole value supplies. An option that nothing sets is `none`, and so is an option whose highest contribution is `none`. A late whole value counts as present when presence is decided, before its result is known. If it evaluates to `none`, only higher contributions below the path remain. Without any, the result is `none`. Otherwise they merge as `T`, with declared defaults filling fields of instances that no whole value supplies, as described under [late whole values](#late-whole-values).
 
-Optional scalars, lists and sets can have several deferred winners at the same priority. Evaluate those winners before merging their results: `none` beside a present value is E0501, all `none` results give `none`, and all present results merge as the inner type. For example, a deferred `["b"]` followed by a literal `["a"]` gives `["b", "a"]` for `Option<List<Str>>`, but a deferred `none` beside that literal conflicts. A literal `none` beside a deferred winner of the same priority is E0501 before evaluation, so a failing deferred expression does not run.
+Optional scalars, lists and sets can have several deferred winners at the same priority. Evaluate those winners before merging their results: `none` beside a present value is E0501, all `none` results give `none`, and all present results merge as the inner type. For example, a deferred `["b"]` followed by a literal `["a"]` gives `["b", "a"]` for `Option<List<Str>>`, but a deferred `none` beside that literal conflicts. A literal `none` beside a deferred winner of the same priority is E0501 before evaluation, so a failing deferred expression does not run. At priority `default`, a winner whose body is included by the body of another winner does not count when `none` and present results are weighed, as for a literal `none` ([defaults through `include`](#defaults-through-include)). When every winner that counts is present, all the present results merge as the inner type.
 
 <!-- file: options.stav -->
 
@@ -1194,6 +1363,8 @@ A part that other configurations include, such as a function that returns `Part<
 
 - Set every scalar with `default(...)`. A plain assignment by the user then wins.
 - Contribute to lists, sets and maps at plain priority, never with `default(...)`.
+
+A part that builds on another shared part follows the same rules. Its own `default(...)` values override those of the part it includes, as [defaults through `include`](#defaults-through-include) describes, and the user's plain assignments still win over both.
 
 The second rule matters because only the highest priority takes part in a merge. A `default(...)` contribution to a list is discarded as soon as anyone makes a plain contribution to the same list, so the part's entries would silently disappear:
 

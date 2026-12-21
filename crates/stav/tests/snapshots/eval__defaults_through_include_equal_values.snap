@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "x": 0.0,
+  "y": -0.0,
+  "p": "./a/b"
+}

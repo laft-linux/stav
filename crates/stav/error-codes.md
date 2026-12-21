@@ -2113,7 +2113,7 @@ error[E0501]: conflicting values for `port`
   = help: keep one of them, or mark the one that should win with `force(...)`
 ```
 
-Keep one of the values, or mark the one that should win with `force(...)`, or the others with `default(...)`.
+Keep one of the values, or mark the one that should win with `force(...)`, or the others with `default(...)`. Two `default(...)` values conflict only when neither comes from a body that includes the body of the other, because a part's defaults override those of the parts it includes ([defaults through `include`](/reference/merging#defaults-through-include)).
 
 A nullary tagged selection is a present scalar winner at plain priority. It also conflicts with a deferred `none` of the same priority:
 

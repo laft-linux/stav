@@ -176,6 +176,9 @@ pub(crate) struct Merge {
     fallback_creators: Option<RefCell<BTreeMap<NodeId, (NodeId, u32)>>>,
     /// Whether this trie is a disposable graph containing placeholder instances.
     pub(crate) graph_only: bool,
+    /// The kinds of the `default(...)` winners that an including body
+    /// dropped, so that validating whole values still sees them.
+    dropped: BTreeMap<u32, Kind>,
 }
 
 impl Merge {
@@ -227,8 +230,24 @@ impl Merge {
 
     fn set_kind(&mut self, id: u32, kind: Kind) {
         let priority = self.contrib(id).prio;
+        self.dropped.remove(&id);
         self.contribs[id as usize].kind = kind;
         self.invalidate_coverage(self.locations[id as usize], Some(priority));
+    }
+
+    /// Discards a winner that an including body overrides, keeping its kind
+    /// for the validation of whole values.
+    fn drop_winner(&mut self, id: u32) {
+        let kind = std::mem::replace(&mut self.contribs[id as usize].kind, Kind::Spent);
+        self.dropped.insert(id, kind);
+        let priority = self.contrib(id).prio;
+        self.invalidate_coverage(self.locations[id as usize], Some(priority));
+    }
+
+    /// Returns the kind of a contribution as the validation of whole values
+    /// sees it: the kind it had before an including body dropped it.
+    fn static_kind(&self, id: u32) -> &Kind {
+        self.dropped.get(&id).unwrap_or(&self.contrib(id).kind)
     }
 
     pub(crate) fn child(&self, n: NodeId, seg: &Seg) -> Option<NodeId> {
@@ -347,16 +366,23 @@ impl Merge {
 
     /// Returns the contributions under `n`, not at it.
     fn below(&self, n: NodeId) -> Vec<u32> {
+        self.below_where(n, |id| !matches!(self.contrib(id).kind, Kind::Spent))
+    }
+
+    /// Returns the contributions under `n` that the validation of whole
+    /// values sees: those that [`Merge::below`] returns and the ones that an
+    /// including body dropped.
+    fn below_static(&self, n: NodeId) -> Vec<u32> {
+        self.below_where(n, |id| !matches!(self.static_kind(id), Kind::Spent))
+    }
+
+    /// Returns the contributions under `n`, not at it, that `keep` accepts.
+    fn below_where(&self, n: NodeId, keep: impl Fn(u32) -> bool) -> Vec<u32> {
         let mut out = Vec::new();
         let mut stack: Vec<NodeId> = self.node(n).children.values().copied().collect();
         while let Some(c) = stack.pop() {
             let node = self.node(c);
-            out.extend(
-                node.contribs
-                    .iter()
-                    .copied()
-                    .filter(|&id| !matches!(self.contrib(id).kind, Kind::Spent)),
-            );
+            out.extend(node.contribs.iter().copied().filter(|&id| keep(id)));
             stack.extend(node.children.values().copied());
         }
         out.sort_unstable();
@@ -763,7 +789,7 @@ impl<'c> Eval<'c> {
         ) || matches!(types.get(inner), Type::Sum(s) if !types.sum(*s).is_nullary());
         self.classify_wholes(n);
         if option {
-            match self.presence(n) {
+            match self.presence(n)? {
                 Presence::Absent => {
                     self.merge.set_shape(n, Shape::Absent);
                     return Ok(());
@@ -871,6 +897,14 @@ impl<'c> Eval<'c> {
                     .into_iter()
                     .filter(|&id| Some(self.merge.contrib(id).prio) == top)
                     .collect();
+                if top == Some(Prio::Default)
+                    && !matches!(
+                        self.c.types.get(inner),
+                        Type::List(_) | Type::Set(_) | Type::Data
+                    )
+                {
+                    self.drop_included(&mut winners)?;
+                }
                 winners.sort_by_key(|&id| self.merge.contrib(id).seq);
                 let node = self.merge.node_mut(n);
                 node.winners = winners;
@@ -1049,12 +1083,16 @@ impl<'c> Eval<'c> {
         self.merge.node_mut(n).late_whole |= late;
     }
 
-    /// Returns a late whole and its forbidden static competitors.
+    /// Returns a late whole and its forbidden static competitors. A
+    /// `default(...)` winner that an including body dropped still counts,
+    /// because two whole values at one path conflict whatever the bodies
+    /// that wrote them.
     fn whole_conflict(&self, n: NodeId) -> Option<Vec<u32>> {
         let at = self.merge.static_at(n);
+        let option = self.c.types.unwrap_option(self.merge.node(n).ty).is_some();
         for &id in &at {
             let contrib = self.merge.contrib(id);
-            if !matches!(&contrib.kind, Kind::Deferred(d) if d.is_late())
+            if !matches!(self.merge.static_kind(id), Kind::Deferred(d) if d.is_late())
                 || contrib.prio == Prio::Exact
             {
                 continue;
@@ -1062,18 +1100,18 @@ impl<'c> Eval<'c> {
             let mut competitors: Vec<u32> = at
                 .iter()
                 .copied()
-                .chain(self.merge.below(n))
+                .chain(self.merge.below_static(n))
                 .filter(|&other| {
                     let other_contrib = self.merge.contrib(other);
+                    let kind = self.merge.static_kind(other);
                     other != id
-                        && !matches!(other_contrib.kind, Kind::Absent | Kind::Remove(_))
+                        && !matches!(kind, Kind::Absent | Kind::Remove(_) | Kind::Spent)
                         && other_contrib.prio != Prio::Declared
-                        && !(self.c.types.unwrap_option(self.merge.node(n).ty).is_some()
+                        && !(option
                             && at.contains(&other)
-                            && (matches!(self.merge.contrib(other).kind, Kind::Value(Val::None))
-                                || matches!(&self.merge.contrib(other).kind, Kind::Unchecked(u) if u.whole)))
-                        && self.merge.contrib(other).prio <= contrib.prio
-                        && !matches!(self.merge.contrib(other).kind, Kind::Spent)
+                            && (matches!(kind, Kind::Value(Val::None))
+                                || matches!(kind, Kind::Unchecked(u) if u.whole)))
+                        && other_contrib.prio <= contrib.prio
                 })
                 .collect();
             if !competitors.is_empty() {
@@ -1395,10 +1433,67 @@ impl<'c> Eval<'c> {
             .any(|&id| matches!(self.merge.contrib(id).kind, Kind::Select(_)))
     }
 
+    /// Returns the winners of priority `default` that take no part because
+    /// the body of another of `winners` includes their body. Costs a step
+    /// for every include followed the first time a body is searched, and
+    /// one for every body tested against the bodies that another reaches.
+    fn included_winners(&mut self, winners: &[u32]) -> R<Vec<u32>> {
+        let bodies: BTreeSet<u32> = winners
+            .iter()
+            .filter_map(|&id| self.merge.contrib(id).body)
+            .collect();
+        if bodies.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let mut included: BTreeSet<u32> = BTreeSet::new();
+        for &body in &bodies {
+            if included.contains(&body) {
+                continue;
+            }
+            let (reached, followed) = self.bodies.reached_by(body);
+            let (tested, other) = if reached.len() < bodies.len() {
+                (reached, &bodies)
+            } else {
+                (&bodies, reached)
+            };
+            included.extend(tested.iter().filter(|b| other.contains(b)));
+            let steps = followed + tested.len() as u64;
+            if let Some(&first) = winners.first() {
+                self.charge(steps, self.merge.contrib(first).at())?;
+            }
+        }
+        Ok(winners
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.merge
+                    .contrib(id)
+                    .body
+                    .is_some_and(|body| included.contains(&body))
+            })
+            .collect())
+    }
+
+    /// Removes from `winners`, which merge as one value, the ones that an
+    /// including body overrides, and discards them so that they take no
+    /// part anywhere.
+    fn drop_included(&mut self, winners: &mut Vec<u32>) -> R<()> {
+        let dropped = self.included_winners(winners)?;
+        for &id in &dropped {
+            self.merge.drop_winner(id);
+        }
+        winners.retain(|id| !dropped.contains(id));
+        Ok(())
+    }
+
     /// Decides whether an optional attribute is present: when a
     /// contribution sets it, or something inside it, with a higher
-    /// priority than every `none`.
-    fn presence(&self, n: NodeId) -> Presence {
+    /// priority than every `none`. When `default` is the highest priority
+    /// there, the contributions whose body the body of another one
+    /// includes take no part in the decision. Such a `none` is discarded,
+    /// and so is every other one at the attribute itself when the
+    /// attribute is `none`.
+    fn presence(&mut self, n: NodeId) -> R<Presence> {
         let merge = &self.merge;
         let mut none: Vec<u32> = Vec::new();
         let mut present: Vec<u32> = Vec::new();
@@ -1420,6 +1515,37 @@ impl<'c> Eval<'c> {
         if !merge.static_checked {
             present.extend(merge.checks_below(n));
         }
+        let prio = |id: &u32| self.merge.contrib(*id).prio;
+        let top = none.iter().chain(&present).map(prio).max();
+        if top != Some(Prio::Default) {
+            return Ok(self.decide_presence(n, &none, &present));
+        }
+        let winners: Vec<u32> = none
+            .iter()
+            .chain(&present)
+            .copied()
+            .filter(|id| prio(id) == Prio::Default)
+            .collect();
+        let dropped = self.included_winners(&winners)?;
+        none.retain(|id| !dropped.contains(id));
+        present.retain(|id| !dropped.contains(id));
+        let decided = self.decide_presence(n, &none, &present);
+        for id in dropped {
+            let is_none = matches!(self.merge.contrib(id).kind, Kind::Value(Val::None));
+            if self.merge.locations[id as usize] == n
+                && (is_none || matches!(decided, Presence::Absent))
+            {
+                self.merge.drop_winner(id);
+            }
+        }
+        Ok(decided)
+    }
+
+    /// Decides presence from the `none` contributions at an optional
+    /// attribute and the contributions at or under it that are present.
+    fn decide_presence(&self, n: NodeId, none: &[u32], present: &[u32]) -> Presence {
+        let merge = &self.merge;
+        let node = merge.node(n);
         let unchecked = |id: &&u32| matches!(merge.contrib(**id).kind, Kind::Unchecked(_));
         let earliest = |ids: &mut dyn Iterator<Item = &u32>| {
             ids.copied().min_by_key(|&id| merge.contrib(id).seq)
@@ -1448,15 +1574,16 @@ impl<'c> Eval<'c> {
             }
         }
         let top = |ids: &[u32]| ids.iter().map(|&id| merge.contrib(id).prio).max();
-        match (top(&none), top(&present)) {
+        match (top(none), top(present)) {
             (_, None) => Presence::Absent,
             (None, Some(_)) => Presence::Present,
             (Some(a), Some(b)) if a > b => Presence::Absent,
             (Some(a), Some(b)) if a < b => Presence::Present,
             (Some(a), _) => {
                 let mut ids: Vec<u32> = none
-                    .into_iter()
+                    .iter()
                     .chain(present)
+                    .copied()
                     .filter(|&id| merge.contrib(id).prio == a)
                     .collect();
                 ids.sort_by_key(|&id| merge.contrib(id).seq);
@@ -1535,6 +1662,7 @@ impl<'c> Eval<'c> {
             frames: vec![owner.to_vec()],
             env: Env::default(),
             via: None,
+            body: None,
             defer_values: true,
         };
         for (i, (ty, default)) in fields.into_iter().enumerate() {
@@ -1561,6 +1689,7 @@ impl<'c> Eval<'c> {
                 parts: None,
                 complete: false,
                 default_owner: Some(owner.clone()),
+                body: None,
             };
             let e = self.expr_at(unit, default)?;
             let mut out = Vec::new();
@@ -2036,7 +2165,7 @@ impl<'c> Eval<'c> {
             self.merge.set_kind(id, Kind::Value(value));
             self.merge.contribs[id as usize].parts = parts;
         }
-        let values: Vec<(Val, u32)> = winners
+        let mut values: Vec<(Val, u32)> = winners
             .iter()
             .filter_map(|&id| match &self.merge.contrib(id).kind {
                 Kind::Value(v) => Some((v.clone(), id)),
@@ -2047,6 +2176,12 @@ impl<'c> Eval<'c> {
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let at = self.node_at(n);
+        if matches!(types.get(inner), Type::List(_) | Type::Set(_))
+            && values.iter().any(|(v, _)| v.is_none())
+            && values.iter().any(|(v, _)| !v.is_none())
+        {
+            self.decide_included_none(n, &mut values)?;
+        }
         if values.iter().all(|(v, _)| v.is_none()) {
             return Ok(Some(Val::None));
         }
@@ -2094,8 +2229,95 @@ impl<'c> Eval<'c> {
                     self.new_list(items, at).map(Some)
                 }
             }
-            _ => self.scalar(n, &[], values, at).map(Some),
+            _ => match self.earlier_dropped_equal(n, &values, at)? {
+                Some(value) => Ok(Some(value)),
+                None => self.scalar(n, &[], values, at).map(Some),
+            },
         }
+    }
+
+    /// Returns the value of the earliest winner at `n` that an including
+    /// body dropped, when it comes before every winner in `values` and
+    /// every one of them and every other dropped winner compares equal to
+    /// it. Equal winners then give the value they gave before any was
+    /// dropped. A dropped winner that was not evaluated takes no part.
+    fn earlier_dropped_equal(
+        &mut self,
+        n: NodeId,
+        values: &[(Val, u32)],
+        at: SourceSpan,
+    ) -> R<Option<Val>> {
+        let merge = &self.merge;
+        let dropped: Vec<(Val, u32)> = merge
+            .node(n)
+            .contribs
+            .iter()
+            .filter_map(|id| match merge.dropped.get(id) {
+                Some(Kind::Value(v)) => Some((v.clone(), *id)),
+                _ => None,
+            })
+            .collect();
+        let seq = |id: u32| merge.contrib(id).seq;
+        let Some((first, first_id)) = dropped.iter().min_by_key(|(_, id)| seq(*id)) else {
+            return Ok(None);
+        };
+        if values.iter().any(|(_, id)| seq(*id) < seq(*first_id)) {
+            return Ok(None);
+        }
+        let first = first.clone();
+        for (value, _) in values.iter().chain(&dropped) {
+            if !self.equals(value, &first, at)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
+    }
+
+    /// Applies the rule of an including body to the winners of an optional
+    /// list or set at priority `default` when some evaluated to `none` and
+    /// others to a value, as it applies to a literal `none` when presence is
+    /// decided. The winners that the body of another one includes do not
+    /// decide whether the value is `none`. When the others are all `none`,
+    /// only they remain. When they all have a value, the winners with a
+    /// value remain and merge as a list or set. Otherwise the others
+    /// remain and conflict.
+    fn decide_included_none(&mut self, n: NodeId, values: &mut Vec<(Val, u32)>) -> R<()> {
+        let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
+        if ids
+            .first()
+            .is_none_or(|&id| self.merge.contrib(id).prio != Prio::Default)
+        {
+            return Ok(());
+        }
+        let dropped = self.included_winners(&ids)?;
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        let deciding = values.iter().filter(|(_, id)| !dropped.contains(id));
+        let none = deciding.clone().all(|(v, _)| v.is_none());
+        let present = deciding.clone().all(|(v, _)| !v.is_none());
+        let spent: Vec<u32> = values
+            .iter()
+            .filter(|(v, id)| {
+                if none {
+                    !v.is_none()
+                } else if present {
+                    v.is_none()
+                } else {
+                    dropped.contains(id)
+                }
+            })
+            .map(|(_, id)| *id)
+            .collect();
+        values.retain(|(_, id)| !spent.contains(id));
+        for &id in &spent {
+            self.merge.set_kind(id, Kind::Spent);
+        }
+        self.merge
+            .node_mut(n)
+            .winners
+            .retain(|id| !spent.contains(id));
+        Ok(())
     }
 
     /// Returns the value of equal winners, or reports `E0501` and returns
@@ -2276,23 +2498,25 @@ impl<'c> Eval<'c> {
         let mut diagnostic = Diagnostic::error(code, primary.span, message).with_help(help);
         for (i, &id) in ids.iter().enumerate() {
             let contrib = self.merge.contrib(id).clone();
+            let kind = self.merge.static_kind(id).clone();
             if code == "E0504"
-                && matches!(contrib.kind, Kind::Present)
+                && matches!(kind, Kind::Present)
                 && ids.iter().any(|&other| {
+                    let other_kind = self.merge.static_kind(other);
                     let other = self.merge.contrib(other);
                     other.file == contrib.file
                         && other.span.start >= contrib.span.start
                         && other.span.end <= contrib.span.end
                         && (other.span != contrib.span
                             || matches!(
-                                other.kind,
+                                other_kind,
                                 Kind::Value(_) | Kind::Deferred(_) | Kind::Select(_)
                             ))
                 })
             {
                 continue;
             }
-            let what = match (values.and_then(|v| v.get(i)), &contrib.kind) {
+            let what = match (values.and_then(|v| v.get(i)), &kind) {
                 (Some(value), _) | (None, Kind::Value(value)) => {
                     match self.describe(value, code, contrib.at()) {
                         Ok(text) => text,

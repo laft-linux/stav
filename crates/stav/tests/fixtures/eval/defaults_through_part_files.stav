@@ -1,0 +1,48 @@
+#- file main.stav
+type Build = cargo(n: Int = 1) | meson(o: Int = 0)
+type Level = low | high
+struct Root {
+  theme: Str = "plain"
+  depth: Str = "none"
+  env:   Map<Str, Str> = {}
+  n:     Option<Int>
+  m:     Option<Int>
+  build: Build = cargo()
+  level: Level = low
+  plain: Str = "p"
+  a:     Str = "x"
+  b:     Str = "y"
+  c:     Str = "z"
+}
+include "./framework.stav"
+include "./a.stav"
+#- file framework.stav
+include "./toolkit.stav"
+theme = default("dark")
+env.A = default("2")
+n = default(none)
+m = default(4)
+build = default(meson())
+level = default(low)
+plain = default("framework")
+a = default("fa")
+b = default(self.a)
+c = default("#{self.a}-c")
+#- file toolkit.stav
+theme = default("light")
+env.A = default("1")
+env.B = default("t")
+n = default(3)
+m = default(none)
+build = default(cargo(n = 2))
+level = default(high)
+plain = "toolkit"
+a = default(self.b)
+c = default("toolkit")
+#- file a.stav
+include "./b.stav"
+depth = default("a")
+#- file b.stav
+include "./c.stav"
+#- file c.stav
+depth = default("c")

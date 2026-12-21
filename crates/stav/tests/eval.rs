@@ -711,6 +711,135 @@ fn contributions_of_structs_removals_and_parts_inside_lists() {
     assert_eq!(element[0].through.len(), 1);
 }
 
+#[test]
+fn defaults_that_an_including_part_overrides_do_not_take_part() {
+    let text = "struct S { x: Int = 0 }\n\
+        struct Root { theme: Str = \"plain\", size: Int = 0, o: Option<S>, p: Option<Int> }\n\
+        fn toolkit() -> Part<Root> = part {\n\
+          theme = default(\"light\")\n\
+          size = default(1)\n\
+          o = default(none)\n\
+          p = default(2)\n\
+        }\n\
+        fn framework() -> Part<Root> = part {\n\
+          include toolkit()\n\
+          theme = default(\"dark\")\n\
+          size = default(1)\n\
+          o.x = default(1)\n\
+          p = default(none)\n\
+        }\n\
+        include framework()\n";
+    let evaluated = evaluate(text);
+    let summary = |path: &str| {
+        evaluated
+            .contributions(&path.parse().expect("the path parses"))
+            .into_iter()
+            .map(|c| (text[c.at.span.range()].to_owned(), c.priority, c.won))
+            .collect::<Vec<_>>()
+    };
+    let row = |text: &str, priority, won| (text.to_owned(), priority, won);
+    assert_eq!(
+        summary("theme"),
+        [
+            row("\"light\"", Priority::Default, false),
+            row("\"dark\"", Priority::Default, true),
+            row("\"plain\"", Priority::Declared, false),
+        ]
+    );
+    assert_eq!(
+        summary("size"),
+        [
+            row("1", Priority::Default, false),
+            row("1", Priority::Default, true),
+            row("0", Priority::Declared, false),
+        ]
+    );
+    assert_eq!(summary("o"), [row("none", Priority::Default, false)]);
+    assert_eq!(
+        summary("p"),
+        [
+            row("2", Priority::Default, false),
+            row("none", Priority::Default, true),
+        ]
+    );
+}
+
+#[test]
+fn every_include_followed_to_override_defaults_costs_a_step() {
+    let mut text = String::from(
+        "struct Root { m: Map<Str, Int> = {}, l: List<Int> = [] }\n\
+         fn mk(i: Int) -> Part<Root> = part { l = [i] }\n\
+         let all: List<Part<Root>> = [for i in range(0, 40) -> mk(i)]\n",
+    );
+    for j in 0..40 {
+        text.push_str(&format!("let p{j}: Part<Root> = part {{\n"));
+        if j > 0 {
+            text.push_str(&format!("  include p{}\n", j - 1));
+        }
+        text.push_str("  for q in all { include q }\n");
+        if j == 0 || j == 39 {
+            text.push_str(&format!(
+                "  m = default({{ for i in range(0, 500) -> \"k#{{i}}\" = {j} }})\n"
+            ));
+        }
+        text.push_str("}\n");
+    }
+    text.push_str("include p39\n");
+    let fixture = fixture(&text);
+    let checked = check(&fixture.host, &fixture.root).expect("the program checks");
+    let mut limits = Limits::default();
+    limits.steps = 103_000;
+    let evaluated = checked.eval(&limits).expect("the program fits the steps");
+    let value: serde_json::Value =
+        serde_json::from_str(&evaluated.to_canonical_json().expect("the value renders"))
+            .expect("canonical JSON parses");
+    assert_eq!(value["m"]["k0"], 39);
+    limits.steps = 102_000;
+    let error = checked
+        .eval(&limits)
+        .expect_err("following the includes of each body costs a step per include");
+    assert!(error.to_string().contains("E0611"), "{error}");
+}
+
+#[test]
+fn overriding_defaults_follows_includes_once_and_tests_bodies_per_path() {
+    let text = "struct Root { m: Map<Str, Int> = {}, l: List<Int> = [] }\n\
+        let base: Part<Root> = part {\n\
+          m = default({ for i in range(0, 2000) -> \"k#{i}\" = 0 })\n\
+        }\n\
+        fn leaf(i: Int) -> Part<Root> = part { l = [i] }\n\
+        let low: List<Part<Root>> = [for i in range(0, 20) -> leaf(i)]\n\
+        fn middle(i: Int) -> Part<Root> = part {\n\
+          for q in low { include q }\n\
+        }\n\
+        let mid: List<Part<Root>> = [for i in range(0, 20) -> middle(i)]\n\
+        fn upper(i: Int) -> Part<Root> = part {\n\
+          for q in mid { include q }\n\
+        }\n\
+        include part {\n\
+          include base\n\
+          for i in range(0, 20) { include upper(i) }\n\
+          m = default({ for i in range(0, 2000) -> \"k#{i}\" = 1 })\n\
+        }\n";
+    let fixture = fixture(text);
+    let checked = check(&fixture.host, &fixture.root).expect("the program checks");
+    let mut limits = Limits::default();
+    limits.steps = 88_500;
+    let evaluated = checked
+        .eval(&limits)
+        .expect("each include is followed once for all the paths");
+    let value: serde_json::Value =
+        serde_json::from_str(&evaluated.to_canonical_json().expect("the value renders"))
+            .expect("canonical JSON parses");
+    assert_eq!(value["m"]["k0"], 1);
+    assert_eq!(value["m"]["k1999"], 1);
+    limits.steps = 88_000;
+    let error = checked
+        .eval(&limits)
+        .expect_err("testing the bodies of the winners at each path costs steps");
+    assert!(error.to_string().contains("E0611"), "{error}");
+}
+
 /// Returns the source text of every span of the attribute at `path`.
 fn span_texts(evaluated: &stav::Evaluated, path: &str) -> Vec<String> {
     let path: stav::AttrPath = path.parse().expect("the path parses");

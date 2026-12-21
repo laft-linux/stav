@@ -1,0 +1,13 @@
+#- file main.stav
+struct A { x: Int = 0 }
+struct Root { a: A = A {}, b: A = A {} }
+
+fn framework() -> Part<Root> = part {
+  a { include "./shared.stav" }
+  b.x = default(2)
+}
+
+b { include "./shared.stav" }
+include framework()
+#- file shared.stav
+x = default(1)

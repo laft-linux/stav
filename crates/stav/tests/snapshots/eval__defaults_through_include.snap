@@ -1,0 +1,81 @@
+---
+source: crates/stav/tests/eval.rs
+assertion_line: 244
+expression: output
+---
+--- JSON
+{
+  "app": {
+    "theme": "dark",
+    "features": [
+      "toolkit",
+      "framework"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "user": {
+    "theme": "contrast",
+    "features": [
+      "toolkit",
+      "framework"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "both": {
+    "theme": "dark",
+    "features": [
+      "toolkit",
+      "framework"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "swapped": {
+    "theme": "dark",
+    "features": [
+      "toolkit",
+      "framework"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "repeated": {
+    "theme": "dark",
+    "features": [
+      "toolkit",
+      "framework"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "shared": {
+    "theme": "dark",
+    "features": [
+      "shared"
+    ],
+    "o": null,
+    "zero": 0
+  },
+  "shown": {
+    "theme": "plain",
+    "features": [],
+    "o": {
+      "x": 1
+    },
+    "zero": 0
+  },
+  "hidden": {
+    "theme": "plain",
+    "features": [],
+    "o": null,
+    "zero": 0
+  },
+  "safe": {
+    "theme": "dark",
+    "features": [],
+    "o": null,
+    "zero": 0
+  }
+}

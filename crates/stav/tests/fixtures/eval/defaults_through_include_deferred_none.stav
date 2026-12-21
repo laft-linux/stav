@@ -1,0 +1,33 @@
+struct Root {
+  present: Option<List<Int>>
+  gone:    Option<List<Int>>
+  set:     Option<Set<Int>>
+  both:    Option<List<Int>>
+  entry:   Option<List<Int>>
+  one:     Int = 1
+  zero:    Int = 0
+}
+
+fn list(z: Int) -> Option<List<Int>> = if z == 0 { none } else { [z] }
+fn set(z: Int) -> Option<Set<Int>> = if z == 0 { none } else { [z] }
+
+fn toolkit() -> Part<Root> = part {
+  present = default(list(self.zero))
+  gone    = default([1])
+  set     = default(set(self.zero))
+  both    = default(list(self.one))
+}
+
+fn framework() -> Part<Root> = part {
+  include toolkit()
+  present = default([2])
+  gone    = default(list(self.zero))
+  set     = default([2])
+  both    = default([2])
+}
+
+fn other() -> Part<Root> = part { entry = default(list(self.zero)) }
+
+include framework()
+include other()
+entry = default([3])

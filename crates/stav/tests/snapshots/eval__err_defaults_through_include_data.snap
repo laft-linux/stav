@@ -1,0 +1,10 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0501]: conflicting values for `d.a`
+  --> app/main.stav:3:49
+  label: app/main.stav:3:49: 1 (default), included from app/main.stav:5:3
+  label: app/main.stav:6:15: 2 (default), included from app/main.stav:9:1
+  help: keep one of them, or mark the one that should win with `force(...)`
