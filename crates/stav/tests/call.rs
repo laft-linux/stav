@@ -571,6 +571,35 @@ fn a_frozen_value_deeper_than_the_call_depth_is_e0617() {
 }
 
 #[test]
+fn a_frozen_copy_over_the_step_budget_is_refused_before_its_elements_are_read() {
+    let loader = MemoryLoader::new().with_file(
+        "app/blobs.stav",
+        "struct Pair { blobs: List<Bytes>, label: Str }\n\
+         let pair = Pair { blobs = map(range(0, 100000), fn(i) = b\"\"), label = \"too long\" }\n\
+         fn count() -> Int = len(pair.blobs)\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/blobs.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let mut opts = CallOptions::default();
+    opts.limits.steps = 1000;
+    opts.limits.string_bytes = 4;
+    let diagnostics = program
+        .function::<(), i64>("count")
+        .expect("`count` takes nothing")
+        .call(&opts, ())
+        .expect_err("the slots of the list alone exceed the step budget");
+    assert_eq!(
+        diagnostics.iter().next().unwrap().diagnostic.code,
+        "E0611",
+        "the label after the list must not be read: {diagnostics}"
+    );
+}
+
+#[test]
 fn a_program_serves_calls_from_several_threads() {
     let (host, root) = library();
     let program = check(&host, &root)

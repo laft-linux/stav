@@ -251,97 +251,94 @@ impl Frozen {
 
     /// Checks that copying the value fits the call's limits, before any
     /// allocation or string copy happens.
+    ///
+    /// The slots of each collection are priced before its elements are
+    /// read, so a copy that its slot counts put over the budget is refused
+    /// after reading no more elements than the remaining steps allow.
     pub(crate) fn check(&self, eval: &Eval<'_>, at: SourceSpan) -> R<()> {
-        let mut max_len = 0;
-        let mut max_string = 0;
-        let (depth, steps, bytes) = self.cost(eval, at, &mut max_len, &mut max_string)?;
-        eval.check_collection(max_len, depth, at)?;
-        eval.check_string(max_string, at)?;
-        eval.check_budget(steps, bytes, at)
+        let mut cost = Cost::default();
+        let depth = self.cost(eval, at, &mut cost)?;
+        eval.check_collection(cost.max_len, depth, at)?;
+        eval.check_string(cost.max_string, at)
     }
 
-    /// Returns the depth, the steps and the bytes that copying the value
-    /// charges, and the longest collection and string it holds.
-    fn cost(
-        &self,
-        eval: &Eval<'_>,
-        at: SourceSpan,
-        max_len: &mut usize,
-        max_string: &mut usize,
-    ) -> R<(u32, u64, u64)> {
+    /// Adds what copying the value charges to `cost`, stopping as soon as
+    /// the sum exceeds the budget, and returns the depth of the value.
+    fn cost(&self, eval: &Eval<'_>, at: SourceSpan, cost: &mut Cost) -> R<u32> {
         grow(|| {
             Ok(match self {
-                Frozen::Bytes(bytes) => (0, bytes.len() as u64 / 64, bytes.len() as u64),
+                Frozen::Bytes(bytes) => {
+                    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                    cost.add(eval, len / 64, len, at)?;
+                    0
+                }
                 Frozen::Str(text) | Frozen::FnName(text) => {
                     eval.check_string(text.len(), at)?;
-                    *max_string = (*max_string).max(text.len());
+                    cost.max_string = cost.max_string.max(text.len());
                     let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
-                    (0, len / 64, len)
+                    cost.add(eval, len / 64, len, at)?;
+                    0
                 }
-                Frozen::List(items) | Frozen::Set(items) | Frozen::Struct { fields: items, .. } => {
-                    eval.check_collection(items.len(), 0, at)?;
-                    let (depth, steps, bytes) = container(eval, at, items, max_len, max_string)?;
-                    *max_len = (*max_len).max(items.len());
-                    collection_cost(items.len(), depth, steps, bytes)
-                }
-                Frozen::Variant { fields, .. } => {
-                    eval.check_collection(fields.len(), 0, at)?;
-                    let (depth, steps, bytes) = container(eval, at, fields, max_len, max_string)?;
-                    *max_len = (*max_len).max(fields.len());
-                    collection_cost(fields.len(), depth, steps, bytes)
+                Frozen::List(items)
+                | Frozen::Set(items)
+                | Frozen::Struct { fields: items, .. }
+                | Frozen::Variant { fields: items, .. } => {
+                    cost.slots(eval, items.len(), at)?;
+                    let mut depth = 0u32;
+                    for (i, item) in items.iter().enumerate() {
+                        eval.loop_check(i, at)?;
+                        depth = depth.max(item.cost(eval, at, cost)?);
+                    }
+                    depth.saturating_add(1)
                 }
                 Frozen::Map(entries) => {
-                    eval.check_collection(entries.len(), 0, at)?;
+                    cost.slots(eval, entries.len(), at)?;
                     let mut depth = 0u32;
-                    let mut steps = 0u64;
-                    let mut bytes = 0u64;
                     for (i, (key, item)) in entries.iter().enumerate() {
                         eval.loop_check(i, at)?;
                         for value in [key, item] {
-                            let (d, s, b) = value.cost(eval, at, max_len, max_string)?;
-                            depth = depth.max(d);
-                            steps = steps.saturating_add(s);
-                            bytes = bytes.saturating_add(b);
+                            depth = depth.max(value.cost(eval, at, cost)?);
                         }
                     }
-                    *max_len = (*max_len).max(entries.len());
-                    collection_cost(entries.len(), depth, steps, bytes)
+                    depth.saturating_add(1)
                 }
-                _ => (0, 0, 0),
+                _ => 0,
             })
         })
     }
 }
 
-/// Returns the cost of a collection that holds `len` values of the given
-/// child depth, steps and bytes.
-fn collection_cost(len: usize, depth: u32, steps: u64, bytes: u64) -> (u32, u64, u64) {
-    let len = u64::try_from(len).unwrap_or(u64::MAX);
-    (
-        depth.saturating_add(1),
-        steps.saturating_add(len).saturating_add(len / 4),
-        bytes.saturating_add(len.saturating_mul(16)),
-    )
+/// The steps and bytes that copying the parts of a frozen value priced so
+/// far charges, and the longest collection and string among them.
+#[derive(Default)]
+struct Cost {
+    steps: u64,
+    bytes: u64,
+    max_len: usize,
+    max_string: usize,
 }
 
-fn container(
-    eval: &Eval<'_>,
-    at: SourceSpan,
-    items: &[Frozen],
-    max_len: &mut usize,
-    max_string: &mut usize,
-) -> R<(u32, u64, u64)> {
-    let mut depth = 0u32;
-    let mut steps = 0u64;
-    let mut bytes = 0u64;
-    for (i, item) in items.iter().enumerate() {
-        eval.loop_check(i, at)?;
-        let (d, s, b) = item.cost(eval, at, max_len, max_string)?;
-        depth = depth.max(d);
-        steps = steps.saturating_add(s);
-        bytes = bytes.saturating_add(b);
+impl Cost {
+    /// Adds `steps` and `bytes`, and stops when the sum no longer fits the
+    /// remaining budget.
+    fn add(&mut self, eval: &Eval<'_>, steps: u64, bytes: u64, at: SourceSpan) -> R<()> {
+        self.steps = self.steps.saturating_add(steps);
+        self.bytes = self.bytes.saturating_add(bytes);
+        eval.check_budget(self.steps, self.bytes, at)
     }
-    Ok((depth, steps, bytes))
+
+    /// Adds the slots of a collection of `len` values.
+    fn slots(&mut self, eval: &Eval<'_>, len: usize, at: SourceSpan) -> R<()> {
+        eval.check_collection(len, 0, at)?;
+        self.max_len = self.max_len.max(len);
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
+        self.add(
+            eval,
+            len.saturating_add(len / 4),
+            len.saturating_mul(16),
+            at,
+        )
+    }
 }
 
 fn values(items: &[Val]) -> Option<Vec<Frozen>> {

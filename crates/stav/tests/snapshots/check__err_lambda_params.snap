@@ -15,7 +15,7 @@ error[E0401]: expected a function `Fn(Int, Int) -> ...`, found `Fn(Int) -> Int`
   --> app/main.stav:6:29
 error[E0401]: expected a function `Fn(Int) -> ...`, found `Fn(Str) -> Str`
   --> app/main.stav:7:31
-error[E0401]: `len` needs a string or a collection, found `Int`
+error[E0401]: `len` needs a string, a byte sequence or a collection, found `Int`
   --> app/main.stav:8:24
 error[E0430]: parameter `x` needs a type annotation
   --> app/main.stav:9:22

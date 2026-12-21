@@ -344,16 +344,18 @@ impl<'p> Checker<'p> {
             }
             Builtin::Len | Builtin::NonEmpty => {
                 let t = arg(self, cx, 0, None);
+                let len = b == Builtin::Len;
                 if matches!(self.shape(t), Shape::Other)
-                    && !(b == Builtin::Len && self.types.peel(t) == TypeId::BYTES)
+                    && !(len && self.types.peel(t) == TypeId::BYTES)
                 {
-                    self.builtin_mismatch(cx, span, &name, t, "a string or a collection");
+                    let what = if len {
+                        "a string, a byte sequence or a collection"
+                    } else {
+                        "a string or a collection"
+                    };
+                    self.builtin_mismatch(cx, span, &name, t, what);
                 }
-                if b == Builtin::Len {
-                    TypeId::INT
-                } else {
-                    TypeId::BOOL
-                }
+                if len { TypeId::INT } else { TypeId::BOOL }
             }
             Builtin::Join => {
                 let list = self.types.list(TypeId::STR);
