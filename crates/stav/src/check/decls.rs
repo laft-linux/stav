@@ -672,8 +672,7 @@ impl<'p> Checker<'p> {
         span: Span,
     ) {
         let mut work: Vec<TypeId> = types.to_vec();
-        let mut seen_structs = std::collections::BTreeSet::new();
-        let mut seen_sums = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         while let Some(ty) = work.pop() {
             let ty = self.types.resolve(ty);
             match self.types.get(self.types.peel(ty)).clone() {
@@ -689,20 +688,18 @@ impl<'p> Checker<'p> {
                     work.push(ret);
                 }
                 Type::FnName(f) => work.push(f),
-                Type::Struct(s) => {
+                Type::Struct(s) if seen.insert((true, s.index())) => {
                     let def = &self.types.structs[s.index()];
                     let decl = def.decl.unwrap_or(s);
-                    if seen_structs.insert(decl.index()) {
-                        self.calls
-                            .depend(owner, Node::StructDefaults(decl), file, span);
-                    }
+                    self.calls
+                        .depend(owner, Node::StructDefaults(decl), file, span);
                     work.extend(def.args.iter().copied());
                     work.extend(def.fields.iter().map(|field| field.ty));
                 }
-                Type::Sum(s) => {
+                Type::Sum(s) if seen.insert((false, s.index())) => {
                     let def = &self.types.sums[s.index()];
                     let decl = def.decl.unwrap_or(s);
-                    if seen_sums.insert(decl.index()) && !self.types.sums[decl.index()].builtin {
+                    if !self.types.sums[decl.index()].builtin {
                         self.calls
                             .depend(owner, Node::SumDefaults(decl), file, span);
                     }

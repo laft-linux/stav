@@ -594,6 +594,18 @@ fn matches_with_thousands_of_arms_check_quickly() {
     }
 }
 
+#[test]
+fn a_struct_that_contains_itself_through_a_sum_checks_promptly() {
+    let source = "struct Root { a: Int = 0 }\n\
+        struct S { hidden base: Str = \"b\", f: Float = parseJson(toJson(S {})), \
+        t: Result<S, Str> = parseToml(\"F = 3\") }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let start = std::time::Instant::now();
+    let codes = codes(&host, &app_root());
+    assert!(codes.contains(&"E0410"), "{codes:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+}
+
 mod random {
     use proptest::prelude::*;
     use proptest::sample::select;
