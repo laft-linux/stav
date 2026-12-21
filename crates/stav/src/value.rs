@@ -62,8 +62,8 @@ pub enum Value {
     /// A `Map<K, V>`, in canonical key order. A key is a string, or the
     /// name of a variant for a map keyed by a sum type.
     Map(Vec<(String, Value)>),
-    /// A value of a struct, with every field that is not hidden, in
-    /// declaration order.
+    /// A struct in declaration order. Evaluated structs carry every visible
+    /// field. [`crate::Checked::render_stav_source`] accepts a subset.
     Struct {
         /// The name of the struct.
         name: String,
@@ -295,7 +295,7 @@ fn queue_value(value: Value, work: &mut Vec<Value>) {
 }
 
 /// Returns the position a key names in a list or a set.
-fn index(key: &str) -> Option<usize> {
+pub(crate) fn index(key: &str) -> Option<usize> {
     let position: usize = key.parse().ok()?;
     (position.to_string() == key).then_some(position)
 }
@@ -434,6 +434,19 @@ impl fmt::Display for AttrPath {
         }
         Ok(())
     }
+}
+
+/// Returns a single-line Stav string literal that evaluates to exactly `text`.
+///
+/// Quotes, backslashes, interpolation openers and control characters are escaped.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(stav::string_literal("a\n#{b}"), r#""a\n\#{b}""#);
+/// ```
+pub fn string_literal(text: &str) -> String {
+    Quoted(text).to_string()
 }
 
 /// Text written as a quoted Stav string literal.

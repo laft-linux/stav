@@ -6,7 +6,7 @@ use crate::check::decls::{
 };
 use crate::check::model::{Fact, FieldRef, LetFact, Target};
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
-use crate::lexer::lex;
+use crate::lexer::is_symbol_word;
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
 use crate::token::TokenKind;
@@ -920,19 +920,6 @@ fn token_before(node: SyntaxNode<'_>) -> Option<SyntaxToken<'_>> {
             _ => None,
         })
         .last()
-}
-
-/// Returns whether `value` reads as one word that a symbol type accepts,
-/// such as `x86_64`, `Utility` or `name@1.2`.
-fn is_symbol_word(value: &str) -> bool {
-    let lexed = lex(value);
-    lexed.diagnostics.is_empty()
-        && matches!(
-            lexed.tokens.as_slice(),
-            [token, end] if end.kind == TokenKind::Eof
-                && matches!(token.kind, TokenKind::Ident | TokenKind::TypeIdent | TokenKind::SymWord)
-                && token.span.end == value.len()
-        )
 }
 
 /// Returns `value` as a string literal that evaluates to it.

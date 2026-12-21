@@ -114,7 +114,7 @@ pub use span::{SourceSpan, Span};
 pub use syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};
 pub use token::{Token, TokenKind};
 pub use tree::tree_hash;
-pub use value::{AttrPath, AttrPathError, Value};
+pub use value::{AttrPath, AttrPathError, Value, string_literal};
 
 /// Compiles the Rust examples of the repository's README as doctests.
 #[cfg(doctest)]

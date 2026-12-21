@@ -433,6 +433,47 @@ impl TypeId {
 }
 
 impl Types {
+    /// Resolves a visible attribute and any variant selected by its last step.
+    pub(crate) fn attribute_type(
+        &self,
+        mut ty: TypeId,
+        path: &crate::AttrPath,
+    ) -> Option<(TypeId, Option<&VariantDef>)> {
+        let mut steps = path.keys().iter();
+        while let Some(key) = steps.next() {
+            let inner = self.unwrap_option(ty).unwrap_or_else(|| self.peel(ty));
+            ty = match self.get(inner) {
+                Type::Struct(id) => {
+                    let (_, field) = self.structure(*id).field(key)?;
+                    if field.hidden || field.opaque {
+                        return None;
+                    }
+                    field.ty
+                }
+                Type::Map(k, v) => {
+                    if let Some(id) = self.as_sum(*k) {
+                        self.sum(id).variant(key)?;
+                    }
+                    *v
+                }
+                Type::List(t) | Type::Set(t) => {
+                    crate::value::index(key)?;
+                    *t
+                }
+                Type::Sum(id) => {
+                    let (_, variant) = self.sum(*id).variant(key)?;
+                    let fields = variant.fields.as_ref()?;
+                    let Some(next) = steps.next() else {
+                        return Some((ty, Some(variant)));
+                    };
+                    fields.iter().find(|f| f.name == *next)?.ty
+                }
+                _ => return None,
+            };
+        }
+        Some((ty, None))
+    }
+
     pub(crate) fn new() -> Self {
         let mut types = Self {
             list: Vec::new(),

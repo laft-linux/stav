@@ -80,7 +80,7 @@ pub(crate) struct ImportLink {
 }
 
 /// A loaded and parsed file.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct File {
     pub(crate) name: String,
     pub(crate) origin: Origin,
@@ -92,7 +92,7 @@ pub(crate) struct File {
 }
 
 /// Every file of a root and how they reference each other.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Program {
     pub(crate) files: Vec<File>,
     pub(crate) prelude: Vec<FileId>,

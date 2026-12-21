@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use libfuzzer_sys::fuzz_target;
-use stav::{Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Source, Value};
+use stav::{
+    Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Source, SymbolType, Value,
+};
 
 fn first_oversized_field(input: &str) -> Option<&'static str> {
     if input.len() > MAX_SOURCE_LEN {
@@ -33,9 +35,23 @@ fuzz_target!(|input: &str| {
     const DELIMITER: &str = "\n#-\n";
     let input = &input[..input.ceil_char_boundary(2 * MAX_SOURCE_LEN + DELIMITER.len())];
     let parts = input.split_once(DELIMITER);
-    let (schema, body) =
-        parts.unwrap_or(("struct Root { text: Str = \"\", data: Data = none }", ""));
+    let symbol = input.strip_prefix("symbol:").filter(|s| s.len() <= 1024);
+    let (schema, body) = if symbol.is_some() {
+        ("struct Root { token: Token }", "")
+    } else {
+        parts.unwrap_or(("struct Root { text: Str = \"\", data: Data = none }", ""))
+    };
     let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", body));
+    host.symbols.push(SymbolType {
+        name: "Token".into(),
+        constructor: "token".into(),
+        words: input.len() & 1 == 0,
+        strings: input.len() & 2 == 0,
+        parse: |s| Ok(s.to_owned()),
+        values: vec![],
+        complete: false,
+        values_from: None,
+    });
     host.prelude.push(Source::new("schema.stav", schema));
     let root = RootSpec::new(
         "Root",
@@ -54,7 +70,34 @@ fuzz_target!(|input: &str| {
     let dest = Path::new("app/sub/out.stav");
     let evaluated;
     let text;
-    let (value, source) = if parts.is_none() {
+    let (value, source) = if let Some(symbol) = symbol {
+        text = Value::Struct {
+            name: "Root".into(),
+            fields: vec![(
+                "token".into(),
+                Value::Symbol {
+                    ty: "Token".into(),
+                    text: symbol.into(),
+                },
+            )],
+        };
+        let source = checked
+            .render_stav(dest, &text, &limits)
+            .expect("a symbol has a source spelling");
+        let editable = checked
+            .render_stav_source(dest, &text, &limits)
+            .expect("the symbol writes at normal priority");
+        assert_eq!(editable, source);
+        let path = stav::AttrPath::new(["token"]);
+        let literal = checked
+            .render_stav_at(dest, &path, text.get("token").unwrap())
+            .unwrap();
+        assert_eq!(
+            Ok(&source),
+            stav::format(&format!("token = {literal}\n")).as_ref()
+        );
+        (&text, source)
+    } else if parts.is_none() {
         text = Value::Struct {
             name: "Root".into(),
             fields: vec![
@@ -95,6 +138,7 @@ fuzz_target!(|input: &str| {
     };
     assert_eq!(stav::format(&source).as_ref(), Ok(&source));
     let mut reader = Host::new(MemoryLoader::new().with_file(dest, source.clone()));
+    reader.symbols = host.symbols;
     reader.prelude = host.prelude.clone();
     let written = RootSpec::new("Root", vec![dest.into()], root.import_roots.clone());
     let checked = stav::check(&reader, &written).expect("rendered source checks");

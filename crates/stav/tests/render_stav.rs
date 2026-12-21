@@ -446,26 +446,61 @@ fn token_symbol() -> stav::SymbolType {
     }
 }
 
+proptest! {
+    #[test]
+    fn symbol_collections_round_trip_with_the_registered_spellings(
+        words in any::<bool>(), strings in any::<bool>(),
+        text in prop_oneof![text_values(), "[a-z]{1,8}@[0-9]+", Just("none".into())],
+        set in any::<bool>(),
+    ) {
+        let collection = if set { "Set" } else { "List" };
+        let schema = format!("struct Root {{ tokens: {collection}<Token> = [] }}");
+        let (mut host, spec) = document(&schema, "app/in.stav", "");
+        host.symbols.push(stav::SymbolType { words, strings, ..token_symbol() });
+        let checked = stav::check(&host, &spec).unwrap();
+        let item = Value::Symbol { ty: "Token".into(), text };
+        let value = root("tokens", if set { Value::Set(vec![item]) } else { Value::List(vec![item]) });
+        let source = checked.render_stav(Path::new(DEST), &value, &Limits::default()).unwrap();
+        prop_assert!(source.contains("exact("));
+        let editable = checked.render_stav_source(Path::new(DEST), &value, &Limits::default()).unwrap();
+        let (mut reader, spec) = document(&schema, DEST, &editable);
+        reader.symbols = host.symbols;
+        let checked = stav::check(&reader, &spec).unwrap();
+        let reread = checked.eval(&Limits::default()).unwrap();
+        prop_assert_eq!(reread.value(), &value);
+    }
+}
+
 #[test]
-fn an_unused_symbol_type_in_the_schema_still_prevents_rendering() {
-    let (mut host, spec) = document(
-        "struct Root { tokens: List<Token> = [] }",
-        "app/in.stav",
-        "",
-    );
-    host.symbols.push(token_symbol());
-    let checked = stav::check(&host, &spec).expect("the symbol type is registered");
-    let limits = Limits::default();
-    let evaluated = checked.eval(&limits).expect("the empty list evaluates");
-    let errors = checked
-        .render_stav(Path::new(DEST), evaluated.value(), &limits)
-        .expect_err("the schema contains a host symbol");
-    insta::assert_snapshot!("symbol_schema", errors);
-    assert!(
-        errors.iter().any(|d| d.diagnostic.code == "E0807"
-            && d.diagnostic.message.contains("host symbol `Token`")),
-        "{errors}"
-    );
+fn host_symbols_use_the_first_accepted_spelling() {
+    for (words, strings, text, spelling) in [
+        (true, true, "name@1.2", "name@1.2"),
+        (true, true, "none", r#""none""#),
+        (false, true, "word", r#""word""#),
+        (true, false, "two words", r#"token("two words")"#),
+        (false, false, "word", r#"token("word")"#),
+    ] {
+        let (mut host, spec) = document("struct Root { item: Token }", "app/in.stav", "");
+        host.symbols.push(stav::SymbolType {
+            words,
+            strings,
+            ..token_symbol()
+        });
+        let checked = stav::check(&host, &spec).unwrap();
+        let value = root(
+            "item",
+            Value::Symbol {
+                ty: "Token".into(),
+                text: text.into(),
+            },
+        );
+        assert_eq!(
+            checked
+                .render_stav(Path::new(DEST), &value, &Limits::default())
+                .unwrap(),
+            format!("item = {spelling}\n")
+        );
+    }
 }
 
 #[test]
@@ -1306,28 +1341,43 @@ fn data_fields_use_exact_for_scalar_values() {
 #[test]
 fn unsupported_sum_arguments_point_to_their_declarations() {
     for (declaration, ty, body, location) in [
-        ("", "Result<Int, Token>", "item = ok(3)", "root.stav:2:5"),
-        ("", "Result<Token, Int>", "item = err(3)", "root.stav:2:5"),
+        (
+            "",
+            "Result<Int, Ref<Unit>>",
+            "item = ok(3)",
+            "root.stav:2:5",
+        ),
+        (
+            "",
+            "Result<Ref<Unit>, Int>",
+            "item = err(3)",
+            "root.stav:2:5",
+        ),
         (
             "type Result<T, E> = success(n: T) | failure(reason: E)",
-            "Result<Int, Token>",
+            "Result<Int, Ref<Unit>>",
             "item = success(3)",
-            "schema.stav:1:45",
+            "schema.stav:2:45",
         ),
     ] {
-        let (mut host, spec) = document(declaration, "app/in.stav", body);
+        let (mut host, spec) = document(
+            &format!("struct Unit {{}}\n{declaration}"),
+            "app/in.stav",
+            body,
+        );
         host.prelude.push(Source::new(
             "root.stav",
-            format!("struct Root {{\n    item: {ty}\n}}"),
+            format!(
+                "struct Root {{\n    item: {ty}\n    units: Map<Str, Unit> = {{}} block unit\n}}"
+            ),
         ));
-        host.symbols.push(token_symbol());
         let checked = stav::check(&host, &spec).unwrap();
         let limits = Limits::default();
         let value = checked.eval(&limits).unwrap();
         let errors = checked
             .render_stav(Path::new(DEST), value.value(), &limits)
             .unwrap_err();
-        assert_refused(&errors, "host symbol `Token`");
+        assert_refused(&errors, "a reference to `Unit`");
         assert!(
             errors.to_string().contains(&format!("--> {location}\n")),
             "{errors}"
@@ -1384,4 +1434,554 @@ fn data_sets_identify_the_element_that_differs_from_the_inferred_type() {
     )
     .unwrap_err();
     assert_refused(&errors, "set element at index 2 must have type `Bool`");
+}
+
+#[test]
+fn string_literal_reads_back_controls_and_interpolation() {
+    let mut text: String = ('\0'..='\u{9f}').filter(|ch| ch.is_control()).collect();
+    text.push_str("\"\\#{#{é");
+    let literal = stav::string_literal(&text);
+    assert!(!literal.chars().any(char::is_control));
+    let (host, spec) = document(
+        "struct Root { text: Str }",
+        DEST,
+        &format!("text = {literal}"),
+    );
+    let checked = stav::check(&host, &spec).unwrap();
+    assert_eq!(
+        checked.eval(&Limits::default()).unwrap().value(),
+        &root("text", Value::Str(text))
+    );
+}
+
+#[test]
+fn editable_source_writes_carried_fields_and_inherits_later_defaults() {
+    let schema = r#"struct Item { port: Int = 80, secure: Bool = false }
+struct Root { version: Int = 1, site: Option<Item>, items: Map<Str, Item> = {} block item }"#;
+    let item = Value::Struct {
+        name: "Item".into(),
+        fields: vec![("secure".into(), Value::Bool(true))],
+    };
+    let value = Value::Struct {
+        name: "Root".into(),
+        fields: vec![
+            ("version".into(), Value::Int(2)),
+            ("site".into(), item.clone()),
+            (
+                "items".into(),
+                Value::Map(vec![
+                    ("first".into(), item.clone()),
+                    ("two words".into(), item),
+                ]),
+            ),
+        ],
+    };
+    let (host, spec) = document(schema, "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    let limits = Limits::default();
+    let source = checked
+        .render_stav_source(Path::new(DEST), &value, &limits)
+        .unwrap();
+    for spelling in [
+        "version = 2",
+        "site {",
+        "item first {",
+        r#"item "two words" {"#,
+    ] {
+        assert!(source.contains(spelling), "{source}");
+    }
+    assert!(
+        !source.contains("exact(") && !source.contains("port"),
+        "{source}"
+    );
+    let schema = schema.replace("port: Int = 80", "port: Int = 443, enabled: Bool = true");
+    let (host, spec) = document(&schema, DEST, &source);
+    let checked = stav::check(&host, &spec).unwrap();
+    let result = checked.eval(&limits).unwrap();
+    for path in [
+        vec!["site"],
+        vec!["items", "first"],
+        vec!["items", "two words"],
+    ] {
+        let path = stav::AttrPath::new(path);
+        assert_eq!(
+            result.value_at(&path.join("port")).unwrap(),
+            &Value::Int(443)
+        );
+        assert_eq!(
+            result.value_at(&path.join("enabled")).unwrap(),
+            &Value::Bool(true)
+        );
+        assert_eq!(
+            result.value_at(&path.join("secure")).unwrap(),
+            &Value::Bool(true)
+        );
+    }
+}
+
+#[test]
+fn editable_source_names_a_list_changed_by_an_implicit_part() {
+    let (mut host, spec) = document("struct Root { ports: List<Int> = [] }", "app/in.stav", "");
+    host.implicit_parts
+        .push(Source::new("base.stav", "ports = [1]"));
+    let checked = stav::check(&host, &spec).unwrap();
+    let value = root("ports", Value::List(vec![Value::Int(2)]));
+    let errors = checked
+        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .unwrap_err();
+    assert_refused(&errors, "Root.ports");
+}
+
+#[test]
+fn attribute_expressions_read_back_in_a_generated_override() {
+    use stav::AttrPath;
+    let schema = r#"struct Item { n: Int = 0 }
+struct Root {
+    ct: Str as "Content-Type"
+    item: Option<Item>
+    tokens: List<Token>
+    items: Map<Str, Item>
+    file: Path
+    low: Int
+}"#;
+    let body = r#"ct = "text/plain"
+item { n = 3 }
+tokens = [one, "two words"]
+items = { first = { n = 5 } }
+file = path("./assets/x")
+low = (-9223372036854775807 - 1)"#;
+    let (mut host, spec) = document(schema, "app/in.stav", body);
+    host.symbols.push(token_symbol());
+    let checked = stav::check(&host, &spec).unwrap();
+    let limits = Limits::default();
+    let input = checked.eval(&limits).unwrap();
+    let mut source = String::new();
+    for name in ["ct", "item", "tokens", "items", "file", "low"] {
+        let path = AttrPath::new([name]);
+        let expression = checked
+            .render_stav_at(Path::new(DEST), &path, input.value_at(&path).unwrap())
+            .unwrap();
+        source.push_str(&format!("{name} = exact({expression})\n"));
+    }
+    let (mut host, spec) = document(schema, DEST, &source);
+    host.symbols.push(token_symbol());
+    let result = stav::check(&host, &spec).unwrap().eval(&limits).unwrap();
+    assert_eq!(result.value(), input.value());
+    for (path, spelling) in [
+        ("item.n", "3"),
+        ("tokens.1", r#""two words""#),
+        ("items.first.n", "5"),
+    ] {
+        let path = path.parse().unwrap();
+        assert_eq!(
+            checked
+                .render_stav_at(Path::new(DEST), &path, input.value_at(&path).unwrap())
+                .unwrap(),
+            spelling
+        );
+    }
+    for (path, value) in [
+        ("missing", Value::Int(0)),
+        ("Content-Type", Value::Str(String::new())),
+        ("ct", Value::Int(1)),
+        ("tokens.01", Value::None),
+    ] {
+        let errors = checked
+            .render_stav_at(Path::new(DEST), &path.parse().unwrap(), &value)
+            .unwrap_err();
+        assert_refused(&errors, path);
+    }
+}
+
+proptest! {
+    #[test]
+    fn string_literal_preserves_adjacent_escapes(chars in proptest::collection::vec(
+        prop::sample::select(vec!['"', '\\', '#', '{', '\n', '\r', '\t', '\0', '\u{7f}', '\u{85}', 'é']), 0..60)) {
+        let text: String = chars.into_iter().collect();
+        let (host, spec) = document("struct Root { text: Str }", DEST, &format!("text = {}", stav::string_literal(&text)));
+        let checked = stav::check(&host, &spec).unwrap();
+        let result = checked.eval(&Limits::default()).unwrap();
+        prop_assert_eq!(result.value(), &root("text", Value::Str(text)));
+    }
+}
+
+#[test]
+fn editable_source_uses_the_tagged_block_kind() {
+    let schema = "struct Count { n: Int }\ntype Build = native(count: Count) | remote\nstruct Root { build: Option<Build> block method }";
+    let (host, spec) = document(schema, "app/in.stav", "build = native({ n = 2 })");
+    let checked = stav::check(&host, &spec).unwrap();
+    let limits = Limits::default();
+    let value = checked.eval(&limits).unwrap();
+    let source = checked
+        .render_stav_source(Path::new(DEST), value.value(), &limits)
+        .unwrap();
+    assert!(
+        source.contains("method native {") && source.contains("count {"),
+        "{source}"
+    );
+}
+
+#[test]
+fn editable_source_accepts_partial_structs_inside_literals() {
+    let schema = "struct Item { n: Int = 5, label: Str = \"\" }\nstruct Root { items: List<Item> }";
+    let (host, spec) = document(schema, "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    let partial = Value::Struct {
+        name: "Item".into(),
+        fields: vec![("label".into(), Value::Str("a".into()))],
+    };
+    let value = root("items", Value::List(vec![partial]));
+    let source = checked
+        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .unwrap();
+    assert!(
+        source.contains("label") && !source.contains("n ="),
+        "{source}"
+    );
+}
+
+#[test]
+fn a_symbol_expression_requires_its_spelling_to_resolve_to_the_symbol() {
+    let value = Value::Symbol {
+        ty: "Token".into(),
+        text: "blue".into(),
+    };
+    for (words, constructor, prelude) in [
+        (true, "token", r#"let blue: Token = token("green")"#),
+        (false, "path", ""),
+        (false, "two names", ""),
+        (false, "token", r#"fn token(text: Str) -> Str = text"#),
+    ] {
+        let schema = format!("struct Root {{ item: Token }}\n{prelude}");
+        let (mut host, spec) = document(&schema, "app/in.stav", "");
+        host.symbols.push(stav::SymbolType {
+            words,
+            strings: false,
+            constructor: constructor.into(),
+            ..token_symbol()
+        });
+        let checked = stav::check(&host, &spec).unwrap();
+        let errors = checked
+            .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["item"]), &value)
+            .unwrap_err();
+        assert_refused(&errors, "item");
+    }
+}
+
+#[test]
+fn attribute_expressions_enforce_struct_checks_inside_collections() {
+    let schema = r#"struct Item { n: Int, check self.n > 0 : "must be positive" }
+struct Root { item: Item, items: List<Item> }"#;
+    let (host, spec) = document(schema, "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    for n in [0, 1] {
+        let item = Value::Struct {
+            name: "Item".into(),
+            fields: vec![("n".into(), Value::Int(n))],
+        };
+        for (field, value) in [("item", item.clone()), ("items", Value::List(vec![item]))] {
+            let path = stav::AttrPath::new([field]);
+            let rendered = checked.render_stav_at(Path::new(DEST), &path, &value);
+            if n == 0 {
+                let errors = rendered.unwrap_err();
+                assert_refused(&errors, &format!("`{field}`"));
+                assert!(errors.to_string().contains("must be positive"), "{errors}");
+            } else {
+                assert!(rendered.is_ok(), "{rendered:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn attribute_expressions_enforce_declared_refinements() {
+    let schema = "type Small = Int where 1..=10
+struct Item { n: Small as \"count\" }
+fn even(item: Item) -> Bool = item.n % 2 == 0
+fn matches_text(value: Data) -> Bool = value == \"./x\"
+struct Root { v: Small, items: Set<Small>, maybe: Option<Small>, item: Item where even, data: Data where matches_text }";
+    let (host, spec) = document(schema, "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    let item = |n| Value::Struct {
+        name: "Item".into(),
+        fields: vec![("count".into(), Value::Int(n))],
+    };
+    for (field, value) in [
+        ("item", item(3)),
+        (
+            "data",
+            Value::Path {
+                root: "app".into(),
+                rel: "x".into(),
+            },
+        ),
+        ("v", Value::Int(11)),
+        ("items", Value::Set(vec![Value::Int(0)])),
+        ("maybe", Value::Int(11)),
+    ] {
+        let errors = checked
+            .render_stav_at(Path::new(DEST), &stav::AttrPath::new([field]), &value)
+            .unwrap_err();
+        assert_refused(&errors, &format!("`{field}`"));
+    }
+    assert_eq!(
+        checked
+            .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["item"]), &item(2))
+            .unwrap(),
+        "{n = 2}"
+    );
+    for n in [1, 10] {
+        assert_eq!(
+            checked
+                .render_stav_at(Path::new(DEST), &stav::AttrPath::new(["v"]), &Value::Int(n))
+                .unwrap(),
+            n.to_string()
+        );
+    }
+}
+
+#[test]
+fn document_writers_accept_a_binding_with_the_requested_symbol_value() {
+    let schema = r#"let blue: Token = token("blue")
+struct Root { v: Token }"#;
+    let (mut host, spec) = document(schema, "app/in.stav", "v = blue");
+    host.symbols.push(token_symbol());
+    let checked = stav::check(&host, &spec).unwrap();
+    let limits = Limits::default();
+    let evaluated = checked.eval(&limits).unwrap();
+    for document in [
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+    ] {
+        assert_eq!(document.unwrap(), "v = blue\n");
+    }
+}
+
+#[test]
+fn all_writers_accept_a_symbol_word_that_only_resolves_through_a_binding() {
+    let schema = r#"let blue: Token = token("BLUE")
+struct Root { v: Token }"#;
+    let (mut host, spec) = document(schema, "app/in.stav", "v = blue");
+    host.symbols.push(stav::SymbolType {
+        complete: true,
+        values: vec!["BLUE".into()],
+        parse: |s| match s {
+            "BLUE" => Ok("blue".into()),
+            _ => Err("unknown token".into()),
+        },
+        ..token_symbol()
+    });
+    let checked = stav::check(&host, &spec).unwrap();
+    assert!(checked.warnings().is_empty());
+    let limits = Limits::default();
+    let evaluated = checked.eval(&limits).unwrap();
+    let path = stav::AttrPath::new(["v"]);
+    let value = evaluated.value_at(&path).unwrap();
+    assert_eq!(
+        value,
+        &Value::Symbol {
+            ty: "Token".into(),
+            text: "blue".into()
+        }
+    );
+    assert_eq!(
+        checked
+            .render_stav_at(Path::new(DEST), &path, value)
+            .unwrap(),
+        "blue"
+    );
+    for result in [
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+    ] {
+        assert_eq!(result.unwrap(), "v = blue\n");
+    }
+}
+
+#[test]
+fn all_writers_accept_a_rebound_constructor_that_returns_the_requested_symbol() {
+    let schema = "fn token(text: Str) -> Token = blue\nstruct Root { v: Token }";
+    let (mut host, spec) = document(schema, "app/in.stav", r#"v = token("blue")"#);
+    host.symbols.push(stav::SymbolType {
+        words: false,
+        strings: false,
+        ..token_symbol()
+    });
+    let checked = stav::check(&host, &spec).unwrap();
+    assert!(checked.warnings().is_empty());
+    let limits = Limits::default();
+    let evaluated = checked.eval(&limits).unwrap();
+    let path = stav::AttrPath::new(["v"]);
+    let value = evaluated.value_at(&path).unwrap();
+    assert_eq!(
+        value,
+        &Value::Symbol {
+            ty: "Token".into(),
+            text: "blue".into()
+        }
+    );
+    assert_eq!(
+        checked
+            .render_stav_at(Path::new(DEST), &path, value)
+            .unwrap(),
+        r#"token("blue")"#
+    );
+    for result in [
+        checked.render_stav(Path::new(DEST), evaluated.value(), &limits),
+        checked.render_stav_source(Path::new(DEST), evaluated.value(), &limits),
+    ] {
+        assert_eq!(result.unwrap(), "v = token(\"blue\")\n");
+    }
+}
+
+#[test]
+fn attribute_nesting_includes_the_exact_override() {
+    let (host, spec) = document("struct Root { v: Data }", "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    let path = stav::AttrPath::new(["v"]);
+    let mut value = (0..252).fold(Value::Int(1), |item, _| Value::List(vec![item]));
+    let text = checked
+        .render_stav_at(Path::new(DEST), &path, &value)
+        .unwrap();
+    assert_eq!(text, format!("{}1{}", "[".repeat(252), "]".repeat(252)));
+    for _ in 253..=255 {
+        value = Value::List(vec![value]);
+        let errors = checked
+            .render_stav_at(Path::new(DEST), &path, &value)
+            .unwrap_err();
+        assert_refused(&errors, "`v`");
+    }
+}
+
+#[test]
+fn all_writers_refuse_symbols_outside_the_registered_type() {
+    let value = Value::Symbol {
+        ty: "Token".into(),
+        text: "red".into(),
+    };
+    let doc = root("v", value.clone());
+    for complete in [true, false] {
+        let (mut host, spec) = document("struct Root { v: Token }", "app/in.stav", "");
+        host.symbols.push(stav::SymbolType {
+            complete,
+            values: vec!["blue".into()],
+            parse: if complete {
+                |s| Ok(s.to_owned())
+            } else {
+                |s| {
+                    (s == "blue")
+                        .then(|| s.to_owned())
+                        .ok_or_else(|| "unknown token".into())
+                }
+            },
+            ..token_symbol()
+        });
+        let checked = stav::check(&host, &spec).unwrap();
+        let limits = Limits::default();
+        for (result, field) in [
+            (
+                checked.render_stav_at(Path::new(DEST), &stav::AttrPath::new(["v"]), &value),
+                "`v`",
+            ),
+            (
+                checked.render_stav(Path::new(DEST), &doc, &limits),
+                "`Root.v`",
+            ),
+            (
+                checked.render_stav_source(Path::new(DEST), &doc, &limits),
+                "`Root.v`",
+            ),
+        ] {
+            assert_refused(&result.unwrap_err(), field);
+        }
+    }
+}
+
+#[test]
+fn a_line_feed_in_a_symbol_word_preserves_the_overflowing_field() {
+    let (mut host, spec) = document("struct Root { tag: Token, text: Str }", "app/in.stav", "");
+    host.symbols.push(token_symbol());
+    let checked = stav::check(&host, &spec).unwrap();
+    let value = Value::Struct {
+        name: "Root".into(),
+        fields: vec![
+            (
+                "tag".into(),
+                Value::Symbol {
+                    ty: "Token".into(),
+                    text: "tag{\"a\\\nb\"}".into(),
+                },
+            ),
+            (
+                "text".into(),
+                Value::Str("x".repeat(stav::MAX_SOURCE_LEN - 1)),
+            ),
+        ],
+    };
+    let limits = Limits::default();
+    for result in [
+        checked.render_stav(Path::new(DEST), &value, &limits),
+        checked.render_stav_source(Path::new(DEST), &value, &limits),
+    ] {
+        assert_refused(&result.unwrap_err(), "at field `Root.text`");
+    }
+}
+
+#[test]
+fn oversized_tagged_block_strings_report_the_field_and_byte_limit() {
+    let schema =
+        "type Choice = local(text: Str) | other\nstruct Root { choice: Choice block mode }";
+    let (host, spec) = document(schema, "app/in.stav", "");
+    let checked = stav::check(&host, &spec).unwrap();
+    for len in [stav::MAX_SOURCE_LEN - 1, stav::MAX_SOURCE_LEN] {
+        let value = root(
+            "choice",
+            Value::Variant {
+                ty: "Choice".into(),
+                name: "local".into(),
+                fields: Some(vec![("text".into(), Value::Str("x".repeat(len)))]),
+            },
+        );
+        let errors = checked
+            .render_stav_source(Path::new(DEST), &value, &Limits::default())
+            .unwrap_err();
+        assert_refused(
+            &errors,
+            &format!("{} bytes at field `Root.choice`", stav::MAX_SOURCE_LEN),
+        );
+        let error = errors.iter().next().unwrap();
+        assert_eq!(&schema[error.diagnostic.span.range()], "choice");
+    }
+}
+
+#[test]
+fn a_block_ends_alignment_when_locating_an_oversized_field() {
+    let (host, spec) = document(
+        "struct Item {}
+struct Root { a: Str, b: Str, abcdefghijklmnopqrst: Item }",
+        "app/in.stav",
+        "",
+    );
+    let checked = stav::check(&host, &spec).unwrap();
+    let value = Value::Struct {
+        name: "Root".into(),
+        fields: vec![
+            (
+                "a".into(),
+                Value::Str("x".repeat(stav::MAX_SOURCE_LEN - 15)),
+            ),
+            ("b".into(), Value::Str("x".repeat(55))),
+            (
+                "abcdefghijklmnopqrst".into(),
+                Value::Struct {
+                    name: "Item".into(),
+                    fields: vec![],
+                },
+            ),
+        ],
+    };
+    let errors = checked
+        .render_stav_source(Path::new(DEST), &value, &Limits::default())
+        .unwrap_err();
+    assert_refused(&errors, "`Root.b`");
 }

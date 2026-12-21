@@ -109,7 +109,13 @@ pub struct Checked {
 impl Checked {
     /// Rechecks a generated entry against the original sources and host registrations.
     pub(crate) fn check_rendered_entry(&self, entry: load::File) -> Self {
-        let host = Host {
+        let host = self.captured_host();
+        let (program, found) = load::load_captured_entry(&host, &self.spec, entry, &self.program);
+        check_loaded(&host, &self.spec, program, found, false, |_| {})
+    }
+
+    fn captured_host(&self) -> Host {
+        Host {
             symbols: self.symbols.clone(),
             implicit_refs: self
                 .implicit_refs
@@ -118,9 +124,42 @@ impl Checked {
                 .collect(),
             registry: self.registry.clone(),
             ..Host::new(MemoryLoader::new())
-        };
-        let (program, found) = load::load_captured_entry(&host, &self.spec, entry, &self.program);
-        check_loaded(&host, &self.spec, program, found, false)
+        }
+    }
+
+    /// Checks the argument of a generated exact assignment in the prelude
+    /// at the selected attribute's type, then evaluates it at the destination.
+    pub(crate) fn verify_rendered_expression(
+        &self,
+        entry: load::File,
+        path: &crate::AttrPath,
+        value: &crate::Value,
+    ) -> Result<(), String> {
+        let mut program = self.program.clone();
+        let file = FileId::new(program.files.len());
+        program.files.push(entry);
+        let mut target = None;
+        let checked = check_loaded(
+            &self.captured_host(),
+            &self.spec,
+            program,
+            Vec::new(),
+            false,
+            |checker| target = checker.check_rendered_argument(file, path),
+        );
+        if let Some(error) = checked
+            .errors()
+            .and_then(|errors| {
+                errors
+                    .iter()
+                    .find(|d| d.diagnostic.severity == Severity::Error)
+            })
+            .or_else(|| checked.warnings().iter().find(|d| d.file == Some(file)))
+        {
+            return Err(error.diagnostic.message.clone());
+        }
+        let (unit, expression, ty) = target.ok_or("cannot resolve the attribute type")?;
+        checked.compare_rendered_expression(unit, expression, ty, value)
     }
 
     /// Returns the profile this root was checked under.
@@ -499,7 +538,7 @@ pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
 /// be reported.
 fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
     let (program, found) = load::load(host, root);
-    check_loaded(host, root, program, found, tolerant)
+    check_loaded(host, root, program, found, tolerant, |_| {})
 }
 
 /// Checks a loaded file graph, including any diagnostics recorded while loading it.
@@ -509,6 +548,7 @@ fn check_loaded(
     program: Program,
     mut found: Vec<FileDiagnostic>,
     tolerant: bool,
+    check_extra: impl FnOnce(&mut Checker<'_>),
 ) -> Checked {
     for (i, file) in program.files.iter().enumerate() {
         let id = Some(FileId::new(i));
@@ -538,7 +578,7 @@ fn check_loaded(
     let (checked, parts) = {
         let mut checker = Checker::new(&program, host, root.profile);
         if loaded || tolerant {
-            checker.run(root);
+            checker.run(root, check_extra);
         }
         checker.finish()
     };
@@ -906,7 +946,7 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn run(&mut self, spec: &RootSpec) {
+    fn run(&mut self, spec: &RootSpec, check_extra: impl FnOnce(&mut Self)) {
         self.declare();
         self.check_interface_forms();
         self.declare_opaque_types();
@@ -928,11 +968,41 @@ impl<'p> Checker<'p> {
                 self.entries.push(unit);
             }
         }
+        check_extra(self);
         while !self.parts.is_empty() || !self.predicate_args.is_empty() {
             self.check_parts();
             self.check_predicate_args();
         }
         self.check_totality();
+    }
+
+    /// Checks the argument inside the generated priority marker as a complete
+    /// value, without evaluating contributions to any enclosing document.
+    fn check_rendered_argument(
+        &mut self,
+        file: FileId,
+        path: &crate::AttrPath,
+    ) -> Option<(UnitId, usize, TypeId)> {
+        use crate::ast::{Expr, Item, Stmt};
+        let Item::Stmt(Stmt::Attr(attr)) = self.program.file(file).parsed.file().items().next()?
+        else {
+            return None;
+        };
+        let Expr::Call(call) = attr.value()? else {
+            return None;
+        };
+        let expr = call.args()?.args().next()?.value()?;
+        let root_ty = self.types.intern(types::Type::Struct(self.root?));
+        let (ty, _) = self.types.attribute_type(root_ty, path)?;
+        let unit = self.file_unit(file);
+        let mut cx = Cx::new(
+            unit,
+            file,
+            SelfMode::Forbidden("a rendered expression"),
+            None,
+        );
+        self.expr(&mut cx, expr, Some(ty));
+        Some((unit, expr.syntax().index(), ty))
     }
 
     /// Returns the structs that the target of each implicit reference

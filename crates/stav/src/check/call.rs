@@ -7,7 +7,7 @@ use super::decls::{GlobalKind, ValueItem};
 use super::expr::{Expected, PathItem};
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
 use super::totality::Node;
-use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId};
+use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId, Types};
 use super::{Checker, Cx};
 use crate::ast::{self, Expr};
 use crate::diagnostic::Diagnostic;
@@ -32,6 +32,26 @@ enum CallTarget {
     Path,
     Value(TypeId),
     Error,
+}
+
+impl Types {
+    /// Resolves a registered constructor when a call has no lexical binding or expected variant.
+    pub(crate) fn symbol_constructor(
+        &self,
+        name: &str,
+        builtin: Option<Builtin>,
+    ) -> Option<SymbolId> {
+        if name == PATH_CONSTRUCTOR
+            || PRIORITY_MARKERS.contains(&name)
+            || builtin.is_some_and(|b| b.utf8_input().is_none())
+        {
+            return None;
+        }
+        self.symbols
+            .iter()
+            .position(|s| s.constructor == name)
+            .map(SymbolId::new)
+    }
 }
 
 impl<'p> Checker<'p> {
@@ -494,15 +514,8 @@ impl<'p> Checker<'p> {
                     return (CallTarget::Variant(s, index), None);
                 }
                 let builtin = builtins::lookup(text);
-                if !marker
-                    && builtin.is_none_or(|b| b.utf8_input().is_some())
-                    && let Some(i) = self
-                        .types
-                        .symbols
-                        .iter()
-                        .position(|s| s.constructor == text)
-                {
-                    return (CallTarget::Constructor(SymbolId::new(i)), None);
+                if let Some(id) = self.types.symbol_constructor(text, builtin) {
+                    return (CallTarget::Constructor(id), None);
                 }
                 if let Some(b) = builtin {
                     return (CallTarget::Builtin(b), None);

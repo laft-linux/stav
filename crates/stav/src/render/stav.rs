@@ -1,4 +1,4 @@
-//! Data documents checked against the declarations of a configuration root.
+//! Stav source checked against the declarations of a configuration root.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -7,12 +7,23 @@ use std::path::Path;
 use crate::check::builtins::{Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use crate::check::decls::TypeItem;
 use crate::check::load::{File, Origin, Role, locate};
-use crate::check::types::{StructId, Type, TypeId, Types};
+use crate::check::model::{Fact, Step};
+use crate::check::types::{FieldDef, StructId, Type, TypeId, Types, VariantDef};
 use crate::value::Quoted;
 use crate::{
     AttrPath, Checked, Diagnostic, Diagnostics, FileDiagnostic, Limits, RelPath, SourceSpan, Span,
     Value,
 };
+
+// Small-stack callers need room for the bounded parser and formatter.
+const PARSE_STACK: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Data,
+    Source,
+    Expression,
+}
 
 impl Checked {
     /// Renders a complete root value as formatted Stav source at `destination`.
@@ -36,6 +47,8 @@ impl Checked {
     /// Variants with payloads use constructor calls with named arguments.
     /// A variant uses its type qualifier when its bare name would resolve to
     /// another meaning or produce a warning. A shadowed qualifier prevents rendering.
+    /// Host symbols use a single word when accepted, then a string literal
+    /// when accepted, and otherwise their declared constructor.
     /// The relative spelling of each path must be valid for `path(...)`.
     /// A path component containing a backslash or colon has no portable spelling.
     /// Equal floating-point zeros both render as `0.0`, so a check that
@@ -48,7 +61,7 @@ impl Checked {
     /// changes the value or would call a nondeterministic host function.
     /// E0807 also identifies the field that exceeds the document size limit,
     /// including its formatted layout.
-    /// Unsupported types include host symbols, references and function names.
+    /// Unsupported types include references and function names.
     /// Checking and evaluation errors include their source locations in the schema or the generated document.
     ///
     /// # Panics
@@ -80,11 +93,170 @@ impl Checked {
         value: &Value,
         limits: &Limits,
     ) -> Result<String, Diagnostics> {
-        // Small-stack callers need room for the bounded parser, formatter and verification.
-        const STACK_SIZE: usize = 8 * 1024 * 1024;
-        stacker::maybe_grow(STACK_SIZE, STACK_SIZE, || {
-            self.render_document(destination, value, limits)
-        })
+        self.render_document(destination, value, limits, Output::Data)
+    }
+
+    /// Writes an editable configuration at normal priority.
+    ///
+    /// Each struct supplies its visible fields in declaration order and may
+    /// omit fields that the program fills. Struct fields and labelled entries
+    /// use block statements. Paths are relative to `destination`.
+    /// The caller receives formatted text and chooses where to store it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the checking and evaluation diagnostics of the document.
+    /// Returns E0807 if a written field changes during merging, or if the
+    /// schema or value cannot be written. The destination and verification
+    /// rules of [`Self::render_stav`] apply.
+    ///
+    /// # Panics
+    ///
+    /// Panics in captured callbacks propagate as described in [`Self::render_stav`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+    ///
+    /// let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
+    /// host.prelude.push(Source::new("schema.stav", "struct Root { port: Int = 80, tls: Bool = false }"));
+    /// let spec = RootSpec::new("Root", vec!["app/in.stav".into()], vec![ImportRoot::new("app")]);
+    /// let checked = stav::check(&host, &spec)?;
+    /// let settings = Value::Struct { name: "Root".into(), fields: vec![("tls".into(), Value::Bool(true))] };
+    /// let source = checked.render_stav_source(Path::new("app/out.stav"), &settings, &Limits::default())?;
+    /// assert_eq!(source, "tls = true\n");
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn render_stav_source(
+        &self,
+        destination: &Path,
+        value: &Value,
+        limits: &Limits,
+    ) -> Result<String, Diagnostics> {
+        self.render_document(destination, value, limits, Output::Source)
+    }
+
+    /// Writes the value of one attribute as a Stav expression at `destination`.
+    ///
+    /// Path steps use declared field names, map keys, decimal indices and
+    /// variant names as in [`crate::Evaluated::value_at`]. The host controls
+    /// the names in scope where it inserts the expression and supplies any
+    /// priority marker. The expression must parse inside an `exact(...)` assignment.
+    /// The expression is checked at the declared type and evaluated in the prelude
+    /// under the default evaluation limits with deterministic host calls.
+    /// Rendering an expression does not evaluate a document.
+    ///
+    /// # Errors
+    ///
+    /// Returns E0807 if the destination is outside the import roots, the
+    /// attribute is unknown or hidden, or its value has no literal of the
+    /// declared type.
+    ///
+    /// # Panics
+    ///
+    /// A panic in a registered symbol parser propagates to the caller.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use stav::{AttrPath, Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
+    ///
+    /// let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
+    /// host.prelude.push(Source::new("schema.stav", "struct Root { version: Str = \"1\" }"));
+    /// let spec = RootSpec::new("Root", vec!["app/in.stav".into()], vec![ImportRoot::new("app")]);
+    /// let program = stav::check(&host, &spec)?;
+    /// let version = Value::Str("2".into());
+    /// let text = program.render_stav_at(Path::new("app/out.stav"), &AttrPath::new(["version"]), &version)?;
+    /// assert_eq!(format!("version = exact({text})"), r#"version = exact("2")"#);
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn render_stav_at(
+        &self,
+        destination: &Path,
+        path: &AttrPath,
+        value: &Value,
+    ) -> Result<String, Diagnostics> {
+        if let Some(errors) = self.errors() {
+            return Err(errors.clone());
+        }
+        let at = self.root.map(|id| {
+            let def = self.types.structure(id);
+            SourceSpan {
+                file: def.file,
+                span: def.span,
+            }
+        });
+        let (ty, variant) = self
+            .root_ty
+            .and_then(|ty| self.types.attribute_type(ty, path))
+            .ok_or_else(|| {
+                self.render_error(
+                    at,
+                    format!("there is no visible attribute `{path}`"),
+                    "use a path of declared attribute names",
+                )
+            })?;
+        if let Some(variant) = variant
+            && !matches!(value, Value::Variant { name, .. } if name == &variant.name)
+        {
+            return Err(self.render_error(
+                at,
+                format!("attribute `{path}` selects variant `{}`", variant.name),
+                "supply the variant named by the path",
+            ));
+        }
+        let (root, rel) = locate(&self.spec.import_roots, destination).ok_or_else(|| {
+            self.render_error(
+                at,
+                format!("the destination for attribute `{path}` is outside the import roots"),
+                "choose a destination inside an import root",
+            )
+        })?;
+        if let Some(at) = at {
+            validate_schema(&self.types, self.types.get(self.types.peel(ty)), at).map_err(
+                |(at, message, help)| {
+                    self.render_error(Some(at), format!("attribute `{path}`: {message}"), &help)
+                },
+            )?;
+        }
+        let writer = Writer {
+            intent: Output::Expression,
+            types: &self.types,
+            checked: self,
+            root,
+            root_value: value,
+            document: &rel,
+            source: String::new(),
+            field_ends: Vec::new(),
+        };
+        match stacker::maybe_grow(PARSE_STACK, PARSE_STACK, || {
+            writer.expression(destination, path, ty, value)
+        }) {
+            Ok(text) => Ok(text),
+            Err(Refusal::SizeLimit) => Err(self.render_error(
+                at,
+                format!("the override for `{path}` exceeds the source file size limit"),
+                "reduce the size of this value",
+            )),
+            Err(Refusal::Invalid { message, help }) => {
+                Err(self.render_error(at, format!("attribute `{path}`: {message}"), &help))
+            }
+        }
+    }
+
+    fn render_error(&self, at: Option<SourceSpan>, message: String, help: &str) -> Diagnostics {
+        self.diagnostics([FileDiagnostic {
+            file: at.map(|at| at.file),
+            diagnostic: Diagnostic::error(
+                "E0807",
+                at.map_or(Span { start: 0, end: 0 }, |at| at.span),
+                message,
+            )
+            .with_help(help),
+        }])
     }
 
     fn render_document(
@@ -92,23 +264,25 @@ impl Checked {
         destination: &Path,
         value: &Value,
         limits: &Limits,
+        intent: Output,
+    ) -> Result<String, Diagnostics> {
+        stacker::maybe_grow(PARSE_STACK, PARSE_STACK, || {
+            self.write_document(destination, value, limits, intent)
+        })
+    }
+
+    fn write_document(
+        &self,
+        destination: &Path,
+        value: &Value,
+        limits: &Limits,
+        intent: Output,
     ) -> Result<String, Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
         }
-        let error = |at: Option<SourceSpan>, message: String, help: &str| {
-            self.diagnostics([FileDiagnostic {
-                file: at.map(|at| at.file),
-                diagnostic: Diagnostic::error(
-                    "E0807",
-                    at.map_or(Span { start: 0, end: 0 }, |at| at.span),
-                    message,
-                )
-                .with_help(help),
-            }])
-        };
         let (Some(id), Some(ty)) = (self.root, self.root_ty) else {
-            return Err(error(
+            return Err(self.render_error(
                 None,
                 "a library schema has no root value".into(),
                 "check a configuration with a root struct",
@@ -131,45 +305,47 @@ impl Checked {
             _ => false,
         };
         if !prelude_root {
-            return Err(error(
+            return Err(self.render_error(
                 Some(at),
                 format!("the root `{root_name}` must be declared in the prelude"),
                 "declare the root in the prelude",
             ));
         }
         let (root, rel) = locate(&self.spec.import_roots, destination).ok_or_else(|| {
-            error(
+            self.render_error(
                 Some(at),
                 "the destination path is outside the import roots".into(),
                 "choose a destination inside an import root",
             )
         })?;
         validate_schema(&self.types, self.types.get(ty), at)
-            .map_err(|(at, message, help)| error(Some(at), message, &help))?;
+            .map_err(|(at, message, help)| self.render_error(Some(at), message, &help))?;
         let mut writer = Writer {
+            intent,
             types: &self.types,
             checked: self,
-            root: self.spec.import_roots[root].path(),
+            root,
             root_value: value,
             document: &rel,
             source: String::new(),
+            field_ends: Vec::new(),
         };
         let Value::Struct { name, fields } = value else {
-            return Err(error(
+            return Err(self.render_error(
                 Some(at),
                 format!("the root {} value must be a struct", kind(value)),
                 "pass a struct value of the checked root type",
             ));
         };
         if name != &def.name {
-            return Err(error(
+            return Err(self.render_error(
                 Some(at),
                 format!("struct `{name}` does not match root `{}`", def.name),
                 "pass a value of the checked root type",
             ));
         }
         let layout_error = |errors: Vec<Diagnostic>| {
-            error(
+            self.render_error(
                 Some(at),
                 errors.first().map_or_else(
                     || "cannot format the root value".into(),
@@ -178,24 +354,41 @@ impl Checked {
                 "check the literal spellings and nesting of the root value",
             )
         };
-        let source = match writer.fields(id, fields, 0) {
+        let source = match writer.fields(id, fields, 0, true) {
             Ok(()) => crate::format::format_bounded(&writer.source, crate::MAX_SOURCE_LEN)
                 .map_err(layout_error)?,
             Err(Refusal::SizeLimit) => None,
-            Err(Refusal::Invalid { message, help }) => return Err(error(Some(at), message, &help)),
+            Err(Refusal::Invalid { message, help }) => {
+                return Err(self.render_error(Some(at), message, &help));
+            }
         };
         let Some(source) = source else {
+            let mut supplied = fields.iter().peekable();
             let visible: Vec<_> = def
                 .fields
                 .iter()
-                .filter(|f| f.output_key().is_some())
+                .filter(|f| {
+                    f.output_key().is_some_and(|key| {
+                        intent == Output::Data
+                            || supplied.next_if(|(name, _)| name == key).is_some()
+                    })
+                })
                 .collect();
-            let longest = visible
+            let assignments: Vec<_> = visible
                 .iter()
-                .map(|f| f.name.as_str())
-                .max_by_key(|name| name.chars().count())
-                .unwrap_or_default();
-            let index = writer.overflow_field(longest).map_err(layout_error)?;
+                .zip(fields)
+                .map(|(field, (_, value))| {
+                    let block = intent == Output::Source
+                        && match value {
+                            Value::Struct { .. } => true,
+                            Value::Variant { .. } => field.block.is_some(),
+                            Value::Map(entries) => field.block.is_some() && !entries.is_empty(),
+                            _ => false,
+                        };
+                    (!block).then_some(field.name.as_str())
+                })
+                .collect();
+            let index = writer.overflow_field(&assignments).map_err(layout_error)?;
             let field = visible.get(index);
             let location = field.map_or(at, |field| SourceSpan {
                 file: def.file,
@@ -205,7 +398,7 @@ impl Checked {
                 || def.name.clone(),
                 |field| format!("{}.{}", def.name, field.name),
             );
-            return Err(error(
+            return Err(self.render_error(
                 Some(location),
                 format!(
                     "the root value exceeds the source file size limit of {} bytes at field `{label}`",
@@ -225,7 +418,7 @@ impl Checked {
         };
         let checked = self.check_rendered_entry(entry);
         if let Some(errors) = checked.errors() {
-            return Err(errors.clone());
+            return Err(checked.rendered_symbol_errors(errors.clone()));
         }
         if let Some(warning) = checked.warnings().iter().find(|w| {
             w.file
@@ -244,9 +437,12 @@ impl Checked {
                 .with_optional_help(warning.diagnostic.help.clone()),
             }]));
         }
-        let evaluated = checked.verify_rendered_value(limits)?;
-        if evaluated.value() != value {
-            let path = differing_path(&self.types, ty, value, evaluated.value());
+        let evaluated = checked
+            .verify_rendered_value(limits)
+            .map_err(|errors| checked.rendered_symbol_errors(errors))?;
+        if let Some(mut steps) = difference(&self.types, ty, value, evaluated.value(), intent) {
+            steps.reverse();
+            let path = AttrPath::new(steps);
             let full = AttrPath::new(std::iter::once(name).chain(path.keys()));
             let mut diagnostic = Diagnostic::error(
                 "E0807",
@@ -268,93 +464,154 @@ impl Checked {
         }
         Ok(source)
     }
-}
 
-/// Descends through the first unequal pair in the order the values are stored.
-fn differing_path(
-    types: &Types,
-    mut ty: TypeId,
-    mut expected: &Value,
-    mut actual: &Value,
-) -> AttrPath {
-    fn first_unequal<T: PartialEq>(a: &[T], b: &[T]) -> usize {
-        a.iter()
-            .zip(b)
-            .position(|(a, b)| a != b)
-            .unwrap_or(a.len().min(b.len()))
-    }
-
-    let mut keys = Vec::new();
-    loop {
-        let schema = types.get(types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty)));
-        let (a, b) = match (expected, actual) {
-            (Value::List(a), Value::List(b)) | (Value::Set(a), Value::Set(b)) => {
-                let i = first_unequal(a, b);
-                keys.push(i.to_string());
-                let (Some(left), Some(right)) = (a.get(i), b.get(i)) else {
-                    break;
-                };
-                (expected, actual) = (left, right);
-                ty = match schema {
-                    Type::List(t) | Type::Set(t) => *t,
-                    _ => TypeId::DATA,
-                };
+    fn rendered_symbol_errors(&self, mut errors: Diagnostics) -> Diagnostics {
+        let (Some(id), Some(entry)) = (self.root, self.entries.first()) else {
+            return errors;
+        };
+        let root = self.types.structure(id);
+        let unit = &self.units[entry.index()];
+        let tree = &self.program.file(unit.file).parsed.tree;
+        for item in &mut errors.items {
+            let diagnostic = &mut item.diagnostic;
+            if item.file != Some(unit.file) || !matches!(diagnostic.code, "E0450" | "E0613") {
                 continue;
             }
-            (Value::Map(a), Value::Map(b)) => (a, b),
-            (Value::Struct { name: x, fields: a }, Value::Struct { name: y, fields: b })
-                if x == y =>
-            {
-                (a, b)
+            let field = tree
+                .root()
+                .children()
+                .find(|node| node.span().range().contains(&diagnostic.span.start))
+                .and_then(|node| match unit.facts.get(node.index())? {
+                    Fact::Attr(attr) => match attr.steps.first()? {
+                        Step::Field(index) => root.fields.get(*index),
+                        Step::Key(_) => None,
+                    },
+                    Fact::Block(block) => root.fields.get(block.field),
+                    _ => None,
+                });
+            if let Some(field) = field {
+                diagnostic.code = "E0807";
+                diagnostic.message = format!(
+                    "field `{}.{}`: {}",
+                    root.name, field.name, diagnostic.message
+                );
             }
-            (
-                Value::Variant {
-                    ty: t,
-                    name: x,
-                    fields: Some(a),
-                },
-                Value::Variant {
-                    ty: u,
-                    name: y,
-                    fields: Some(b),
-                },
-            ) if t == u && x == y => {
-                keys.push(x.clone());
-                (a, b)
-            }
-            _ => break,
-        };
-        let i = first_unequal(a, b);
-        let Some((key, _)) = b.get(i).or_else(|| a.get(i)) else {
-            break;
-        };
-        let (field, inner) = match schema {
-            Type::Struct(id) => types
-                .structure(*id)
-                .fields
-                .iter()
-                .find(|f| f.output_key() == Some(key.as_str()))
-                .map(|f| (&f.name, f.ty)),
-            Type::Sum(id) => keys
-                .last()
-                .and_then(|variant| types.sum(*id).variant(variant))
-                .and_then(|(_, v)| v.fields.as_ref())
-                .and_then(|params| params.get(i))
-                .map(|p| (&p.name, p.ty)),
-            Type::Map(_, v) => Some((key, *v)),
-            _ => None,
         }
-        .unwrap_or((key, TypeId::DATA));
-        keys.push(field.clone());
-        let (Some((left_key, left)), Some((right_key, right))) = (a.get(i), b.get(i)) else {
-            break;
-        };
-        if left_key != right_key {
-            break;
-        }
-        (expected, actual, ty) = (left, right, inner);
+        errors
     }
-    AttrPath::new(keys)
+}
+
+/// Returns the first difference, collecting steps from the leaf to the root.
+fn difference(
+    types: &Types,
+    ty: TypeId,
+    expected: &Value,
+    actual: &Value,
+    intent: Output,
+) -> Option<Vec<String>> {
+    let schema = types.get(types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty)));
+    let child = |key: &str, inner, left, right| {
+        difference(types, inner, left, right, intent).map(|mut path| {
+            path.push(key.to_owned());
+            path
+        })
+    };
+    match (expected, actual) {
+        (
+            Value::Struct { name, fields },
+            Value::Struct {
+                name: other,
+                fields: result,
+            },
+        ) if name == other => {
+            let Type::Struct(id) = schema else {
+                return Some(vec![]);
+            };
+            let mut supplied = fields.iter().peekable();
+            let mut result = result.iter();
+            for field in &types.structure(*id).fields {
+                let Some(key) = field.output_key() else {
+                    continue;
+                };
+                let left = supplied.next_if(|(k, _)| k == key);
+                let right = result.next();
+                if intent == Output::Source && left.is_none() {
+                    continue;
+                }
+                let (Some((_, left)), Some((k, right))) = (left, right) else {
+                    return Some(vec![field.name.clone()]);
+                };
+                if k != key {
+                    return Some(vec![field.name.clone()]);
+                }
+                if let Some(path) = child(&field.name, field.ty, left, right) {
+                    return Some(path);
+                }
+            }
+            None
+        }
+        (Value::List(a), Value::List(b)) | (Value::Set(a), Value::Set(b)) => {
+            let inner = match schema {
+                Type::List(t) | Type::Set(t) => *t,
+                _ => TypeId::DATA,
+            };
+            for (i, (left, right)) in a.iter().zip(b).enumerate() {
+                if let Some(mut path) = difference(types, inner, left, right, intent) {
+                    path.push(i.to_string());
+                    return Some(path);
+                }
+            }
+            (a.len() != b.len()).then(|| vec![a.len().min(b.len()).to_string()])
+        }
+        (Value::Map(a), Value::Map(b)) => {
+            let inner = match schema {
+                Type::Map(_, t) => *t,
+                _ => TypeId::DATA,
+            };
+            for ((key, left), (k, right)) in a.iter().zip(b) {
+                if key != k {
+                    return Some(vec![k.clone()]);
+                }
+                if let Some(path) = child(key, inner, left, right) {
+                    return Some(path);
+                }
+            }
+            b.get(a.len())
+                .or_else(|| a.get(b.len()))
+                .map(|(k, _)| vec![k.clone()])
+        }
+        (
+            Value::Variant {
+                ty: t,
+                name,
+                fields: Some(a),
+            },
+            Value::Variant {
+                ty: u,
+                name: n,
+                fields: Some(b),
+            },
+        ) if t == u && n == name => {
+            let Type::Sum(id) = schema else {
+                return Some(vec![]);
+            };
+            let Some(params) = types
+                .sum(*id)
+                .variant(name)
+                .and_then(|(_, v)| v.fields.as_ref())
+            else {
+                return Some(vec![]);
+            };
+            for (((key, left), (_, right)), param) in a.iter().zip(b).zip(params) {
+                if let Some(mut path) = child(key, param.ty, left, right) {
+                    path.push(name.clone());
+                    return Some(path);
+                }
+            }
+            None
+        }
+        _ => (expected != actual).then(Vec::new),
+    }
 }
 
 enum Refusal {
@@ -434,13 +691,10 @@ fn validate_schema(
             | Type::Float
             | Type::Str
             | Type::Bytes
-            | Type::Path => {}
+            | Type::Path
+            | Type::Symbol(_) => {}
             other => {
                 let why = match other {
-                    Type::Symbol(id) => format!(
-                        "host symbol `{}` has no data literal",
-                        types.symbols[id.index()].name
-                    ),
                     Type::Ref(id) => format!(
                         "a reference to `{}` requires a target",
                         types.structure(*id).name
@@ -460,34 +714,76 @@ fn validate_schema(
 }
 
 struct Writer<'a> {
+    intent: Output,
     types: &'a Types,
     checked: &'a Checked,
-    root: &'a Path,
+    root: usize,
     root_value: &'a Value,
     document: &'a RelPath,
     source: String,
+    field_ends: Vec<usize>,
 }
 
 impl Writer<'_> {
+    fn expression(
+        mut self,
+        destination: &Path,
+        path: &AttrPath,
+        ty: TypeId,
+        value: &Value,
+    ) -> Result<String, Refusal> {
+        self.source
+            .push_str(path.keys().first().map_or("value", String::as_str));
+        self.source.push_str(" = exact(");
+        let start = self.source.len();
+        self.value(value, ty, 1, true)?;
+        let end = self.source.len();
+        self.source.push_str(")\n");
+        if self.source.len() > crate::MAX_SOURCE_LEN {
+            return Err(Refusal::SizeLimit);
+        }
+        let entry = File {
+            name: destination.display().to_string(),
+            origin: Origin::Path {
+                root: self.root,
+                rel: self.document.clone(),
+            },
+            role: Role::Entry,
+            parsed: crate::parse(&self.source),
+            imports: Vec::new(),
+            includes: Default::default(),
+        };
+        self.checked
+            .verify_rendered_expression(entry, path, value)
+            .map_err(|reason| {
+                Refusal::new(
+                    reason,
+                    "supply a value that reads back at the declared type",
+                )
+            })?;
+        self.source.truncate(end);
+        Ok(self.source.split_off(start))
+    }
+
     /// Finds the first field whose formatted assignment crosses the limit.
-    /// A prefix keeps the alignment of the whole document by including its
-    /// widest field name. That extra assignment needs no alignment padding.
-    fn overflow_field(&self, longest: &str) -> Result<usize, Vec<Diagnostic>> {
-        let header = format!("{longest} = 0\n");
-        let limit = crate::MAX_SOURCE_LEN + header.len();
+    fn overflow_field(&self, assignments: &[Option<&str>]) -> Result<usize, Vec<Diagnostic>> {
         let mut low = 0;
-        // Every assignment occupies one line before formatting. Literal line feeds
-        // in strings, paths and bytes have already been escaped.
-        let ends: Vec<_> = self
-            .source
-            .match_indices('\n')
-            .map(|(end, _)| end + 1)
-            .collect();
-        let mut high = ends.len();
+        let mut high = self.field_ends.len();
         while low < high {
             let mid = low + (high - low) / 2;
-            let mut prefix = header.clone();
-            prefix.push_str(&self.source[..ends[mid]]);
+            let mut prefix = self.source[..self.field_ends[mid]].to_owned();
+            let mut limit = crate::MAX_SOURCE_LEN;
+            // Complete the final alignment run with its widest key. Its own
+            // assignment has no padding, so its exact size can be discounted.
+            if assignments[mid].is_some() {
+                let before = assignments[..=mid].iter().rev().map_while(|name| *name);
+                let after = assignments[mid + 1..].iter().map_while(|name| *name);
+                if let Some(widest) = before.chain(after).max_by_key(|name| name.chars().count()) {
+                    let extra = format!("{widest} = 0\n");
+                    limit += extra.len();
+                    prefix.push_str(&extra);
+                }
+            }
             if crate::format::format_bounded(&prefix, limit)?.is_some() {
                 low = mid + 1;
             } else {
@@ -495,6 +791,15 @@ impl Writer<'_> {
             }
         }
         Ok(low)
+    }
+
+    fn end_root_field(&mut self) -> Result<(), Refusal> {
+        self.source.push('\n');
+        if self.source.len() > crate::MAX_SOURCE_LEN {
+            return Err(Refusal::SizeLimit);
+        }
+        self.field_ends.push(self.source.len());
+        Ok(())
     }
 
     fn quoted(&mut self, text: &str) -> Result<(), Refusal> {
@@ -505,8 +810,7 @@ impl Writer<'_> {
             )
         };
         if text.len() >= crate::MAX_SOURCE_LEN {
-            // Bytes anywhere in the document require the field and numeric limit.
-            if super::reject_bytes(self.root_value).is_err() {
+            if self.intent == Output::Source || super::reject_bytes(self.root_value).is_err() {
                 return Err(Refusal::SizeLimit);
             }
             return Err(too_large());
@@ -526,6 +830,7 @@ impl Writer<'_> {
         id: StructId,
         fields: &[(String, Value)],
         depth: usize,
+        statements: bool,
     ) -> Result<(), Refusal> {
         let def = self.types.structure(id);
         let mut visible = def
@@ -533,7 +838,12 @@ impl Writer<'_> {
             .iter()
             .filter_map(|f| f.output_key().map(|key| (key, f)));
         for (i, (key, value)) in fields.iter().enumerate() {
-            let Some((_, field)) = visible.next().filter(|(expected, _)| *expected == key) else {
+            let field = if self.intent == Output::Source {
+                visible.find(|(expected, _)| *expected == key)
+            } else {
+                visible.next().filter(|(expected, _)| *expected == key)
+            };
+            let Some((_, field)) = field else {
                 return Err(Refusal::new(
                     format!(
                         "field `{key}` does not match the declared fields of `{}`",
@@ -545,14 +855,21 @@ impl Writer<'_> {
             if depth > 0 && i > 0 {
                 self.source.push_str(", ");
             }
-            self.source.push_str(&field.name);
-            self.source.push_str(" = ");
             // A nested map default can contribute keys even if this field has no default.
             let ty = self
                 .types
                 .unwrap_option(field.ty)
                 .unwrap_or_else(|| self.types.peel(field.ty));
-            let exact = depth == 0
+            if self.intent == Output::Source && statements && self.block(field, ty, value, depth)? {
+                if depth == 0 {
+                    self.end_root_field()?;
+                }
+                continue;
+            }
+            self.source.push_str(&field.name);
+            self.source.push_str(" = ");
+            let exact = self.intent == Output::Data
+                && depth == 0
                 && match self.types.get(ty) {
                     Type::List(_)
                     | Type::Map(_, _)
@@ -574,7 +891,7 @@ impl Writer<'_> {
                 }
                 self.source.push_str("exact(");
             }
-            self.value(value, field.ty, depth + 1)
+            self.value(value, field.ty, depth + 1, statements)
                 .map_err(|why| match why {
                     Refusal::Invalid { message, help } => Refusal::new(
                         format!("field `{}.{}`: {}", def.name, field.name, message),
@@ -586,13 +903,12 @@ impl Writer<'_> {
                 self.source.push(')');
             }
             if depth == 0 {
-                self.source.push('\n');
-                if self.source.len() > crate::MAX_SOURCE_LEN {
-                    return Err(Refusal::SizeLimit);
-                }
+                self.end_root_field()?;
             }
         }
-        if let Some((key, _)) = visible.next() {
+        if self.intent != Output::Source
+            && let Some((key, _)) = visible.next()
+        {
             return Err(Refusal::new(
                 format!("struct `{}` is missing field `{key}`", def.name),
                 "supply every visible struct field",
@@ -601,12 +917,153 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn value(&mut self, value: &Value, ty: TypeId, depth: usize) -> Result<(), Refusal> {
-        let ty = self
-            .types
-            .unwrap_option(ty)
-            .unwrap_or_else(|| self.types.peel(ty));
-        self.literal(value, self.types.get(ty), depth)
+    fn block(
+        &mut self,
+        field: &FieldDef,
+        ty: TypeId,
+        value: &Value,
+        depth: usize,
+    ) -> Result<bool, Refusal> {
+        match (field.block.as_deref(), self.types.get(ty), value) {
+            (None, Type::Struct(id), Value::Struct { name, fields })
+                if name == &self.types.structure(*id).name =>
+            {
+                self.source.push_str(&field.name);
+                self.block_body(*id, fields, depth + 1)?;
+            }
+            (Some(kind), Type::Sum(id), Value::Variant { ty, name, fields }) => {
+                let sum = self.types.sum(*id);
+                let Some((_, variant)) = sum.variant(name).filter(|_| *ty == sum.name) else {
+                    return Ok(false);
+                };
+                self.source.push_str(kind);
+                self.source.push(' ');
+                self.source.push_str(name);
+                self.source.push_str(" {");
+                self.payload(variant, fields.as_deref(), depth + 1, true)?;
+                self.source.push('}');
+            }
+            (Some(kind), Type::Map(_, element), Value::Map(entries)) if !entries.is_empty() => {
+                let Some(id) = self.types.as_struct(*element) else {
+                    return Ok(false);
+                };
+                for (i, (label, item)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        self.source.push_str(", ");
+                    }
+                    let Value::Struct { name, fields } = item else {
+                        return Err(Refusal::new(
+                            format!("block `{kind}` requires a struct"),
+                            "supply a struct of the declared type",
+                        ));
+                    };
+                    if name != &self.types.structure(id).name {
+                        return Err(Refusal::new(
+                            format!("struct `{name}` does not match block `{kind}`"),
+                            "supply a struct of the declared type",
+                        ));
+                    }
+                    self.source.push_str(kind);
+                    self.source.push(' ');
+                    if label.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+                        return Err(Refusal::SizeLimit);
+                    }
+                    if matches!(
+                        crate::lexer::single_token(label),
+                        Some(crate::TokenKind::Ident | crate::TokenKind::TypeIdent)
+                    ) {
+                        self.source.push_str(label);
+                    } else {
+                        self.quoted(label)?;
+                    }
+                    self.block_body(id, fields, depth + 1)?;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn payload(
+        &mut self,
+        variant: &VariantDef,
+        fields: Option<&[(String, Value)]>,
+        depth: usize,
+        statements: bool,
+    ) -> Result<(), Refusal> {
+        let (params, args) = match (variant.fields.as_deref(), fields) {
+            (None, None) => return Ok(()),
+            (Some(params), Some(args)) if params.len() == args.len() => (params, args),
+            _ => {
+                return Err(Refusal::new(
+                    format!("variant `{}` has the wrong payload", variant.name),
+                    "supply the payload declared for the variant",
+                ));
+            }
+        };
+        for (i, (param, (key, arg))) in params.iter().zip(args).enumerate() {
+            if key != &param.name {
+                return Err(Refusal::new(
+                    format!("unknown payload field `{key}` of `{}`", variant.name),
+                    "supply the declared payload fields in order",
+                ));
+            }
+            if i > 0 {
+                self.source.push_str(", ");
+            }
+            self.source.push_str(&param.name);
+            if statements
+                && let Value::Struct { name, fields } = arg
+                && let Some(id) = self
+                    .types
+                    .as_struct(self.types.unwrap_option(param.ty).unwrap_or(param.ty))
+                && name == &self.types.structure(id).name
+            {
+                self.block_body(id, fields, depth + 1)?;
+                continue;
+            }
+            self.source.push_str(" = ");
+            self.value(arg, param.ty, depth + 1, statements)?;
+        }
+        Ok(())
+    }
+
+    fn block_body(
+        &mut self,
+        id: StructId,
+        fields: &[(String, Value)],
+        depth: usize,
+    ) -> Result<(), Refusal> {
+        if depth > crate::MAX_DEPTH {
+            return Err(Refusal::new(
+                "the block exceeds the source file limits",
+                "reduce the nesting depth of this value",
+            ));
+        }
+        self.source.push_str(" {");
+        crate::eval::grow(|| self.fields(id, fields, depth, true))?;
+        self.source.push('}');
+        if self.source.len() > crate::MAX_SOURCE_LEN {
+            return Err(Refusal::SizeLimit);
+        }
+        Ok(())
+    }
+
+    fn value(
+        &mut self,
+        value: &Value,
+        ty: TypeId,
+        depth: usize,
+        attribute: bool,
+    ) -> Result<(), Refusal> {
+        let ty = if matches!(value, Value::None) {
+            self.types.peel(ty)
+        } else {
+            self.types
+                .unwrap_option(ty)
+                .unwrap_or_else(|| self.types.peel(ty))
+        };
+        self.literal(value, self.types.get(ty), depth, attribute)
     }
 
     fn set_item(
@@ -621,13 +1078,16 @@ impl Writer<'_> {
             (Value::Bool(_), Type::Bool)
             | (Value::Int(_), Type::Int)
             | (Value::Str(_), Type::Str)
+            | (Value::Symbol { .. }, Type::Symbol(_))
             | (Value::Path { .. }, Type::Path)
-            | (Value::Variant { .. }, Type::Sum(_)) => return self.literal(item, expected, depth),
+            | (Value::Variant { .. }, Type::Sum(_)) => {
+                return self.value(item, element, depth, false);
+            }
             // These literals can have a more specific refusal even at the wrong type.
             (Value::Path { .. } | Value::Symbol { .. } | Value::Ref(_), _) => {
-                self.literal(item, expected, depth)?;
+                self.literal(item, expected, depth, false)?;
             }
-            (Value::Float(n), _) if !n.is_finite() => self.literal(item, expected, depth)?,
+            (Value::Float(n), _) if !n.is_finite() => self.literal(item, expected, depth, false)?,
             _ => {}
         }
         Err(Refusal::new(
@@ -645,6 +1105,7 @@ impl Writer<'_> {
             (Value::Int(a), Value::Int(b)) => a < b,
             (Value::Bool(a), Value::Bool(b)) => a < b,
             (Value::Str(a), Value::Str(b)) => a < b,
+            (Value::Symbol { text: a, .. }, Value::Symbol { text: b, .. }) => a < b,
             (Value::Path { rel: a, .. }, Value::Path { rel: b, .. }) => a < b,
             (Value::Variant { name: a, .. }, Value::Variant { name: b, .. }) => {
                 let Type::Sum(id) = element else { return false };
@@ -655,7 +1116,13 @@ impl Writer<'_> {
         })
     }
 
-    fn literal(&mut self, value: &Value, expected: &Type, depth: usize) -> Result<(), Refusal> {
+    fn literal(
+        &mut self,
+        value: &Value,
+        expected: &Type,
+        depth: usize,
+        attribute: bool,
+    ) -> Result<(), Refusal> {
         if self.source.len() > crate::MAX_SOURCE_LEN {
             return Err(Refusal::SizeLimit);
         }
@@ -721,34 +1188,38 @@ impl Writer<'_> {
                         "declare the concrete struct or sum type in the schema",
                     ));
                 }
-                (Value::None, _) => self.source.push_str("none"),
-                (Value::Bool(b), _) => self.source.push_str(if *b { "true" } else { "false" }),
+                (Value::None, Type::Option(_) | Type::Data) => self.source.push_str("none"),
+                (Value::Bool(b), Type::Bool | Type::Data) => {
+                    self.source.push_str(if *b { "true" } else { "false" })
+                }
                 // The positive magnitude of the smallest integer exceeds the literal range.
-                (Value::Int(i64::MIN), _) => self.source.push_str("(-9223372036854775807 - 1)"),
-                (Value::Int(n), _) => self.source.push_str(&n.to_string()),
-                (Value::Float(n), _) if n.is_finite() => {
-                    if *n == 0.0 {
+                (Value::Int(i64::MIN), Type::Int | Type::Data) => {
+                    self.source.push_str("(-9223372036854775807 - 1)")
+                }
+                (Value::Int(n), Type::Int | Type::Data) => self.source.push_str(&n.to_string()),
+                (Value::Float(n), Type::Float | Type::Data) if n.is_finite() => {
+                    if *n == 0.0 && self.intent != Output::Expression {
                         self.source.push_str("0.0");
                     } else {
                         self.source.push_str(&format!("{n:?}"));
                     }
                 }
-                (Value::Float(_), _) => {
+                (Value::Float(n), _) if !n.is_finite() => {
                     return Err(Refusal::new(
                         "a non-finite float has no literal",
                         "supply a finite float",
                     ));
                 }
-                (Value::Bytes(bytes), _) => {
+                (Value::Bytes(bytes), Type::Bytes | Type::Data) => {
                     let remaining = crate::MAX_SOURCE_LEN - self.source.len();
                     if bytes.len() > remaining || crate::bytes::literal_len(bytes) > remaining {
                         return Err(Refusal::SizeLimit);
                     }
                     self.source.push_str(&crate::bytes::literal(bytes));
                 }
-                (Value::Str(s), _) => self.quoted(s)?,
+                (Value::Str(s), Type::Str | Type::Data) => self.quoted(s)?,
                 (Value::Path { root, rel }, _) => {
-                    if root != self.root
+                    if root != self.checked.spec.import_roots[self.root].path()
                         || (!rel.is_empty() && RelPath::from_parts(rel.split('/')).is_none())
                     {
                         return Err(Refusal::new(
@@ -775,9 +1246,49 @@ impl Writer<'_> {
                             "remove the control character from the relative path",
                         ));
                     }
+                    if self.intent == Output::Expression
+                        && !matches!(expected, Type::Data | Type::Path)
+                    {
+                        return Err(Refusal::new(
+                            "the path does not fit the declared type",
+                            "supply a value of the declared field type",
+                        ));
+                    }
                     self.source.push_str("path(");
                     self.quoted(&path)?;
                     self.source.push(')');
+                }
+                (Value::Symbol { ty, text }, Type::Symbol(id)) => {
+                    let symbol = &self.types.symbols[id.index()];
+                    if ty != &symbol.name {
+                        return Err(Refusal::new(
+                            format!("host symbol `{ty}` does not match `{}`", symbol.name),
+                            "supply a symbol of the declared type",
+                        ));
+                    }
+                    if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+                        return Err(Refusal::SizeLimit);
+                    }
+                    if symbol.words && crate::lexer::is_symbol_word(text) {
+                        self.source.push_str(text);
+                    } else if symbol.strings {
+                        self.quoted(text)?;
+                    } else {
+                        let name = symbol.constructor.as_str();
+                        if !matches!(
+                            crate::lexer::single_token(name),
+                            Some(crate::TokenKind::Ident | crate::TokenKind::TypeIdent)
+                        ) {
+                            return Err(Refusal::new(
+                                format!("the constructor of `{ty}` cannot be called as `{name}`"),
+                                "use an identifier for the symbol constructor",
+                            ));
+                        }
+                        self.source.push_str(name);
+                        self.source.push('(');
+                        self.quoted(text)?;
+                        self.source.push(')');
+                    }
                 }
                 (Value::Symbol { ty, .. }, _) => {
                     return Err(Refusal::new(
@@ -801,7 +1312,7 @@ impl Writer<'_> {
                         if i > 0 {
                             self.source.push_str(", ");
                         }
-                        self.value(item, inner, depth + 1)?;
+                        self.value(item, inner, depth + 1, false)?;
                     }
                     self.source.push(']');
                 }
@@ -825,7 +1336,7 @@ impl Writer<'_> {
                         }
                         self.quoted(key)?;
                         self.source.push_str(" = ");
-                        self.value(item, inner, depth + 1)?;
+                        self.value(item, inner, depth + 1, false)?;
                     }
                     self.source.push('}');
                 }
@@ -838,7 +1349,7 @@ impl Writer<'_> {
                         ));
                     }
                     self.source.push('{');
-                    self.fields(*id, fields, depth)?;
+                    self.fields(*id, fields, depth, false)?;
                     self.source.push('}');
                 }
                 (Value::Variant { ty, name, fields }, Type::Sum(id)) => {
@@ -854,7 +1365,7 @@ impl Writer<'_> {
                     let reserved_call = variant.fields.as_ref().is_some_and(|params| {
                         name == PATH_CONSTRUCTOR
                             || PRIORITY_MARKERS.contains(&name.as_str())
-                            || (depth == 1 && name == Builtin::Remove.name() && params.len() == 1)
+                            || (attribute && name == Builtin::Remove.name() && params.len() == 1)
                     });
                     if reserved_call || self.checked.prelude.values.contains_key(name) {
                         let qualifier = &self.types.sum(sum.decl.unwrap_or(*id)).name;
@@ -868,32 +1379,12 @@ impl Writer<'_> {
                         self.source.push('.');
                     }
                     self.source.push_str(&variant.name);
-                    match (&variant.fields, fields) {
-                        (None, None) => {}
-                        (Some(params), Some(args)) if params.len() == args.len() => {
-                            self.source.push('(');
-                            for (i, (param, (key, arg))) in params.iter().zip(args).enumerate() {
-                                if key != &param.name {
-                                    return Err(Refusal::new(
-                                        format!("unknown payload field `{key}` of `{name}`"),
-                                        "supply the declared payload fields in order",
-                                    ));
-                                }
-                                if i > 0 {
-                                    self.source.push_str(", ");
-                                }
-                                self.source.push_str(&param.name);
-                                self.source.push_str(" = ");
-                                self.value(arg, param.ty, depth + 1)?;
-                            }
-                            self.source.push(')');
-                        }
-                        _ => {
-                            return Err(Refusal::new(
-                                format!("variant `{name}` has the wrong payload"),
-                                "supply the payload declared for the variant",
-                            ));
-                        }
+                    if variant.fields.is_some() {
+                        self.source.push('(');
+                    }
+                    self.payload(variant, fields.as_deref(), depth, false)?;
+                    if variant.fields.is_some() {
+                        self.source.push(')');
                     }
                 }
                 _ => {

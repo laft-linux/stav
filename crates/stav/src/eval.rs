@@ -861,6 +861,52 @@ impl Checked {
         self.evaluate_paths(limits, values, paths, false)
     }
 
+    /// Evaluates a checked expression with deterministic host calls and
+    /// compares its public value after applying the declared refinements.
+    pub(crate) fn compare_rendered_expression(
+        &self,
+        unit: UnitId,
+        node: usize,
+        ty: TypeId,
+        expected: &Value,
+    ) -> Result<(), String> {
+        let mut eval = Eval::new(self, Limits::default(), None, None, None);
+        eval.require_determinism = true;
+        let cx = expr::Cx {
+            unit,
+            file: eval.unit_file(unit),
+            env: Env::default(),
+            frames: &[],
+        };
+        let result = (|| {
+            let e = eval.expr_at(unit, node)?;
+            let value = eval.expr(&cx, e)?;
+            eval.refine(ty, &value, cx.at(e.syntax().span()))?;
+            Ok(value)
+        })();
+        match result {
+            Err(Stop::Stop(d)) => {
+                let diagnostic = d.diagnostic;
+                Err(
+                    match diagnostic
+                        .labels
+                        .iter()
+                        .find(|label| label.file == d.file && label.span == diagnostic.span)
+                    {
+                        Some(label) => format!("{}: {}", diagnostic.message, label.message),
+                        None => diagnostic.message,
+                    },
+                )
+            }
+            Err(Stop::Return(_)) => Err("the expression returned early".into()),
+            Ok(_) if !eval.errors.is_empty() => Err(eval.errors.remove(0).diagnostic.message),
+            Ok(value) if &value.to_value(&self.types, &self.spec.import_roots) == expected => {
+                Ok(())
+            }
+            Ok(_) => Err("the expression evaluates to a different value".into()),
+        }
+    }
+
     /// Evaluates the generated document, stopping before any nondeterministic host call.
     pub(crate) fn verify_rendered_value(&self, limits: &Limits) -> Result<Evaluated, Diagnostics> {
         self.evaluate_paths(limits, &HostValues::new(), &[AttrPath::root()], true)

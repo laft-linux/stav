@@ -49,6 +49,30 @@ pub struct Lexed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Returns whether `value` reads as one word that a symbol type accepts,
+/// such as `x86_64`, `Utility` or `name@1.2`.
+pub(crate) fn is_symbol_word(value: &str) -> bool {
+    matches!(
+        single_token(value),
+        Some(TokenKind::Ident | TokenKind::TypeIdent | TokenKind::SymWord)
+    )
+}
+
+/// Returns the kind when the entire text lexes as one token without diagnostics.
+pub(crate) fn single_token(text: &str) -> Option<TokenKind> {
+    let lexed = lex(text);
+    match lexed.tokens.as_slice() {
+        [token, end]
+            if lexed.diagnostics.is_empty()
+                && end.kind == TokenKind::Eof
+                && token.span.end == text.len() =>
+        {
+            Some(token.kind)
+        }
+        _ => None,
+    }
+}
+
 /// Splits `source` into tokens.
 ///
 /// Lexing never fails and never panics. Text that cannot be lexed becomes

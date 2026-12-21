@@ -175,17 +175,46 @@ assert_eq!(evaluated.to_canonical_json().unwrap_err().path, path);
 # }
 ```
 
-Use `checked.render_stav(destination, value, &limits)` to write a root value as a formatted Stav document. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
+### Write values as Stav
+
+Use `checked.render_stav(destination, value, &limits)` for data that a program writes and rereads, such as a lock file. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
 
 The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The 4 MiB source limit applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
 
 Passing bytes directly to a host function does not render a document. The evaluation budget and the host operation's own limits apply. A document can refer to a large file by path or to stored content by digest.
 
-Declare the root under its configured name in the host prelude. The document contains only assignments, using declared field names and leaving hidden fields to their defaults. After unwrapping `Option`, a top-level field declared as a scalar or an all-nullary sum uses a plain assignment. Composite types and `Data` use `exact(...)` for every value, including scalars and `none`. When a bare variant name would resolve to another meaning or produce a warning, the renderer writes `Type.variant`. A shadowed type qualifier prevents rendering when the variant needs it.
+Declare the root under its configured name in the host prelude. The data document contains only assignments, using declared field names and leaving hidden fields to their defaults. After unwrapping `Option`, a top-level field declared as a scalar or an all-nullary sum uses a plain assignment. Composite types and `Data` use `exact(...)` for every value, including scalars and `none`. When a bare variant name would resolve to another meaning or produce a warning, the renderer writes `Type.variant`. A shadowed type qualifier prevents rendering when the variant needs it.
+
+Use `checked.render_stav_source(destination, value, &limits)` for a first configuration or a migrated file that people will edit. Each struct may supply a subset of its visible fields in declaration order. The writer uses normal priority, including for struct blocks and labelled entries. Omitted fields can inherit current and future defaults. Verification reports E0807 if merging changes a written field, for example when an implicit part adds an element to a supplied list.
+
+To write a command-line setting into an entry file, use `render_stav_at` with the declared attribute path. It returns one expression, with paths relative to the destination. The host supplies the priority and controls the names in scope. The writer checks the expression at the attribute’s declared type and evaluates it with the prelude. It returns `E0807` if verification fails or produces a different value.
+
+```rust
+# use std::path::Path;
+# use stav::{AttrPath, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut host = Host::new(MemoryLoader::new().with_file("app/in.stav", ""));
+# host.prelude.push(Source::new("schema.stav", "struct Root { version: Str = \"1\" }"));
+# let root = RootSpec::new("Root", vec!["app/in.stav".into()], vec![ImportRoot::new("app")]);
+# let checked = stav::check(&host, &root)?;
+# let version_from_cli = "2".to_owned();
+let destination = Path::new("app/generated.stav");
+let version = Value::Str(version_from_cli);
+let text = checked.render_stav_at(destination, &AttrPath::new(["version"]), &version)?;
+let entry = format!("version = exact({text})\n");
+# host.loader = Box::new(MemoryLoader::new().with_file(destination, &entry));
+# let root = RootSpec::new("Root", vec![destination.into()], root.import_roots);
+# let result = stav::check(&host, &root)?.eval(&Limits::default())?;
+# assert_eq!(result.value_at(&AttrPath::new(["version"]))?, &version);
+# Ok(())
+# }
+```
 
 In a `Data` field, the renderer accepts plain scalars, paths, lists, sets and maps whose keys are in string order. A local `let` with a built-in element type distinguishes a set from a list, even when empty, as in `(let items: Set<Int> = [] in items)`. A struct or variant requires a statically typed field. The public `Value::Map` stores variant keys as strings. Inside `Data`, a map with those keys in string order renders as a string-keyed map.
 
-A missing hidden default, a host symbol, a reference, a `FnName` type or a path from another import root produces [E0807](/reference/error-codes#e0807).
+A field with a host symbol type uses a word when the type accepts words and the text lexes as one. Otherwise the renderer quotes the text if the type accepts strings, or calls the registered constructor with the quoted text. For a host that needs to quote arbitrary text, `stav::string_literal(text)` produces a single-line string literal that reads back exactly, including control characters and interpolation openers.
+
+A missing hidden default, a reference, a `FnName` type or a path from another import root produces [E0807](/reference/error-codes#e0807).
 
 A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
 
