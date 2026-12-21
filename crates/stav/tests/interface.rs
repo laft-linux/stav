@@ -7,6 +7,105 @@ use stav::{
     analyze, check,
 };
 
+#[test]
+fn host_directives_preserve_the_reference_and_line_span() {
+    use stav::{HostRef, Span, host_directive};
+
+    for (text, reference) in [
+        ("#! host app", HostRef::Name("app")),
+        ("# café\n\n#! host app\n", HostRef::Name("app")),
+        ("#! host app/plugin", HostRef::Name("app/plugin")),
+        ("#! host ./i.stav", HostRef::Path("./i.stav")),
+        ("#! host ../old/./i.stav", HostRef::Path("../old/./i.stav")),
+        (
+            "#! host https://example.org/i.stav",
+            HostRef::Url("https://example.org/i.stav"),
+        ),
+    ] {
+        let directive = host_directive(text)
+            .expect("valid directive")
+            .expect("a directive is present");
+        assert_eq!(directive.reference, reference);
+        assert_eq!(
+            directive.span,
+            Span {
+                start: text.find("#!").expect("a directive is present"),
+                end: text.trim_end().len()
+            }
+        );
+    }
+}
+
+#[test]
+fn host_directives_preserve_url_and_path_spellings() {
+    use stav::{HostRef, host_directive};
+
+    for written in [
+        "https://[2001:db8::1]:65535/i%20v2?x=@y#part",
+        "https://:443/i.stav",
+        "https://Example.org.:00443/?schema=v2",
+        "../old/./schemas with spaces/../café",
+    ] {
+        let source = format!("#! host {written}\n");
+        let directive = host_directive(&source).unwrap().unwrap();
+        let expected = if written.starts_with("https://") {
+            HostRef::Url(written)
+        } else {
+            HostRef::Path(written)
+        };
+        assert_eq!(directive.reference, expected);
+        assert_eq!(&source[directive.reference_span.range()], written);
+    }
+}
+
+#[test]
+fn malformed_host_references_report_the_reference_span() {
+    for reference in [
+        "http://example.org/",
+        "https://",
+        "https://example.org/a b",
+        "https://example.org/#a\tb",
+        "https://example.org/a\u{00a0}b",
+        "https://example.org/a\0b",
+        "./schema\0v2.stav",
+        "./",
+        "../",
+        "./schemas/",
+        "./schemas/.",
+        "./schemas/..",
+    ] {
+        let source = format!("# café\n#! host  {reference}  \n");
+        let error = stav::host_directive(&source).expect_err("malformed reference");
+        assert_eq!(error.code, "E0729");
+        assert_eq!(&source[error.span.range()], reference);
+    }
+}
+
+#[test]
+fn ordinary_comments_and_string_contents_do_not_select_a_host() {
+    for text in [
+        "let x = 1",
+        "#! hostile x",
+        "x = \"\"\"\n#! host app\n\"\"\"",
+    ] {
+        assert_eq!(stav::host_directive(text), Ok(None));
+    }
+}
+
+#[test]
+fn host_directive_errors_point_to_the_offending_text() {
+    for (text, offending) in [
+        ("let x = 1\n#! host app", "#! host app"),
+        ("#! host app\n#! host other", "#! host other"),
+        ("#! host /abs.stav", "/abs.stav"),
+        ("#! host", ""),
+    ] {
+        let error = stav::host_directive(text).expect_err("invalid directive");
+        assert_eq!(error.code, "E0729");
+        assert_eq!(&text[error.span.range()], offending);
+    }
+}
+
 #[derive(Debug)]
 struct Buffer;
 

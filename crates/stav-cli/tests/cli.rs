@@ -4969,6 +4969,63 @@ fn eval_why_and_call_refuse_a_file_that_names_an_interface() {
 }
 
 #[test]
+fn check_offline_reports_malformed_host_references_before_lookup() {
+    let dir = fixture(
+        "offline_malformed_host_references",
+        &[("repo/.jj/repo", "")],
+    );
+    for reference in [
+        "https://:443/i.stav",
+        "https://example.org:no/i.stav",
+        "https://example.org:65536/i.stav",
+        "https://invalid..example/i.stav",
+        "https://[::1/i.stav",
+        "./schema\0v2.stav",
+        "./schemas/.",
+    ] {
+        fs::write(dir.join("repo/main.stav"), format!("#! host {reference}\n")).unwrap();
+        let output = stav(
+            &dir,
+            &["--color", "never", "check", "--offline", "repo/main.stav"],
+            "",
+        );
+        assert!(output.starts_with("status: 1\n"), "{output}");
+        assert!(output.contains("error[E0729]"), "{output}");
+        assert!(output.contains("repo/main.stav:1:9"), "{output}");
+    }
+}
+
+#[test]
+fn check_offline_reads_cached_interfaces_by_the_original_url_spelling() {
+    let dir = fixture("offline_cached_url_spellings", &[("repo/.jj/repo", "")]);
+    let cache = dir.join("cache/stav/hosts");
+    fs::create_dir_all(&cache).unwrap();
+    let copy = format!("{{\"checked\":0}}\n{EDITOR}");
+    for url in [
+        "https://example.org",
+        "https://example.org?schema=v2",
+        "https://example.org#schema",
+        "https://schemas_internal.example/v2",
+        "https://example.org:/v2",
+        "https://example.org/%",
+        "https://example.org/%zz",
+        "https://example.org/%20",
+        "https://[2001:db8::1]:00443/v2?x=%zz#%zz",
+    ] {
+        let path = cache.join(format!("{}.stav", blake3::hash(url.as_bytes()).to_hex()));
+        fs::write(&path, &copy).unwrap();
+        fs::write(
+            dir.join("repo/main.stav"),
+            format!("#! host {url}\nimport \"editor/ui\" as ui\ntab_width = ui.width(\"ab\")\n"),
+        )
+        .unwrap();
+        let output = stav(&dir, &["check", "--offline", "repo/main.stav"], "");
+        assert_eq!(output, "status: 0\n--- stdout\n--- stderr\n", "{url}");
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn check_offline_reports_a_url_without_a_copy() {
     let dir = fixture(
         "check_offline_reports_a_url_without_a_copy",

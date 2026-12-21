@@ -11,6 +11,10 @@
 mod embedding {}
 
 #[cfg(doctest)]
+#[doc = include_str!("../../guide/host-interfaces.md")]
+mod host_interfaces {}
+
+#[cfg(doctest)]
 #[doc = include_str!("../../guide/two-phase-hosts.md")]
 mod two_phase_hosts {}
 

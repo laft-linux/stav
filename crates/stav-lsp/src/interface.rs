@@ -19,7 +19,7 @@ use std::{env, process};
 use serde_json::{Value, json};
 use stav::ast::{Expr, Item, Key, Stmt};
 use stav::packages::{reserved_path, reserved_path_on_disk, reserved_spelling};
-use stav::{Diagnostic, Diagnostics, Host, ImportRoot, Loader, RelPath, RootSpec, Span, TokenKind};
+use stav::{Diagnostic, Diagnostics, Host, HostRef, ImportRoot, Loader, RelPath, RootSpec, Span};
 
 /// The largest interface that is read or downloaded, in bytes.
 const MAX_SIZE: u64 = 4 * 1024 * 1024;
@@ -173,77 +173,44 @@ pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
         _ => Path::new("."),
     };
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    if let Some(named) = find_directive(&dir, text)? {
-        return Ok(Some(named));
-    }
-    find_host_file(&dir)
-}
-
-/// Finds the `#! host` directive of a file whose directory is `dir`.
-fn find_directive(dir: &Path, text: &str) -> Result<Option<Named>, NamingError> {
-    let mut leading = true;
-    let mut found = None;
-    for token in stav::lex(text).tokens {
-        match token.kind {
-            TokenKind::Whitespace | TokenKind::Newline | TokenKind::DocComment => {}
-            TokenKind::Comment => {
-                let Some(argument) = host_argument(text, token.span) else {
-                    continue;
-                };
-                let site = Site::Directive(token.span);
-                let error = |diagnostic| NamingError {
-                    site: site.clone(),
-                    diagnostic,
-                };
-                if found.is_some() {
-                    return Err(error(Box::new(
-                        Diagnostic::error("E0729", token.span, "the file names its host twice")
-                            .with_help("remove one of the `#! host` directives"),
-                    )));
-                }
-                if !leading {
-                    return Err(error(Box::new(
-                        Diagnostic::error(
-                            "E0729",
-                            token.span,
-                            "`#! host` stands after the leading lines of the file",
-                        )
-                        .with_help(
-                            "move it to the top of the file, where only comments and blank lines may stand before it",
-                        ),
-                    )));
-                }
-                let written = text[argument.range()].to_owned();
-                let reference = reference(&written, dir, argument).map_err(error)?;
-                found = Some(Named {
-                    reference,
-                    written,
-                    site,
-                });
+    match stav::host_directive(text) {
+        Ok(Some(directive)) => resolve_directive(directive, text, &dir).map(Some),
+        Ok(None) => find_host_file(&dir),
+        Err(diagnostic) => {
+            let span = diagnostic.span;
+            let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[span.end..]
+                .find('\n')
+                .map_or(text.len(), |i| span.end + i);
+            // An invalid first reference takes precedence over a duplicate.
+            if let Ok(Some(first)) = stav::host_directive(&text[..start]) {
+                resolve_directive(first, text, &dir)?;
             }
-            _ => leading = false,
+            Err(NamingError {
+                site: Site::Directive(Span { start, end }),
+                diagnostic: Box::new(diagnostic),
+            })
         }
     }
-    Ok(found)
 }
 
-/// Returns the span of the reference of a comment that is a `#! host`
-/// directive, or `None` when the comment is no such directive.
-fn host_argument(text: &str, comment: Span) -> Option<Span> {
-    if comment.start > 0 && text.as_bytes()[comment.start - 1] != b'\n' {
-        return None;
-    }
-    let line = &text[comment.range()];
-    let words = line.strip_prefix("#! ")?.trim_start();
-    let after = words.strip_prefix("host")?;
-    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let argument = after.trim();
-    let start = comment.end - after.len() + (after.len() - after.trim_start().len());
-    Some(Span {
-        start,
-        end: start + argument.len(),
+fn resolve_directive(
+    directive: stav::HostDirective<'_>,
+    text: &str,
+    dir: &Path,
+) -> Result<Named, NamingError> {
+    let site = Site::Directive(directive.span);
+    let reference =
+        resolve(directive.reference, dir, directive.reference_span).map_err(|diagnostic| {
+            NamingError {
+                site: site.clone(),
+                diagnostic,
+            }
+        })?;
+    Ok(Named {
+        reference,
+        written: text[directive.reference_span.range()].to_owned(),
+        site,
     })
 }
 
@@ -377,89 +344,88 @@ fn host_value(parsed: &stav::Parsed) -> Result<(String, Span), (Span, &'static s
 /// Reads `text`, written at `span` by a file or `stav.host` in `dir`, as a
 /// reference.
 fn reference(text: &str, dir: &Path, span: Span) -> Result<Reference, Box<Diagnostic>> {
-    if is_name(text) {
-        return Ok(Reference::Name(text.to_owned()));
-    }
-    if is_url(text) {
-        return Ok(Reference::Url(text.to_owned()));
-    }
-    if text.starts_with("./") || text.starts_with("../") {
-        let bound = repository(dir).unwrap_or(dir);
-        let joined = dir.join(text);
-        let resolved = joined.canonicalize();
-        let boundary_path = match &resolved {
-            Ok(path) => path.clone(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let target = stav::packages::file_link_paths(&joined)
-                    .last()
-                    .unwrap_or_else(|| joined.clone());
-                // The missing suffix cannot be canonicalized, but an existing
-                // parent may lead outside through a directory link.
-                target
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|parent| {
-                        let real = parent.canonicalize().ok()?;
-                        Some(normalize(&real.join(target.strip_prefix(parent).ok()?)))
-                    })
-                    .unwrap_or_else(|| normalize(&target))
-            }
-            Err(_) => normalize(&joined),
+    resolve(HostRef::parse(text, span)?, dir, span)
+}
+
+fn resolve(reference: HostRef<'_>, dir: &Path, span: Span) -> Result<Reference, Box<Diagnostic>> {
+    let text = match reference {
+        HostRef::Name(name) => return Ok(Reference::Name(name.to_owned())),
+        HostRef::Url(url) => {
+            validate_interface_url(url).map_err(|message| {
+                Box::new(Diagnostic::error("E0729", span, message).with_help(
+                    "use a valid HTTPS server name and optional numeric port, without user information",
+                ))
+            })?;
+            return Ok(Reference::Url(url.to_owned()));
+        }
+        HostRef::Path(path) => path,
+    };
+    let bound = repository(dir).unwrap_or(dir);
+    let joined = dir.join(text);
+    let resolved = joined.canonicalize();
+    let boundary_path = match &resolved {
+        Ok(path) => path.clone(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let target = stav::packages::file_link_paths(&joined)
+                .last()
+                .unwrap_or_else(|| joined.clone());
+            // The missing suffix cannot be canonicalized, but an existing
+            // parent may lead outside through a directory link.
+            target
+                .ancestors()
+                .skip(1)
+                .find_map(|parent| {
+                    let real = parent.canonicalize().ok()?;
+                    Some(normalize(&real.join(target.strip_prefix(parent).ok()?)))
+                })
+                .unwrap_or_else(|| normalize(&target))
+        }
+        Err(_) => normalize(&joined),
+    };
+    if relative_to_directory(&boundary_path, bound).is_none() {
+        let message = match repository(dir) {
+            Some(_) => format!("the path `{text}` leads outside the repository"),
+            None => format!("the path `{text}` leads outside the directory that names it"),
         };
-        if relative_to_directory(&boundary_path, bound).is_none() {
-            let message = match repository(dir) {
-                Some(_) => format!("the path `{text}` leads outside the repository"),
-                None => format!("the path `{text}` leads outside the directory that names it"),
-            };
-            return Err(Box::new(Diagnostic::error("E0729", span, message)));
-        }
-        // Keep the selected spelling for role checks and failed reads. A
-        // missing directory followed by `..` must still fail at lookup.
-        if resolved.is_ok()
-            || !joined
-                .symlink_metadata()
-                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-        {
-            check_referenced_interface(&joined)
-                .map_err(|message| Box::new(Diagnostic::error("E0729", span, message)))?;
-        }
-        return Ok(Reference::Path(resolved.unwrap_or(joined)));
+        return Err(Box::new(Diagnostic::error("E0729", span, message)));
     }
-    let message = match text {
-        "" => "the reference to a host interface is empty".to_owned(),
-        _ => format!("`{text}` is not a reference to a host interface"),
-    };
-    Err(Box::new(Diagnostic::error("E0729", span, message).with_help(
-        "write a name such as `app` or `app/plugin`, a relative path that starts with `./` or `../`, or an `https://` URL without user information",
-    )))
+    // Keep the selected spelling for role checks and failed reads. A
+    // missing directory followed by `..` must still fail at lookup.
+    if resolved.is_ok()
+        || !joined
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+    {
+        check_referenced_interface(&joined)
+            .map_err(|message| Box::new(Diagnostic::error("E0729", span, message)))?;
+    }
+    Ok(Reference::Path(resolved.unwrap_or(joined)))
 }
 
-/// Returns whether `text` is the name of an installed interface: one or
-/// two segments separated by `/`, each matching `[a-z][a-z0-9-]{0,63}`.
-fn is_name(text: &str) -> bool {
-    let is_segment = |segment: &str| {
-        segment.len() <= 64
-            && segment.starts_with(|c: char| c.is_ascii_lowercase())
-            && segment
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    };
-    match text.split_once('/') {
-        Some((app, root)) => is_segment(app) && is_segment(root),
-        None => is_segment(text),
+/// Checks the request URI and TLS server name before a URL selects a cached interface.
+fn validate_interface_url(url: &str) -> Result<(), &'static str> {
+    let uri: ureq::http::Uri = url.parse().map_err(|_| "invalid host interface URL")?;
+    let authority = uri
+        .authority()
+        .ok_or("the host interface URL has no host")?;
+    if authority.as_str().contains('@') {
+        return Err("the host interface URL contains user information");
     }
-}
-
-/// Returns whether `text` is an `https://` URL with a host and without user
-/// information.
-fn is_url(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("https://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.is_empty()
-        && !authority.contains('@')
-        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+    let host = authority.host();
+    // The URI parser returns no port for both an omitted port and an invalid one.
+    if let Some(port) = authority.as_str()[host.len()..].strip_prefix(':')
+        && !port.is_empty()
+        && authority.port().is_none()
+    {
+        return Err("the host interface URL has an invalid port");
+    }
+    let name = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    rustls_pki_types::ServerName::try_from(name)
+        .map_err(|_| "the host interface URL has an invalid server name")?;
+    Ok(())
 }
 
 /// Returns the import root of the file at `path` when it is checked

@@ -457,6 +457,33 @@ fn an_open_interface_reports_its_own_errors() {
 }
 
 #[test]
+fn an_invalid_cached_url_is_reported_at_the_host_field() {
+    let dir = Dir::new();
+    let url = "https://example.org:no/i.stav";
+    let field = format!("host = \"{url}\"");
+    let host_file = dir.file("repo/stav.host", &field);
+    dir.file(
+        &format!(
+            "cache/stav/hosts/{}.stav",
+            blake3::hash(url.as_bytes()).to_hex()
+        ),
+        &format!("{{\"checked\":0}}\n{EDITOR}"),
+    );
+    let text = "tab_width = 2\n";
+    let entry = dir.file("repo/editor.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &entry, text);
+    let items = published(&mut server, &entry);
+    assert_eq!(codes(&items), ["E0729"], "{items}");
+    let location = &items[0]["relatedInformation"][0]["location"];
+    assert_eq!(location["uri"], uri(&host_file));
+    assert_eq!(location["range"]["start"]["character"], 7);
+    assert_eq!(location["range"]["end"]["character"], field.len());
+    assert!(server.requests().is_empty());
+    assert!(server.fetches().is_empty());
+}
+
+#[test]
 fn a_url_without_a_copy_is_downloaded_only_after_the_user_agrees() {
     let dir = Dir::new();
     let text = format!("#! host {URL}\ntab_width = 2\n");

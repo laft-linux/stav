@@ -16,7 +16,7 @@ import "editor/ui" as ui
 tab_width = ui.width("\t")
 ```
 
-A directive is a line comment that starts with `#! ` at the start of a line. To the language it is an ordinary comment, so the application, which checks with its own host, ignores it. Only comments and blank lines may stand before it.
+A directive is a line comment that starts with `#! ` at the start of a line. Only comments and blank lines may stand before it. An application that checks with its own host can ignore the directive or read it to choose a host.
 
 A directory of configuration files can name the interface once instead, in a file named `stav.host`:
 
@@ -47,6 +47,40 @@ A copy of a URL is used for an hour, and then revalidated with a conditional req
 Against an interface, `stav check` and the editor report syntax errors, type errors and the errors of totality. They do not evaluate, because the functions of the interface have no body. Errors that only evaluation finds, such as a refinement that a value fails, come from the application itself. `stav eval`, `stav why` and `stav call` refuse a file that names an interface.
 
 An interface that cannot be found, read or used is [E0727](/reference/error-codes#e0727), reported at the directive. A mistake in naming one is [E0729](/reference/error-codes#e0729).
+
+## Selecting a bundled interface
+
+An application can ship interfaces for several schemas. Call `stav::host_directive` on the entry text before checking it. The result borrows the name, relative path or URL from the text. It also gives the byte span of the directive. A missing directive gives `Ok(None)`. A misplaced or repeated directive, or an unrecognized reference form, gives `E0729`. A relative path must start with `./` or `../`, contain no NUL byte and end in a component other than `.`, `..` or the empty string.
+
+The library recognizes `https://` followed by nonempty text free of whitespace and control characters. For example, it returns `HostRef::Url` for `https://example.org:no/i.stav`. The caller validates the URL with its fetcher during interface lookup. Both `stav check` and the language server report `E0729` for the invalid port at that point.
+
+For example, an editor can accept files that name either its settings interface or its plugin interface. Here it selects the bundled interface by name and checks the entry against its root.
+
+```rust
+use stav::{Diagnostics, Host, HostRef, ImportRoot, MemoryLoader, check, host_directive};
+
+# const SETTINGS: &str = "#! interface 1 stav 0.1.0\n#! root Settings\nstruct Settings { tab_width: Int }\n";
+# const PLUGIN: &str = "#! interface 1 stav 0.1.0\n#! root Plugin\nstruct Plugin { enabled: Bool }\n";
+let entry = "config/entry.stav";
+let text = "#! host editor/plugin\nenabled = true\n";
+let directive = host_directive(text)
+    .map_err(|error| Diagnostics::single(entry.into(), text, error))?
+    .ok_or("the entry must name an interface")?;
+let (file, interface) = match directive.reference {
+    HostRef::Name("editor") => ("settings.stav", SETTINGS),
+    HostRef::Name("editor/plugin") => ("plugin.stav", PLUGIN),
+    _ => return Err("the entry must name a bundled interface".into()),
+};
+
+let loader = MemoryLoader::new().with_file(entry, text);
+let (host, mut root) = Host::from_interface(file, interface, loader)?;
+root.entries.push(entry.into());
+root.import_roots.push(ImportRoot::new("config"));
+check(&host, &root)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`host_directive` reads only the supplied text. An application that accepts path or URL references decides how to resolve them. The directory search for `stav.host` belongs to `stav check` and the language server.
 
 ## The interface file
 

@@ -67,6 +67,7 @@ mod eval;
 mod explain;
 mod format;
 mod host_builder;
+mod host_directive;
 mod host_fn;
 mod interface;
 mod lexer;
@@ -98,6 +99,7 @@ pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;
 pub use host_builder::HostBuilder;
+pub use host_directive::{HostDirective, HostRef, host_directive};
 pub use host_fn::{
     CallCx, Capability, HostError, HostFn, HostFunction, HostValue, StavTy, StavType,
 };

@@ -104,6 +104,23 @@ fn a_second_directive_is_an_error() {
 }
 
 #[test]
+fn an_invalid_path_is_reported_before_a_repeated_directive() {
+    let dir = Dir::new();
+    dir.dir(".jj");
+    let text = "#! host ../i.stav\n#! host other\n";
+    let error = find(&dir.0.join("main.stav"), text).unwrap_err();
+    assert_eq!(
+        error.site,
+        Site::Directive(span_of(text, "#! host ../i.stav"))
+    );
+    assert_eq!(error.diagnostic.span, span_of(text, "../i.stav"));
+    assert_eq!(
+        error.diagnostic.message,
+        "the path `../i.stav` leads outside the repository"
+    );
+}
+
+#[test]
 fn a_directive_inside_a_string_or_indented_is_not_one() {
     let dir = Dir::new();
     dir.dir(".jj");
