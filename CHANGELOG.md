@@ -1,4 +1,42 @@
 
+## [0.5.0](https://github.com/laft-linux/stav/compare/v0.4.0...v0.5.0) - 2026-12-21
+
+### ⛰️  Features
+
+- *(eval)* Let a part's defaults override the parts it includes - ([eb98e4d](https://github.com/laft-linux/stav/commit/eb98e4dbae1a5c8ff43a7e18e07a25f5d15a275c))
+- *(interface)* Expose host directives to embedders - ([b398349](https://github.com/laft-linux/stav/commit/b3983497b4e9cb19188a5e059c0057630922476d))
+- *(lang)* Move files to the next edition with stav fix - ([7c1f82b](https://github.com/laft-linux/stav/commit/7c1f82b500c73f94e0b78742155a7517e231cf21))
+- *(lang)* Bound editions in roots, interfaces and the renderer - ([0b78ecd](https://github.com/laft-linux/stav/commit/0b78ecd15bbb94c71c34bf2204e969db4d913007))
+- *(lang)* Let files of different editions form one program - ([f527e00](https://github.com/laft-linux/stav/commit/f527e00540a241366344d1f595ccf50b34c501b0))
+- *(lang)* [**breaking**] Add a first-class Bytes type - ([e45d0ed](https://github.com/laft-linux/stav/commit/e45d0ed619e6b7dc0ca3fdac46b2701c28e69aca))
+- *(lexer)* [**breaking**] Read the edition directive of every source file - ([5495d7d](https://github.com/laft-linux/stav/commit/5495d7d028d4f28caa888abd8266d98f1327fe46))
+
+  A `#! edition` comment at the top of a file is now
+  a directive, and indented `#!` lines in interface sources are read
+  as directives.
+
+- *(packages)* [**breaking**] Migrate the lock to stav.lock.stav - ([a3b7545](https://github.com/laft-linux/stav/commit/a3b75450b4856d9def7ec8add1c63fefd1a179e9))
+- *(packages)* [**breaking**] Rename the manifest to stav.pkg.stav - ([cbc7d61](https://github.com/laft-linux/stav/commit/cbc7d611699d6e0e74b19d0de9ce87682ba73b0c))
+- *(render)* Write editable Stav source and attribute expressions - ([9f54a4e](https://github.com/laft-linux/stav/commit/9f54a4e8a3ef01b32f680842cc133e69727fdc38))
+- *(render)* Write checked values as canonical Stav source - ([a72397d](https://github.com/laft-linux/stav/commit/a72397d684d6ec5bb931ca8725f5c637966a3897))
+
+### 🐛 Bug Fixes
+
+- *(check)* Expand each type once when collecting default deps - ([5303b8d](https://github.com/laft-linux/stav/commit/5303b8dff5843036fc89046cacdad93c37e4eccf))
+- *(eval)* Name bytes in len errors and price frozen slots first - ([92c9e25](https://github.com/laft-linux/stav/commit/92c9e25ac3042b103e70ed9902f024783d9360da))
+- *(eval)* [**breaking**] Read document fields by their output keys - ([1d5612b](https://github.com/laft-linux/stav/commit/1d5612b288badd161a3550889b1df296c4a7ef12))
+
+  JSON and TOML documents that use a renamed field's
+  source name or supply a hidden field now give err. Use the visible
+  field's declared output key and omit hidden fields. A document field
+  that violates its refinement now stops evaluation with E0803.
+
+- *(packages)* Build path dependency selection on Rust 1.89 - ([5d59571](https://github.com/laft-linux/stav/commit/5d595719c827282be42147a143b3260d1c873601))
+
+### 🧪 Testing
+
+- *(edition)* Freeze the corpus of edition 1 - ([a7122cd](https://github.com/laft-linux/stav/commit/a7122cd7e65f7b91a09b66d590c7dfd9b4eb4c4f))
+
 ## [0.4.0](https://github.com/laft-linux/stav/compare/v0.3.0...v0.4.0) - 2026-12-11
 
 ### ⛰️  Features
