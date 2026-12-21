@@ -1,0 +1,4 @@
+struct S { a: Int = 0, check self.a > 0 : "`a` must be above 0, not #{self.a}" }
+struct Root { s: S = mk(), b: Int = 0 }
+
+fn mk() -> S = S {}

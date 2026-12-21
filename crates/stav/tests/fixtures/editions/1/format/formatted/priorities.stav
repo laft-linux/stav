@@ -1,0 +1,25 @@
+## An image allowlist that deployments narrow down.
+struct Service {
+  image:  Str
+  ports:  List<Int> = [80]
+  args:   List<Str> = []
+  labels: Map<Str, Str> = {}
+}
+
+struct Root {
+  services: Map<Str, Service> = {} block service
+  env:      Map<Str, Str> = { LOG_LEVEL = "info", PATH = "/bin" }
+  ports:    List<Int> = [22, 80, 443]
+}
+
+service web {
+  image = "nginx:1"
+  ports = [8080]
+}
+
+services.web      = absent
+services.db.image = force("postgres:16")
+services.db.ports = remove(22)
+env               = exact({ PATH = "/usr/bin" })
+ports             = force(remove(22))
+ports             = default(remove(80))

@@ -1,0 +1,4 @@
+struct S { a: Int = 0, b: Int = 0, check self.a > 0 : "ten over #{10 / self.b}" }
+struct Root { s: S }
+
+s = S {}

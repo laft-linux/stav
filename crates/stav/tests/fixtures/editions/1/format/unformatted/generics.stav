@@ -1,0 +1,7 @@
+struct Box <T> { v: T }
+
+fn unbox <T> ( b : Box<T> ) -> T = b.v
+
+type Pair<T> = Map<Str,T>
+
+struct Root { a: Int = unbox(Box {v=1}), b: Pair<Str> = {x="y"} }

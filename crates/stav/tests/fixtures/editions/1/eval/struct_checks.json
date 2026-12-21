@@ -1,0 +1,1 @@
+{"jobs":[{"check":0,"name":"dump"},{"check":0,"name":"fsck"}],"services":{"cron":{"exec":[],"kind":"longrun"},"ssh":{"exec":null,"kind":"oneshot"},"web":{"exec":["nginx","-g","daemon off;"],"kind":"longrun"}},"tools":{"tar":{"check":0,"name":"tar"}}}

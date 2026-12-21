@@ -1,0 +1,1 @@
+{"b":{"cargo":{"k":5,"n":7}},"bound":{"host":"a","port":5},"called":{"host":"a","port":5},"d":{"url":"https://example.org/tool-9.tar.gz","version":"9"},"l":[{"host":"a","port":1}],"literal":{"host":"a","port":5},"m":{"a":{"host":"a","port":8}},"same":true}

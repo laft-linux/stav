@@ -1,0 +1,1 @@
+{"pkgs":{"complete":{"source":{"sha256":"abc","url":"mirror"},"version":"broken"},"partial":{"source":{"sha256":"abc","url":"u/1"},"version":"1"}}}

@@ -1,0 +1,11 @@
+struct Root { theme: Str = "plain" }
+
+fn toolkit() -> Part<Root> = part { theme = default("light") }
+fn framework() -> Part<Root> = part {
+  include toolkit()
+  theme = default("dark")
+}
+fn blue() -> Part<Root> = part { theme = default("blue") }
+
+include framework()
+include blue()

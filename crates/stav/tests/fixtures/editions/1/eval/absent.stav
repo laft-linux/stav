@@ -1,0 +1,24 @@
+#! render json
+struct Svc { image: Str = "latest", port: Int = 80 }
+struct Root {
+  services:     Map<Str, Svc> = {} block service
+  kept:         Map<Str, Svc> = {}
+  env:          Map<Str, Str> = { A = "1", B = "2" }
+  merged:       Map<Str, Str> = { A = "1", B = "2" }
+  from_literal: Map<Str, Int> = {}
+  opt:          Map<Str, Option<Int>> = { a = first([1]), b = none }
+}
+
+service web { image = "nginx" }
+services.web = absent
+
+service db { image = "db", port = force(5432) }
+services.db = absent
+
+kept.a       = absent
+kept.a.image = "i"
+
+env          = { A = absent }
+merged       = { A = "x", B = absent }
+from_literal = { k = absent, n = 2 }
+opt          = { a = absent, b = absent, c = none }

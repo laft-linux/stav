@@ -21,6 +21,8 @@
 //! `#! implicit <Struct>` for implicit reference targets named by the keys
 //! of the root field `users`, `#! render <format>...` for the formats of
 //! the snapshot, JSON by default, and `#! steps <n>` for the step limit.
+//! A line `#! edition <N>` sets no option. It starts the file
+//! `main.stav` as the edition directive of that file.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,7 +83,10 @@ fn fixture(text: &str) -> Fixture {
         match &mut current {
             Some((_, _, body)) => body.push_str(line),
             None => {
-                let Some(option) = line.strip_prefix("#! ") else {
+                let Some(option) = line
+                    .strip_prefix("#! ")
+                    .filter(|option| option.split_whitespace().next() != Some("edition"))
+                else {
                     current = Some(("file".to_owned(), "main.stav".to_owned(), line.to_owned()));
                     continue;
                 };

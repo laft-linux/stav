@@ -1,0 +1,1 @@
+{"system":{"hostname":"forge","services":{"console":{"enable":true,"exec":["/sbin/console"]},"gateway":{"enable":true,"exec":["/usr/bin/gateway","-D"]}}}}

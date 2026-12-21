@@ -1,0 +1,1 @@
+{"env":{"LOG_LEVEL":"info","WITH SPACE":"yes"},"kernel":{"modules":["virt-host","pci-passthru"],"params":{"quiet":""}},"levels":["debug","info","warn"],"limits":{"debug":1,"info":2,"warn":3},"tunables":{"mem.reclaim":10,"net.forwarding":1}}

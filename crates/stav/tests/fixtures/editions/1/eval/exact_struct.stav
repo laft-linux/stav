@@ -1,0 +1,24 @@
+#! render json
+struct Inner { a: Int = 1, b: Int = 2 }
+struct Root {
+  s:           Inner = Inner { a = 10 }
+  t:           Inner = Inner { a = 10 }
+  late:        Inner
+  plain:       Int = 1
+  late_scalar: Int
+}
+
+fn mk(a: Int) -> Inner = Inner { a = a, b = 20 }
+
+s           = Inner { b = 200 }
+s           = exact(Inner { a = 100 })
+t           = exact(Inner { a = 100 })
+t           = Inner { b = 200 }
+late        = default(mk(1))
+late        = exact(Inner { a = 5 })
+plain       = default(2)
+plain       = exact(3)
+late_scalar = default(f(self.plain))
+late_scalar = exact(4)
+
+fn f(x: Int) -> Int = x

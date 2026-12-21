@@ -1,0 +1,19 @@
+type Build =
+  | native(features: List<Str> = [])
+  | script(target: Str = "all")
+
+struct Job {
+  build: Build
+  timeout: Int = 600
+}
+
+struct Root { jobs: Map<Str, Job> = {} block job }
+
+job finder {
+  build native { features = ["simd"] }
+}
+
+job hello {
+  build script { }
+  timeout = 60
+}

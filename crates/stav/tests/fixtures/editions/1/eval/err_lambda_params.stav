@@ -1,0 +1,2 @@
+fn apply(f: Fn(Int where 1..) -> Int, n: Int) -> Int = f(n)
+struct Root { a: Int = apply(fn(x) = x, 0), b: Int = apply(fn(x: Int) = x, 0) }

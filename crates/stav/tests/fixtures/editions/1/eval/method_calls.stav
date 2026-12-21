@@ -1,0 +1,18 @@
+struct Root {
+  port: Int = 80
+  a: Int = [1].first()
+  b: Int = "ab".len()
+  c: Int = 5.double()
+  d: Int = 8.sub(by = 3)
+  e: Int = [1, 2].len().double()
+  f: Int = sub(8, by = 3)
+  g: Int = [3][0].double()
+  h: Str = "x".replace("x", "y")
+  i: List<Int> = [1, 2].map(fn(x: Int) = x.double())
+  j: Int = let first = "shadowed" in self.i.first()
+  k: Int = [3, 1, 2].sort()
+}
+fn double(n: Int) -> Int = n * 2
+fn first(xs: List<Int>) -> Int = xs[0]
+fn sub(n: Int, by: Int = 1) -> Int = n - by
+fn sort(xs: List<Int>) -> Int = xs[0]

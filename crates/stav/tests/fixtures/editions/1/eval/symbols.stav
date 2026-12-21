@@ -1,0 +1,8 @@
+#! symbol Pkg pkg words strings
+struct Root {
+  packages: Set<Pkg> = []
+  primary:  Pkg = pkg("Default")
+  names:    List<Str> = []
+}
+packages = [Editor, finder:static, compiler@19.1:static, pkg("2FA"), "Shell", editor]
+names = [for p in toList(self.packages) -> "#{p}"]

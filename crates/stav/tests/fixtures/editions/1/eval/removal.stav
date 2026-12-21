@@ -1,0 +1,26 @@
+#! render json
+struct Root {
+  ports:          List<Int> = [80, 443]
+  hosts:          List<Str> = []
+  hosts_d:        List<Str> = ["a", "b"]
+  forced:         List<Int> = [1, 2]
+  tags:           Set<Str> = []
+  levels:         Set<Int> = [1, 2]
+  missed:         List<Int> = [1]
+  absent_element: List<Str> = ["x"]
+  by_name:        Map<Str, List<Int>> = {}
+}
+
+ports          = remove(80)
+hosts          = ["a", "b"]
+hosts          = remove("a")
+hosts_d        = remove("b")
+forced         = remove(1)
+tags           = ["web", "api"]
+tags           = remove("web")
+levels         = remove(2)
+missed         = remove(9)
+absent_element = remove("y")
+by_name.k      = [1, 2]
+by_name.k      = remove(1)
+by_name.gone   = remove(1)

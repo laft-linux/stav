@@ -1,0 +1,22 @@
+struct Root {
+  x:          Int = 1
+  k:          Str = "a"
+  cfg:        Cfg
+  by_name:    List<Int> = [1, 2]
+  late_ports: List<Int> = []
+  tags:       Set<Str> = ["a", "b"]
+}
+
+struct Cfg { ports: List<Int> = [22, 80] }
+
+fn mk(x: Int) -> Cfg = Cfg { ports = [x] }
+
+cfg        = default(mk(self.x))
+cfg.ports  = remove(22)
+cfg.ports  = remove(self.x)
+by_name    = [self.x]
+by_name    = remove(1)
+late_ports = [self.x, 5]
+late_ports = remove(1)
+tags       = remove(self.k)
+tags       = remove(self.k)

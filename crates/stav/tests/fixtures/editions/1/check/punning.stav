@@ -1,0 +1,12 @@
+struct Heading { level: Int, title: Str, tag: Str = "none" }
+struct Root {
+  a: Heading = Heading { level, title }
+  b: List<Heading> = [Heading { level = 2, title }, Heading { title, level }]
+  c: Heading = make(3)
+  r: R = R { n }
+}
+struct R { n: Int where 1.. = 1 }
+let level = 1
+let title = "t"
+let n = 2
+fn make(level: Int) -> Heading = let title = "made" in Heading { level, title }

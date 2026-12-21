@@ -1,0 +1,9 @@
+#! render json
+struct Box { o: Option<Str>, n: Int = 0 }
+struct Root { k: Str = "x", cfg: Box }
+
+fn mk(k: Str) -> Box = Box { o = first([k]), n = 3 }
+
+cfg   = default(mk(self.k))
+cfg   = exact(Box { o = none, n = 5 })
+cfg.n = 7

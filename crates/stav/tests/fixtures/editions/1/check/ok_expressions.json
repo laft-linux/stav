@@ -1,0 +1,1 @@
+{"data":[1,"two",3,[true]],"level":"warn","maybe":3,"names":["a","b","d"],"point":{"x":1,"y":-3},"points":[{"x":1,"y":2},{"x":3,"y":0}],"ratio":2.5,"scores":{"a":1,"b":1,"d":1},"tags":["debug","warn"],"text":"level warn 3 13 23 big"}

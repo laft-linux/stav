@@ -1,0 +1,11 @@
+#! render json toml yaml
+struct Headers {
+  ## Read by `url`, and shown by no output.
+  hidden base: Str = "https://example.org"
+  content_type: Str as "Content-Type" = "text/plain"
+  url: Str = "#{self.base}/index.html"
+  check self.base != "" : "a base is needed"
+}
+struct Empty { hidden only: Int = 1 }
+struct Root { headers: Headers, more: List<Headers> = [Headers {}], empty: Empty = Empty {} }
+headers.content_type = "application/json"

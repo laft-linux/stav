@@ -1,0 +1,2 @@
+# The frozen edition corpora are compared byte for byte with their hashes.
+crates/stav/tests/fixtures/editions/** -text

@@ -1,0 +1,13 @@
+struct Root { x: Float = 1.0, y: Float = 1.0, p: Path = ./q }
+fn toolkit() -> Part<Root> = part {
+  x = default(0.0)
+  y = default(-0.0)
+  p = default(./a/b)
+}
+fn framework() -> Part<Root> = part {
+  include toolkit()
+  x = default(-0.0)
+  y = default(0.0)
+  p = default(./a/./b)
+}
+include framework()

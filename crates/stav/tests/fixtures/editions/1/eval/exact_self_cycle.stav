@@ -1,0 +1,8 @@
+struct Root { a: Int = 0, b: Int = 0, cycle: List<Int> = [] }
+fn f(x: Int) -> Int = x
+fn g(x: Int) -> Int = x
+a     = f(self.b)
+b     = g(self.a)
+a     = exact(1)
+cycle = [1]
+cycle = default(remove(len(self.cycle)))

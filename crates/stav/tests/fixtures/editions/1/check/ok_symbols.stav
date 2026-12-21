@@ -1,0 +1,11 @@
+#! symbol Pkg pkg words
+#! symbol Spdx spdx strings
+struct Root {
+  packages: Set<Pkg> = []
+  license: List<Spdx> = []
+  names: List<Str> = []
+}
+packages = [editor, compiler@19.1:static, pkg("2fa"), finder:static]
+license = [MIT, "Apache-2.0", spdx("0BSD")]
+names = ["#{editor_pkg()}"]
+fn editor_pkg() -> Pkg = editor

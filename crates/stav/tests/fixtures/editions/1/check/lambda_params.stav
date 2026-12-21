@@ -1,0 +1,17 @@
+struct Root {
+  xs: List<Int> = [4, 1, 3]
+  a: List<Int> = filter(self.xs, fn(x) = x > 1)
+  b: List<Int> = self.xs.filter(fn(x) = x > 1)
+  c: Int = fold(self.xs, 0, fn(acc, x) = acc + x)
+  d: List<Str> = map(self.xs, fn(x: Int) = toStr(x))
+  e: Bool = any(self.xs, fn(x) -> Bool = x == 3)
+  f: Int = add(fn(x) = x * 2, 3)
+  g: Int = let inc: Fn(Int) -> Int = fn(x) = x + 1 in inc(41)
+  h: Int = let fs: List<Fn(Int) -> Int> = [fn(x) = x + 1, fn(x) = x * 3] in fs[1](4)
+  i: List<Int> = nest(fn(x) = map([x], fn(y) = x + y))
+  j: List<Int> = values(mapValues({ a = 1, b = 2 }, fn(k, v) = v * 2))
+  k: Int = fold([S { n = 1 }, S { n = 2 }], S { n = 0 }, fn(acc, x) = S { n = acc.n + x.n }).n
+}
+struct S { n: Int }
+fn add(f: Fn(Int) -> Int, n: Int) -> Int = f(n)
+fn nest(f: Fn(Int) -> List<Int>) -> List<Int> = f(1)

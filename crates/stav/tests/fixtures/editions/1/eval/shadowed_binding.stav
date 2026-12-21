@@ -1,0 +1,8 @@
+#! symbol Pkg pkg
+#- file main.stav
+type Level = debug | warn | error
+struct Root { log_level: Level = debug, packages: List<Pkg> = [] }
+let warn = 1
+fn ripgrep() -> Int = 1
+log_level = warn
+packages = [ripgrep, pkg("0ad")]

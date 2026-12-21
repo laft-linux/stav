@@ -1,0 +1,20 @@
+#! render json
+struct Root {
+  lower:       List<Int> = []
+  equal:       List<Int> = [1, 2]
+  higher:      List<Int> = [1, 2]
+  raised:      List<Int> = [1, 2]
+  via_default: List<Int> = [1, 2]
+  at_exact:    List<Int> = [1, 2]
+}
+
+lower       = [3]
+lower       = default(remove(3))
+equal       = [3]
+equal       = remove(1)
+higher      = remove(1)
+higher      = force([3, 4])
+raised      = force(remove(2))
+via_default = default(remove(1))
+at_exact    = exact([1, 2, 3])
+at_exact    = exact(remove(1))

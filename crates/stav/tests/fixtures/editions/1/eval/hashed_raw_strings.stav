@@ -1,0 +1,11 @@
+#- file main.stav
+struct Root { pattern: Str = "", script: Str = "", text: Str = "", ends: Str = "" }
+let pattern = r#"^"[^"]*"$"#
+let script = r#"""
+  printf '%s\n' """quoted"""
+  """#
+let text = r##"a "# b"##
+pattern = pattern
+script = script
+text = text
+ends = trimEnd("  a \t\n")

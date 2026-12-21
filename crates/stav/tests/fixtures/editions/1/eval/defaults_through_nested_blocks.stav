@@ -1,0 +1,14 @@
+struct Inner { v: Str = "none", w: Str = "none" }
+struct Root { inner: Inner = Inner {} }
+
+fn tool() -> Part<Inner> = part {
+  v = default("tool")
+  w = default("tool")
+}
+fn outer() -> Part<Root> = part {
+  inner { include tool() }
+  inner.v = default("outer")
+}
+
+inner { include tool() }
+include outer()

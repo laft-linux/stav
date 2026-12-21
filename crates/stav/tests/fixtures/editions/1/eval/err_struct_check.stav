@@ -1,0 +1,12 @@
+type ServiceKind = longrun | oneshot
+struct Service {
+  kind: ServiceKind = longrun
+  exec: Option<List<Str>>
+  check self.kind != longrun || self.exec != none : "a longrun needs `exec`"
+  check self.kind == oneshot || self.exec != none : "give a longrun `exec`"
+}
+struct Root { services: Map<Str, Service> = {} block service }
+
+service db { kind = longrun }
+service web { kind = oneshot }
+services.cache = default({})

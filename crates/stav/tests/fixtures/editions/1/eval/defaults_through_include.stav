@@ -1,0 +1,86 @@
+#- file main.stav
+import "./lib/app.stav" as app
+import "./lib/toolkit.stav" as toolkit
+import "./lib/framework.stav" as framework
+struct Root {
+  app:      app.App = app.App {}
+  user:     app.App = app.App {}
+  both:     app.App = app.App {}
+  swapped:  app.App = app.App {}
+  repeated: app.App = app.App {}
+  shared:   app.App = app.App {}
+  shown:    app.App = app.App {}
+  hidden:   app.App = app.App {}
+  safe:     app.App = app.App {}
+}
+app { include framework.preset() }
+user {
+  include framework.preset()
+  theme = "contrast"
+}
+both {
+  include toolkit.preset()
+  include framework.preset()
+}
+swapped {
+  include framework.preset()
+  include toolkit.preset()
+}
+repeated {
+  for i in [1, 2] {
+    include framework.preset()
+  }
+  include toolkit.preset()
+}
+shared {
+  include toolkit.shared
+  include framework.onShared()
+}
+shown { include framework.shown() }
+hidden { include framework.hidden() }
+safe { include framework.overFailing() }
+#- file lib/app.stav
+struct S { x: Int = 0 }
+struct App {
+  theme:    Str = "plain"
+  features: List<Str> = []
+  o:        Option<S>
+  zero:     Int = 0
+}
+#- file lib/toolkit.stav
+import "./app.stav" as app
+let shared: Part<app.App> = part {
+  theme = default("light")
+  features = ["shared"]
+}
+fn preset() -> Part<app.App> = part {
+  theme = default("light")
+  features = ["toolkit"]
+}
+fn hidden() -> Part<app.App> = part { o = default(none) }
+fn shown() -> Part<app.App> = part { o.x = default(1) }
+fn failing() -> Part<app.App> = part { theme = default("#{1 / self.zero}") }
+#- file lib/framework.stav
+import "./app.stav" as app
+import "./toolkit.stav" as toolkit
+fn preset() -> Part<app.App> = part {
+  include toolkit.preset()
+  theme = default("dark")
+  features = ["framework"]
+}
+fn onShared() -> Part<app.App> = part {
+  include toolkit.shared
+  theme = default("dark")
+}
+fn shown() -> Part<app.App> = part {
+  include toolkit.hidden()
+  o.x = default(1)
+}
+fn hidden() -> Part<app.App> = part {
+  include toolkit.shown()
+  o = default(none)
+}
+fn overFailing() -> Part<app.App> = part {
+  include toolkit.failing()
+  theme = default("dark")
+}

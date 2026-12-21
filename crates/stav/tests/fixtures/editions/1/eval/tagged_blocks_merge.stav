@@ -1,0 +1,17 @@
+#! render json toml yaml
+type Build =
+  | native(features: List<Str> = [], bins: List<Str> = [])
+  | script(target: Str = "all")
+
+struct Job { build: Build }
+
+struct Root { jobs: Map<Str, Job> = {} block job }
+
+job a { build native { features = ["a"] } }
+job a { build native { features = ["b"], bins = ["finder"] } }
+
+job b {
+  build native { features = ["dropped"] }
+  build script { }
+  build = force(script(target = "x"))
+}

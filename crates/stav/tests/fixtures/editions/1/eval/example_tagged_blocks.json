@@ -1,0 +1,1 @@
+{"jobs":{"finder":{"build":{"native":{"features":["simd"]}},"timeout":600},"hello":{"build":{"script":{"target":"all"}},"timeout":60}}}

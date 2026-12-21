@@ -1,0 +1,1 @@
+{"servers":{"admin":{"env":{"RUST_LOG":"info"},"name":"admin","replicas":1},"api":{"env":{"RUST_LOG":"info"},"name":"api","replicas":8}}}

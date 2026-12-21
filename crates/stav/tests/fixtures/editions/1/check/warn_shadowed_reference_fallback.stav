@@ -1,0 +1,7 @@
+#- file main.stav
+struct Job { after: List<Ref<Job>> = [] }
+struct Root { jobs: Map<Str, Job> = {} block job }
+fn db() -> Part<Root> = part { job db {} }
+include db()
+job db {}
+job api { after = [db] }

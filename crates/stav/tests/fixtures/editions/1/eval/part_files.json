@@ -1,0 +1,1 @@
+{"hosts":["db.internal","cache.internal","last"],"services":{"gateway":{"enabled":true,"exec":["/usr/bin/gateway","-p","2222"]},"scheduler":{"enabled":false,"exec":["/usr/bin/scheduler"]}}}

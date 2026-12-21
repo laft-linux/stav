@@ -1,0 +1,1 @@
+{"system":{"boot":{"kernel":"kernel-lts","modules":["disk","usb_host"]},"fs":{"/":{"device":"UUID=3f1c2a8e","fstype":"ext4"}}}}

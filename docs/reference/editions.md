@@ -77,3 +77,25 @@ A file never has to move to a newer edition. When it should, [`stav fix`](/refer
 | Edition | Changes |
 | --- | --- |
 | 1 | The language that this documentation describes. Every file without a directive is of edition 1. |
+
+## How the language changes
+
+A release of Stav never changes what a file of a released edition means. A change of meaning, such as a new keyword, an operator or built-in that computes something else, or a new rule for merging, waits for the next edition, and a file takes it only when it moves to that edition. A new built-in needs no edition, because a binding of the same name shadows it.
+
+Bugs are fixed in place. When Stav does something that contradicts the documentation of an edition, or breaks a guarantee of the language such as totality or determinism, the fix applies to every edition, and old files do not keep the bug. Such a fix is a breaking change, and the release notes name it.
+
+Every edition has to be maintained for good, and every program that wants it has to move its files, so editions are few and gather many changes:
+
+- An edition is cut only when an accepted design decision gathers the changes that wait for it. No calendar sets when one comes, and at most one edition is cut in a year.
+- Editions are never removed. Every release reads every edition that an earlier release read, with the same meaning.
+- A release that adds an edition is not a breaking release, because no existing file changes its meaning.
+
+A release that adds an edition ships all of these:
+
+- Its row in the table above, which lists every change. Each change has a test program that gives a different result in the two editions.
+- For every change that can alter the value of a program or make it fail, a rewrite that moves a file to the new edition and keeps its value. Where no rewrite keeps the value, an error names a form that means the same in both editions, so that the file can be rewritten before it moves. A change that only turns an error into a value needs neither, because no program that evaluated relied on the error.
+- A test that moves every program of the frozen corpus of the previous edition to the new edition and finds that each one keeps its value or reports only the errors that ask for a rewrite by hand.
+- The frozen corpus of the new edition.
+- A guide page that lists the changes and how to move a file, the entries of new error codes, and highlighting for the syntax of the new edition.
+
+The frozen corpus of an edition is a copy of the test programs of Stav that check under it, taken when the edition is released, with the value of every program and the code and location of every error. It never changes afterwards, except that a breaking fix of a bug updates the recorded results of the programs whose results it changes, and its release notes name them. Every later release must evaluate each of its programs to the same value, or report the same errors at the same places, and a list of hashes kept beside the corpus makes any edit to it fail the test. Messages and help are not frozen, because they may improve in any release.

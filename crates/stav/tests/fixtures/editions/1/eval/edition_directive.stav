@@ -1,0 +1,6 @@
+#! render json
+#! edition 1
+struct Root { half: Int, keys: Map<Str, Int> = {} }
+
+half       = 7 / 2
+keys.probe = 1

@@ -1,0 +1,12 @@
+struct A { x: Int = 0 }
+struct Root { a: A = A {}, b: A = A {} }
+
+let shared: Part<A> = part { x = default(1) }
+
+fn framework() -> Part<Root> = part {
+  a { include shared }
+  b.x = default(2)
+}
+
+b { include shared }
+include framework()

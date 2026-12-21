@@ -55,7 +55,10 @@ fn program(text: &str, moved: &BTreeMap<PathBuf, String>) -> (Host, RootSpec, Li
             body.push_str(line);
             continue;
         }
-        let Some(option) = line.strip_prefix("#! ") else {
+        let Some(option) = line
+            .strip_prefix("#! ")
+            .filter(|option| option.split_whitespace().next() != Some("edition"))
+        else {
             current = Some(("file".to_owned(), "main.stav".to_owned(), line.to_owned()));
             continue;
         };
@@ -245,6 +248,39 @@ fn every_fixture_program_moves_to_the_next_edition_with_its_value() {
             .or_insert(0) += 1;
     }
     assert!(counts.get("Moved").is_some_and(|n| *n > 100), "{counts:?}");
+}
+
+/// Returns the result that the frozen corpus records beside the program at
+/// `path`, as [`outcome`] gives it.
+fn recorded(path: &Path) -> Result<String, Vec<String>> {
+    if let Ok(json) = fs::read_to_string(path.with_extension("json")) {
+        return Ok(json.strip_suffix('\n').unwrap_or(&json).to_owned());
+    }
+    let errors = fs::read_to_string(path.with_extension("errors"))
+        .unwrap_or_else(|_| panic!("{} has no recorded result", path.display()));
+    let mut codes: Vec<String> = errors
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+    codes.sort_unstable();
+    Err(codes)
+}
+
+#[test]
+fn every_frozen_program_moves_to_the_next_edition_from_its_recorded_result() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editions/1");
+    let programs = fixture_programs(&base);
+    assert!(programs.len() > 100, "{} programs", programs.len());
+    for (name, text) in programs {
+        let (host, root, limits) = program(&text, &BTreeMap::new());
+        let checked =
+            check(&host, &root).unwrap_or_else(|e| panic!("{name} no longer checks:\n{e}"));
+        let now = outcome(&checked, &limits)
+            .map_err(|codes| codes.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(now, recorded(&base.join(&name)), "{name}");
+        assert_ne!(assert_moves(&name, &text), Move::Unchecked, "{name}");
+    }
 }
 
 /// Checks the program of `text`, in the format of the fixture tests, and
