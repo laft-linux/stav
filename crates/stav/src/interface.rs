@@ -11,7 +11,7 @@ use crate::check::decls::TypeItem;
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::host_builder::{RegisteredType, Registry};
 use crate::host_fn::{HostError, StavTy};
-use crate::lexer::lex;
+use crate::lexer::{directive, lex};
 use crate::span::Span;
 use crate::token::TokenKind;
 use crate::{
@@ -722,8 +722,9 @@ fn refuse_directives(name: &str, source: &str) -> Result<(), HostError> {
     }
 }
 
-/// A directive: a line comment that starts with `#! ` at the start of a
-/// line, as its span and its words.
+/// A directive, as its span and its words. It is a line comment that
+/// starts with `#! ` and is the first thing on its line after any spaces
+/// and tabs.
 struct Directive<'a> {
     span: Span,
     words: Vec<&'a str>,
@@ -735,9 +736,8 @@ fn directives(text: &str) -> Vec<Directive<'_>> {
         .tokens
         .iter()
         .filter(|token| token.kind == TokenKind::Comment)
-        .filter(|token| token.span.start == 0 || text[..token.span.start].ends_with('\n'))
         .filter_map(|token| {
-            let rest = token.text(text).strip_prefix("#! ")?;
+            let rest = directive(text, token.span)?;
             Some(Directive {
                 span: token.span,
                 words: rest.split_whitespace().collect(),

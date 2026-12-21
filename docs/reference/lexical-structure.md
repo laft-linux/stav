@@ -28,7 +28,7 @@ A `#` outside a string starts a comment that runs to the end of the line.
 let port = 8080 # Trailing comments are fine too.
 ```
 
-A comment that starts with `#! ` at the start of a line is a directive, such as `#! host editor`, which names the [host interface](/guide/host-interfaces) of a file. To the language it is an ordinary comment, and tools read it.
+A comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs, is a directive. Indentation never decides whether a comment is a directive, so formatting a file never changes which of its comments are directives. `#! edition 1` among the leading lines declares the [edition](/reference/editions) of the file, which the language reads before the rest of the file. Every other directive, such as `#! host editor`, which names the [host interface](/guide/host-interfaces) of a file, is an ordinary comment to the language, and tools read it.
 
 A comment that starts with `##` followed by a space or the end of the line is a doc comment. Consecutive doc comment lines form one block, which documents the `struct`, `type`, `fn`, top-level `let`, field or variant that directly follows it. Only `##` lines may stand between the block and its item. A blank line or any other comment, including one that starts with `###`, ends the block. A block that documents nothing, because it ends before its item or stands before something else such as a statement or the end of the file, is warning [W0101](/reference/error-codes#w0101). Doc comments are Markdown. Tools such as a language server or a host program can show them next to the item they describe.
 

@@ -12,6 +12,7 @@
 
 use std::fmt;
 
+use crate::edition::Edition;
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 
@@ -164,6 +165,9 @@ pub enum NodeKind {
 #[derive(Debug, Clone)]
 pub struct SyntaxTree {
     source: Box<str>,
+    /// The edition of the source, or `None` when its directive cannot be
+    /// read.
+    edition: Option<Edition>,
     tokens: Vec<Token>,
     token_parents: Vec<usize>,
     nodes: Vec<NodeData>,
@@ -190,6 +194,14 @@ impl SyntaxTree {
     /// Returns every token in source order, including trivia.
     pub(crate) fn tokens(&self) -> impl Iterator<Item = SyntaxToken<'_>> {
         (0..self.tokens.len()).map(|index| SyntaxToken { tree: self, index })
+    }
+
+    /// Returns the edition of the source: the edition of its directive, or
+    /// the first edition when it has none. Returns `None` when the directive
+    /// cannot be read, and the source was then parsed under the first
+    /// edition.
+    pub(crate) fn edition(&self) -> Option<Edition> {
+        self.edition
     }
 
     /// Returns the root node, which covers the whole source text.
@@ -516,7 +528,12 @@ impl Builder {
     /// # Panics
     ///
     /// Panics if no node was finished, because every tree has a root.
-    pub(crate) fn finish(mut self, source: &str, tokens: Vec<Token>) -> SyntaxTree {
+    pub(crate) fn finish(
+        mut self,
+        source: &str,
+        tokens: Vec<Token>,
+        edition: Option<Edition>,
+    ) -> SyntaxTree {
         let root = self
             .nodes
             .len()
@@ -529,6 +546,7 @@ impl Builder {
         SyntaxTree {
             root,
             source: source.into(),
+            edition,
             tokens,
             token_parents: self.token_parents,
             nodes: self.nodes,

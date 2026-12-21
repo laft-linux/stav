@@ -52,6 +52,7 @@ use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
 use self::totality::{CallGraph, Node};
 use self::types::{StructId, SumId, TypeId, Types};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource, Severity};
+use crate::edition::Edition;
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
 
@@ -243,6 +244,21 @@ impl Checked {
             .files
             .get(file.index())
             .map(|f| f.parsed.tree.root().text())
+    }
+
+    /// Returns the edition of a file of the program, or `None` when the
+    /// program has no such file or the file's directive is repeated or
+    /// cannot be read.
+    ///
+    /// Every file has an edition, the files that the host serves included:
+    /// the one its `#! edition` directive declares, or the first edition
+    /// when it has none. Only [`analyze`] keeps a file whose directive
+    /// cannot be read.
+    pub fn edition(&self, file: FileId) -> Option<Edition> {
+        self.program
+            .files
+            .get(file.index())
+            .and_then(|f| f.parsed.tree.edition())
     }
 
     /// Returns every input the program was read from, once each and ordered
@@ -542,6 +558,8 @@ fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
 }
 
 /// Checks a loaded file graph, including any diagnostics recorded while loading it.
+/// A file whose edition directive cannot be read reports the errors of its
+/// directives alone.
 fn check_loaded(
     host: &Host,
     root: &RootSpec,
@@ -551,15 +569,12 @@ fn check_loaded(
     check_extra: impl FnOnce(&mut Checker<'_>),
 ) -> Checked {
     for (i, file) in program.files.iter().enumerate() {
-        let id = Some(FileId::new(i));
-        let syntax = file
-            .parsed
-            .diagnostics
-            .iter()
-            .cloned()
-            .chain(file.parsed.file().validate(file_kind(file.role)));
-        found.extend(syntax.map(|diagnostic| FileDiagnostic {
-            file: id,
+        let mut syntax = file.parsed.diagnostics.clone();
+        if file.parsed.tree.edition().is_some() {
+            syntax.extend(file.parsed.file().validate(file_kind(file.role)));
+        }
+        found.extend(syntax.into_iter().map(|diagnostic| FileDiagnostic {
+            file: Some(FileId::new(i)),
             diagnostic,
         }));
     }
@@ -568,6 +583,9 @@ fn check_loaded(
         .any(|d| d.diagnostic.severity == Severity::Error);
     if root.unique_attributes {
         for (i, file) in program.files.iter().enumerate() {
+            if file.parsed.tree.edition().is_none() {
+                continue;
+            }
             let repeated = crate::ast::repeated_attributes(file.parsed.file());
             found.extend(repeated.into_iter().map(|diagnostic| FileDiagnostic {
                 file: Some(FileId::new(i)),

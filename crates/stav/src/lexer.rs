@@ -34,6 +34,7 @@
 //! An interpolation inside a multi-line string may span several lines.
 
 use crate::diagnostic::Diagnostic;
+use crate::edition::{self, Edition};
 use crate::span::Span;
 use crate::token::{Token, TokenKind};
 
@@ -73,11 +74,35 @@ pub(crate) fn single_token(text: &str) -> Option<TokenKind> {
     }
 }
 
+/// Returns the text after `#! ` of the comment at `comment` in `text`, or
+/// `None` when the comment is no directive.
+///
+/// A directive is a line comment that starts with `#! ` and is the first
+/// thing on its line after any spaces and tabs. Indentation never decides
+/// whether a comment is a directive, so laying out a file cannot change
+/// which of its comments are directives.
+pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
+    let line = text[..comment.start].rfind('\n').map_or(0, |i| i + 1);
+    text[line..comment.start]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t'))
+        .then(|| text[comment.range()].strip_prefix("#! "))
+        .flatten()
+}
+
 /// Splits `source` into tokens.
 ///
 /// Lexing never fails and never panics. Text that cannot be lexed becomes
 /// [`TokenKind::Error`] tokens or tokens with a diagnostic, and lexing
 /// continues after it.
+///
+/// The `#! edition` directive among the leading lines is read before the
+/// rest of the text, which is lexed under the edition it declares. A
+/// malformed, repeated or misplaced directive is reported as `E0730`, and
+/// an edition that this release does not read as `E0731`. A text whose
+/// directive is repeated or cannot be read reports the errors of its
+/// directives alone, because the rest of it may be written for another
+/// edition.
 ///
 /// # Examples
 ///
@@ -103,6 +128,16 @@ pub(crate) fn single_token(text: &str) -> Option<TokenKind> {
 /// assert_eq!(text, source);
 /// ```
 pub fn lex(source: &str) -> Lexed {
+    lex_file(source).0
+}
+
+/// Lexes `source` under the edition that its `#! edition` directive
+/// declares, which is read first, and returns that edition, or `None` when
+/// the directive is repeated or cannot be read. The diagnostics of such a file are those
+/// of its directives alone, because the rest of its text may be written for
+/// an edition that this release does not read.
+pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
+    let header = edition::header(source);
     let mut lexer = Lexer {
         src: source,
         bytes: source.as_bytes(),
@@ -122,12 +157,18 @@ pub fn lex(source: &str) -> Lexed {
         },
     };
     lexer.run();
-    let mut diagnostics = lexer.diagnostics;
+    let mut diagnostics = match header.edition {
+        Some(_) => lexer.diagnostics,
+        None => Vec::new(),
+    };
+    diagnostics.extend(header.diagnostics);
+    diagnostics.extend(edition::misplaced(source, &lexer.tokens, header.end));
     diagnostics.sort_by_key(|d| d.span.start);
-    Lexed {
+    let lexed = Lexed {
         tokens: lexer.tokens,
         diagnostics,
-    }
+    };
+    (lexed, header.edition)
 }
 
 struct Lexer<'a> {

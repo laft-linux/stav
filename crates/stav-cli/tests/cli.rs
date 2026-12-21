@@ -142,6 +142,40 @@ fn fmt_reports_syntax_errors_and_keeps_the_file() {
 }
 
 #[test]
+fn fmt_keeps_the_edition_directive_and_refuses_unread_editions() {
+    let declared = "# Settings.\n#! edition 1\n\na = 1\n";
+    let dir = fixture(
+        "fmt_keeps_the_edition_directive_and_refuses_unread_editions",
+        &[
+            ("one.stav", "# Settings.\n#! edition 1\n\na=1\n"),
+            ("future.stav", "#! edition 99\na=1\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["fmt", "one.stav"], ""), @r"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    assert_eq!(fs::read_to_string(dir.join("one.stav")).unwrap(), declared);
+    assert_snapshot!(stav(&dir, &["fmt", "future.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0731]: this release of Stav reads only edition 1, not edition 99
+      ┌─ future.stav:1:12
+      │
+    1 │ #! edition 99
+      │            ^^
+      │
+      = help: a newer release of Stav reads newer editions
+    ");
+    assert_eq!(
+        fs::read_to_string(dir.join("future.stav")).unwrap(),
+        "#! edition 99\na=1\n"
+    );
+}
+
+#[test]
 fn fmt_missing_file_is_an_io_error() {
     let output = run(
         "fmt_missing_file_is_an_io_error",

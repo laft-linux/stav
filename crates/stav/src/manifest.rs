@@ -174,6 +174,21 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
         });
     }
     let parsed = crate::parse(source);
+    let parse_errors: Vec<FileDiagnostic> = parsed
+        .diagnostics
+        .iter()
+        .cloned()
+        .map(|diagnostic| FileDiagnostic {
+            file: Some(FileId::new(0)),
+            diagnostic,
+        })
+        .collect();
+    if parsed.tree.edition().is_none() {
+        return Err(Diagnostics {
+            files: files(source),
+            items: parse_errors,
+        });
+    }
     let mut errors = Vec::new();
     for item in parsed.file().items() {
         match item {
@@ -201,15 +216,6 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
             )),
         }
     }
-    let parse_errors: Vec<FileDiagnostic> = parsed
-        .diagnostics
-        .iter()
-        .cloned()
-        .map(|diagnostic| FileDiagnostic {
-            file: Some(FileId::new(0)),
-            diagnostic,
-        })
-        .collect();
     if !errors.is_empty() {
         errors.extend(parse_errors);
         return Err(Diagnostics {

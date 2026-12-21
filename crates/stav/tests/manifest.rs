@@ -305,6 +305,13 @@ fn a_syntax_error_is_reported() {
 }
 
 #[test]
+fn an_unread_edition_hides_the_content_errors_of_a_manifest() {
+    let errors = manifest::check("#! edition 99\nname = foo()\nversion = \"1.0.0\"\n")
+        .expect_err("the edition is not read");
+    assert_eq!(codes(&errors), ["E0731"]);
+}
+
+#[test]
 fn a_dependency_error_names_the_key_and_the_url() {
     let source =
         "name = \"x\"\nversion = \"1.0.0\"\n\ndeps.\"../x\".url = \"https://e.com/a.zip\"\n";

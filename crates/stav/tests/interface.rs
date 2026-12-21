@@ -14,6 +14,7 @@ fn host_directives_preserve_the_reference_and_line_span() {
     for (text, reference) in [
         ("#! host app", HostRef::Name("app")),
         ("# café\n\n#! host app\n", HostRef::Name("app")),
+        ("  \t#! host app\n", HostRef::Name("app")),
         ("#! host app/plugin", HostRef::Name("app/plugin")),
         ("#! host ./i.stav", HostRef::Path("./i.stav")),
         ("#! host ../old/./i.stav", HostRef::Path("../old/./i.stav")),
@@ -96,7 +97,9 @@ fn ordinary_comments_and_string_contents_do_not_select_a_host() {
 fn host_directive_errors_point_to_the_offending_text() {
     for (text, offending) in [
         ("let x = 1\n#! host app", "#! host app"),
+        ("let x = 1\n  #! host app", "#! host app"),
         ("#! host app\n#! host other", "#! host other"),
+        ("\t#! host app\n\t#! host other", "#! host other"),
         ("#! host /abs.stav", "/abs.stav"),
         ("#! host", ""),
     ] {
@@ -661,13 +664,17 @@ fn packages_may_import_the_modules_an_interface_names() {
 
 #[test]
 fn a_source_with_a_directive_cannot_be_written_into_an_interface() {
-    let mut host = editor();
-    host.prelude
-        .push(Source::new("extra.stav", "#! module x/y\n"));
-    let error = host
-        .interface(&config_root())
-        .expect_err("the comment reads as a directive");
-    assert!(matches!(error, HostError::DirectiveInSource { source } if source == "extra.stav"));
+    for text in ["#! module x/y\n", "struct A {\n  #! module x/y\n}\n"] {
+        let mut host = editor();
+        host.prelude.push(Source::new("extra.stav", text));
+        let error = host
+            .interface(&config_root())
+            .expect_err("the comment reads as a directive");
+        assert!(
+            matches!(error, HostError::DirectiveInSource { source } if source == "extra.stav"),
+            "{text:?}"
+        );
+    }
 }
 
 #[test]

@@ -178,7 +178,8 @@ pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
         Ok(None) => find_host_file(&dir),
         Err(diagnostic) => {
             let span = diagnostic.span;
-            let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            let line = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            let start = span.start - text[line..span.start].trim_start_matches([' ', '\t']).len();
             let end = text[span.end..]
                 .find('\n')
                 .map_or(text.len(), |i| span.end + i);

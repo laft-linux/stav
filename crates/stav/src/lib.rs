@@ -63,6 +63,7 @@ mod call;
 mod check;
 mod de;
 mod diagnostic;
+mod edition;
 mod eval;
 mod explain;
 mod format;
@@ -95,6 +96,7 @@ pub use check::{
 };
 pub use de::ConvertError;
 pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};
+pub use edition::{Edition, edition};
 pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;

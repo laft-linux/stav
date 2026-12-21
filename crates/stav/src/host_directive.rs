@@ -1,5 +1,6 @@
 //! Reading the host interface named by a source directive.
 
+use crate::lexer::directive;
 use crate::{Diagnostic, Span, TokenKind, lex};
 
 /// The host interface named by a leading `#! host` line.
@@ -101,6 +102,7 @@ pub fn host_directive(text: &str) -> Result<Option<HostDirective<'_>>, Diagnosti
     for token in lex(text).tokens {
         match token.kind {
             TokenKind::Whitespace | TokenKind::Newline | TokenKind::DocComment => {}
+            TokenKind::Error if blank_carriage_return(text, token.span) => {}
             TokenKind::Comment => {
                 let Some(argument) = host_argument(text, token.span) else {
                     continue;
@@ -139,11 +141,7 @@ pub fn host_directive(text: &str) -> Result<Option<HostDirective<'_>>, Diagnosti
 /// Returns the span of the reference of a comment that is a `#! host`
 /// directive, or `None` when the comment is no such directive.
 fn host_argument(text: &str, comment: Span) -> Option<Span> {
-    if comment.start > 0 && text.as_bytes()[comment.start - 1] != b'\n' {
-        return None;
-    }
-    let line = &text[comment.range()];
-    let words = line.strip_prefix("#! ")?.trim_start();
+    let words = directive(text, comment)?.trim_start();
     let after = words.strip_prefix("host")?;
     if !after.is_empty() && !after.starts_with(char::is_whitespace) {
         return None;
@@ -154,6 +152,13 @@ fn host_argument(text: &str, comment: Span) -> Option<Span> {
         start,
         end: start + argument.len(),
     })
+}
+
+/// Returns whether the token at `span` is a carriage return that is all
+/// that stands on its line after any spaces and tabs, which makes the line
+/// blank.
+fn blank_carriage_return(text: &str, span: Span) -> bool {
+    &text[span.range()] == "\r" && matches!(text.as_bytes().get(span.end), None | Some(b'\n'))
 }
 
 /// Returns whether `text` is the name of an installed interface: one or

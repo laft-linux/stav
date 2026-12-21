@@ -534,8 +534,12 @@ impl Loader<'_> {
     }
 
     /// Resolves the imports and part file includes of `file` and queues the
-    /// files they name.
+    /// files they name. A file whose edition directive cannot be read is not
+    /// scanned, because its text may mean something else in its edition.
     fn scan(&mut self, file: FileId, roots: &[ImportRoot]) {
+        if self.files[file.index()].parsed.tree.edition().is_none() {
+            return;
+        }
         let mut imports = Vec::new();
         let mut includes = Vec::new();
         {

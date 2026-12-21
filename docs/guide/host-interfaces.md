@@ -16,7 +16,7 @@ import "editor/ui" as ui
 tab_width = ui.width("\t")
 ```
 
-A directive is a line comment that starts with `#! ` at the start of a line. Only comments and blank lines may stand before it. An application that checks with its own host can ignore the directive or read it to choose a host.
+A directive is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. Only comments and blank lines may stand before it. An application that checks with its own host can ignore the directive or read it to choose a host.
 
 A directory of configuration files can name the interface once instead, in a file named `stav.host`:
 

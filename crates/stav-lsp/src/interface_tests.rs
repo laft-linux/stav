@@ -121,11 +121,24 @@ fn an_invalid_path_is_reported_before_a_repeated_directive() {
 }
 
 #[test]
-fn a_directive_inside_a_string_or_indented_is_not_one() {
+fn a_directive_inside_a_string_is_not_one() {
     let dir = Dir::new();
     dir.dir(".jj");
-    let text = "x = \"\"\"\n#! host app\n\"\"\"\n  #! host app\n#! hostile app\n";
+    let text = "x = \"\"\"\n#! host app\n\"\"\"\n#! hostile app\n";
     assert_eq!(find(&dir.0.join("main.stav"), text).unwrap(), None);
+}
+
+#[test]
+fn an_indented_directive_is_one() {
+    let dir = Dir::new();
+    dir.dir(".jj");
+    let text = "  #! host app\n";
+    let named = find(&dir.0.join("main.stav"), text).unwrap().unwrap();
+    assert_eq!(named.site, Site::Directive(span_of(text, "#! host app")));
+    let text = "x = 1\n\t#! host app\n";
+    let error = find(&dir.0.join("main.stav"), text).unwrap_err();
+    assert_eq!(error.site, Site::Directive(span_of(text, "#! host app")));
+    assert!(error.diagnostic.message.contains("after the leading lines"));
 }
 
 #[test]

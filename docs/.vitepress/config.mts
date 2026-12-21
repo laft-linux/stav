@@ -118,6 +118,7 @@ export default defineConfig({
           text: 'Reference',
           items: [
             { text: 'Lexical structure', link: '/reference/lexical-structure' },
+            { text: 'Editions', link: '/reference/editions' },
             { text: 'Types', link: '/reference/types' },
             { text: 'Expressions and statements', link: '/reference/expressions' },
             { text: 'Merging rules', link: '/reference/merging' },

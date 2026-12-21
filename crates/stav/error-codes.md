@@ -136,6 +136,8 @@ The first digits of a code name the area it belongs to.
 | [E0727](#e0727) | a host interface that cannot be found, read, fetched or used |
 | [E0728](#e0728) | a declaration form of a host interface outside one |
 | [E0729](#e0729) | a mistake in naming a host interface, in a `#! host` directive or a `stav.host` file |
+| [E0730](#e0730) | a malformed, repeated or misplaced `#! edition` directive |
+| [E0731](#e0731) | an edition that this release of Stav does not read |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -3081,7 +3083,7 @@ Give the function parameter names and a body, as above. The same code is reporte
 
 ### E0729
 
-A file names its host interface wrongly. The reference of a `#! host` directive, or of the `host` field of a `stav.host` file, is a name such as `editor` or `app/plugin`, a relative path that starts with `./` or `../` and stays inside the repository, or an `https://` URL without user information. The directive is one of the leading lines of the file, before anything but comments and blank lines, and a file has at most one. A `stav.host` file holds exactly one field, `host`, with a plain string.
+A file names its host interface wrongly. The reference of a `#! host` directive, or of the `host` field of a `stav.host` file, is a name such as `editor` or `app/plugin`, a relative path that starts with `./` or `../` and stays inside the repository, or an `https://` URL without user information. The directive is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. It is one of the leading lines of the file, before anything but comments and blank lines, and a file has at most one. A `stav.host` file holds exactly one field, `host`, with a plain string.
 
 <!-- file: e0729.stav -->
 
@@ -3091,6 +3093,58 @@ tab_width = 4
 ```
 
 Move the directive to the top of the file, and write the reference in one of the three forms.
+
+### E0730
+
+The `#! edition` directive, which declares the [edition](/reference/editions) of a file, is malformed, repeated or misplaced. The directive names the edition with a decimal number without a sign or a leading zero, and nothing follows the number. It is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. A file has at most one, and it stands among the leading lines of the file, before anything but comments and blank lines.
+
+<!-- file: e0730.stav -->
+
+```stav
+#! edition 01
+
+struct Root { port: Int = 80 }
+```
+
+<!-- run: check e0730.stav -->
+
+```text
+error[E0730]: `01` is not an edition number
+  ┌─ e0730.stav:1:12
+  │
+1 │ #! edition 01
+  │            ^^
+  │
+  = help: write the edition as a decimal number without a sign or a leading zero, such as `#! edition 1`
+```
+
+Write the number as the help says, remove the second directive, or move the directive to the top of the file. When the directive is repeated or cannot be read, only the errors of the directives are reported. The rest of the file is not checked and the files that it imports or includes are not read, because what the file says depends on its edition.
+
+### E0731
+
+The `#! edition` directive of a file names an edition that this release of Stav does not read. The message gives the editions that it reads. Editions are numbered from 1. Every release of Stav reads every edition that an earlier release read, so a file of a newer edition needs a newer release.
+
+<!-- file: e0731.stav -->
+
+```stav
+#! edition 99
+
+struct Root { port: Int = 80 }
+```
+
+<!-- run: check e0731.stav -->
+
+```text
+error[E0731]: this release of Stav reads only edition 1, not edition 99
+  ┌─ e0731.stav:1:12
+  │
+1 │ #! edition 99
+  │            ^^
+  │
+  = help: a newer release of Stav reads newer editions
+```
+
+Update `stav`, or the application that embeds it, to a release that reads the edition. The rest of the file is not checked and the files that it imports or includes are not read, because the text may be written for an edition that this release does not know.
 
 ## Final value and rendering
 

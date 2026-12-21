@@ -38,7 +38,7 @@ mod items;
 
 use crate::ast::SourceFile;
 use crate::diagnostic::Diagnostic;
-use crate::lexer::lex;
+use crate::lexer::lex_file;
 use crate::span::Span;
 use crate::syntax::{Builder, NodeKind, SyntaxTree};
 use crate::token::{Token, TokenKind};
@@ -74,6 +74,10 @@ impl Parsed {
 /// [`SourceFile::validate`] to check the items allowed in a particular kind
 /// of file.
 ///
+/// The text is parsed under the edition that its `#! edition` directive
+/// declares, as [`lex`](crate::lex) reads it. When the directive cannot be
+/// read, the diagnostics are the errors of its directives alone.
+///
 /// # Examples
 ///
 /// ```
@@ -91,7 +95,7 @@ impl Parsed {
 /// assert_eq!(block.kind().map(|t| t.text()), Some("service"));
 /// ```
 pub fn parse(source: &str) -> Parsed {
-    let lexed = lex(source);
+    let (lexed, edition) = lex_file(source);
     let mut parser = Parser::new(source, lexed.tokens);
     parser.file();
     let Parser {
@@ -101,9 +105,11 @@ pub fn parse(source: &str) -> Parsed {
         ..
     } = parser;
     tokens.pop();
-    let tree = builder.finish(source, tokens);
+    let tree = builder.finish(source, tokens, edition);
     let mut diagnostics = lexed.diagnostics;
-    diagnostics.extend(syntax_diagnostics);
+    if edition.is_some() {
+        diagnostics.extend(syntax_diagnostics);
+    }
     diagnostics.sort_by_key(|d| d.span.start);
     Parsed { tree, diagnostics }
 }

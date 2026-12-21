@@ -371,6 +371,43 @@ fn formatting_replaces_the_document_with_its_canonical_layout() {
 }
 
 #[test]
+fn formatting_keeps_the_meaning_of_indented_directives() {
+    let dir = Dir::new();
+    let mut server = initialized(json!({}));
+    let messages = |diagnostics: &Value| -> Vec<Value> {
+        let items = diagnostics.as_array().expect("the diagnostics are a list");
+        items
+            .iter()
+            .map(|d| json!([d["code"], d["message"]]))
+            .collect()
+    };
+    for (n, text) in [
+        "  #! edition 99\nstruct Root { x: Int = 0 }\nx = 1\n",
+        "struct Root { x: Int = 0 }\nx = 1\n  #! edition 1\n",
+        "\t#! edition 1\n\t#! edition 1\nstruct Root { x: Int = 0 }\n",
+        "  #! edition 1\nstruct Root { x: Int = 0 }\nx = 1\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.file(&format!("{n}.stav"), text);
+        open(&mut server, &path, text);
+        let before = messages(&published(&mut server, &path));
+        let params = json!({"textDocument": {"uri": uri(&path)}, "options": {"tabSize": 2, "insertSpaces": true}});
+        let edits = request(&mut server, "textDocument/formatting", params);
+        let Some(formatted) = edits[0]["newText"].as_str() else {
+            continue;
+        };
+        server.handle(&did_change(&path, 2, formatted));
+        assert_eq!(
+            messages(&published(&mut server, &path)),
+            before,
+            "{text:?} formats as {formatted:?}"
+        );
+    }
+}
+
+#[test]
 fn the_outline_lists_declarations_and_their_members() {
     let dir = Dir::new();
     let text = "import \"./lib.stav\" as lib\ntype Level = debug | info\n\
