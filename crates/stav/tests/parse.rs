@@ -1057,3 +1057,157 @@ n = S {}
         "{errors}"
     );
 }
+
+#[test]
+fn a_document_integer_fits_a_float() {
+    assert_eq!(
+        ok(parsed("Json", "Float", "1").get("r").unwrap()),
+        Value::Float(1.0)
+    );
+    assert_eq!(
+        ok(parsed("Json", "Float", "9007199254740993")
+            .get("r")
+            .unwrap()),
+        Value::Float(9_007_199_254_740_992.0)
+    );
+    assert_eq!(toml_field("Float", "a = 1"), Ok(Value::Float(1.0)));
+}
+
+#[test]
+fn documents_read_visible_keys_and_compute_hidden_defaults() {
+    let root = evaluate(
+        r##"
+struct Headers {
+  hidden base: Str = "b"
+  hidden extra: Option<Int>
+  ct: Str as "Content-Type" = "t"
+  f: Float = 1.0
+  u: Str = "#{self.base}/u"
+}
+let original = Headers {}
+let json: Result<Headers, Str> = parseJson(toJson(original))
+let toml: Result<Headers, Str> = parseToml("Content-Type = 'other'\nf = 1")
+struct Root {
+  same: Bool = match json { ok(value) => value == original, err(error) => false }
+  tomlFields: Bool = match toml { ok(value) => value.ct == "other" && value.f == 1.0 && value.u == "b/u" && value.extra == none, err(error) => false }
+  byName: Result<Headers, Str> = parseJson(r#"{"ct": "x"}"#)
+  byHidden: Result<Headers, Str> = parseToml("base = 'x'")
+}
+"##,
+    );
+    assert_eq!(root.get("same"), Some(&Value::Bool(true)));
+    assert_eq!(root.get("tomlFields"), Some(&Value::Bool(true)));
+    assert!(err(root.get("byName").unwrap()).contains("`ct`"));
+    assert_eq!(
+        err(root.get("byHidden").unwrap()),
+        "`base` of `Headers` is hidden and cannot be supplied"
+    );
+}
+
+#[test]
+fn document_errors_use_visible_keys_and_name_required_hidden_fields() {
+    let root = evaluate(
+        r##"
+struct Header { hidden name: Str = "internal", title: Str as "name" }
+struct Required { hidden k: Str }
+struct Shadowed { hidden name: Str, title: Str as "name" }
+struct Root {
+  distinct: Result<Header, Str> = parseJson(r#"{"name":"external"}"#)
+  wrong: Result<Header, Str> = parseToml("name = 1")
+  missing: Result<Required, Str> = parseJson("{}")
+  shadowed: Result<Shadowed, Str> = parseJson(r#"{"name":"x"}"#)
+  path: Result<Path, Str> = parseJson(r#""./file""#)
+}
+"##,
+    );
+    assert_eq!(
+        ok(root.get("distinct").unwrap()).get("name"),
+        Some(&Value::Str("external".into()))
+    );
+    assert_eq!(
+        err(root.get("wrong").unwrap()),
+        "at `name`, expected `Str`, found an `Int`"
+    );
+    assert_eq!(
+        err(root.get("missing").unwrap()),
+        "the hidden field `k` of `Required` has no default"
+    );
+    assert_eq!(
+        err(root.get("shadowed").unwrap()),
+        "the hidden field `name` of `Shadowed` has no default"
+    );
+    assert!(err(root.get("path").unwrap()).contains("`Path`"));
+}
+
+#[test]
+fn a_rejected_document_check_or_field_refinement_stops_evaluation() {
+    for (decl, code) in [
+        (
+            "struct S { n: Int, check self.n > 0 : \"positive n required\" }",
+            "E0806",
+        ),
+        ("struct S { n: Int where 1..=10 }", "E0803"),
+    ] {
+        for call in [r#"parseJson("{\"n\":0}")"#, r#"parseToml("n = 0")"#] {
+            let errors = evaluation_error(&format!(
+                "{decl}\nlet parsed: Result<S, Str> = {call}\nstruct Root {{ n: Int = 0 }}"
+            ));
+            assert!(errors.iter().any(|d| d.diagnostic.code == code), "{errors}");
+        }
+    }
+}
+
+#[test]
+fn data_keeps_the_canonical_json_of_integral_floats() {
+    let root = evaluate(
+        r#"
+let text = toJson([1.0, 1.0e20])
+let back: Result<Data, Str> = parseJson(text)
+struct Root { same: Bool = match back { ok(value) => toJson(value) == text, err(error) => false } }
+"#,
+    );
+    assert_eq!(root.get("same"), Some(&Value::Bool(true)));
+}
+
+fn document_values() -> impl proptest::strategy::Strategy<Value = (String, String)> {
+    use proptest::prelude::*;
+    let leaves = prop_oneof![
+        any::<i32>().prop_map(|n| ("Int".into(), n.to_string())),
+        any::<bool>().prop_map(|b| ("Bool".into(), b.to_string())),
+        any::<String>().prop_map(|s| ("Str".into(), stav::string_literal(&s))),
+        any::<i32>().prop_map(|n| ("Float".into(), format!("{n}.0"))),
+        (-1.0e21_f64..1.0e21).prop_map(|n| ("Float".into(), format!("{n:?}"))),
+        Just(("Option<Int>".into(), "none".into())),
+        Just(("Option<Float>".into(), "-1.0e20".into())),
+        Just(("Set<Int>".into(), "[2, 1]".into())),
+    ];
+    leaves.prop_recursive(4, 32, 1, |inner| {
+        prop_oneof![
+            inner
+                .clone()
+                .prop_map(|(t, v)| (format!("List<{t}>"), format!("[{v}]"))),
+            inner
+                .clone()
+                .prop_map(|(t, v)| (format!("Map<Str, {t}>"), format!("{{ key = {v} }}"))),
+            inner.clone().prop_map(|(t, v)| (
+                format!("Envelope<{t}>"),
+                format!("Envelope {{ item = {v} }}")
+            )),
+            inner.prop_map(|(t, v)| (format!("Tagged<{t}>"), format!("item({v})"))),
+        ]
+    })
+}
+
+proptest::proptest! {
+    #[test]
+    fn canonical_json_reads_back_as_the_generated_type((ty, value) in document_values()) {
+        let program = format!(r#"
+struct Envelope<T> {{ item: T as "payload", hidden label: Str = "private" }}
+type Tagged<T> = | item(value: T)
+let original: {ty} = {value}
+let back: Result<{ty}, Str> = parseJson(toJson(original))
+struct Root {{ same: Bool = match back {{ ok(value) => value == original, err(error) => false }} }}
+"#);
+        proptest::prop_assert_eq!(evaluate(&program).get("same").cloned(), Some(Value::Bool(true)), "{}", program);
+    }
+}

@@ -13,7 +13,7 @@ use crate::check::load::Origin;
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::eval::frozen::Frozen;
-use crate::eval::input::Failure;
+use crate::eval::input::{Failure, Input};
 use crate::eval::val::Val;
 use crate::eval::{Eval, Limits, Stop};
 use crate::host_fn::{Capability, HostValue, StavTy, StavType};
@@ -1174,7 +1174,7 @@ impl FunctionDyn<'_> {
                     let fits = if eval.may_hold_bytes(*ty, false) {
                         eval.fits_with_storage(*ty, value, at, &mut storage)
                     } else {
-                        eval.fits(*ty, value, at)
+                        eval.fits(*ty, value, at, Input::Host)
                     };
                     fits.map_err(|failure| self.fits_error(&files(), name, *ty, failure, at))?;
                     given.push(Given::Value(value));

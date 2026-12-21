@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::input::{Failure, kind};
+use super::input::{Failure, Input, kind};
 use super::{Eval, grow};
 use crate::check::types::{Type, TypeId};
 use crate::span::SourceSpan;
@@ -12,6 +12,7 @@ use crate::value::{AttrPath, Value};
 type StorageCheck<'a> = dyn FnMut(u32, usize, usize, Option<(TypeId, usize)>) -> super::R<()> + 'a;
 
 struct Storage<'a, 'b> {
+    input: Input,
     callback: Option<&'a mut StorageCheck<'b>>,
 }
 
@@ -54,14 +55,23 @@ impl Eval<'_> {
     /// so it charges no step, no byte and no collection element. It reports
     /// the path inside the value where the two differ, empty for the value
     /// itself. A value that nests deeper than the depth limit does not fit.
-    pub(crate) fn fits(&self, ty: TypeId, value: &Value, at: SourceSpan) -> Result<(), Failure> {
+    pub(crate) fn fits(
+        &self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+        input: Input,
+    ) -> Result<(), Failure> {
         self.fits_at(
             ty,
             value,
             &mut Vec::new(),
             at,
             0,
-            &mut Storage { callback: None },
+            &mut Storage {
+                callback: None,
+                input,
+            },
         )
     }
 
@@ -80,6 +90,7 @@ impl Eval<'_> {
             at,
             0,
             &mut Storage {
+                input: Input::Host,
                 callback: Some(check),
             },
         )
@@ -215,28 +226,36 @@ impl Eval<'_> {
                     let def = types.structure(s);
                     storage.check(depth + 1, def.fields.len(), 0, Some((ty, fields.len())))?;
                     let by_name = self.index_input_fields(
-                        def.fields.iter().map(|f| f.name.as_str()),
+                        def.fields.iter().filter_map(|f| storage.input.key(f)),
                         fields,
                         &def.name,
                         path,
                         at,
+                        |key| def.fields.iter().any(|f| f.hidden && f.name == key),
                     )?;
                     for (i, field) in def.fields.iter().enumerate() {
                         self.loop_check(i, at).map_err(Failure::Stopped)?;
-                        path.push(field.name.clone());
-                        let result = match by_name.get(field.name.as_str()).copied().flatten() {
+                        let optional =
+                            field.default.is_some() || types.unwrap_option(field.ty).is_some();
+                        let Some(key) = storage.input.key(field) else {
+                            if optional {
+                                continue;
+                            }
+                            return Err(misfit(
+                                path,
+                                format!(
+                                    "the hidden field `{}` of `{}` has no default",
+                                    field.name, def.name
+                                ),
+                            ));
+                        };
+                        path.push(key.to_owned());
+                        let result = match by_name.get(key).copied().flatten() {
                             Some(item) => {
                                 self.fits_at(field.ty, item, path, at, depth + 1, storage)
                             }
-                            None if field.default.is_some()
-                                || types.unwrap_option(field.ty).is_some() =>
-                            {
-                                Ok(())
-                            }
-                            None => Err(misfit(
-                                path,
-                                format!("the field `{}` is missing", field.name),
-                            )),
+                            None if optional => Ok(()),
+                            None => Err(misfit(path, format!("the field `{key}` is missing"))),
                         };
                         path.pop();
                         result?;
@@ -274,6 +293,7 @@ impl Eval<'_> {
                                 name,
                                 path,
                                 at,
+                                |_| false,
                             )?;
                             for (i, param) in params.iter().enumerate() {
                                 self.loop_check(i, at).map_err(Failure::Stopped)?;
@@ -317,6 +337,8 @@ impl Eval<'_> {
 
     /// Indexes the first supplied value for each declared name.
     /// Reports the first unknown field at its enclosing path, or cancellation.
+    /// An unknown name for which `hidden` holds is reported as a hidden field
+    /// that cannot be supplied.
     pub(super) fn index_input_fields<'a, 'b>(
         &self,
         names: impl Iterator<Item = &'a str>,
@@ -324,6 +346,7 @@ impl Eval<'_> {
         owner: &str,
         path: &[String],
         at: SourceSpan,
+        hidden: impl Fn(&str) -> bool,
     ) -> Result<BTreeMap<&'a str, Option<&'b Value>>, Failure> {
         let mut by_name = BTreeMap::new();
         for (i, name) in names.enumerate() {
@@ -333,6 +356,12 @@ impl Eval<'_> {
         for (i, (key, item)) in given.iter().enumerate() {
             self.loop_check(i, at).map_err(Failure::Stopped)?;
             let Some(slot) = by_name.get_mut(key.as_str()) else {
+                if hidden(key) {
+                    return Err(misfit(
+                        path,
+                        format!("`{key}` of `{owner}` is hidden and cannot be supplied"),
+                    ));
+                }
                 return Err(misfit(path, format!("`{owner}` has no field `{key}`")));
             };
             slot.get_or_insert(item);

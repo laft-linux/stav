@@ -1,10 +1,10 @@
 //! The `parseJson` and `parseToml` builtins.
 
-use super::input::Failure;
+use super::input::{Failure, Input};
 use super::val::Val;
 use super::{Eval, R};
 use crate::check::builtins::Builtin;
-use crate::check::types::{SumId, Type, TypeId};
+use crate::check::types::{SumId, Type, TypeId, Types};
 use crate::span::SourceSpan;
 use crate::value::{AttrPath, Value, drop_all};
 
@@ -43,7 +43,9 @@ impl Eval<'_> {
                 self.allocate(len.saturating_mul(TOML_BYTES_PER_BYTE), at)?;
                 super::grow(|| toml_document(text, self.depth))
             }
-            _ => super::grow(|| json_document(text, self.depth, self.value_budget())),
+            _ => super::grow(|| {
+                json_document(text, self.depth, self.value_budget(), &self.c.types, parsed)
+            }),
         };
         let (document, spent) = match decoded {
             Ok(decoded) => decoded,
@@ -62,8 +64,8 @@ impl Eval<'_> {
         let outcome = self
             .conform(parsed, document)
             .map_err(Failure::Stopped)
-            .and_then(|()| self.fits(parsed, document, at))
-            .and_then(|()| self.convert(parsed, document, at, 0));
+            .and_then(|()| self.fits(parsed, document, at, Input::Document))
+            .and_then(|()| self.convert(parsed, document, at, 0, Input::Document));
         let converted = match outcome {
             Ok(converted) => converted,
             Err(Failure::Mismatch(reason)) => return self.parse_err(result, reason, at),
@@ -88,6 +90,14 @@ impl Eval<'_> {
             match (types.get(types.peel(ty)).clone(), &mut *value) {
                 (Type::Option(_), Value::None) => Ok(()),
                 (Type::Option(inner), _) => self.conform(inner, value),
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "document integers round to the nearest Float"
+                )]
+                (Type::Float, Value::Int(i)) => {
+                    *value = Value::Float(*i as f64);
+                    Ok(())
+                }
                 (Type::Sum(s), _) => {
                     let Some([(name, payload)]) = entries(value).map(|e| e.as_mut_slice()) else {
                         return Ok(());
@@ -122,10 +132,12 @@ impl Eval<'_> {
                     Ok(())
                 }
                 (Type::Struct(s), _) => {
-                    let def = types.structure(s).clone();
+                    let def = types.structure(s);
                     if let Some(entries) = entries(value) {
                         for (name, item) in entries.iter_mut() {
-                            if let Some((_, field)) = def.field(name) {
+                            if let Some(field) =
+                                def.fields.iter().find(|f| f.output_key() == Some(name))
+                            {
                                 self.conform(field.ty, item)?;
                             }
                         }
@@ -238,6 +250,8 @@ fn misfit(path: &[String], reason: impl Into<String>) -> String {
 /// A JSON document being read.
 struct Json<'a> {
     text: &'a [u8],
+    types: &'a Types,
+    target: TypeId,
     /// The position of the next byte to read.
     at: usize,
     /// The path of the value being read.
@@ -252,9 +266,17 @@ struct Json<'a> {
 
 /// Reads a JSON document into values, stopping at the depth and size
 /// limits.
-fn json_document(text: &str, depth: u32, budget: u64) -> Result<(Value, Spent), DocError> {
+fn json_document(
+    text: &str,
+    depth: u32,
+    budget: u64,
+    types: &Types,
+    target: TypeId,
+) -> Result<(Value, Spent), DocError> {
     let mut json = Json {
         text: text.as_bytes(),
+        types,
+        target,
         at: 0,
         path: Vec::new(),
         spent: Spent {
@@ -507,13 +529,24 @@ impl Json<'_> {
         }
         let text = std::str::from_utf8(&self.text[start..self.at]).expect("a number is ASCII");
         if integral {
-            return match text.parse::<i64>() {
-                Ok(i) => Ok(Value::Int(i)),
-                Err(_) => Err(DocError::NoType(no_type(
+            if let Ok(i) = text.parse::<i64>() {
+                return Ok(Value::Int(i));
+            }
+            // Canonical JSON can write a Float larger than Int without an exponent.
+            let expected = self.number_type();
+            if expected == Some(TypeId::DATA)
+                && let Ok(f) = text.parse::<f64>()
+                && f.is_finite()
+                && crate::render::json::ecmascript_number(f) == text
+            {
+                return Ok(Value::Float(f));
+            }
+            if expected != Some(TypeId::FLOAT) {
+                return Err(DocError::NoType(no_type(
                     &self.path,
                     format!("the integer `{text}` is out of the range of `Int`"),
-                ))),
-            };
+                )));
+            }
         }
         let parsed = text.parse::<f64>();
         match parsed {
@@ -522,6 +555,45 @@ impl Json<'_> {
                 &self.path,
                 "the float is not finite",
             ))),
+        }
+    }
+
+    /// Finds the expected number type when an integer token exceeds the Int range.
+    fn number_type(&self) -> Option<TypeId> {
+        let mut ty = self.target;
+        let mut path = self.path.iter();
+        loop {
+            ty = self.types.peel(ty);
+            if let Type::Option(inner) = self.types.get(ty) {
+                ty = *inner;
+                continue;
+            }
+            let Some(key) = path.next() else {
+                return Some(ty);
+            };
+            ty = match self.types.get(ty) {
+                Type::Data => return Some(ty),
+                Type::List(t) | Type::Set(t) | Type::Map(_, t) => *t,
+                Type::Struct(s) => {
+                    self.types
+                        .structure(*s)
+                        .fields
+                        .iter()
+                        .find(|f| f.output_key() == Some(key))?
+                        .ty
+                }
+                Type::Sum(s) => {
+                    let (_, variant) = self.types.sum(*s).variant(key)?;
+                    let field = path.next()?;
+                    variant
+                        .fields
+                        .as_ref()?
+                        .iter()
+                        .find(|p| p.name == *field)?
+                        .ty
+                }
+                _ => return None,
+            };
         }
     }
 

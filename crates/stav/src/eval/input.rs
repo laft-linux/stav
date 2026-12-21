@@ -7,12 +7,31 @@ use std::rc::Rc;
 use super::call::Field;
 use super::val::{Key, PathVal, Val};
 use super::{Eval, R, grow};
-use crate::check::types::{GlobalId, Type, TypeId};
+use crate::check::types::{FieldDef, GlobalId, Type, TypeId};
 use crate::check::{FileId, decls};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
 use crate::host_fn::HostValue;
 use crate::span::{SourceSpan, Span};
 use crate::value::Value;
+
+/// How an external value identifies struct fields.
+#[derive(Clone, Copy)]
+pub(crate) enum Input {
+    /// Host values use source names, including hidden fields.
+    Host,
+    /// JSON and TOML objects use visible output keys.
+    Document,
+}
+
+impl Input {
+    /// Returns the key accepted for this field, if it can be supplied.
+    pub(super) fn key(self, field: &FieldDef) -> Option<&str> {
+        match self {
+            Self::Host => Some(&field.name),
+            Self::Document => field.output_key(),
+        }
+    }
+}
 
 /// The values of host module declarations for one evaluation.
 ///
@@ -171,7 +190,7 @@ impl Eval<'_> {
         let Some(ty) = self.c.let_annotation(g) else {
             return Err(self.bug(at.file, at.span, "a host input has no annotation"));
         };
-        let converted = match self.convert(ty, value, at, 0) {
+        let converted = match self.convert(ty, value, at, 0, Input::Host) {
             Ok(v) => v,
             Err(Mismatch(detail)) => {
                 let shown = self.c.types.render_plain(ty);
@@ -206,6 +225,7 @@ impl Eval<'_> {
         value: &Value,
         at: SourceSpan,
         depth: u32,
+        input: Input,
     ) -> Result<Val, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
@@ -216,9 +236,9 @@ impl Eval<'_> {
             let wrong = |what: &str| Mismatch(format!("expected `{}`, found {what}", shown()));
             let found = kind(value);
             let val = match (types.get(ty).clone(), value) {
-                (Type::Refined(base, _), _) => return self.convert(base, value, at, depth),
+                (Type::Refined(base, _), _) => return self.convert(base, value, at, depth, input),
                 (Type::Option(_), Value::None) => Val::None,
-                (Type::Option(inner), _) => return self.convert(inner, value, at, depth),
+                (Type::Option(inner), _) => return self.convert(inner, value, at, depth, input),
                 (Type::Bool, Value::Bool(b)) => Val::Bool(*b),
                 (Type::Int, Value::Int(i)) => Val::Int(*i),
                 (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
@@ -274,18 +294,20 @@ impl Eval<'_> {
                 }
                 (Type::List(t), Value::List(items)) => {
                     let out = self.input_items(items, at, |eval, item| {
-                        eval.convert(t, item, at, depth + 1)
+                        eval.convert(t, item, at, depth + 1, input)
                     })?;
                     self.new_list(out, at).map_err(Stopped)?
                 }
                 (Type::Set(t), Value::Set(items) | Value::List(items)) => {
-                    self.input_set(items, at, |eval, item| eval.convert(t, item, at, depth + 1))?
+                    self.input_set(items, at, |eval, item| {
+                        eval.convert(t, item, at, depth + 1, input)
+                    })?
                 }
                 (Type::Map(k, v), Value::Map(entries)) => {
                     let mut out = self.input_items(entries, at, |eval, (key, item)| {
                         Ok((
                             eval.input_key(k, key)?,
-                            eval.convert(v, item, at, depth + 1)?,
+                            eval.convert(v, item, at, depth + 1, input)?,
                         ))
                     })?;
                     self.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
@@ -308,13 +330,14 @@ impl Eval<'_> {
                                 fields,
                                 &def.name,
                                 at,
-                                |field| &field.name,
+                                |field| input.key(field),
                                 |eval, field, given| match given {
-                                    Some(item) => Ok(Field::Ready(eval.convert(
+                                    Some(item) => Ok(Field::Ready(eval.convert_field(
                                         field.ty,
                                         item,
                                         at,
                                         depth + 1,
+                                        input,
                                     )?)),
                                     None if field.default.is_some()
                                         || types.unwrap_option(field.ty).is_some() =>
@@ -368,7 +391,7 @@ impl Eval<'_> {
                                         given,
                                         name,
                                         at,
-                                        |param| &param.name,
+                                        |param| Some(&param.name),
                                         |eval, param, item| {
                                             let item = item.ok_or_else(|| {
                                                 Mismatch(format!(
@@ -376,7 +399,7 @@ impl Eval<'_> {
                                                     param.name
                                                 ))
                                             })?;
-                                            eval.convert(param.ty, item, at, depth + 1)
+                                            eval.convert_field(param.ty, item, at, depth + 1, input)
                                         },
                                     )
                                 },
@@ -395,6 +418,22 @@ impl Eval<'_> {
             };
             Ok(val)
         })
+    }
+
+    /// Checks a supplied document field's refinements as the enclosing value is built.
+    fn convert_field(
+        &mut self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+        depth: u32,
+        input: Input,
+    ) -> Result<Val, Failure> {
+        let field = self.convert(ty, value, at, depth, input)?;
+        if matches!(input, Input::Document) {
+            self.refine(ty, &field, at).map_err(Stopped)?;
+        }
+        Ok(field)
     }
 
     /// Checks the minimum collection cost before reserving storage.
@@ -496,17 +535,24 @@ impl Eval<'_> {
         given: &[(String, Value)],
         owner: &str,
         at: SourceSpan,
-        name: impl Fn(&T) -> &str,
+        name: impl Fn(&T) -> Option<&str>,
         mut convert: impl FnMut(&mut Self, &T, Option<&Value>) -> Result<U, Failure>,
     ) -> Result<Vec<U>, Failure> {
-        let by_name = self.index_input_fields(declared.iter().map(&name), given, owner, &[], at)?;
+        let by_name = self.index_input_fields(
+            declared.iter().filter_map(&name),
+            given,
+            owner,
+            &[],
+            at,
+            |_| false,
+        )?;
         let mut out = Vec::with_capacity(declared.len());
         for (i, field) in declared.iter().enumerate() {
             self.loop_check(i, at).map_err(Stopped)?;
             out.push(convert(
                 self,
                 field,
-                by_name.get(name(field)).copied().flatten(),
+                name(field).and_then(|key| by_name.get(key).copied().flatten()),
             )?);
         }
         Ok(out)
@@ -699,7 +745,7 @@ impl Eval<'_> {
         value: &Value,
         at: SourceSpan,
     ) -> Result<Val, Failure> {
-        self.convert(ty, value, at, 0)
+        self.convert(ty, value, at, 0, Input::Host)
     }
 
     /// Converts the result of a call the host makes to the form the host

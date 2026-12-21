@@ -347,7 +347,7 @@ impl<'c> Eval<'c> {
             }
             Err(payload) => return Err(self.host_panic(&module, &name, payload.as_ref(), at)),
         };
-        match self.convert(result, &value, at, 0) {
+        match self.convert(result, &value, at, 0, super::input::Input::Host) {
             Ok(value) => Ok(value),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),
             Err(super::input::Failure::Mismatch(reason)) => {

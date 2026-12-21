@@ -1870,8 +1870,8 @@ fn a_dynamic_option_does_not_count_a_depth_level() {
 
 #[test]
 fn a_hidden_field_is_accepted_as_an_argument() {
-    let source = "struct Item { name: Str, hidden secret: Str = \"s\" }\n\n\
-                  fn name(item: Item) -> Str = item.name\n";
+    let source = "struct Item { name: Str as \"Name\", hidden secret: Str = \"s\" }\n\n\
+                  fn name(item: Item) -> Str = \"#{item.name}/#{item.secret}\"\n";
     let loader = MemoryLoader::new().with_file("app/lib.stav", source);
     let host = Host::new(loader);
     let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
@@ -1897,6 +1897,6 @@ fn a_hidden_field_is_accepted_as_an_argument() {
     assert_eq!(
         name.call(&CallOptions::default(), vec![Arg::Value(item)])
             .expect("a struct argument carries every field"),
-        Value::Str("x".to_owned())
+        Value::Str("x/hidden".to_owned())
     );
 }

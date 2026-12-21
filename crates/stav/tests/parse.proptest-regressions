@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e4b811268f9391886010061c4fb11c3c5c4b2dbfc3dfa6444e91f704be9cef79 # shrinks to (ty, value) = ("List<Envelope<List<List<Int>>>>", "[Envelope { item = [[578266]] }]")
