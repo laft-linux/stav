@@ -1108,19 +1108,12 @@ impl Server {
             stored: path, text, ..
         } = document;
         let index = LineIndex::new(text, self.encoding);
-        let Some(store) = &self.store else {
-            let error = interface::unusable(
-                named,
-                "no data or cache directory is known, because `HOME` is not set",
-            );
-            return self.blocked(document, vec![plain_diagnostic(&index, &error)]);
-        };
-        let interface = match &named.reference {
-            Reference::Url(url) => self
+        let interface = match (&named.reference, &self.store) {
+            (Reference::Url(url), Some(store)) => self
                 .cached(store, named, url)
                 .map(|loaded| InterfaceFile::stored(named, loaded)),
             _ => self
-                .read_interface(store, named)
+                .read_interface(named)
                 .map_err(|reason| plain_diagnostic(&index, &interface::unusable(named, reason))),
         };
         let interface = match interface {
@@ -1156,16 +1149,18 @@ impl Server {
         document: OpenProgram<'_>,
         named: &Named,
     ) -> Option<Analysis> {
-        let store = self.store.as_ref()?;
-        let interface = self.read_interface(store, named).ok()?;
+        let interface = self.read_interface(named).ok()?;
         Some(self.hosted_root(entry, document, &interface)).filter(|a| !a.blocked)
     }
 
     /// Reads the interface that `named` names: the editor's text of an
     /// interface file that is open, and the stored text of any other
     /// interface.
-    fn read_interface(&self, store: &Store, named: &Named) -> Result<InterfaceFile, String> {
-        let stored = || Ok(InterfaceFile::stored(named, store.read(&named.reference)?));
+    fn read_interface(&self, named: &Named) -> Result<InterfaceFile, String> {
+        let stored = || {
+            let loaded = interface::read(self.store.as_ref(), &named.reference)?;
+            Ok(InterfaceFile::stored(named, loaded))
+        };
         let Reference::Path(path) = &named.reference else {
             return stored();
         };

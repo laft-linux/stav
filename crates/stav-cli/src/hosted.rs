@@ -177,14 +177,9 @@ pub(crate) fn program(
         let text = entry.text().unwrap_or_default();
         emitter.source(&entry.path.display().to_string(), text, &[diagnostic])
     };
-    let Some(store) = Store::from_env() else {
-        report(interface::unusable(
-            named,
-            "no data or cache directory is known, because `HOME` is not set",
-        ))?;
-        return Ok(None);
-    };
+    let store = Store::from_env();
     if let Reference::Url(url) = &named.reference
+        && let Some(store) = &store
         && !offline
         && store.is_due(url)
         && let Err(reason) = store.refresh(url)
@@ -215,7 +210,7 @@ pub(crate) fn program(
             }
         }
     }
-    let loaded = match store.read(&named.reference) {
+    let loaded = match interface::read(store.as_ref(), &named.reference) {
         Ok(loaded) => loaded,
         Err(reason) => {
             report(interface::unusable(named, reason))?;

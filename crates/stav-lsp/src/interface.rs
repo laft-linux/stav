@@ -684,6 +684,43 @@ pub struct Loaded {
     pub origin: PathBuf,
 }
 
+/// Reads the interface that `reference` names. A path is read as it is, so
+/// it needs no store, and a name or a URL is read from `store`.
+///
+/// # Errors
+///
+/// Returns a message when a name or a URL has no store, and the errors of
+/// [`Store::read`].
+///
+/// # Examples
+///
+/// ```
+/// use stav_lsp::interface::{Reference, read};
+///
+/// # let dir = std::env::temp_dir().join(format!("stav-lsp-doc-{}", std::process::id()));
+/// # std::fs::create_dir_all(&dir).unwrap();
+/// let path = dir.join("app.stav");
+/// std::fs::write(&path, "#! interface 1 stav 0.6.0\n#! root Config\n").unwrap();
+/// let loaded = read(None, &Reference::Path(path.clone())).unwrap();
+/// assert!(loaded.text.starts_with("#! interface"));
+/// assert_eq!(loaded.origin, path);
+/// assert!(read(None, &Reference::Name("app".into())).is_err());
+/// # std::fs::remove_dir_all(&dir).unwrap();
+/// ```
+pub fn read(store: Option<&Store>, reference: &Reference) -> Result<Loaded, String> {
+    match (reference, store) {
+        (Reference::Path(path), _) => Ok(Loaded {
+            text: read_limited(path, MAX_SIZE)?,
+            age: None,
+            origin: path.clone(),
+        }),
+        (_, Some(store)) => store.read(reference),
+        (_, None) => {
+            Err("no data or cache directory is known, because `HOME` is not set".to_owned())
+        }
+    }
+}
+
 impl Store {
     /// Returns the store of the current user: installed interfaces in
     /// `$XDG_DATA_HOME` and then `$XDG_DATA_DIRS`, and cached copies in
@@ -770,11 +807,7 @@ impl Store {
                 Err(first_failure
                     .unwrap_or_else(|| format!("no interface named `{name}` is installed")))
             }
-            Reference::Path(path) => Ok(Loaded {
-                text: read_limited(path, MAX_SIZE)?,
-                age: None,
-                origin: path.clone(),
-            }),
+            Reference::Path(_) => read(None, reference),
             Reference::Url(url) => {
                 let path = self.checked_cache_path(url)?;
                 if !path.exists() {
