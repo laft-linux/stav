@@ -372,3 +372,104 @@ fn a_call_checks_its_result_once() {
         assert!(taken < once + once / 2, "{ty}: {taken} and {once}");
     }
 }
+
+#[test]
+fn a_predicate_checks_its_arguments_as_a_call_does() {
+    let accepts = "fn accepts(n: Int, m: Map<Key, Int>, l: List<Pos>, k: Key) -> Bool = true\n";
+    for (args, expected) in [
+        ("{ a = 1 }, [1], \"a\"", &[][..]),
+        ("{ \"\" = 1 }, [1], \"a\"", &["E0803"]),
+        ("{ a = 1 }, [0], \"a\"", &["E0803"]),
+        ("{ a = 1 }, [1], \"\"", &["E0803"]),
+    ] {
+        for program in [
+            format!("let x: Int where accepts({args}) = 1"),
+            format!("struct S {{ n: Int where accepts({args}) = 1 }}\nlet s = S {{}}"),
+        ] {
+            assert_eq!(
+                errors(&format!("{accepts}{program}")),
+                expected,
+                "{program}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_predicate_checks_the_value_that_it_judges() {
+    let small = "fn small(n: Pos) -> Bool = 10 / n > 1\n";
+    assert_eq!(
+        errors(&format!("{small}let x: Int where small = 0")),
+        ["E0803"]
+    );
+    assert!(errors(&format!("{small}let x: Int where small = 2")).is_empty());
+    let boxed = "fn small(b: Box<Pos>) -> Bool = 10 / b.v > 1\n";
+    let old = "let a: Box<Int> = Box { v = 0 }\n";
+    assert_eq!(
+        errors(&format!("{boxed}{old}let x: Box<Int> where small = a")),
+        ["E0803"]
+    );
+}
+
+#[test]
+fn a_value_that_a_predicate_refuses_hides_no_other_error() {
+    let source = "fn small(n: Int where 1..) -> Bool = n < 9\n\
+                  struct Root { a: Int where small = 1, b: Int where 1.. = 1 }\na = 0\nb = 0\n";
+    let checked = checked(source);
+    assert_eq!(codes(checked.eval(&Limits::default())), ["E0803", "E0803"]);
+    assert_eq!(
+        codes(checked.validate(&Limits::default())),
+        ["E0803", "E0803"]
+    );
+}
+
+#[test]
+fn a_predicate_whose_parameter_leads_back_to_it_is_a_cycle() {
+    for source in [
+        "fn a(n: Int where a) -> Bool = true",
+        "fn a(n: Int where b) -> Bool = true\nfn b(n: Int where a) -> Bool = true",
+        "fn a(n: Int, m: List<Int where a([])>) -> Bool = true",
+        "type A = Int where a\nfn a(n: A) -> Bool = true",
+        "fn a(n: Int) -> Bool = let b: Box<Int where a> = Box { v = n } in true",
+        "struct S { n: Int where a(S {}) = 1 }\nfn a(n: Int, s: S) -> Bool = true",
+    ] {
+        let found = codes(program(&format!(
+            "struct Box<T> {{ v: T }}\nstruct Root {{ n: Int = 0 }}\n{source}\n"
+        )));
+        assert!(found.contains(&"E0610"), "{source}: {found:?}");
+    }
+}
+
+#[test]
+fn a_predicate_does_not_repeat_the_checks_of_the_type_it_belongs_to() {
+    let steps_of = |parameter: &str| {
+        steps(&format!(
+            "type Slow = Int where slow\nfn small(n: {parameter}) -> Bool = n < 9\n\
+             let x: Slow where small = 1"
+        ))
+    };
+    assert_eq!(steps_of("Slow"), steps_of("Int"));
+}
+
+#[test]
+fn a_value_is_not_checked_again_for_what_a_predicate_checked() {
+    let plain = steps("");
+    let once = steps("let x: Int where slow = 1") - plain;
+    for refinement in ["f && slow", "slow && f", "g && slow", "f && g && slow"] {
+        let source = format!(
+            "fn f(n: Int where slow) -> Bool = true\nfn g(n: Int where f) -> Bool = true\n\
+             let x: Int where {refinement} = 1"
+        );
+        let taken = steps(&source) - plain;
+        assert!(taken < once + once / 2, "{refinement}: {taken} and {once}");
+    }
+    let mut chain = "fn f0(n: Int where slow) -> Bool = true\n".to_owned();
+    for i in 1..=16 {
+        chain.push_str(&format!(
+            "fn f{i}(n: Int where f{} && slow) -> Bool = true\n",
+            i - 1
+        ));
+    }
+    let taken = steps(&format!("{chain}let x: Int where f16 && slow = 1")) - plain;
+    assert!(taken < 2 * once, "{taken} and {once}");
+}

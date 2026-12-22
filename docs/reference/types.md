@@ -868,6 +868,7 @@ struct Root {
 - Refinements are checked on the final, merged values of struct fields, on function arguments when the function is called, on variant payloads when the variant is constructed, and on `let` values with an annotated refined type.
 - A refinement inside a collection type holds for every element of a list or a set, and for every key and every value of a map. A `Map<Str where nonEmpty, Int>` therefore has no entry with an empty key.
 - A type argument may have a refinement too. Where a `Result<Int, Str>` is used as a `Result<Int where 1.., Str>`, the number inside it is checked.
+- A function that is a predicate checks the value and the other arguments against the refinements of its parameters, as in any other call.
 - A failed check is [E0803](/reference/error-codes#e0803). It shows where the refinement is declared and what is wrong with the value.
 
 <!-- file: refinements.stav -->
