@@ -1,0 +1,12 @@
+type Key = Str where matches(r"[a-z]+")
+struct Host { port: Int = 80 }
+struct Root {
+  hosts:  Map<Key, Host> = {} block host
+  labels: Map<Key, Int> = { "D1" = 1 }
+  gone:   Map<Key, Int> = {}
+  maybe:  Option<Map<Key, Int>>
+}
+host web { port = 8080 }
+labels = exact({ ok = 1 })
+gone."X1" = 1
+gone."X1" = force(absent)

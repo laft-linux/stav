@@ -866,6 +866,7 @@ struct Root {
 
 - `matches` always matches the whole string, as if the pattern were anchored at both ends. Regular expressions run in linear time. An invalid pattern is [E0415](/reference/error-codes#e0415) when the program is checked.
 - Refinements are checked on the final, merged values of struct fields, on function arguments when the function is called, on variant payloads when the variant is constructed, and on `let` values with an annotated refined type.
+- A refinement inside a collection type holds for every element of a list or a set, and for every key and every value of a map. A `Map<Str where nonEmpty, Int>` therefore has no entry with an empty key.
 - A failed check is [E0803](/reference/error-codes#e0803). It shows where the refinement is declared and what is wrong with the value.
 
 <!-- file: refinements.stav -->

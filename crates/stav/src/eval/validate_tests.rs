@@ -43,6 +43,7 @@ struct Config {
   servers: Map<Str, Server> where ..=2 = {} block host
   site: Site = {}
   hosts: Map<Str, Int> where ..=1 = {}
+  labels: Map<Str where nonEmpty, Int> = {}
   tags: List<Str> where ..=2 = []
   marks: Set<Str> where ..=1 = []
   action: Action = quit
@@ -1416,6 +1417,39 @@ fn a_predicate_that_accepts_no_value_rejects_an_unknown_one() {
 }
 
 #[test]
+fn a_refinement_applies_to_the_known_keys_of_a_map() {
+    let typed = "type Labels = Map<Str where nonEmpty, Int>\n";
+    let bound = |value: &str| errors(&format!("{typed}let x: Labels = {value}"));
+    assert_eq!(bound("{ \"\" = 1 }"), ["E0803"]);
+    assert_eq!(bound("{ \"\" = ui.width(\"x\") }"), ["E0803"]);
+    assert!(bound("{ \"#{ui.host()}\" = 1 }").is_empty());
+
+    assert_eq!(errors("labels.\"\" = 1"), ["E0803"]);
+    assert_eq!(errors("labels.\"\" = ui.width(\"x\")"), ["E0803"]);
+    assert_eq!(
+        errors("labels = { a = ui.width(\"x\"), \"\" = 1 }"),
+        ["E0803"]
+    );
+    assert_eq!(
+        errors("labels.\"\" = 1\nif ui.enabled() { labels.\"\" = 2 }"),
+        ["E0803"]
+    );
+}
+
+#[test]
+fn a_key_that_an_evaluation_may_not_have_breaks_no_refinement() {
+    for source in [
+        "if ui.enabled() { labels.\"\" = 1 }",
+        "for h in ui.hosts() { labels.\"\" = 1 }",
+        "labels.\"\" = 1\nif ui.enabled() { labels.\"\" = absent }",
+        "labels.\"\" = 1\nif ui.enabled() { labels = exact({}) }",
+        "labels = { \"#{ui.host()}\" = 1 }",
+    ] {
+        assert!(errors(source).is_empty(), "{source}");
+    }
+}
+
+#[test]
 fn a_possible_contribution_of_a_lower_priority_changes_nothing() {
     let source = |right: &str| format!("if ui.enabled() {{ port = {right} }}\nport = 70000");
     assert_eq!(errors(&source("default(80)")), ["E0803"]);
@@ -2117,7 +2151,7 @@ struct User {
   id: Int = 0
 }
 struct Holder {
-  m: Map<Str, Int> where ..=3 = {}
+  m: Map<Str where matches(r"[ac]"), Int> where ..=3 = {}
 }
 type Layout = slim | tall(gap: Int where ..=60 = 0, ratio: Int = 1) | wide(gap: Int = 2)
 struct Secret {

@@ -7,7 +7,7 @@ use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
-use super::val::{RefVal, Val};
+use super::val::{MapVal, RefVal, Val};
 use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::model::Fact;
@@ -191,15 +191,21 @@ impl<'c> Eval<'c> {
             } else {
                 Depth::Top
             };
-            if let Err(stop) = self.refinements(ty, &value, at, depth, &mut found) {
-                return Err(self.keep_found(stop, found));
-            }
-            self.errors.extend(found);
             let inner = self
                 .c
                 .types
                 .unwrap_option(ty)
                 .unwrap_or_else(|| self.c.types.peel(ty));
+            let mut checked = self.refinements(ty, &value, at, depth, &mut found);
+            if let (Ok(()), Depth::Top, Type::Map(key, _), Val::Map(map)) =
+                (&checked, depth, self.c.types.get(inner), &value)
+            {
+                checked = self.entry_keys(n, *key, map, &mut found);
+            }
+            if let Err(stop) = checked {
+                return Err(self.keep_found(stop, found));
+            }
+            self.errors.extend(found);
             if let Type::Struct(id) = self.c.types.get(inner)
                 && !matches!(value, Val::None | Val::Unknown)
             {
@@ -218,6 +224,25 @@ impl<'c> Eval<'c> {
                 self.errors.extend(found);
             }
             stack.extend(inside.into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// Checks the refinements of the key type `ty` on the keys of the merged
+    /// map `n`, each at the place that `entry_at` returns.
+    fn entry_keys(
+        &mut self,
+        n: NodeId,
+        ty: TypeId,
+        map: &MapVal,
+        found: &mut Vec<FileDiagnostic>,
+    ) -> R<()> {
+        if !matches!(self.c.types.get(ty), Type::Refined(..)) {
+            return Ok(());
+        }
+        for (key, _) in &map.entries {
+            let at = self.entry_at(n, &key.text(&self.c.types));
+            self.refinements(ty, key, at, Depth::Top, found)?;
         }
         Ok(())
     }
@@ -259,8 +284,9 @@ impl<'c> Eval<'c> {
                     grow(|| self.refinements(t, item, at, depth, found))?;
                 }
             }
-            (Type::Map(_, v), Val::Map(m)) => {
-                for (_, item) in &m.entries {
+            (Type::Map(k, v), Val::Map(m)) => {
+                for (key, item) in &m.entries {
+                    self.refinements(k, key, at, depth, found)?;
                     grow(|| self.refinements(v, item, at, depth, found))?;
                 }
             }
@@ -743,8 +769,9 @@ pub(crate) struct Symbol {
 enum Depth {
     /// Only the refinements of the type itself.
     Top,
-    /// Also those of the elements of collections and options, but not the
-    /// fields of structs and variants, which their own checks cover.
+    /// Also those of the elements of collections and options and of the
+    /// keys of maps, but not the fields of structs and variants, which their
+    /// own checks cover.
     Values,
     /// Also those of the fields of every struct and variant inside.
     Fields,

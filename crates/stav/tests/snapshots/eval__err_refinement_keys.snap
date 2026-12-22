@@ -1,0 +1,69 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- errors
+error[E0803]: value violates a refinement
+  --> app/main.stav:8:31
+  label: app/main.stav:8:31: "D1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:9:31
+  label: app/main.stav:9:31: "D2" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:19:1
+  label: app/main.stav:19:1: "A1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:19:23
+  label: app/main.stav:19:23: "P1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:20:1
+  label: app/main.stav:20:1: "B1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:21:15
+  label: app/main.stav:21:15: "C1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:23:21
+  label: app/main.stav:23:21: `calm` is false for high
+  label: app/main.stav:10:17: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:24:21
+  label: app/main.stav:24:21: "N2" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:25:10
+  label: app/main.stav:25:10: "E1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:26:11
+  label: app/main.stav:26:11: "F1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:27:13
+  label: app/main.stav:27:13: "H1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:27:13
+  label: app/main.stav:27:13: 0 is not in 1..
+  label: app/main.stav:14:22: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:28:7
+  label: app/main.stav:28:7: the length 2 is not in ..=1
+  label: app/main.stav:15:13: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:28:9
+  label: app/main.stav:28:9: "I1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:28:19
+  label: app/main.stav:28:19: "I2" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here
+error[E0803]: value violates a refinement
+  --> app/main.stav:29:10
+  label: app/main.stav:29:10: "L1" does not match `[a-z]+`
+  label: app/main.stav:1:12: constraint declared here

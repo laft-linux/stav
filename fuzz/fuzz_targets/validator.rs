@@ -31,7 +31,7 @@ const PRELUDE: &str = "\
     made: Item = Item { v = 3, l = [1] }\n  built: Item = Item { v = self.n }\n  \
     pick: Pick = nothing\n  data: Data = {}\n  deep: Deep = {}\n  deeper: Option<Deep>\n  \
     users: Map<Str, User> = {} block user\n  owner: Option<Ref<User>>\n  mode: Option<Mode>\n  \
-    lists: Map<Str, List<Int>> where ..=1 = {}\n  hidden: Item = {}\n  \
+    lists: Map<Str where ..=1, List<Int>> where ..=1 = {}\n  hidden: Item = {}\n  \
     late: Int where ..=300 = self.n + len(self.list)\n  need: Int\n  \
     check self.late != 13 : \"thirteen\"\n}\n";
 

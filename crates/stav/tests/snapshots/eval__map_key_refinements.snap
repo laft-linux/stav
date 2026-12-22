@@ -1,0 +1,17 @@
+---
+source: crates/stav/tests/eval.rs
+expression: output
+---
+--- JSON
+{
+  "hosts": {
+    "web": {
+      "port": 8080
+    }
+  },
+  "labels": {
+    "ok": 1
+  },
+  "gone": {},
+  "maybe": null
+}

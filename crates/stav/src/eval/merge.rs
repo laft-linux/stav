@@ -886,6 +886,13 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Returns the place that `node_at` gives for the entry `key` of the map
+    /// `n`: its first contribution, which need not be the one that won.
+    pub(crate) fn entry_at(&self, n: NodeId, key: &str) -> SourceSpan {
+        let entry = self.merge.child(n, &Seg::Key(key.into()));
+        self.node_at(entry.unwrap_or(n))
+    }
+
     fn structure(&mut self, n: NodeId, ty: TypeId) -> R<()> {
         let at = self.node_at(n);
         if self.merge.node(n).depth > self.depth {

@@ -1,0 +1,29 @@
+type Key = Str where matches(r"[a-z]+")
+type Level = low | high
+fn calm(level: Level) -> Bool = level == low
+struct Host { ports: Map<Key, Int> = {} }
+struct Root {
+  hosts:    Map<Key, Host> = {} block host
+  labels:   Map<Key, Int> = {}
+  fallback: Map<Key, Int> = { "D1" = 1 }
+  computed: Map<Key, Int> = { "D#{1 + 1}" = 1 }
+  limits:   Map<Level where calm, Int> = {}
+  nested:   Map<Str, Map<Key, Int>> = {}
+  listed:   List<Map<Key, Int>> = []
+  maybe:    Option<Map<Key, Int>>
+  bounded:  Map<Key, Int where 1..> = {}
+  few:      Map<Key, Int> where ..=1 = {}
+  copied:   Map<Key, Int> = {}
+}
+let plain = { "L1" = 1, ok = 2 }
+host "A1" { ports = { "P1" = 80, ok = 81 } }
+host "B#{1}" { }
+labels."C1" = 1
+labels.fine = 1
+limits = { low = 1, high = 2 }
+nested = { "N1" = { "N2" = 1 } }
+listed = [{ ok = 1 }, { "E1" = 1 }]
+maybe = { "F1" = 1 }
+bounded = { "H1" = 0 }
+few = { "I1" = 1, "I2" = 2 }
+copied = plain
