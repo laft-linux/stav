@@ -6,7 +6,7 @@ use super::expr::{Cx, map_get};
 use super::val::Val;
 use super::{Eval, R};
 use crate::check::builtins::{Builtin, whole_match_regex};
-use crate::check::types::{Type, TypeId};
+use crate::check::types::{SumId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
 use crate::span::SourceSpan;
 
@@ -55,8 +55,7 @@ impl<'c> Eval<'c> {
                     }
                     Err(error) => (1, format!("invalid UTF-8 at byte {}", error.valid_up_to())),
                 };
-                let value = self.new_str(text, at)?;
-                self.new_variant(sum, index, Some(vec![value]), at)
+                self.text_variant(sum, index, text, at)
             }
             Builtin::Map
             | Builtin::Filter
@@ -78,6 +77,29 @@ impl<'c> Eval<'c> {
             }
             _ => self.first_order(b, values, &spans, at),
         }
+    }
+
+    /// Builds the variant `index` of a `Result` whose payload is `text`, and
+    /// checks the text against the payload type.
+    pub(super) fn text_variant(
+        &mut self,
+        result: SumId,
+        index: usize,
+        text: String,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let text = self.new_str(text, at)?;
+        if let Some(ty) = self.payload_type(result, index) {
+            self.refine(ty, &text, at)?;
+        }
+        self.new_variant(result, index, Some(vec![text]), at)
+    }
+
+    /// Returns the type of the first payload field of the variant `index` of
+    /// the sum type `sum`.
+    pub(super) fn payload_type(&self, sum: SumId, index: usize) -> Option<TypeId> {
+        let variant = self.c.types.sum(sum).variants.get(index)?;
+        variant.fields.as_ref()?.first().map(|field| field.ty)
     }
 
     /// Applies a built-in function that calls a function value. It is kept

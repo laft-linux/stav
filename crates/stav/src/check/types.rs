@@ -342,6 +342,15 @@ pub(crate) enum Predicate {
     },
 }
 
+impl Predicate {
+    /// Returns whether the predicate calls a function with more arguments
+    /// than the value. They are nodes of the file of the refinement, so two
+    /// such predicates are equal only within one refinement.
+    pub(crate) fn has_arguments(&self) -> bool {
+        matches!(self, Self::Call { args, .. } if !args.is_empty())
+    }
+}
+
 /// The predicates of one `where` clause, checked when the program is
 /// evaluated.
 #[derive(Debug, Clone)]

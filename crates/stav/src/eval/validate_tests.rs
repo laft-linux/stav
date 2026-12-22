@@ -1437,6 +1437,18 @@ fn a_refinement_applies_to_the_known_keys_of_a_map() {
 }
 
 #[test]
+fn a_type_with_more_refinements_checks_only_the_known_parts_of_a_value() {
+    let retyped = |ok: &str| {
+        errors(&format!(
+            "let a: Result<List<Int>, Str> = ok({ok})\nlet b: Result<List<Port>, Str> = a"
+        ))
+    };
+    assert!(retyped("[ui.width(\"x\"), 1]").is_empty());
+    assert_eq!(retyped("[ui.width(\"x\"), 70000]"), ["E0803"]);
+    assert!(retyped("[1, 2].filter(fn(n) = n > ui.width(\"x\"))").is_empty());
+}
+
+#[test]
 fn a_key_that_an_evaluation_may_not_have_breaks_no_refinement() {
     for source in [
         "if ui.enabled() { labels.\"\" = 1 }",

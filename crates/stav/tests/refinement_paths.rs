@@ -165,3 +165,210 @@ fn an_argument_from_the_host_holds_the_refinements_of_its_fields() {
     let errors = call(0).expect_err("the port is outside the range");
     assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0803");
 }
+
+/// Declarations for programs that give a value a type with more refinements
+/// than the type it was built for.
+const TYPES: &str = "\
+type Pos = Int where 1..
+type Key = Str where nonEmpty
+type Named = Key
+struct Box<T> { v: T }
+struct Two<A, B> { a: A, b: B }
+type Tree<T> = leaf(v: T) | pair(left: Box<T>, right: Box<T>)
+fn wrap<T>(v: T) -> Box<T> = Box { v = v }
+fn slow(n: Int) -> Bool = fold(range(0, 100), true, fn(ok, i) = ok)
+struct Root { n: Int = 0 }
+";
+
+/// Returns the errors of evaluating a program with the declarations of
+/// `TYPES`, after checking that validation finds the same ones.
+#[track_caller]
+fn errors(source: &str) -> Vec<&'static str> {
+    let checked = checked(&format!("{TYPES}{source}\n"));
+    let found = codes(checked.eval(&Limits::default()));
+    assert_eq!(
+        codes(checked.validate(&Limits::default())),
+        found,
+        "{source}"
+    );
+    found
+}
+
+/// Returns the fewest steps that evaluate a program with the declarations
+/// of `TYPES`.
+fn steps(source: &str) -> u64 {
+    let checked = checked(&format!("{TYPES}{source}\n"));
+    let evaluates = |steps: u64| {
+        let mut limits = Limits::default();
+        limits.steps = steps;
+        checked.eval(&limits).is_ok()
+    };
+    let (mut low, mut high) = (0, 100_000);
+    assert!(evaluates(high), "{source}");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if evaluates(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+#[test]
+fn a_type_with_more_refinements_checks_the_value_that_it_is_given_to() {
+    let kinds = [
+        ("Result<Int, Str>", "Result<Pos, Str>", "ok(0)", "ok(1)"),
+        (
+            "Result<Int, Str>",
+            "Result<Int, Key>",
+            "err(\"\")",
+            "err(\"a\")",
+        ),
+        (
+            "Result<Map<Str, Int>, Str>",
+            "Result<Map<Key, Int>, Str>",
+            "ok({ \"\" = 1 })",
+            "ok({ a = 1 })",
+        ),
+        (
+            "Result<List<Int>, Str>",
+            "Result<List<Int> where nonEmpty, Str>",
+            "ok([])",
+            "ok([1])",
+        ),
+        ("Box<Int>", "Box<Pos>", "Box { v = 0 }", "Box { v = 1 }"),
+        (
+            "Box<Box<Str>>",
+            "Box<Box<Named>>",
+            "Box { v = Box { v = \"\" } }",
+            "Box { v = Box { v = \"a\" } }",
+        ),
+        (
+            "Option<Box<Option<Int>>>",
+            "Option<Box<Option<Pos>>>",
+            "Box { v = 0 }",
+            "Box { v = none }",
+        ),
+        (
+            "List<Two<Int, Str>>",
+            "List<Two<Int, Key>>",
+            "[Two { a = 0, b = \"a\" }, Two { a = 0, b = \"\" }]",
+            "[Two { a = 0, b = \"a\" }]",
+        ),
+        (
+            "Map<Str, Tree<Int>>",
+            "Map<Str, Tree<Pos>>",
+            "{ a = pair(left = Box { v = 1 }, right = Box { v = 0 }) }",
+            "{ a = pair(left = Box { v = 1 }, right = Box { v = 1 }), b = leaf(v = 1) }",
+        ),
+    ];
+    let paths = [
+        "let b: NEW = a",
+        "let b = let c: NEW = a in 1",
+        "if true { let b: NEW = a }",
+        "fn f(x: NEW) -> Int = 1\nlet b = f(a)",
+        "fn f(x: OLD) -> NEW = x\nlet b = f(a)",
+        "let b = (fn(x: NEW) = 1)(a)",
+        "let b = map([a], fn(x: OLD) -> NEW = x)",
+        "struct S { x: NEW }\nlet b = S { x = a }",
+        "type P = p(x: NEW) | q\nlet b = P.p(x = a)",
+        "let b: Two<Int, List<NEW>> = Two { a = 1, b = [a] }",
+    ];
+    for (old, new, bad, good) in kinds {
+        for path in paths {
+            let source = |value: &str| {
+                let path = path.replace("OLD", old).replace("NEW", new);
+                format!("let a: {old} = {value}\n{path}")
+            };
+            assert_eq!(errors(&source(bad)), ["E0803"], "{}", source(bad));
+            assert!(errors(&source(good)).is_empty(), "{}", source(good));
+        }
+    }
+}
+
+#[test]
+fn a_value_that_a_function_builds_for_another_type_is_checked() {
+    assert_eq!(errors("let b: Box<Pos> = wrap(0)"), ["E0803"]);
+    assert!(errors("let b: Box<Pos> = wrap(1)").is_empty());
+    let retried = "fn f(r: Result<Int, Str>) -> Result<Int, Key> = ok(try r)\n";
+    assert_eq!(errors(&format!("{retried}let b = f(err(\"\"))")), ["E0803"]);
+    assert!(errors(&format!("{retried}let b = f(err(\"a\"))")).is_empty());
+    let parsed = "let b: Result<Int, Str where ..=1> = parseJson(\"x\")";
+    assert_eq!(errors(parsed), ["E0803"]);
+}
+
+#[test]
+fn a_generic_type_keeps_the_refinements_of_its_declaration() {
+    let bag = "struct Bag<T> { items: List<T> where nonEmpty }\n";
+    assert_eq!(
+        errors(&format!("{bag}let b: Bag<Int> = Bag {{ items = [] }}")),
+        ["E0803"]
+    );
+    assert!(errors(&format!("{bag}let b: Bag<Int> = Bag {{ items = [1] }}")).is_empty());
+}
+
+#[test]
+fn a_value_is_not_checked_again_for_the_refinements_it_was_built_with() {
+    let slow = "type Slow = Int where slow\n";
+    let plain = steps(&format!(
+        "{slow}let a: Box<Slow> = Box {{ v = 1 }}\nlet b = a"
+    ));
+    for ty in [
+        "Box<Slow>",
+        "Box<Int where slow>",
+        "Box<Int where 1..>",
+        "Box<Int>",
+    ] {
+        let source = format!("{slow}let a: Box<Slow> = Box {{ v = 1 }}\nlet b: {ty} = a");
+        assert_eq!(steps(&source), plain, "{ty}");
+    }
+
+    let two = "let a: Two<Int where slow, Str> = Two { a = 1, b = \"b\" }\n";
+    assert_eq!(
+        steps(&format!("{two}let b: Two<Int where slow, Key> = a")),
+        steps(&format!("{two}let b = a")),
+    );
+    let boxed = "let a: Box<Two<Int where slow, Str>> = Box { v = Two { a = 1, b = \"b\" } }\n";
+    assert_eq!(
+        steps(&format!("{boxed}let b: Box<Two<Int where slow, Key>> = a")),
+        steps(&format!("{boxed}let b = a")),
+    );
+    let new = "let a: Box<Int> = Box { v = 1 }\n";
+    assert!(steps(&format!("{new}let b: Box<Slow> = a\n{slow}")) > 100 + steps(new));
+}
+
+#[test]
+fn a_result_is_checked_only_for_the_type_that_the_function_declares() {
+    let kept = "let p: Box<Pos> = Box { v = 1 }\nlet z: Box<Int> = Box { v = 0 }\n";
+    for source in [
+        "fn f(p: Result<Int, Key>, q: Result<Int, Str>) -> Result<Int, Str> = \
+         let v = try q in p\nlet a = f(ok(1), err(\"\"))",
+        "fn f(p: Box<Pos>, z: Box<Int>) -> Box<Int> = \
+         let x = if false { p } else { z } in x\nlet a = f(p, z)",
+        "fn f(p: Box<Pos>, z: Box<Int>) -> List<Box<Int>> = \
+         let x = flatten([[p], [z]]) in x\nlet a = f(p, z)",
+        "fn f(p: Map<Str, Box<Pos>>, z: Map<Str, Box<Int>>) -> Map<Str, Box<Int>> = \
+         let x = union(p, z) in x\nlet a = f({ p = p }, { z = z })",
+        "let a = map([true, false], fn(first) = if first { p } else { z })",
+        "let a = map([p, z], fn(x) = x.v == 0)",
+    ] {
+        assert!(errors(&format!("{kept}{source}")).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_call_checks_its_result_once() {
+    let old = "type Slow = Int where slow\nlet a: Two<Int, Int> = Two { a = 1, b = 1 }\n";
+    let once = steps(&format!("{old}let b: Two<Int, Slow> = a")) - steps(old);
+    for (parameters, ty) in [("", "Two<Int, Slow>"), ("<T>", "Two<T, Slow>")] {
+        let call = |result: &str| {
+            steps(&format!(
+                "{old}fn h{parameters}(x: {ty}) -> {result}\nlet b = h(a)"
+            ))
+        };
+        let taken = call(&format!("{ty} = x")) - call("Int = 1");
+        assert!(taken < once + once / 2, "{ty}: {taken} and {once}");
+    }
+}

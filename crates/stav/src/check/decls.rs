@@ -1613,7 +1613,7 @@ impl<'p> Checker<'p> {
         span: Span,
     ) -> TypeId {
         let ty = self.types.resolve(ty);
-        match self.types.get(self.types.peel(ty)).clone() {
+        match self.types.get(ty).clone() {
             Type::Param(p) => params
                 .iter()
                 .position(|param| *param == p)

@@ -80,8 +80,7 @@ impl Eval<'_> {
 
     /// Gives `err(reason)` for a document that does not fit.
     fn parse_err(&mut self, result: SumId, reason: String, at: SourceSpan) -> R<Val> {
-        let error = self.new_str(reason, at)?;
-        self.new_variant(result, 1, Some(vec![error]), at)
+        self.text_variant(result, 1, reason, at)
     }
 
     /// Prepares a decoded document for `fits` and `convert`: a variant

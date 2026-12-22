@@ -57,8 +57,8 @@ impl<'c> Eval<'c> {
                     return Ok(Val::Unknown);
                 }
                 self.checked_fn(g, at)?;
-                let params = match &self.c.globals[g.index()].kind {
-                    GlobalKind::Fn(sig) => &sig.params,
+                let sig = match &self.c.globals[g.index()].kind {
+                    GlobalKind::Fn(sig) => sig,
                     GlobalKind::Let(_) => {
                         return Err(self.bug(
                             cx.file,
@@ -68,14 +68,18 @@ impl<'c> Eval<'c> {
                     }
                 };
                 let file = self.c.globals[g.index()].file;
-                let (args, _) = self.arguments(cx, (file, params), &fact.args, at, None, false)?;
+                let (args, _) =
+                    self.arguments(cx, (file, &sig.params), &fact.args, at, None, false)?;
                 let value = self.call_global(g, args, at)?;
-                let ty = if fact.body_ret == TypeId::ERROR {
-                    fact.ret
+                self.refine_nominals(fact.ret, sig.ret, &value, at)?;
+                // The declared result decides, but where it is `Data` only the
+                // type of the body names the instantiations inside the value.
+                let value = if fact.body_ret == TypeId::ERROR || fact.body_ret == fact.ret {
+                    value
                 } else {
-                    fact.body_ret
+                    self.retype(value, fact.body_ret)
                 };
-                Ok(self.retype(value, ty))
+                Ok(self.retype(value, fact.ret))
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -628,29 +632,9 @@ impl<'c> Eval<'c> {
             Err(Stop::Return(value)) => value,
             Err(stop) => return Err(stop),
         };
-        self.refine_result(sig.ret, &value, cx.at(body.syntax().span()), at)?;
+        self.refine(sig.ret, &value, cx.at(body.syntax().span()))
+            .map_err(|stop| in_call(stop, at))?;
         Ok(value)
-    }
-
-    /// Checks the result of a call against the refinements of the return
-    /// type, pointing at the body that produced it and at the call.
-    fn refine_result(
-        &mut self,
-        ret: TypeId,
-        value: &Val,
-        body: SourceSpan,
-        call: SourceSpan,
-    ) -> R<()> {
-        self.refine(ret, value, body).map_err(|mut stop| {
-            if let Stop::Stop(stop) = &mut stop {
-                stop.diagnostic.labels.push(Label {
-                    file: Some(call.file),
-                    span: call.span,
-                    message: "the result of this call".to_owned(),
-                });
-            }
-            stop
-        })
     }
 
     /// Calls a function value with every argument positional.
@@ -687,7 +671,7 @@ impl<'c> Eval<'c> {
             FnVal::Lambda { unit, node, env } => {
                 let file = self.unit_file(*unit);
                 let lambda = self.tree(file).node(*node).and_then(ast::Lambda::cast);
-                let Some(body) = lambda.and_then(ast::Lambda::body) else {
+                let Some((lambda, body)) = lambda.and_then(|l| Some((l, l.body()?))) else {
                     return Err(self.bug(at.file, at.span, "a function value has no body"));
                 };
                 let Fact::Expr(fact) = self.fact(*unit, *node) else {
@@ -697,8 +681,14 @@ impl<'c> Eval<'c> {
                     return Err(self.bug(at.file, at.span, "a function value has no parameters"));
                 };
                 let mut inner = env.clone();
+                let mut params = lambda.params().into_iter().flat_map(ast::ParamList::params);
                 for (&id, value) in binds.iter().zip(args) {
-                    self.refine(self.local_type(*unit, id), &value, at)?;
+                    let ty = self.local_type(*unit, id);
+                    if params.next().is_some_and(|param| param.ty().is_some()) {
+                        self.refine(ty, &value, at)?;
+                    } else {
+                        self.refine_inferred(ty, &value, at)?;
+                    }
                     inner = bind(&inner, id, Slot::Ready(value));
                 }
                 self.calls.push(("fn".to_owned(), at));
@@ -716,7 +706,13 @@ impl<'c> Eval<'c> {
                     Err(stop) => return Err(stop),
                 };
                 if let Type::Fn(_, ret) = self.c.types.get(fact.ty) {
-                    self.refine_result(*ret, &value, cx.at(body.syntax().span()), at)?;
+                    let body_at = cx.at(body.syntax().span());
+                    let checked = if lambda.return_type().is_some() {
+                        self.refine(*ret, &value, body_at)
+                    } else {
+                        self.refine_inferred(*ret, &value, body_at)
+                    };
+                    checked.map_err(|stop| in_call(stop, at))?;
                 }
                 Ok(value)
             }
@@ -974,4 +970,16 @@ impl<'c> Eval<'c> {
         self.default_fragment(unit, node)
             .map(|fragment| fragment.value)
     }
+}
+
+/// Adds to the stop of a check of a result the call that produced it.
+fn in_call(mut stop: Stop, call: SourceSpan) -> Stop {
+    if let Stop::Stop(stop) = &mut stop {
+        stop.diagnostic.labels.push(Label {
+            file: Some(call.file),
+            span: call.span,
+            message: "the result of this call".to_owned(),
+        });
+    }
+    stop
 }
