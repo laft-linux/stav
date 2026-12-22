@@ -4,7 +4,7 @@ The `stav` command formats, type checks and evaluates Stav programs, explains wh
 
 ```sh
 stav init [DIR]
-stav fmt [--check] <PATH>...
+stav fmt [--check] [--max-source-size <SIZE>] <PATH>...
 stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
 stav call [OPTIONS] <ENTRY> <FUNCTION>
@@ -66,6 +66,8 @@ Each path is a file, a directory or `-`:
 - A file is formatted in place. Selecting the legacy JSON lock `stav.lock` gives migration guidance.
 - A directory stands for every `.stav` file below it, in the order of their names. Entries whose names start with a dot are skipped, and so are symbolic links inside the directory. A symbolic link given on the command line is followed.
 - `-` reads standard input and writes the formatted text to standard output.
+
+A file of more than 4 MiB is refused. `--max-source-size <SIZE>` sets another limit, as it does for [`stav check`](#stav-check), and a package manifest and a lock keep 4 MiB.
 
 With `--check`, nothing is changed. The command prints the name of every file whose layout would change, `<stdin>` for standard input, and exits with status 1 if there is any. A file with syntax errors is not formatted. Its errors are reported and the command exits with status 1.
 
@@ -153,7 +155,7 @@ With `-` as the entry, `stav check` and [`stav eval`](#stav-eval) read the progr
 | `--offline` | Checks against the cached copy of an interface that a URL names, without revalidating it. Without a copy, the check fails. |
 | `--max-source-size <SIZE>` | Sets the largest source file that the program may have. The size is a number of bytes, or a whole number directly before `KiB`, `MiB` or `GiB`, such as `16MiB`. The default is `4MiB`. |
 
-The size limit keeps a file from somebody else from filling the memory, so raise it only for files that you trust. No size raises it above 4 GiB, or above 128 MiB on a 32-bit system. A higher limit costs time as well, because a check of a large file takes longer. The limit covers the entry, its imports and part files, the modules of `--std` and the files that supply labels to a [host interface](/guide/host-interfaces). A larger file of the program is [`E0706`](/reference/error-codes#e0706). A package, a manifest, a lock and the interface that a file names keep the limit of 4 MiB. An interface that is itself the entry is held to the option as well. The other commands have no option for the limit, which is 4 MiB there.
+The size limit keeps a file from somebody else from filling the memory, so raise it only for files that you trust. No size raises it above 4 GiB, or above 128 MiB on a 32-bit system. A higher limit costs time as well, because a check of a large file takes longer. The limit covers the entry, its imports and part files, the modules of `--std` and the files that supply labels to a [host interface](/guide/host-interfaces). A larger file of the program is [`E0706`](/reference/error-codes#e0706). A package, a manifest, a lock and the interface that a file names keep the limit of 4 MiB. An interface that is itself the entry is held to the option as well. `stav fmt` has the same option, and in every other command the limit is 4 MiB.
 
 <!-- file: levels.stav -->
 

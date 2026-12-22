@@ -5969,3 +5969,38 @@ fn init_writes_the_program_of_the_readme() {
     let (program, _) = rest.split_once("```").unwrap();
     assert_eq!(program.replace("\r\n", "\n"), APP);
 }
+
+#[test]
+fn fmt_takes_the_size_limit_of_source_files_as_an_option() {
+    let large = format!("let  n = 1\n#{}\n", "x".repeat(5 << 20));
+    let formatted = large.replacen("  ", " ", 1);
+    let manifest = format!("#{}\n", "x".repeat(5 << 20));
+    let files = [("app.stav", large.as_str()), ("stav.pkg.stav", &manifest)];
+    let dir = fixture(
+        "fmt_takes_the_size_limit_of_source_files_as_an_option",
+        &files,
+    );
+    assert_snapshot!(stav(&dir, &["fmt", "app.stav"], ""), @r"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read `app.stav`: it is larger than 4 MiB
+    ");
+    assert_snapshot!(stav(&dir, &["fmt", "--max-source-size", "1536KiB", "-"], &large), @r"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read `<stdin>`: it is larger than 1536 KiB
+    ");
+    let piped = stav(&dir, &["fmt", "--max-source-size", "16MiB", "-"], &large);
+    assert!(piped.starts_with(&format!("status: 0\n--- stdout\n{formatted}")));
+    let written = stav(&dir, &["fmt", "--max-source-size", "16MiB", "app.stav"], "");
+    assert!(written.starts_with("status: 0\n"), "{written}");
+    assert_eq!(fs::read_to_string(dir.join("app.stav")).unwrap(), formatted);
+    let manifest = stav(
+        &dir,
+        &["fmt", "--max-source-size", "16MiB", "stav.pkg.stav"],
+        "",
+    );
+    assert!(manifest.contains("it is larger than 4 MiB"), "{manifest}");
+}

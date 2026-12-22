@@ -19,19 +19,25 @@ use crate::{Status, io_error, read_error};
 ///
 /// # Errors
 ///
-/// Returns an error when a file cannot be read or written, or is larger
-/// than [`stav::MAX_SOURCE_LEN`].
-pub(crate) fn run(paths: &[PathBuf], check: bool, emitter: &Emitter) -> io::Result<Status> {
+/// Returns an error when a file cannot be read or written, or has more than
+/// `max_len` bytes. A package manifest or lock has a fixed limit of
+/// [`stav::MAX_SOURCE_LEN`].
+pub(crate) fn run(
+    paths: &[PathBuf],
+    check: bool,
+    max_len: usize,
+    emitter: &Emitter,
+) -> io::Result<Status> {
     let mut status = Status::Success;
     for path in paths {
         if path.as_os_str() == "-" {
-            status = status.max(stdin(check, emitter)?);
+            status = status.max(stdin(check, max_len, emitter)?);
             continue;
         }
         let mut files = Vec::new();
         collect(path, &mut files)?;
         for file in files {
-            status = status.max(file_in_place(&file, check, emitter)?);
+            status = status.max(file_in_place(&file, check, max_len, emitter)?);
         }
     }
     Ok(status)
@@ -67,7 +73,12 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Status> {
+fn file_in_place(
+    path: &Path,
+    check: bool,
+    max_len: usize,
+    emitter: &Emitter,
+) -> io::Result<Status> {
     let text = if let Some(role) = reserved_path(path)? {
         if !verify_document(path, &role, emitter)? {
             return Ok(Status::Failure);
@@ -75,7 +86,7 @@ fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Stat
         read_file(path)?
     } else {
         let file = File::open(path).map_err(|e| read_error(path, &e))?;
-        read_stream(file, path)?
+        read_stream(file, path, max_len)?
     };
     let name = path.display().to_string();
     let Some(formatted) = format(&name, &text, emitter)? else {
@@ -92,8 +103,8 @@ fn file_in_place(path: &Path, check: bool, emitter: &Emitter) -> io::Result<Stat
     Ok(Status::Success)
 }
 
-fn stdin(check: bool, emitter: &Emitter) -> io::Result<Status> {
-    let text = read_stream(io::stdin(), Path::new(STDIN_NAME))?;
+fn stdin(check: bool, max_len: usize, emitter: &Emitter) -> io::Result<Status> {
+    let text = read_stream(io::stdin(), Path::new(STDIN_NAME), max_len)?;
     let Some(formatted) = format(STDIN_NAME, &text, emitter)? else {
         return Ok(Status::Failure);
     };

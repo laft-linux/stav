@@ -440,7 +440,7 @@ fn read_source(path: &Path, root: Option<&Path>, emitter: &Emitter) -> io::Resul
         .map(Some)
         .map_err(|error| match error {
             SourceError::NotFile => io::Error::other(format!("`{}` is not a file", path.display())),
-            SourceError::TooLarge => io::Error::new(
+            SourceError::TooLarge(_) => io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 format!(
                     "`{}` is larger than {} bytes",

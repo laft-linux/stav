@@ -53,6 +53,11 @@ enum Command {
         /// Lists the files that would change instead of changing them.
         #[arg(long)]
         check: bool,
+        /// The largest source file to format: a number of bytes, or a whole
+        /// number of KiB, MiB or GiB, such as `16MiB`. A package manifest and
+        /// a lock keep 4 MiB.
+        #[arg(long, value_name = "SIZE", default_value = "4MiB", value_parser = source::parse_size)]
+        max_source_size: usize,
         /// The files to format. A directory stands for every `.stav` file
         /// below it, skipping entries whose names start with a dot and
         /// symbolic links, and `-` for standard input.
@@ -115,7 +120,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let emitter = Emitter::new(cli.message_format, cli.color);
     let result = match &cli.command {
-        Command::Fmt { check, paths } => fmt::run(paths, *check, &emitter),
+        Command::Fmt {
+            check,
+            max_source_size,
+            paths,
+        } => fmt::run(paths, *check, *max_source_size, &emitter),
         Command::Init(args) => init::run(args),
         Command::Check(args) => run::check(args, &emitter),
         Command::Eval(args) => run::eval(args, &emitter),

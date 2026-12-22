@@ -8,12 +8,24 @@ use stav::MAX_SOURCE_LEN;
 
 use crate::read_error;
 
+/// The units of a size, the largest last.
+const UNITS: [(&str, usize); 3] = [("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
+
+/// Writes a size as [`parse_size`] reads it, with a space before the largest
+/// unit that gives a whole number.
+fn show_size(bytes: usize) -> String {
+    let whole = |unit: usize| bytes > 0 && bytes.is_multiple_of(unit);
+    match UNITS.into_iter().rev().find(|(_, unit)| whole(*unit)) {
+        Some((name, unit)) => format!("{} {name}", bytes / unit),
+        None => format!("{bytes} bytes"),
+    }
+}
+
 /// Parses the size that an option gives: a number of bytes, or a whole number
 /// directly before `KiB`, `MiB` or `GiB`. A larger size than a host can have as
 /// its limit gives that limit, so that no read goes on for longer.
 pub(crate) fn parse_size(text: &str) -> Result<usize, String> {
-    let units = [("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
-    let (number, unit) = units
+    let (number, unit) = UNITS
         .into_iter()
         .find_map(|(name, unit)| Some((text.strip_suffix(name)?, unit)))
         .unwrap_or((text, 1));
@@ -133,8 +145,8 @@ pub(crate) enum SourceError {
     Io(io::Error),
     /// The selected entry is not a regular file.
     NotFile,
-    /// The source exceeds the checker's byte limit.
-    TooLarge,
+    /// The source has more bytes than this limit.
+    TooLarge(usize),
     /// The source contains an invalid UTF-8 sequence.
     InvalidUtf8,
 }
@@ -150,12 +162,12 @@ impl SourceError {
         match self {
             Self::Io(error) => read_error(path, &error),
             Self::NotFile => read_error(path, &io::Error::other("expected a regular file")),
-            Self::TooLarge => io::Error::new(
+            Self::TooLarge(limit) => io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 format!(
-                    "cannot read `{}`: it is larger than {} MiB",
+                    "cannot read `{}`: it is larger than {}",
                     path.display(),
-                    MAX_SOURCE_LEN >> 20
+                    show_size(limit)
                 ),
             ),
             Self::InvalidUtf8 => io::Error::new(
@@ -177,7 +189,7 @@ pub(crate) fn read_regular_file(path: &Path, max_len: usize) -> Result<String, S
             return Err(SourceError::NotFile);
         }
         if metadata.len() > max_len as u64 {
-            return Err(SourceError::TooLarge);
+            return Err(SourceError::TooLarge(max_len));
         }
         Ok(())
     };
@@ -195,10 +207,10 @@ pub(crate) fn read_regular_file(path: &Path, max_len: usize) -> Result<String, S
     read_bounded(file, max_len)
 }
 
-/// Reads the source text of `path` from `reader`, refusing text longer
-/// than the checker accepts.
-pub(crate) fn read_stream(reader: impl Read, path: &Path) -> io::Result<String> {
-    read_bounded(reader, MAX_SOURCE_LEN).map_err(|error| error.at(path))
+/// Reads the source text of `path` from `reader`, refusing text of more than
+/// `max_len` bytes.
+pub(crate) fn read_stream(reader: impl Read, path: &Path, max_len: usize) -> io::Result<String> {
+    read_bounded(reader, max_len).map_err(|error| error.at(path))
 }
 
 /// Reads UTF-8 source of at most `max_len` bytes.
@@ -212,7 +224,7 @@ pub(crate) fn read_bounded(reader: impl Read, max_len: usize) -> Result<String, 
         .take((max_len as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() > max_len {
-        return Err(SourceError::TooLarge);
+        return Err(SourceError::TooLarge(max_len));
     }
     String::from_utf8(bytes).map_err(|_| SourceError::InvalidUtf8)
 }

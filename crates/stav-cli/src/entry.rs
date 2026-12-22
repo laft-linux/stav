@@ -64,7 +64,7 @@ impl Entry {
     ) -> io::Result<Self> {
         let text = match text {
             Ok(text) => Ok(text),
-            Err(SourceError::TooLarge) => Err(LoadError::TooLarge),
+            Err(SourceError::TooLarge(_)) => Err(LoadError::TooLarge),
             Err(SourceError::NotFile) => Err(LoadError::NotAFile),
             Err(SourceError::InvalidUtf8) => {
                 return Err(read_error(path, &io::ErrorKind::InvalidData.into()));
