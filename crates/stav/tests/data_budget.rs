@@ -2,7 +2,7 @@
 //!
 //! The test compares a read of a document with `serde_json::from_str` on
 //! compact JSON of the same data, and measures how long a reader takes to
-//! prepare. It is ignored by default, because it takes half a minute and its
+//! prepare. It is ignored by default, because it takes three minutes and its
 //! numbers mean something only in an optimized build:
 //!
 //! ```sh
@@ -54,7 +54,7 @@ use stav::{
 /// How often every variant is measured.
 const ROUNDS: usize = 40;
 /// The sizes of the documents in KiB.
-const SIZES: [usize; 3] = [256, 1024, 4096];
+const SIZES: [usize; 4] = [256, 1024, 4096, 65536];
 /// How much more than JSON a read may take, in time and in memory.
 const READ_LIMIT: f64 = 2.0;
 const PREPARE_LIMIT_MS: f64 = 1.0;

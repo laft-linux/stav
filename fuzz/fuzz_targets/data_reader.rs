@@ -85,6 +85,7 @@ type Maps<V> = BTreeMap<String, BTreeMap<String, BTreeMap<String, V>>>;
 fn host(schema: &str, text: &str) -> (Host, RootSpec) {
     let mut host = Host::new(MemoryLoader::new().with_file(DOCUMENT, text));
     host.prelude.push(Source::new("schema.stav", schema));
+    host.max_source_len = usize::MAX;
     let root = RootSpec::new("Root", vec![DOCUMENT.into()], vec![ImportRoot::new("app")]);
     (host, root)
 }

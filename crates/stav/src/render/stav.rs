@@ -413,7 +413,7 @@ impl Checked {
             )
         };
         let source = match writer.fields(id, fields, 0, true) {
-            Ok(()) => crate::format::format_bounded(&writer.source, crate::MAX_SOURCE_LEN)
+            Ok(()) => crate::format::format_bounded(&writer.source, self.max_source_len)
                 .map_err(layout_error)?,
             Err(Refusal::SizeLimit) => None,
             Err(Refusal::Invalid { message, help }) => {
@@ -460,7 +460,7 @@ impl Checked {
                 Some(location),
                 format!(
                     "the root value exceeds the source file size limit of {} bytes at field `{label}`",
-                    crate::MAX_SOURCE_LEN
+                    self.max_source_len
                 ),
                 "reduce the size of the root value",
             ));
@@ -827,7 +827,7 @@ impl Writer<'_> {
         self.value(value, ty, 1, true)?;
         let end = self.source.len();
         self.source.push_str(")\n");
-        if self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > self.checked.max_source_len {
             return Err(Refusal::SizeLimit);
         }
         let entry = File {
@@ -879,6 +879,13 @@ impl Writer<'_> {
         }
     }
 
+    /// Returns how many bytes the size limit of the host leaves.
+    fn remaining(&self) -> usize {
+        self.checked
+            .max_source_len
+            .saturating_sub(self.source.len())
+    }
+
     /// Finds the first field whose formatted assignment crosses the limit.
     fn overflow_field(&self, assignments: &[Option<String>]) -> Result<usize, Vec<Diagnostic>> {
         let mut low = 0;
@@ -886,7 +893,7 @@ impl Writer<'_> {
         while low < high {
             let mid = low + (high - low) / 2;
             let mut prefix = self.source[..self.field_ends[mid]].to_owned();
-            let mut limit = crate::MAX_SOURCE_LEN;
+            let mut limit = self.checked.max_source_len;
             // Complete the final alignment run with its widest key. Its own
             // assignment has no padding, so its exact size can be discounted.
             if assignments[mid].is_some() {
@@ -909,7 +916,7 @@ impl Writer<'_> {
 
     fn end_root_field(&mut self) -> Result<(), Refusal> {
         self.source.push('\n');
-        if self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > self.checked.max_source_len {
             return Err(Refusal::SizeLimit);
         }
         self.field_ends.push(self.source.len());
@@ -923,17 +930,17 @@ impl Writer<'_> {
                 "shorten the text or its relative path spelling",
             )
         };
-        if text.len() >= crate::MAX_SOURCE_LEN {
+        if text.len() >= self.checked.max_source_len {
             if self.intent == Output::Source || super::reject_bytes(self.root_value).is_err() {
                 return Err(Refusal::SizeLimit);
             }
             return Err(too_large());
         }
-        if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+        if text.len() > self.remaining() {
             return Err(Refusal::SizeLimit);
         }
         write!(self.source, "{}", Quoted(text)).map_err(|_| too_large())?;
-        if self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > self.checked.max_source_len {
             return Err(Refusal::SizeLimit);
         }
         Ok(())
@@ -1076,7 +1083,7 @@ impl Writer<'_> {
                     self.unquoted("the block kind", kind)?;
                     self.source.push_str(kind);
                     self.source.push(' ');
-                    if label.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+                    if label.len() > self.remaining() {
                         return Err(Refusal::SizeLimit);
                     }
                     if matches!(
@@ -1163,7 +1170,7 @@ impl Writer<'_> {
         self.source.push_str(" {");
         crate::eval::grow(|| self.fields(id, fields, depth, true))?;
         self.source.push('}');
-        if self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > self.checked.max_source_len {
             return Err(Refusal::SizeLimit);
         }
         Ok(())
@@ -1243,7 +1250,7 @@ impl Writer<'_> {
         depth: usize,
         attribute: bool,
     ) -> Result<(), Refusal> {
-        if self.source.len() > crate::MAX_SOURCE_LEN {
+        if self.source.len() > self.checked.max_source_len {
             return Err(Refusal::SizeLimit);
         }
         if depth > crate::MAX_DEPTH {
@@ -1331,7 +1338,7 @@ impl Writer<'_> {
                     ));
                 }
                 (Value::Bytes(bytes), Type::Bytes | Type::Data) => {
-                    let remaining = crate::MAX_SOURCE_LEN - self.source.len();
+                    let remaining = self.remaining();
                     if bytes.len() > remaining || crate::bytes::literal_len(bytes) > remaining {
                         return Err(Refusal::SizeLimit);
                     }
@@ -1386,7 +1393,7 @@ impl Writer<'_> {
                             "supply a symbol of the declared type",
                         ));
                     }
-                    if text.len() > crate::MAX_SOURCE_LEN.saturating_sub(self.source.len()) {
+                    if text.len() > self.remaining() {
                         return Err(Refusal::SizeLimit);
                     }
                     if symbol.words && crate::lexer::is_symbol_word(text) && !self.reserved(text) {

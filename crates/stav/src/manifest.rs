@@ -170,7 +170,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
             files: files(""),
             items: vec![FileDiagnostic {
                 file: Some(FileId::new(0)),
-                diagnostic: crate::check::load::too_large(path),
+                diagnostic: crate::check::load::too_large(path, crate::MAX_SOURCE_LEN),
             }],
         });
     }

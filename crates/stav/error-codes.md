@@ -121,7 +121,7 @@ The first digits of a code name the area it belongs to.
 | [E0703](#e0703) | an import or include cycle |
 | [E0704](#e0704) | an unsupported import or include path |
 | [E0705](#e0705) | a path that is not a regular file |
-| [E0706](#e0706) | a source file larger than 4 MiB |
+| [E0706](#e0706) | a source file larger than the limit of the host |
 | [E0707](#e0707) | an import in a prelude file |
 | [E0708](#e0708) | an entry file listed twice |
 | [E0709](#e0709) | a `path(...)` that names no path, or a function named `path` |
@@ -2848,9 +2848,9 @@ Point the import or include at a `.stav` file.
 
 ### E0706
 
-A source file is larger than 4 MiB.
+A source file is larger than the limit of the host, which is 4 MiB unless the host sets another one. The message names the limit in force. The limit keeps a file from somebody else from filling the memory.
 
-Split the file into smaller files.
+Split the file into smaller files. A program that embeds Stav and trusts its files can [raise the limit](/guide/embedding#the-size-of-a-source-file). Nothing raises the limit of 4 MiB for the files of a package, a package manifest and a lock.
 
 ### E0707
 
@@ -3343,7 +3343,7 @@ Change the value so that `c` holds, change the rule, or give the field a default
 
 ### E0807
 
-The value cannot be written as Stav source for the checked root type. An attribute expression requires a visible path of the root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. References and `FnName` types are unsupported. A host symbol needs its declared symbol type. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The whole formatted document, including field names and layout, must fit the 4 MiB source limit. If it would be larger, the diagnostic names the field and the limit. A data document must evaluate to the complete supplied value with hidden defaults and the host’s implicit parts. An editable configuration may omit struct fields. Every field it writes must keep its supplied value after merging.
+The value cannot be written as Stav source for the checked root type. An attribute expression requires a visible path of the root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. References and `FnName` types are unsupported. A host symbol needs its declared symbol type. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The whole formatted document, including field names and layout, must fit the size limit of a source file, which is 4 MiB unless the host sets another one. If it would be larger, the diagnostic names the field and the limit. A data document must evaluate to the complete supplied value with hidden defaults and the host’s implicit parts. An editable configuration may omit struct fields. Every field it writes must keep its supplied value after merging.
 
 ### E0808
 

@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::check::{
-    Host, HostModule, ImplicitRefs, Loader, Source, SymbolType, decls::BUILTIN_TYPE_NAMES,
+    Host, HostModule, ImplicitRefs, Loader, MAX_SOURCE_LEN, Source, SymbolType,
+    decls::BUILTIN_TYPE_NAMES,
 };
 use crate::edition::Edition;
 use crate::host_fn::{ErasedFn, HostError, HostFn, HostFunction, StavTy, StavType, rust_name};
@@ -50,6 +51,9 @@ pub struct HostBuilder {
     pub host_modules: Vec<HostModule>,
     /// Labels that references may name although no block declares them.
     pub implicit_refs: Vec<ImplicitRefs>,
+    /// The largest source file the host accepts, in bytes, as
+    /// [`Host::max_source_len`] describes it.
+    pub max_source_len: usize,
     data_parts: BTreeSet<String>,
     modules: Vec<Module>,
     loader: Box<dyn Loader>,
@@ -65,6 +69,7 @@ impl HostBuilder {
             symbols: Vec::new(),
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
+            max_source_len: MAX_SOURCE_LEN,
             data_parts: BTreeSet::new(),
             modules: Vec::new(),
             loader: Box::new(loader),
@@ -123,6 +128,7 @@ impl HostBuilder {
             symbols,
             mut host_modules,
             implicit_refs,
+            max_source_len,
             data_parts,
             modules,
             loader,
@@ -168,6 +174,7 @@ impl HostBuilder {
             symbols,
             host_modules,
             implicit_refs,
+            max_source_len,
             loader,
             data_parts,
             registry: registry.into(),
@@ -184,6 +191,7 @@ impl fmt::Debug for HostBuilder {
             .field("symbols", &self.symbols)
             .field("host_modules", &self.host_modules)
             .field("implicit_refs", &self.implicit_refs)
+            .field("max_source_len", &self.max_source_len)
             .field("modules", &self.modules)
             .finish_non_exhaustive()
     }

@@ -4,7 +4,8 @@ expression: "rendered.join(\"\")"
 ---
 error[E0705]: `app/lib.stav` is not a regular file
   --> app/main.stav:1:8
-error[E0706]: `app/lib.stav` is larger than 4 MiB
+error[E0706]: `app/lib.stav` is larger than the loader accepts
   --> app/main.stav:1:8
+  help: split the file, or raise the limit of the loader
 error[E0701]: cannot read `app/lib.stav`: permission denied
   --> app/main.stav:1:8

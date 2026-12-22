@@ -541,23 +541,13 @@ fn a_document_declares_the_edition_of_its_reader() {
 }
 
 #[test]
-fn a_document_reads_up_to_the_size_limit() {
-    let schema = "struct Root { text: Str = \"\" }";
-    let text = |len: usize| format!("text = \"{}\"", "x".repeat(len - "text = \"\"".len()));
-    let reader = reader(schema);
-    let largest = text(crate::MAX_SOURCE_LEN);
-    assert_eq!(
-        reader.read::<Seen>(&largest).ok(),
-        evaluated(schema, &largest).ok()
-    );
-    assert!(reader.read::<IgnoredAny>(&largest).is_ok());
-    let error = reader
-        .read::<Seen>(&text(crate::MAX_SOURCE_LEN + 1))
-        .unwrap_err();
-    assert_eq!(
-        error.message(),
-        "the document is larger than the limit of 4194304 bytes"
-    );
+fn a_document_may_be_larger_than_a_source_file() {
+    let reader = reader("struct Root { text: Str = \"\" }");
+    let text = "x".repeat(9 << 20);
+    let document = format!("text = \"{text}\"");
+    let read: BTreeMap<String, String> = reader.read(&document).unwrap();
+    assert_eq!(read["text"], text);
+    assert!(reader.read::<IgnoredAny>(&document).is_ok());
 }
 
 /// Reads documents around the depth limit, each once with `leaf` inside lists

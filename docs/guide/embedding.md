@@ -181,7 +181,7 @@ Every writer takes the [edition](/reference/editions) of the file that its text 
 
 Use `checked.render_stav(destination, value, &limits, edition)` for data that a program writes and rereads, such as a lock file. [A data reader](#read-data-documents) reads such a document back without an evaluation. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
 
-The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The 4 MiB source limit applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
+The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The [size limit of a source file](#the-size-of-a-source-file) applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
 
 Passing bytes directly to a host function does not render a document. The evaluation budget and the host operation's own limits apply. A document can refer to a large file by path or to stored content by digest.
 
@@ -293,6 +293,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 ```
 
 The library does no I/O here either, so the application stores `text` and loads it again. Replace the file as a whole: write a new file beside it and rename it over the old one. A document that was cut short can still read, because a cut between two root fields leaves a valid document when the missing fields have defaults, and a cut inside the last number leaves a shorter number.
+
+The reader sets no limit on the size of a document, because the application holds the text already and a read takes memory in proportion to it. An application that reads files from others checks their size before it loads them.
 
 A field that a document omits has its declared default, and an `Option` without a default is `none`. A document that was written before the schema gained a field with a default therefore still reads.
 
@@ -549,7 +551,7 @@ From there a tool reads what the checker found. `syntax(file)` gives the syntax 
 
 `MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.
 
-The library normalizes paths and refuses paths that leave their import root before it asks the loader. `DiskLoader` also resolves symbolic links and refuses files whose real path leaves the root, files that are not regular files, files larger than `MAX_SOURCE_LEN`, and text that is not UTF-8:
+The library normalizes paths and refuses paths that leave their import root before it asks the loader. `DiskLoader` also resolves symbolic links and refuses files whose real path leaves the root, files that are not regular files, files larger than [the limit of the host](#the-size-of-a-source-file), and text that is not UTF-8:
 
 ```rust
 use std::path::PathBuf;
@@ -573,6 +575,39 @@ fn main() {
 }
 ```
 
+### The size of a source file
+
+The checker refuses a source file of more than 4 MiB with [`E0706`](/reference/error-codes#e0706), because checking a file takes many times its size in memory, and a file from somebody else must not fill it. An application that owns its data can raise the limit with `max_source_len`, a field of `Host` and of `HostBuilder`:
+
+```rust
+use stav::{Edition, HostBuilder, ImportRoot, Limits, MemoryLoader, RootSpec, Source};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let notes = format!("text = \"{}\"\n", "x".repeat(5 * 1024 * 1024));
+let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/notes.stav", notes));
+builder.prelude.push(Source::new("schema.stav", "struct Notes { text: Str }\n"));
+builder.max_source_len = 16 * 1024 * 1024;
+let host = builder.build()?;
+
+let root = RootSpec::new("Notes", vec!["app/notes.stav".into()], vec![ImportRoot::new("app")]);
+let checked = stav::check(&host, &root)?;
+let limits = Limits::default();
+let evaluated = checked.eval(&limits)?;
+let destination = "app/copy.stav".as_ref();
+let copy = checked.render_stav(destination, evaluated.value(), &limits, Edition::FIRST)?;
+assert!(copy.len() > stav::MAX_SOURCE_LEN);
+# Ok(())
+# }
+```
+
+The limit covers the sources that the host passes in, every file that the loader reads, and the documents that the program writes with `render_stav` and its siblings. `Limits` bounds the evaluation on its own, so a host with large files may have to raise its limits on strings and values too. The files of packages, the manifest and the lock may have at most 4 MiB whatever the host sets.
+
+A higher limit costs time as well as memory. A check of a large file takes longer, and for some programs the time grows faster than the size. No value raises the limit above 4 GiB, or above 128 MiB on a 32-bit target.
+
+A host that is read from an [interface](#host-interfaces) accepts sections of 4 MiB even when its own limit is lower. `Host::from_interface_within` takes the limit of the new host, and reads the files that supply labels under it.
+
+The checker reads each file with `Loader::read_within`, which takes the limit, and `DiskLoader` never reads more than that. A loader that wraps another one forwards the method, `Loader::read_std_module_within` and `Loader::read_label_source_within`. Without that, the wrapped loader keeps its own limit.
+
 ## What a host can add
 
 `Host::new` returns a host with nothing but a loader. Its public fields add the rest:
@@ -584,6 +619,7 @@ fn main() {
 | `symbols` | Domain types such as package names, whose values the host validates after evaluation. |
 | `host_modules` | Modules whose source the host generates for one evaluation, imported as `"<namespace>/<module>"`. |
 | `implicit_refs` | Labels that `Ref<T>` values may name although no block declares them, derived from the merged value. |
+| `max_source_len` | [The largest source file](#the-size-of-a-source-file) in bytes, 4 MiB by default. |
 | `loader` | Reads every other source file, and serves `std/<name>`. A loader that can list directories implements `Loader::list` too, which a host interface with a `paths` source of values needs. |
 
 The program below uses most of them. The prelude declares the schema, so the entry file only fills it in. An implicit part sets defaults. `Pkg` is a symbol type, so bare names and symbol words such as `compiler@19.1:static` are package literals where a `Pkg` is expected, and `pkg("2fa")` converts any string. The host module `build/target` tells the program which architecture it is evaluated for. Its `values` are the packages that completion offers where a `Pkg` is expected. They are suggestions, and `parse` still decides what is valid, unless `complete` says that they are every package there is. `values_from` writes where the values live into the [host interface](#host-interfaces) instead of the list: `ValueSource::Labels` names the block labels of a file, and `ValueSource::Paths` a pattern of paths. The host still supplies `values` itself. After evaluation, the host checks every package against a list it knows and reports unknown ones as diagnostics that point at the source:

@@ -39,13 +39,6 @@ pub(super) fn document<T: DeserializeOwned>(schema: &Schema, text: &str) -> Read
         scan: Scanner::new(text, schema.edition),
         in_default: false,
     };
-    if text.len() > crate::MAX_SOURCE_LEN {
-        let limit = crate::MAX_SOURCE_LEN;
-        return reader.scan.fail_from(
-            0,
-            format!("the document is larger than the limit of {limit} bytes"),
-        );
-    }
     if !text.starts_with(&schema.directive) {
         let line = schema.directive.trim_end();
         return reader

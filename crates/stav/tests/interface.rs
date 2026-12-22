@@ -1,6 +1,8 @@
 //! Host interfaces: writing one from a host, reading it back, and checking
 //! files against it.
 
+use std::path::Path;
+
 use stav::{
     Capability, Diagnostics, Host, HostBuilder, HostError, HostFn, HostValue, ImplicitRefs,
     ImportRoot, MemoryLoader, RelPath, RootSpec, Source, StavTy, StavType, SymbolType, Value,
@@ -336,6 +338,29 @@ let number: io.Bytes = io.number
         assert!(codes(&live).contains(&"E0401"), "{live}");
         assert_eq!(codes(&live), codes(&exported));
     }
+}
+
+#[test]
+fn a_small_size_limit_keeps_the_spelling_of_shadowed_bytes() {
+    let (loader, root) = bytes_root("import \"app/io\" as io\n");
+    let mut builder = HostBuilder::new(loader);
+    builder.max_source_len = 120;
+    builder
+        .prelude
+        .push(Source::new("types.stav", "type Packet = Bytes"));
+    builder
+        .module("app/io")
+        .source("type Bytes = Int")
+        .function("bytes", HostFn::new(|| Ok(Box::<[u8]>::default())));
+    for index in 0..8 {
+        builder
+            .module(format!("app/extra{index}"))
+            .source("let n = 1");
+    }
+    let host = builder.build().unwrap();
+    check(&host, &root).unwrap();
+    let text = host.interface(&root).unwrap();
+    assert!(text.contains("fn bytes() -> Packet"), "{text}");
 }
 
 #[test]
@@ -1645,4 +1670,28 @@ fn invalid_interface_text_reports_the_supplied_display_name() {
     let item = errors.iter().next().unwrap();
     assert_eq!(errors.file_name(item.file.unwrap()), Some(name));
     assert_eq!(item.diagnostic.message, "the file is not a host interface");
+}
+
+#[test]
+fn a_source_of_labels_follows_the_limit_of_the_host() {
+    let interface = people_interface("labels ../people.stav person");
+    let people = format!("person ada {{}}\n#{}\n", "x".repeat(5 << 20));
+    let place = RelPath::new("interface/host.stav").unwrap();
+    let read = |limit: usize| {
+        let loader = MemoryLoader::new().with_file("repo/people.stav", people.as_str());
+        Host::from_interface_within(
+            "host.stav",
+            &interface,
+            loader,
+            Path::new(place.as_str()),
+            Some((&ImportRoot::new("repo"), &place)),
+            limit,
+        )
+    };
+    let (host, _) = read(people.len()).unwrap();
+    assert_eq!(host.symbols[0].values, ["ada"]);
+    assert_eq!(host.max_source_len, people.len());
+    let errors = read(5 << 20).unwrap_err().to_string();
+    let reason = "`../people.stav` cannot be read: it is larger than 5 MiB";
+    assert!(errors.contains(reason), "{errors}");
 }

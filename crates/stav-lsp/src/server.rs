@@ -1908,11 +1908,30 @@ impl Loader for Overlay {
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
-        DiskLoader::read_with_buffer(root, rel, |path| self.buffer(path).map(String::as_str))
+        self.read_within(root, rel, stav::MAX_SOURCE_LEN)
+    }
+
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        let buffer = |path: &Path| self.buffer(path).map(String::as_str);
+        DiskLoader::read_with_buffer_within(root, rel, max_len, buffer)
     }
 
     fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
         self.read(root, rel)
+    }
+
+    fn read_label_source_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.read_within(root, rel, max_len)
     }
 
     fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
@@ -2143,6 +2162,11 @@ fn range(index: &LineIndex<'_>, span: Span) -> Value {
 fn plain_diagnostic(index: &LineIndex<'_>, diagnostic: &stav::Diagnostic) -> Value {
     let mut message = diagnostic.message.clone();
     if let Some(help) = &diagnostic.help {
+        let help = match diagnostic.code {
+            // An editor has no way to raise the limit that the help names.
+            "E0706" => "split the file",
+            _ => help,
+        };
         message.push_str(&format!("\nhelp: {help}"));
     }
     for note in &diagnostic.notes {

@@ -224,6 +224,27 @@ fn a_root_imports_a_locked_package() {
 }
 
 #[test]
+fn the_files_of_a_package_keep_their_size_limit_whatever_the_host_sets() {
+    let checked = |module: &str, limit: usize| {
+        let fixture = Fixture::new("size-limit")
+            .manifest(&[("a", A_URL)])
+            .lock(&[("a", "1.0.0", A_URL, A_HASH)])
+            .package("a", A_HASH, &[], &[("lib.stav", module)])
+            .file("main.stav", USES_TWICE);
+        let mut host = fixture.host();
+        host.max_source_len = limit;
+        check(&host, &fixture.root(stav::Profile::Config)).map_err(|errors| render(&errors))
+    };
+    let module = format!("{}#{}\n", twice(), "x".repeat(USES_TWICE.len()));
+    checked(&module, USES_TWICE.len()).expect("the limit of the host is for its own files");
+    let module = format!("{}#{}\n", twice(), "x".repeat(stav::MAX_SOURCE_LEN));
+    assert_eq!(
+        checked(&module, usize::MAX).unwrap_err(),
+        "E0706: `pkg/a/lib.stav` is larger than 4 MiB\n  help: split the file\n"
+    );
+}
+
+#[test]
 fn manifests_are_reserved_in_roots_imports_and_includes() {
     let host = Host::new(MemoryLoader::new().with_file("app/stav.pkg.stav", "struct Root {}\n"));
     let mut root = RootSpec::new(

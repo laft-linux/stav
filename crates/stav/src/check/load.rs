@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 use std::path::{Component, Path};
 
 use super::graph;
-use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
+use super::host::{Host, ImportRoot, LOADER_LIMIT, LoadError, RelPath, RootSpec, source_limit};
 use crate::ast::{Expr, FileKind, FnDecl, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic, InterfaceSection};
 use crate::edition::{self, Edition};
@@ -16,8 +16,12 @@ use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
 use crate::token::TokenKind;
 
-/// The largest source file the checker accepts, in bytes. A larger file
-/// is reported as `E0706`.
+/// The size in bytes up to which a host accepts a source file unless it sets
+/// another limit in [`Host::max_source_len`]. A larger file is reported as
+/// `E0706`.
+///
+/// It is also the fixed limit of the files that others write: the files of
+/// packages, the package manifest and lock, and the sections of an interface.
 pub const MAX_SOURCE_LEN: usize = 4 * 1024 * 1024;
 
 /// Identifies one file of a checked program.
@@ -510,6 +514,25 @@ impl Loader<'_> {
         self.error(id, diagnostic);
     }
 
+    /// Returns the largest size of a file from `origin`, and what helps when a
+    /// file is larger.
+    fn size_limit(&self, origin: &Origin) -> (usize, &'static str) {
+        let limit = source_limit(self.host.max_source_len);
+        let limit = match origin {
+            Origin::Package { .. } => return (MAX_SOURCE_LEN, "split the file"),
+            Origin::Std(_) | Origin::HostModule(_) | Origin::Host(_)
+                if self.host.registry.interface =>
+            {
+                limit.max(MAX_SOURCE_LEN)
+            }
+            _ => limit,
+        };
+        (
+            limit,
+            "split the file, or raise the limit that the host sets for its files",
+        )
+    }
+
     fn parsed_file(
         &self,
         origin: &Origin,
@@ -548,6 +571,12 @@ impl Loader<'_> {
                     )
                 });
         }
+        let (limit, help) = self.size_limit(origin);
+        let oversized = |name: &str| too_large(name, limit).with_help(help);
+        let load_error = |name: &str, error| match error {
+            LoadError::TooLarge => oversized(name),
+            error => load_error(name, error),
+        };
         let (name, text) = match origin {
             Origin::Host(index) => self
                 .host_source(role, *index)
@@ -564,17 +593,20 @@ impl Loader<'_> {
             }
             Origin::Std(name) => {
                 let full = format!("std/{name}");
-                match self.host.loader.read_std_module(name) {
+                match self.host.loader.read_std_module_within(name, limit) {
                     Ok(text) => Ok((full, text.into_owned())),
                     Err(LoadError::NotFound) => Err(Box::new(Diagnostic::error(
                         "E0701",
                         span,
                         format!("there is no module `{full}`"),
                     ))),
-                    Err(error) => Err(Box::new(
-                        load_error(&full, error)
-                            .with_help("choose a program module available under `std/`"),
-                    )),
+                    Err(error) => {
+                        let error = load_error(&full, error);
+                        Err(Box::new(match error.code {
+                            "E0706" => error,
+                            _ => error.with_help("choose a program module available under `std/`"),
+                        }))
+                    }
                 }
             }
             Origin::HostModule(path) => self
@@ -600,14 +632,14 @@ impl Loader<'_> {
                 };
                 let path = import_root.path().join(rel.to_path());
                 let name = display_path.unwrap_or(&path).display().to_string();
-                match self.host.loader.read(import_root, rel) {
+                match self.host.loader.read_within(import_root, rel, limit) {
                     Ok(text) => Ok((name, text)),
                     Err(error) => Err(Box::new(load_error(&name, error))),
                 }
             }
         }?;
-        if text.len() > MAX_SOURCE_LEN {
-            return Err(Box::new(too_large(&name)));
+        if text.len() > limit {
+            return Err(Box::new(oversized(&name)));
         }
         Ok(file(name, parse(&text)))
     }
@@ -1012,12 +1044,26 @@ fn include_path(node: SyntaxNode<'_>) -> Option<(String, Span, Span)> {
     Some((value, string.syntax().span(), node.span()))
 }
 
-pub(crate) fn too_large(name: &str) -> Diagnostic {
+/// Returns `E0706` for a file that has more than `limit` bytes.
+pub(crate) fn too_large(name: &str, limit: usize) -> Diagnostic {
     Diagnostic::error(
         "E0706",
         Span { start: 0, end: 0 },
-        format!("`{name}` is larger than {} MiB", MAX_SOURCE_LEN >> 20),
+        format!("`{name}` is larger than {}", size(limit)),
     )
+}
+
+/// Writes a number of bytes in the largest unit that gives a whole number.
+pub(crate) fn size(bytes: usize) -> String {
+    for (shift, unit) in [(30, "GiB"), (20, "MiB"), (10, "KiB")] {
+        if bytes > 0 && bytes.trailing_zeros() >= shift {
+            return format!("{} {unit}", bytes >> shift);
+        }
+    }
+    match bytes {
+        1 => "1 byte".to_owned(),
+        _ => format!("{bytes} bytes"),
+    }
 }
 
 fn load_error(name: &str, error: LoadError) -> Diagnostic {
@@ -1032,7 +1078,13 @@ fn load_error(name: &str, error: LoadError) -> Diagnostic {
             span,
             format!("`{name}` leaves its import root once links are resolved"),
         ),
-        LoadError::TooLarge => too_large(name),
+        LoadError::TooLarge => too_large(name, MAX_SOURCE_LEN),
+        LoadError::Other(reason) if reason == LOADER_LIMIT => Diagnostic::error(
+            "E0706",
+            span,
+            format!("`{name}` is larger than the loader accepts"),
+        )
+        .with_help("split the file, or raise the limit of the loader"),
         LoadError::Other(reason) => {
             Diagnostic::error("E0701", span, format!("cannot read `{name}`: {reason}"))
         }

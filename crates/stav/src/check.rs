@@ -17,7 +17,7 @@ pub(crate) mod decls;
 mod expr;
 pub(crate) mod graph;
 mod highlight;
-mod host;
+pub(crate) mod host;
 mod host_fns;
 mod interface;
 pub(crate) mod load;
@@ -98,6 +98,9 @@ pub struct Checked {
     pub(crate) type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     pub(crate) field_refs: Vec<(FileId, usize, model::FieldRef)>,
     registry: std::sync::Arc<crate::host_builder::Registry>,
+    /// The largest source file of the host, which bounds a document that is
+    /// written too.
+    pub(crate) max_source_len: usize,
     pub(crate) symbols: Vec<SymbolType>,
     /// The implicit references of the host, each with the structs its
     /// target names.
@@ -131,6 +134,7 @@ impl Checked {
                 .map(|(_, refs)| refs.clone())
                 .collect(),
             registry: self.registry.clone(),
+            max_source_len: self.max_source_len,
             ..Host::new(MemoryLoader::new())
         }
     }
@@ -740,6 +744,7 @@ fn check_loaded(
         errors,
         inputs,
         registry: host.registry.clone(),
+        max_source_len: host::source_limit(host.max_source_len),
         symbols: host.symbols.clone(),
         implicit_refs: parts
             .implicit_targets

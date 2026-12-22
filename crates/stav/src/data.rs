@@ -94,10 +94,14 @@ impl Checked {
 /// A reader accepts less than a check and an evaluation of the same document
 /// do. What it accepts, they accept too, and
 /// [`Evaluated::get`](crate::Evaluated::get) then gives an equal value. The
-/// only exceptions are the limits of an evaluation, the entries that a
-/// [`Lenient`] keeps, and types whose result depends on a size hint of serde,
-/// on whether it lends a string or bytes, or on calls that break its
-/// contract, such as a request for the same value twice.
+/// only exceptions are the size limit of a source file and the limits of an
+/// evaluation, the entries that a [`Lenient`] keeps, and types whose result
+/// depends on a size hint of serde, on whether it lends a string or bytes, or
+/// on calls that break its contract, such as a request for the same value
+/// twice.
+///
+/// A document may have any size, because the application holds its text
+/// already, and a read takes memory in proportion to it.
 ///
 /// The reader takes assignments to the fields of the root and literals, with
 /// `exact(...)` around collections, structs and the values of sum types that

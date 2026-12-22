@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::check::decls::TypeItem;
+use crate::check::host::{LOADER_LIMIT, source_limit};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::edition::Edition;
 use crate::host_builder::{RegisteredType, Registry};
@@ -17,8 +18,8 @@ use crate::lexer::{directive, lex, single_token};
 use crate::span::Span;
 use crate::token::TokenKind;
 use crate::{
-    FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, Profile,
-    RelPath, RootSpec, Source, SymbolType, ValueSource,
+    FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
+    MAX_SOURCE_LEN, Profile, RelPath, RootSpec, Source, SymbolType, ValueSource,
 };
 
 /// The version of the interface format that this crate reads and writes.
@@ -476,6 +477,9 @@ impl Host {
                 })
                 .collect(),
             registry: self.registry.clone(),
+            // The probe only resolves names. Its generated entry is no source
+            // of the host.
+            max_source_len: usize::MAX,
             ..Host::new(loader)
         };
         let root = RootSpec::library(vec![entry], vec![ImportRoot::new(PROBE_ROOT)]);
@@ -619,6 +623,40 @@ impl Host {
         selected: &Path,
         at: Option<(&ImportRoot, &RelPath)>,
     ) -> Result<(Host, RootSpec), Diagnostics> {
+        Self::from_interface_within(name, text, loader, selected, at, MAX_SOURCE_LEN)
+    }
+
+    /// Reads an interface as [`Host::from_selected_interface`] does, for a host
+    /// with the size limit `max_source_len`. The files that supply labels are
+    /// read under that limit too, which a later change of
+    /// [`Host::max_source_len`] does not do.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Host::from_selected_interface`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use stav::{Host, MemoryLoader};
+    ///
+    /// let interface = "#! interface 1 stav 0.1.0\n#! root Config\n\nstruct Config {}\n";
+    /// let path = Path::new("config.stav");
+    /// let limit = 16 * 1024 * 1024;
+    /// let (host, _) =
+    ///     Host::from_interface_within("config.stav", interface, MemoryLoader::new(), path, None, limit)
+    ///         .unwrap();
+    /// assert_eq!(host.max_source_len, limit);
+    /// ```
+    pub fn from_interface_within(
+        name: &str,
+        text: &str,
+        loader: impl Loader + 'static,
+        selected: &Path,
+        at: Option<(&ImportRoot, &RelPath)>,
+        max_source_len: usize,
+    ) -> Result<(Host, RootSpec), Diagnostics> {
         if let Some((kind, current)) = crate::packages::reserved_document(selected) {
             let message = format!(
                 "the package {kind} `{}` cannot serve as a host interface",
@@ -651,7 +689,7 @@ impl Host {
                 .collect(),
         };
         let mut interface = Interface::read(text).map_err(fail)?;
-        let errors = interface.read_values(&*inner, at);
+        let errors = interface.read_values(&*inner, at, source_limit(max_source_len));
         if !errors.is_empty() {
             return Err(fail(errors));
         }
@@ -672,7 +710,7 @@ impl Host {
                 .collect();
             return Err(fail(items));
         }
-        let host = interface.host(
+        let mut host = interface.host(
             name,
             text,
             InterfaceLoader {
@@ -681,6 +719,7 @@ impl Host {
                 probe: None,
             },
         );
+        host.max_source_len = max_source_len;
         Ok((host, interface.root()))
     }
 }
@@ -1381,6 +1420,7 @@ impl Interface {
         &mut self,
         loader: &dyn Loader,
         at: Option<(&ImportRoot, &RelPath)>,
+        max_len: usize,
     ) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         for symbol in &mut self.symbols {
@@ -1400,7 +1440,9 @@ impl Interface {
             };
             let dir: PathBuf = path.dir().into_iter().collect();
             let found = match source {
-                ValueSource::Labels { file, kind } => labels(loader, root, &dir, file, kind),
+                ValueSource::Labels { file, kind } => {
+                    labels(loader, root, &dir, file, kind, max_len)
+                }
                 ValueSource::Paths { pattern } => paths(loader, root, &dir, pattern),
             };
             match found {
@@ -1490,12 +1532,19 @@ fn labels(
     dir: &std::path::Path,
     file: &str,
     kind: &str,
+    max_len: usize,
 ) -> Result<Vec<String>, String> {
     let rel = RelPath::new(dir.join(file))
         .ok_or_else(|| format!("`{file}` leaves the import root of the interface"))?;
     let source = loader
-        .read_label_source(root, &rel)
-        .map_err(|reason| format!("`{file}` cannot be read: {}", load_reason(&reason)))?;
+        .read_label_source_within(root, &rel, max_len)
+        .map_err(|reason| match reason {
+            LoadError::TooLarge => {
+                let limit = crate::check::load::size(max_len);
+                format!("`{file}` cannot be read: it is larger than {limit}")
+            }
+            reason => format!("`{file}` cannot be read: {}", load_reason(&reason)),
+        })?;
     let parsed = crate::parse(&source);
     if parsed
         .diagnostics
@@ -1575,7 +1624,7 @@ fn load_reason(error: &LoadError) -> String {
         LoadError::NotFound => "it does not exist".to_owned(),
         LoadError::NotAFile => "it is not a regular file".to_owned(),
         LoadError::OutsideRoot => "it leaves the import root once links are resolved".to_owned(),
-        LoadError::TooLarge => format!("it is larger than {} MiB", crate::MAX_SOURCE_LEN >> 20),
+        LoadError::TooLarge => LOADER_LIMIT.to_owned(),
         LoadError::Other(reason) => reason.clone(),
     }
 }
@@ -1732,6 +1781,18 @@ impl Loader for InterfaceLoader {
         match &self.probe {
             Some(text) if root.path() == std::path::Path::new(PROBE_ROOT) => Ok(text.clone()),
             _ => self.inner.read(root, rel),
+        }
+    }
+
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        match &self.probe {
+            Some(_) => self.read(root, rel),
+            None => self.inner.read_within(root, rel, max_len),
         }
     }
 

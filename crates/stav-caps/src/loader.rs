@@ -14,6 +14,10 @@ use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath};
 /// every symbolic link resolved, lies inside the real path of its import
 /// root, and no `.git` or `.jj` directory below the root holds it. An
 /// import root with an empty path is the current directory.
+///
+/// The checker gives it the size limit of the host with every file that it
+/// reads, so a larger file never reaches the memory. [`Loader::read`] and
+/// [`Loader::read_std_module`] alone read at most [`MAX_SOURCE_LEN`] bytes.
 #[derive(Debug, Clone, Default)]
 pub struct DiskLoader {
     /// The directory that serves `std/<name>` from `<name>.stav`, under
@@ -62,8 +66,9 @@ impl DiskLoader {
         }
     }
 
-    /// Reads program source, preferring an open buffer at the selected path.
-    /// A buffer can also supply a missing file with an existing, confined parent.
+    /// Reads program source of at most [`MAX_SOURCE_LEN`] bytes, preferring an
+    /// open buffer at the selected path. A buffer can also supply a missing
+    /// file with an existing, confined parent.
     ///
     /// # Errors
     ///
@@ -74,7 +79,23 @@ impl DiskLoader {
         rel: &RelPath,
         buffer: impl FnOnce(&Path) -> Option<&'a str>,
     ) -> Result<String, LoadError> {
-        read(&canonical_root(root.path())?, rel, buffer)
+        Self::read_with_buffer_within(root, rel, MAX_SOURCE_LEN, buffer)
+    }
+
+    /// Reads program source of at most `max_len` bytes, as
+    /// [`DiskLoader::read_with_buffer`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoadError::TooLarge`] for a source of more than `max_len`
+    /// bytes, or any other error of [`DiskLoader::read_with_buffer`].
+    pub fn read_with_buffer_within<'a>(
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+        buffer: impl FnOnce(&Path) -> Option<&'a str>,
+    ) -> Result<String, LoadError> {
+        read(&canonical_root(root.path())?, rel, max_len, buffer)
     }
 }
 
@@ -84,18 +105,44 @@ impl Loader for DiskLoader {
     }
 
     fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.read_std_module_within(name, MAX_SOURCE_LEN)
+    }
+
+    fn read_std_module_within(
+        &self,
+        name: &str,
+        max_len: usize,
+    ) -> Result<Cow<'static, str>, LoadError> {
         let dir = self.std_dir.as_deref().ok_or(LoadError::NotFound)?;
         let rel = RelPath::new(format!("{name}.stav")).ok_or(LoadError::NotFound)?;
         let base = canonical_root(dir)?;
-        read(&base, &rel, |_| None).map(Cow::Owned)
+        read(&base, &rel, max_len, |_| None).map(Cow::Owned)
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
-        Self::read_with_buffer(root, rel, |_| None)
+        self.read_within(root, rel, MAX_SOURCE_LEN)
+    }
+
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        Self::read_with_buffer_within(root, rel, max_len, |_| None)
     }
 
     fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
         self.read(root, rel)
+    }
+
+    fn read_label_source_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.read_within(root, rel, max_len)
     }
 
     fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
@@ -177,6 +224,7 @@ fn canonical_root(root: &Path) -> Result<PathBuf, LoadError> {
 fn read<'a>(
     base: &Path,
     rel: &RelPath,
+    max_len: usize,
     buffer: impl FnOnce(&Path) -> Option<&'a str>,
 ) -> Result<String, LoadError> {
     let requested = base.join(rel.to_path());
@@ -191,7 +239,7 @@ fn read<'a>(
         },
     );
     let real = match real {
-        Err(LoadError::NotFound) => return buffer_text(text.ok_or(LoadError::NotFound)?),
+        Err(LoadError::NotFound) => return buffer_text(text.ok_or(LoadError::NotFound)?, max_len),
         other => other?,
     };
     let metadata = fs::metadata(&real).map_err(load_error)?;
@@ -199,23 +247,26 @@ fn read<'a>(
         return Err(LoadError::NotAFile);
     }
     if let Some(text) = text {
-        return buffer_text(text);
+        return buffer_text(text, max_len);
     }
-    if metadata.len() > MAX_SOURCE_LEN as u64 {
+    if metadata.len() > max_len as u64 {
         return Err(LoadError::TooLarge);
     }
     let mut bytes = Vec::new();
     File::open(&real)
-        .and_then(|file| file.take(MAX_SOURCE_LEN as u64 + 1).read_to_end(&mut bytes))
+        .and_then(|file| {
+            file.take((max_len as u64).saturating_add(1))
+                .read_to_end(&mut bytes)
+        })
         .map_err(load_error)?;
-    if bytes.len() > MAX_SOURCE_LEN {
+    if bytes.len() > max_len {
         return Err(LoadError::TooLarge);
     }
     String::from_utf8(bytes).map_err(|_| LoadError::Other("not valid UTF-8".to_owned()))
 }
 
-fn buffer_text(text: &str) -> Result<String, LoadError> {
-    if text.len() > MAX_SOURCE_LEN {
+fn buffer_text(text: &str, max_len: usize) -> Result<String, LoadError> {
+    if text.len() > max_len {
         Err(LoadError::TooLarge)
     } else {
         Ok(text.to_owned())

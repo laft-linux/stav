@@ -6,6 +6,7 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
+use super::load::MAX_SOURCE_LEN;
 use crate::edition::Edition;
 use crate::host_builder::Registry;
 use crate::value::Value;
@@ -41,6 +42,47 @@ pub trait Loader {
     /// resolved, or cannot be read.
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError>;
 
+    /// Reads the file `rel` inside the import root `root` when it has at
+    /// most `max_len` bytes. The checker reads every file of a program with
+    /// it and gives it the limit of the host, [`Host::max_source_len`].
+    ///
+    /// The default reads the whole file with [`Loader::read`] and then
+    /// refuses a text that is too large. A loader that reads from disk should
+    /// override it, so that a large file never fills the memory. One that
+    /// wraps another loader should forward it, because a limit of the other
+    /// loader's [`Loader::read`] would hold otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoadError::TooLarge`] for a file of more than `max_len`
+    /// bytes, or any other error of [`Loader::read`]. The default returns
+    /// [`LoadError::Other`] when [`Loader::read`] itself finds the file too
+    /// large, because it does not know that limit.
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        within(self.read(root, rel), max_len)
+    }
+
+    /// Reads the source of `std/<name>` when it has at most `max_len` bytes,
+    /// as [`Loader::read_within`] reads a file. The default uses
+    /// [`Loader::read_std_module`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoadError::TooLarge`] for a module of more than `max_len`
+    /// bytes, or any other error of [`Loader::read_std_module`].
+    fn read_std_module_within(
+        &self,
+        name: &str,
+        max_len: usize,
+    ) -> Result<Cow<'static, str>, LoadError> {
+        within(self.read_std_module(name), max_len)
+    }
+
     /// Reads program text for a host interface's `values-from ... labels` directive.
     /// The default checks the literal filename. Loaders that resolve filesystem
     /// aliases must check the selected entry's stored name before serving its text.
@@ -63,6 +105,23 @@ pub trait Loader {
             return Err(LoadError::Other(reason));
         }
         self.read(root, rel)
+    }
+
+    /// Reads what [`Loader::read_label_source`] reads when it has at most
+    /// `max_len` bytes, as [`Loader::read_within`] reads a file. The default
+    /// uses [`Loader::read_label_source`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LoadError::TooLarge`] for a file of more than `max_len`
+    /// bytes, or any other error of [`Loader::read_label_source`].
+    fn read_label_source_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        within(self.read_label_source(root, rel), max_len)
     }
 
     /// Returns whether `rel` names a regular file inside `root` for a
@@ -99,6 +158,30 @@ pub trait Loader {
     }
 }
 
+/// The reason of [`LoadError::Other`] for a file that a loader refuses by a
+/// limit of its own. The checker reports it as `E0706`.
+pub(crate) const LOADER_LIMIT: &str = "it is larger than the loader accepts";
+
+/// Holds a text that was read without a limit to `max_len` bytes.
+fn within<T: AsRef<str>>(read: Result<T, LoadError>, max_len: usize) -> Result<T, LoadError> {
+    match read {
+        Ok(text) if text.as_ref().len() > max_len => Err(LoadError::TooLarge),
+        Err(LoadError::TooLarge) => Err(LoadError::Other(LOADER_LIMIT.to_owned())),
+        read => read,
+    }
+}
+
+/// Returns the limit in force for the `max_source_len` of a host, which is
+/// `u32::MAX` bytes at most. Every index into one file then fits 32 bits.
+///
+/// It is also at most a sixteenth of the largest allocation. A written byte
+/// takes up to six when it is escaped, and a growing string doubles its
+/// capacity, so no text that is written reaches that bound.
+pub(crate) fn source_limit(max_source_len: usize) -> usize {
+    let largest = u32::try_from(isize::MAX / 16).unwrap_or(u32::MAX);
+    max_source_len.min(largest as usize)
+}
+
 /// Why a [`Loader`] could not read a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadError {
@@ -109,7 +192,7 @@ pub enum LoadError {
     /// The real path of the file, with symbolic links resolved, leaves the
     /// import root.
     OutsideRoot,
-    /// The file is larger than the checker accepts.
+    /// The file is larger than the reader accepts.
     TooLarge,
     /// The file could not be read for another reason, described here.
     Other(String),
@@ -332,6 +415,42 @@ pub struct Host {
     pub host_modules: Vec<HostModule>,
     /// Labels that references may name although no block declares them.
     pub implicit_refs: Vec<ImplicitRefs>,
+    /// The largest source file the host accepts, in bytes. A larger one is
+    /// `E0706`. It is [`MAX_SOURCE_LEN`] unless the host sets it.
+    ///
+    /// The limit guards the memory of the application against a file from
+    /// somebody else, so an application that owns its data may raise it. It
+    /// covers the sources that the host passes in and every file that the
+    /// loader reads, and [`Checked::render_stav`](crate::Checked::render_stav)
+    /// and its siblings write no larger file. The files of packages keep the
+    /// limit of [`MAX_SOURCE_LEN`], because others write them. A host from an
+    /// interface accepts a prelude, an implicit part and a module of
+    /// [`MAX_SOURCE_LEN`] even when its own limit is lower.
+    ///
+    /// A check takes more time as well as more memory for a larger file. No
+    /// value raises the limit above `u32::MAX` bytes, or above a sixteenth of
+    /// `isize::MAX` where that is less.
+    ///
+    /// The limit counts the text of one file. An evaluation has [`Limits`] of
+    /// its own, which an application with large files may have to raise too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+    ///
+    /// let source = "struct Root { name: Str }\nname = \"web\"\n";
+    /// let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    /// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    /// host.max_source_len = 16 * 1024 * 1024;
+    /// assert!(stav::check(&host, &root).is_ok());
+    /// host.max_source_len = 16;
+    /// let errors = stav::check(&host, &root).unwrap_err();
+    /// assert!(errors.to_string().contains("`app/main.stav` is larger than 16 bytes"));
+    /// ```
+    ///
+    /// [`Limits`]: crate::Limits
+    pub max_source_len: usize,
     /// Reads every other source file.
     pub loader: Box<dyn Loader>,
     /// The names of the implicit parts whose text comes from data.
@@ -351,6 +470,7 @@ impl Host {
             symbols: Vec::new(),
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
+            max_source_len: MAX_SOURCE_LEN,
             loader: Box::new(loader),
             data_parts: BTreeSet::new(),
             registry: Default::default(),
@@ -405,6 +525,7 @@ impl fmt::Debug for Host {
             .field("symbols", &self.symbols)
             .field("host_modules", &self.host_modules)
             .field("implicit_refs", &self.implicit_refs)
+            .field("max_source_len", &self.max_source_len)
             .field("functions", &self.registry.functions.len())
             .field("types", &self.registry.types.len())
             .finish_non_exhaustive()

@@ -495,7 +495,8 @@ impl Lock {
 }
 
 fn too_large(path: &str) -> Diagnostics {
-    Diagnostics::single(path.into(), "", crate::check::load::too_large(path))
+    let error = crate::check::load::too_large(path, crate::MAX_SOURCE_LEN);
+    Diagnostics::single(path.into(), "", error)
 }
 
 fn schema(source: &str) -> Result<Checked, Diagnostics> {

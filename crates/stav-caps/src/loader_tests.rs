@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{DiskLoader, relative_to_root};
 
-use stav::{ImportRoot, LoadError, Loader, RelPath};
+use stav::{Host, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec};
 
 /// The number that tells the trees of one process apart.
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -56,6 +56,43 @@ fn reads_a_file_inside_the_root() {
     let loader = DiskLoader::default();
     let text = read(&loader, &tree.root(), "lib.stav").expect("the file is read");
     assert_eq!(text, "fn one() -> Int = 1\n");
+}
+
+#[test]
+fn a_file_is_read_up_to_the_limit_of_the_host() {
+    let tree = Tree::new("limit");
+    let large = format!("let n = 1\n#{}\n", "x".repeat(MAX_SOURCE_LEN));
+    tree.write("root/lib.stav", &large);
+    tree.write("outside/words.stav", &large);
+    let entry = "import \"./lib.stav\" as lib\nimport \"std/words\" as words\n\
+                 struct Root { n: Int = lib.n + words.n }\n";
+    tree.write("root/main.stav", entry);
+    let root = RootSpec::new(
+        "Root",
+        vec![tree.base.join("root/main.stav")],
+        vec![tree.root()],
+    );
+    let codes = |limit: usize| -> Vec<&str> {
+        let mut host = Host::new(DiskLoader {
+            std_dir: Some(tree.base.join("outside")),
+        });
+        host.max_source_len = limit;
+        match stav::check(&host, &root) {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors.iter().map(|e| e.diagnostic.code).collect(),
+        }
+    };
+    assert!(codes(large.len()).is_empty());
+    assert_eq!(codes(large.len() - 1), ["E0706", "E0706"]);
+    assert_eq!(codes(MAX_SOURCE_LEN), ["E0706", "E0706"]);
+
+    let loader = DiskLoader::default();
+    let rel = RelPath::new("lib.stav").unwrap();
+    assert_eq!(loader.read(&tree.root(), &rel), Err(LoadError::TooLarge));
+    assert_eq!(
+        loader.read_within(&tree.root(), &rel, 9),
+        Err(LoadError::TooLarge)
+    );
 }
 
 #[test]

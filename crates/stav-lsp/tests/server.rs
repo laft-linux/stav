@@ -1933,6 +1933,21 @@ fn conflicting_manifest_assignments_link_both_open_buffer_ranges() {
 }
 
 #[test]
+fn an_oversized_file_names_the_limit_and_no_host_setting() {
+    let dir = Dir::new();
+    let path = dir.0.join("app.stav");
+    let mut server = initialized(json!({}));
+    let text = format!("struct Root {{}}\n#{}", "x".repeat(stav::MAX_SOURCE_LEN));
+    open(&mut server, &path, &text);
+    let diagnostics = published(&mut server, &path);
+    let message = diagnostics[0]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("is larger than 4 MiB\nhelp: split the file"),
+        "{message}"
+    );
+}
+
+#[test]
 fn oversized_manifests_have_no_formatting_symbols_or_tokens() {
     let dir = Dir::new();
     let path = dir.0.join("stav.pkg.stav");
