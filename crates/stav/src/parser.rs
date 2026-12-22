@@ -157,6 +157,9 @@ pub(crate) struct Parser<'s> {
     lexical_help: Vec<(usize, String)>,
 }
 
+const MINIMUM_INT_HELP: &str =
+    "replace the minus sign and the number by `(-9223372036854775807 - 1)`";
+
 /// Words written as operators, with the hint for each. The parser gives no
 /// other help with these texts.
 const OPERATOR_WORDS: [(&str, &str); 3] = [

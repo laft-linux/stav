@@ -8,4 +8,4 @@ error[E0501]: conflicting values for `tls`
   label: app/main.stav:3:1: present (plain)
   label: app/main.stav:3:14: "/srv/cert.pem" (plain)
   label: app/main.stav:4:7: none (plain)
-  help: keep one of them, or mark the one that should win with `force(...)`
+  help: keep one of them

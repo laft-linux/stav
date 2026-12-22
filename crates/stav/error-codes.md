@@ -284,7 +284,7 @@ error[E0107]: integer `9223372036854775808` does not fit in a signed 64-bit inte
   = help: the largest integer is 9223372036854775807
 ```
 
-Use a smaller number. The largest `Int` is 9223372036854775807.
+Use a smaller number. The largest `Int` is 9223372036854775807. The smallest one has no literal, because the minus sign is an operator, so write `(-9223372036854775807 - 1)` for it.
 
 ### E0108
 
@@ -2121,7 +2121,7 @@ error[E0501]: conflicting values for `port`
   = help: keep one of them, or mark the one that should win with `force(...)`
 ```
 
-Keep one of the values, or mark the one that should win with `force(...)`, or the others with `default(...)`. Two `default(...)` values conflict only when neither comes from a body that includes the body of the other, because a part's defaults override those of the parts it includes ([defaults through `include`](/reference/merging#defaults-through-include)).
+Keep one of the values, or mark the one that should win with `force(...)`, or the others with `default(...)`. The help names a priority only when each value is the whole right side of an attribute and giving it to one of them settles the conflict. Two `default(...)` values conflict only when neither comes from a body that includes the body of the other, because a part's defaults override those of the parts it includes ([defaults through `include`](/reference/merging#defaults-through-include)).
 
 A nullary tagged selection is a present scalar winner at plain priority. It also conflicts with a deferred `none` of the same priority:
 
@@ -2150,7 +2150,7 @@ error[E0501]: conflicting values for `level`
 7 │ level warn { }
   │ -------------- warn (plain)
   │
-  = help: keep one of them, or mark the one that should win with `force(...)`
+  = help: keep one of them
 ```
 
 ### E0502

@@ -398,20 +398,26 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Returns whether a binding named `marker` is in scope, so that a call
+    /// of the priority marker is an error.
+    pub(super) fn hides_marker(&self, cx: &Cx, marker: &str) -> bool {
+        cx.lookup(marker).is_some()
+            || match self.lookup_value(cx.file, marker) {
+                Some(ValueItem::Global(g)) => {
+                    matches!(self.globals[g.index()].kind, GlobalKind::Let(_))
+                }
+                Some(ValueItem::Module(_)) => true,
+                None => false,
+            }
+    }
+
     /// Reports a bare call of a priority marker name while a binding of
     /// that name is in scope, and returns whether there is one. A top-level
     /// function of that name is not counted, because its declaration is
     /// already an error.
     pub(super) fn marker_shadowed(&mut self, cx: &Cx, token: SyntaxToken<'_>) -> bool {
         let name = token.text();
-        let shadowed = cx.lookup(name).is_some()
-            || match self.lookup_value(cx.file, name) {
-                Some(ValueItem::Global(g)) => {
-                    matches!(self.globals[g.index()].kind, GlobalKind::Let(_))
-                }
-                Some(ValueItem::Module(_)) => true,
-                None => false,
-            };
+        let shadowed = self.hides_marker(cx, name);
         if shadowed {
             self.error(
                 cx.file,

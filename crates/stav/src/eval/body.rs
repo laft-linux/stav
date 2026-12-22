@@ -214,6 +214,9 @@ pub(crate) struct Contrib {
     /// [`Bodies`]. A declared default has none, and so has a contribution
     /// of a part until the part is included into a block of the root.
     pub(crate) body: Option<u32>,
+    /// Whether the contribution is the whole right side of an attribute that
+    /// can be written with the next higher priority.
+    pub(crate) raisable: bool,
 }
 
 /// One part of a value that a literal wrote.
@@ -260,6 +263,14 @@ impl Contrib {
     fn spanning(&self, span: Span) -> Self {
         Self {
             span,
+            ..self.inside()
+        }
+    }
+
+    /// Returns a copy for the contributions of a part of the value.
+    fn inside(&self) -> Self {
+        Self {
+            raisable: false,
             ..self.clone()
         }
     }
@@ -296,11 +307,11 @@ impl Contrib {
             Some(Parts::Payload(call)) => Self {
                 span: call.span,
                 parts: call.parts.clone(),
-                ..self.clone()
+                ..self.inside()
             },
             _ => Self {
                 parts: None,
-                ..self.clone()
+                ..self.inside()
             },
         }
     }
@@ -413,6 +424,7 @@ impl Body {
             complete: false,
             default_owner: None,
             body: self.body,
+            raisable: false,
         }
     }
 }
@@ -565,6 +577,7 @@ impl<'c> Eval<'c> {
                 complete: false,
                 default_owner: None,
                 body: Some(self.bodies.root()),
+                raisable: false,
             },
         });
     }
@@ -743,6 +756,7 @@ impl<'c> Eval<'c> {
         }
         let template = Contrib {
             complete: prio == Prio::Exact,
+            raisable: fact.raisable,
             ..body.contrib(prio, Kind::Present, span)
         };
         self.contribute(body, path, fact.ty, value, &template, out)
@@ -1166,6 +1180,7 @@ impl<'c> Eval<'c> {
                         path: path.clone(),
                         contrib: template.with(Kind::Present),
                     });
+                    let template = &template.inside();
                     let def = types.structure(*s);
                     for (i, (field, val)) in def.fields.iter().zip(&v.fields).enumerate() {
                         if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
@@ -1183,6 +1198,7 @@ impl<'c> Eval<'c> {
                         path: path.clone(),
                         contrib: template.with(Kind::Present),
                     });
+                    let template = &template.inside();
                     for (key, val) in &m.entries {
                         let text = key.text(types);
                         let part = template.parts.as_ref().map(|_| template.part(&text));

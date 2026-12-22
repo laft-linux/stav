@@ -7,4 +7,4 @@ error[E0501]: conflicting values for `theme`
   --> app/main.stav:6:19
   label: app/main.stav:6:19: "dark" (default), included from app/main.stav:10:1
   label: app/main.stav:8:50: "blue" (default), included from app/main.stav:11:1
-  help: keep one of them, or mark the one that should win with `force(...)`
+  help: keep one of them, or write the one that should win without `default(...)`

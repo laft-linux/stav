@@ -475,7 +475,7 @@ error[E0501]: conflicting values for `app.theme`
 7 │   theme = default("blue")
   │                   ------ "blue" (default), included from unrelated.stav:12:3
   │
-  = help: keep one of them, or mark the one that should win with `force(...)`
+  = help: keep one of them, or write the one that should win without `default(...)`
 ```
 
 ## Declared defaults
@@ -1038,7 +1038,7 @@ error[E0501]: conflicting values for `tls`
   │ │            8443 (plain)
   │ present (plain)
   │
-  = help: keep one of them, or mark the one that should win with `force(...)`
+  = help: keep one of them
 ```
 
 Writing `tls = default(none)` instead lets the block win.

@@ -1962,6 +1962,7 @@ impl<'c> Eval<'c> {
                 complete: false,
                 default_owner: Some(owner.clone()),
                 body: None,
+                raisable: false,
             };
             let e = self.expr_at(unit, default)?;
             let mut out = Vec::new();
@@ -2848,15 +2849,6 @@ impl<'c> Eval<'c> {
             return Ok(());
         };
         let primary = self.merge.contrib(first).at();
-        let win = if code == "E0501"
-            && ids
-                .iter()
-                .all(|&id| self.merge.contrib(id).prio == Prio::Exact)
-        {
-            "keep one of them, or mark the one that should win with `exact(...)`"
-        } else {
-            "keep one of them, or mark the one that should win with `force(...)`"
-        };
         let (message, help) = match code {
             "E0502" => (
                 format!("tagged blocks select different variants of `{path}`"),
@@ -2872,7 +2864,10 @@ impl<'c> Eval<'c> {
                 format!("`Data` values of different shapes for `{path}`"),
                 "a higher priority contribution replaces the others: mark one with `force(...)`, or the others with `default(...)`",
             ),
-            _ => (format!("conflicting values for `{path}`"), win),
+            _ => (
+                format!("conflicting values for `{path}`"),
+                self.conflict_help(n, ids, keys.is_empty()),
+            ),
         };
         let mut diagnostic = Diagnostic::error(code, primary.span, message).with_help(help);
         for (i, &id) in ids.iter().enumerate() {
@@ -2937,6 +2932,75 @@ impl<'c> Eval<'c> {
             diagnostic,
         });
         Ok(())
+    }
+
+    /// Returns the help for the conflicting values `ids` at `n`, or inside
+    /// it when they are not the `whole` values. It names a priority only
+    /// when giving it to one of the values settles the conflict: each value
+    /// is the whole right side of an attribute, and no two come from one
+    /// place.
+    fn conflict_help(&self, n: NodeId, ids: &[u32], whole: bool) -> &'static str {
+        const KEEP: &str = "keep one of them";
+        let contrib = |id: &u32| self.merge.contrib(*id);
+        let (own, inner): (Vec<u32>, Vec<u32>) = ids
+            .iter()
+            .partition(|&&id| self.merge.locations[id as usize] == n);
+        let Some(prio) = own.first().map(|id| contrib(id).prio) else {
+            return KEEP;
+        };
+        let mut places = BTreeMap::new();
+        let mut settles = whole
+            && own.iter().map(contrib).all(|c| {
+                c.raisable
+                    && c.prio == prio
+                    && places.insert((c.file, c.span.start), c.span.end).is_none()
+            });
+        // A struct or map that conflicts with `none` is cited with its
+        // fields, which take the priority of the same statement.
+        settles &= inner.iter().map(contrib).all(|c| {
+            let before = places.range(..=(c.file, c.span.start)).next_back();
+            before.is_some_and(|((file, _), end)| *file == c.file && c.span.end <= *end)
+        });
+        // `exact` around a value with fields would also drop the fields that
+        // other contributions set.
+        let has_fields = own.iter().any(|&id| self.has_fields(n, id));
+        match prio {
+            Prio::Default if settles => {
+                "keep one of them, or write the one that should win without `default(...)`"
+            }
+            Prio::Plain if settles => {
+                "keep one of them, or mark the one that should win with `force(...)`"
+            }
+            Prio::Force if settles && !has_fields => {
+                "keep one of them, or replace `force(...)` with `exact(...)` around the one that should win"
+            }
+            _ => KEEP,
+        }
+    }
+
+    /// Returns whether the contribution `id` at `n` is a struct, a map or a
+    /// variant with a payload, or may turn out to be one.
+    fn has_fields(&self, n: NodeId, id: u32) -> bool {
+        let types = &self.c.types;
+        let ty = self.merge.node(n).ty;
+        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+        let sum = types.as_sum(inner).map(|s| types.sum(s));
+        match self.merge.static_kind(id) {
+            Kind::Present => true,
+            Kind::Value(value) => {
+                matches!(value, Val::Map(_) | Val::Struct(_) | Val::Variant(_))
+            }
+            Kind::Select(variant) => sum
+                .and_then(|sum| sum.variants.get(*variant as usize))
+                .is_some_and(|variant| variant.fields.is_some()),
+            Kind::Deferred(_) => {
+                matches!(
+                    types.get(inner),
+                    Type::Struct(_) | Type::Map(..) | Type::Data
+                ) || sum.is_some_and(|sum| !sum.is_nullary())
+            }
+            _ => false,
+        }
     }
 
     fn describe(&mut self, value: &Val, code: &str, at: SourceSpan) -> R<String> {

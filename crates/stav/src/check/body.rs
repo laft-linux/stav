@@ -389,6 +389,12 @@ impl<'p> Checker<'p> {
         let Some((priority, value)) = self.marker(cx, value) else {
             return;
         };
+        let raisable = match priority {
+            Priority::Default => true,
+            Priority::Plain => !self.hides_marker(cx, "force"),
+            Priority::Force => !self.hides_marker(cx, "exact"),
+            Priority::Exact => false,
+        };
         let entry = matches!(steps.last(), Some(Step::Key(_)));
         let removal = ty.and_then(|ty| self.removal(cx, value, ty));
         let value = removal.unwrap_or(value);
@@ -425,6 +431,7 @@ impl<'p> Checker<'p> {
                 value: value.syntax().index(),
                 reads,
                 removal: removal.is_some(),
+                raisable,
             }),
         );
     }

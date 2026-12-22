@@ -294,6 +294,10 @@ pub(crate) struct AttrFact {
     /// The statement is `remove(x)`, which removes elements from a list or
     /// a set, and `value` is `x`.
     pub(crate) removal: bool,
+    /// Whether the statement can be written with the next higher priority.
+    /// There is none above `exact`, and a binding in scope can hide the
+    /// marker.
+    pub(crate) raisable: bool,
 }
 
 /// The field an attribute path ends at.

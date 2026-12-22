@@ -1,7 +1,7 @@
 //! Expressions, strings and patterns.
 
 use super::items::Keyed;
-use super::{Parser, is_name, is_string_start};
+use super::{MINIMUM_INT_HELP, Parser, is_name, is_string_start};
 use crate::span::Span;
 use crate::syntax::NodeKind;
 use crate::token::TokenKind as T;
@@ -109,8 +109,14 @@ impl Parser<'_> {
             return false;
         }
         self.start_node(NodeKind::UnaryExpr);
+        let minus = self.at(T::Minus);
         self.bump();
+        let operand = self.nth_index(0);
         self.unary(no_struct);
+        if minus && self.pos == operand + 1 && self.text(operand) == "9223372036854775808" {
+            let start = self.tokens[operand].span.start;
+            self.lexical_help.push((start, MINIMUM_INT_HELP.to_owned()));
+        }
         self.finish_node();
         self.leave();
         true

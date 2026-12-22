@@ -1,5 +1,5 @@
-//! Checks the help lines that say what to write in place of syntax that
-//! Stav does not have.
+//! Checks the help lines that say what to write instead: in place of syntax
+//! that Stav does not have, of conflicting values and of the smallest `Int`.
 //!
 //! A fixture holds many small programs. The text before the first line
 //! `#- case` is the prelude, which declares the root struct `Root`, and each
@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::Path;
 
-use stav::{Diagnostics, Host, ImportRoot, MemoryLoader, RootSpec, Source, check};
+use stav::{Diagnostics, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, check};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -204,4 +204,241 @@ fn a_quoted_variant_names_a_type_only_when_the_file_can() {
         Some("write `debug`, without quotes")
     );
     assert_eq!(help("let debug = 1\ninner.l = \"debug\"\n"), None);
+}
+
+/// Evaluates the program `text` to canonical JSON, or returns the code and
+/// the help of its only error.
+fn outcome(text: &str) -> Result<String, (&'static str, Option<String>)> {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", text));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let result = check(&host, &root).and_then(|checked| checked.eval(&Limits::default()));
+    result
+        .map(|value| value.to_canonical_json().expect("the value renders"))
+        .map_err(|diagnostics| {
+            assert_eq!(diagnostics.len(), 1, "{text}\n{diagnostics}");
+            let error = &diagnostics.iter().next().expect("an error").diagnostic;
+            (error.code, error.help.clone())
+        })
+}
+
+const KEEP: &str = "keep one of them";
+const RAISE_DEFAULT: &str =
+    "keep one of them, or write the one that should win without `default(...)`";
+const RAISE_PLAIN: &str = "keep one of them, or mark the one that should win with `force(...)`";
+const RAISE_FORCE: &str =
+    "keep one of them, or replace `force(...)` with `exact(...)` around the one that should win";
+
+#[test]
+fn the_help_of_a_conflict_settles_it() {
+    let schema = "type Level = debug | info\n\
+        struct Tls { cert: Str = \"a\", key: Str = \"k\" }\n\
+        type Shape = dot | circle(r: Int)\n\
+        struct Site { port: Int = 1 }\n\
+        struct Root { a: Int = 0, n: Int = 0, l: Level = info, shape: Shape = dot, t: Option<Tls>, sh: Option<Shape>, \
+        m: Map<Str, Int> = {}, sites: Map<Str, Site> = {} block site }\n";
+    for (first, second, help, edited, path, value) in [
+        (
+            "a = force(1)",
+            "a = force(2)",
+            RAISE_FORCE,
+            "a = exact(2)",
+            "a",
+            "2",
+        ),
+        ("a = 1", "a = 2", RAISE_PLAIN, "a = force(2)", "a", "2"),
+        (
+            "a = default(1)",
+            "a = default(2)",
+            RAISE_DEFAULT,
+            "a = 2",
+            "a",
+            "2",
+        ),
+        ("a = 1", "a = (2)", RAISE_PLAIN, "a = force((2))", "a", "2"),
+        (
+            "a = 1",
+            "a = self.n\nn = 3",
+            RAISE_PLAIN,
+            "a = force(self.n)\nn = 3",
+            "a",
+            "3",
+        ),
+        (
+            "a = force(1)",
+            "a = force(self.n)\nn = 3",
+            RAISE_FORCE,
+            "a = exact(self.n)\nn = 3",
+            "a",
+            "3",
+        ),
+        (
+            "l = debug",
+            "l = info",
+            RAISE_PLAIN,
+            "l = force(info)",
+            "l",
+            "\"info\"",
+        ),
+        (
+            "m.k = 1",
+            "m.k = 2",
+            RAISE_PLAIN,
+            "m.k = force(2)",
+            "m",
+            "{\"k\":2}",
+        ),
+        (
+            "t = none",
+            "t = { cert = \"b\" }",
+            RAISE_PLAIN,
+            "t = force({ cert = \"b\" })",
+            "t",
+            "{\"cert\":\"b\",\"key\":\"k\"}",
+        ),
+        (
+            "t = { cert = \"b\" }",
+            "t = none",
+            RAISE_PLAIN,
+            "t = force(none)",
+            "t",
+            "null",
+        ),
+        (
+            "a = 1",
+            "include part { a = 2 }",
+            RAISE_PLAIN,
+            "include part { a = force(2) }",
+            "a",
+            "2",
+        ),
+        (
+            "let f = fn(force: Int) = force\na = f(1)",
+            "a = 2",
+            RAISE_PLAIN,
+            "a = force(2)",
+            "a",
+            "2",
+        ),
+        (
+            "site x { port = 1 }",
+            "site x { port = 2 }",
+            RAISE_PLAIN,
+            "site x { port = force(2) }",
+            "sites",
+            "{\"x\":{\"port\":2}}",
+        ),
+        (
+            "sh = force(dot)",
+            "sh = force(none)",
+            RAISE_FORCE,
+            "sh = exact(none)",
+            "sh",
+            "null",
+        ),
+        (
+            "shape = circle(r = 1)",
+            "shape = circle(r = 2)",
+            RAISE_PLAIN,
+            "shape = force(circle(r = 2))",
+            "shape",
+            "{\"circle\":{\"r\":2}}",
+        ),
+    ] {
+        let text = format!("{schema}{first}\n{second}\n");
+        assert_eq!(
+            outcome(&text),
+            Err(("E0501", Some(help.to_owned()))),
+            "{text}"
+        );
+        let text = format!("{schema}{first}\n{edited}\n");
+        let json = outcome(&text).unwrap_or_else(|error| panic!("{text}\n{error:?}"));
+        let json: serde_json::Value = serde_json::from_str(&json).expect("canonical JSON");
+        let expected: serde_json::Value = serde_json::from_str(value).expect("a JSON value");
+        assert_eq!(json.get(path), Some(&expected), "{text}");
+    }
+}
+
+#[test]
+fn the_help_of_a_conflict_names_no_priority_that_may_not_settle_it() {
+    let schema = "type Shape = dot | circle(r: Int, d: Int = 0)\n\
+        type Level = debug | info\n\
+        struct S { a: Int = 0, b: Int = 0 }\n\
+        let one = S { a = 1 }\nlet two = S { a = 2 }\n\
+        struct Root { x: Int = 0, s: S = {}, o: Option<S>, m: Map<Str, Int> = {}, \
+        shape: Shape = dot, l: Level = info, d: Data = none, \
+        p: Option<Mode>, od: Option<Data> }\n\
+        type Mode = off | on(b: Int = 80)\n";
+    for text in [
+        "x = exact(1)\nx = exact(2)",
+        "let force = 1\nx = force\nx = 2",
+        "let exact = 1\nx = force(exact)\nx = force(2)",
+        "x = 1\ninclude part {\n  let force = 1\n  x = 2\n}",
+        "fn p(n: Int) -> Part<Root> = part { x = force(n) }\ninclude p(1)\ninclude p(2)",
+        "fn p(n: Int) -> Part<Root> = part { x = n }\ninclude p(1)\ninclude p(2)",
+        "for i in [1, 2] { x = i }",
+        "s = { a = 1 }\ns = { a = 2 }",
+        "s = force({ a = 1 })\ns = force({ a = 2 })",
+        "s = one\ns = two",
+        "s = { a = 1 }\ns.a = 2",
+        "m = { a = 1 }\nm = { a = 2 }",
+        "d = { a = 1 }\nd = { a = 2 }",
+        "shape circle { r = 1 }\nshape = circle(r = 2)",
+        "o.a = 1\no = none",
+        "l debug {}\nl info {}",
+        "l debug {}\nl = info",
+        "o { a = 1 }\no = none",
+        "o = force({ a = 1 })\no = force(none)",
+        "p on { b = 443 }\np = force(on())\np = force(none)",
+        "od = force({ a = 1 })\nod = force(none)",
+        "od = force(one)\nod = force(none)",
+    ] {
+        let text = format!("{schema}{text}\n");
+        assert_eq!(
+            outcome(&text),
+            Err(("E0501", Some(KEEP.to_owned()))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_int_names_its_expression() {
+    let schema = "struct Root { n: Int = 0, b: Bool = false }\n";
+    let largest = "the largest integer is 9223372036854775807";
+    let smallest = "replace the minus sign and the number by `(-9223372036854775807 - 1)`";
+    for (text, help) in [
+        ("n = -9223372036854775808", smallest),
+        ("n = - 9223372036854775808", smallest),
+        ("n = 2 - -9223372036854775808", smallest),
+        ("b = -9223372036854775808 < 0", smallest),
+        ("n = 1 - 9223372036854775808", largest),
+        ("n = (1\n  - 9223372036854775808)", largest),
+        ("n = 9223372036854775808", largest),
+        ("n = -9223372036854775809", largest),
+        ("n = -9223372036854775808.abs()", largest),
+        ("n = -9223372036854775808 with { x = 1 }", largest),
+        ("type T = Int where -9223372036854775808..", largest),
+        (
+            "b = match self.n { -9223372036854775808 => true, _ => false }",
+            largest,
+        ),
+    ] {
+        let text = format!("{schema}{text}");
+        assert_eq!(
+            outcome(&text),
+            Err(("E0107", Some(help.to_owned()))),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        outcome(&format!(
+            "{schema}n = (-9223372036854775807 - 1)\nb = (-9223372036854775807 - 1) < 0"
+        ))
+        .as_deref(),
+        Ok("{\"b\":true,\"n\":-9223372036854775808}")
+    );
 }
