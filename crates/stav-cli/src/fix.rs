@@ -11,6 +11,7 @@ use stav::{
     LoadError, Loader, RelPath, RootSpec, Span, Value,
 };
 
+use crate::entry::Entry;
 use crate::report::Emitter;
 use crate::run::{DocumentAction, RootArgs, check_root, document_command};
 use crate::{Status, hosted, io_error, read_error};
@@ -63,13 +64,14 @@ pub(crate) fn run(args: &FixArgs, emitter: &Emitter) -> io::Result<Status> {
     {
         return Ok(status);
     }
-    let program = match hosted::named(&source.entry, emitter)? {
+    let entry = Entry::read(&source.entry, stav::MAX_SOURCE_LEN)?;
+    let program = match hosted::named(&entry, emitter)? {
         Some(Err(())) => return Ok(Status::Failure),
-        Some(Ok(named)) => {
-            hosted::program(source, &named, args.offline, stav::MAX_SOURCE_LEN, emitter)?
-                .map(|(host, root, interface)| (host, root, Some(interface)))
+        Some(Ok(named)) => hosted::program(source, &entry, &named, args.offline, emitter)?
+            .map(|(host, root, interface)| (host, root, Some(interface))),
+        None => {
+            crate::run::program(&args.root, &entry, emitter)?.map(|(host, root)| (host, root, None))
         }
-        None => crate::run::program(&args.root, emitter)?.map(|(host, root)| (host, root, None)),
     };
     let Some((mut host, root, interface)) = program else {
         return Ok(Status::Failure);

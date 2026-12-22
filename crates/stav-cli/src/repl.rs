@@ -436,7 +436,7 @@ fn read_source(path: &Path, root: Option<&Path>, emitter: &Emitter) -> io::Resul
     {
         return Ok(None);
     }
-    crate::source::read_regular_file(path)
+    crate::source::read_regular_file(path, stav::MAX_SOURCE_LEN)
         .map(Some)
         .map_err(|error| match error {
             SourceError::NotFile => io::Error::other(format!("`{}` is not a file", path.display())),

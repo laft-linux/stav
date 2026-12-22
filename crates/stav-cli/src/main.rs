@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod cache;
+mod entry;
 mod exchange;
 mod fetch;
 mod fix;
@@ -61,8 +62,12 @@ enum Command {
     ///
     /// Checking a package directory validates `stav.pkg.stav` and any existing
     /// `stav.lock.stav` without fetching dependencies. Select either file to check it alone.
+    ///
+    /// With `-` as the entry, the program is read from standard input.
     Check(run::CheckArgs),
     /// Type checks and evaluates a program, and prints its value.
+    ///
+    /// With `-` as the entry, the program is read from standard input.
     Eval(run::EvalArgs),
     /// Calls a function of a library root and prints its result.
     Call(run::CallArgs),

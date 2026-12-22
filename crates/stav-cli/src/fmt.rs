@@ -4,14 +4,11 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::entry::STDIN_NAME;
 use crate::source::{read_file, read_stream, reserved_path, verify_document};
 
 use crate::report::Emitter;
 use crate::{Status, io_error, read_error};
-
-/// The name standard input has in diagnostics and in the list of files
-/// that would change.
-const STDIN_NAME: &str = "<stdin>";
 
 /// Formats every file in `paths`, or with `check` lists the files whose
 /// layout would change on standard output and changes nothing.

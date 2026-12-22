@@ -5728,3 +5728,197 @@ fn fix_refuses_a_package_document() {
     ");
     unchanged(&dir, &files);
 }
+
+#[test]
+fn a_dash_reads_the_program_from_standard_input() {
+    let dir = fixture(
+        "a_dash_reads_the_program_from_standard_input",
+        &[
+            ("-", "struct Root { n: Int = 9 }\n"),
+            ("lib.stav", "let one = 1\n"),
+            ("part.stav", "m = 2\n"),
+            ("sub/lib.stav", ""),
+        ],
+    );
+    let program = "import \"./lib.stav\" as lib\nstruct Root { n: Int, m: Int, p: Path }\n\
+                   n = lib.one\np = ./x\ninclude \"./part.stav\"\n";
+    assert_snapshot!(stav(&dir, &["eval", "--canonical", "-"], program), @r#"
+    status: 0
+    --- stdout
+    {"m":2,"n":1,"p":"./x"}
+    --- stderr
+    "#);
+    assert_snapshot!(stav(&dir, &["eval", "--canonical", "./-"], program), @r#"
+    status: 0
+    --- stdout
+    {"n":9}
+    --- stderr
+    "#);
+    assert_snapshot!(stav(&dir, &["check", "-"], program), @r#"
+    status: 0
+    --- stdout
+    --- stderr
+    "#);
+    assert_snapshot!(stav(&dir, &["check", "-"], "struct Root { n: Int = \"a\" }\n"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0401]: expected `Int`, found `Str`
+      ┌─ <stdin>:1:24
+      │
+    1 │ struct Root { n: Int = "a" }
+      │                        ^^^
+
+    "#);
+    let below = stav(
+        &dir.join("sub"),
+        &["check", "--root-dir", "..", "-"],
+        "struct Root {}\n",
+    );
+    assert!(below.contains("status: 0"), "{below}");
+    let below = stav(&dir.join("sub"), &["check", "--root-dir", "..", "-"], "x");
+    assert!(below.contains(" <stdin>:1:"), "{below}");
+    assert_snapshot!(stav(&dir, &["check", "--root-dir", "sub", "-"], program), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0702]: entry file `<stdin>` is not inside an import root
+     = help: add the directory that contains it to the import roots
+
+    "#);
+    let large = format!("struct Root {{}}\n#{}\n", "x".repeat(5 << 20));
+    assert_snapshot!(stav(&dir, &["eval", "-"], &large), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0706]: `<stdin>` is larger than 4 MiB
+     = help: split the file, or raise the limit with `--max-source-size`
+
+    "#);
+    let raised = stav(&dir, &["eval", "--max-source-size=6MiB", "-"], &large);
+    assert!(raised.starts_with("status: 0\n"), "{raised}");
+}
+
+#[test]
+fn standard_input_is_refused_in_the_directory_of_a_repository() {
+    let dir = fixture(
+        "standard_input_is_refused_in_the_directory_of_a_repository",
+        &[(".git/<stdin>", "struct Root {}\n"), (".jj/repo", "")],
+    );
+    for name in [".git", ".jj"] {
+        let args = ["check", "--root-dir", "..", "-"];
+        let output = stav(&dir.join(name), &args, "struct Root {}\n");
+        assert!(output.contains("error[E0701]"), "{output}");
+        let reason = "a file inside `.git` or `.jj` is never read";
+        assert!(output.contains(reason), "{output}");
+    }
+}
+
+#[test]
+fn standard_input_uses_the_packages_of_its_directory_as_a_file_does() {
+    let program = "import \"pkg/words\" as w\nstruct Root { n: Int = w.n }\n";
+    let dir = fixture(
+        "standard_input_uses_the_packages_of_its_directory_as_a_file_does",
+        &[("app.stav", program), ("stav.pkg.stav", MANIFEST)],
+    );
+    let file = stav(&dir, &["check", "app.stav"], "");
+    assert!(file.contains("error[E07"), "{file}");
+    let piped = stav(&dir, &["check", "-"], program);
+    assert_eq!(piped, file.replace("app.stav", "<stdin>"));
+    fs::remove_file(dir.join("stav.pkg.stav")).unwrap();
+    assert_ne!(stav(&dir, &["check", "-"], program), piped);
+}
+
+#[cfg(unix)]
+#[test]
+fn standard_input_is_found_through_a_linked_root_directory() {
+    let dir = fixture(
+        "standard_input_is_found_through_a_linked_root_directory",
+        &[("root/lib.stav", "let n = 1\n"), ("root/sub/x", "")],
+    );
+    std::os::unix::fs::symlink("root", dir.join("link")).unwrap();
+    let program = "import \"../lib.stav\" as lib\nstruct Root { n: Int = lib.n }\n";
+    let args = ["eval", "--canonical", "--root-dir", "../../link", "-"];
+    let output = stav(&dir.join("root/sub"), &args, program);
+    assert!(output.contains("{\"n\":1}"), "{output}");
+}
+
+#[test]
+fn standard_input_names_a_host_interface_as_a_file_does() {
+    let dir = fixture(
+        "standard_input_names_a_host_interface_as_a_file_does",
+        &[
+            ("repo/sub/data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            ("repo/lib.stav", "let name = \"a\"\n"),
+            ("repo/sub/stav.host", "host = \"editor\"\n"),
+        ],
+    );
+    let sub = dir.join("repo/sub");
+    let run = |args: &[&str], text: &str| stav(&sub, args, text);
+    let program = "import \"../lib.stav\" as lib\nname = lib.name\n";
+    assert_snapshot!(run(&["check", "-"], program), @r#"
+    status: 0
+    --- stdout
+    --- stderr
+    "#);
+    assert_snapshot!(run(&["check", "-"], "#! host editor\nname = 1\n"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0401]: expected `Str`, found `Int`
+      ┌─ <stdin>:2:8
+      │
+    2 │ name = 1
+      │        ^
+
+    "#);
+    assert_snapshot!(run(&["eval", "-"], "#! host editor\nname = \"a\"\n"), @r#"
+    status: 2
+    --- stdout
+    --- stderr
+    error: `<stdin>` names the host interface `editor`, which `stav` checks but cannot evaluate; evaluate it with the application
+    "#);
+    assert_snapshot!(run(&["check", "-"], EDITOR), @r#"
+    status: 0
+    --- stdout
+    --- stderr
+    "#);
+    assert_snapshot!(run(&["check", "-"], "#! interface 1 stav 0.1.0\n#! root None\n"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0727]: there is no root struct `None`
+      ┌─ <stdin>:1:1
+      │
+    1 │ #! interface 1 stav 0.1.0
+      │ ^
+      │
+      = note: the error is `E0710`
+
+    "#);
+}
+
+/// A sparse file is far larger than memory, so a command that reads it as a
+/// whole fails in another way.
+#[cfg(unix)]
+#[test]
+fn an_entry_larger_than_the_limit_is_not_read() {
+    let dir = fixture("an_entry_larger_than_the_limit_is_not_read", &[]);
+    fs::File::create(dir.join("app.stav"))
+        .unwrap()
+        .set_len(1 << 40)
+        .unwrap();
+    for args in [
+        &["check", "app.stav"][..],
+        &["eval", "app.stav"],
+        &["why", "app.stav", "n"],
+        &["call", "app.stav", "f"],
+        &["fix", "--edition", "1", "app.stav"],
+    ] {
+        let output = stav(&dir, args, "");
+        assert!(output.starts_with("status: 1\n"), "{args:?} {output}");
+        let message = "error[E0706]: `app.stav` is larger than 4 MiB";
+        assert!(output.contains(message), "{args:?} {output}");
+    }
+}

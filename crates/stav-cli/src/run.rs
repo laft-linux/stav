@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use stav::{
     Arg, AttrPath, CallOptions, Checked, Diagnostic, Diagnostics, Evaluated, FileDiagnostic,
-    Format, Host, ImportRoot, Limits, LoadError, LookupError, RootSpec, Span, Value,
+    Format, Host, ImportRoot, Limits, LoadError, LookupError, MAX_SOURCE_LEN, RootSpec, Span,
+    Value,
 };
 
+use crate::entry::Entry;
 use crate::report::Emitter;
 use crate::source::parse_size;
 use crate::{Status, read_error};
 use crate::{exchange, hosted};
-use stav_caps::DiskLoader;
 use stav_caps::loader::relative_to_root;
 
 /// The profile a root is checked under.
@@ -130,8 +131,48 @@ pub(crate) struct EvalArgs {
 /// Returns an error when the entry file cannot be read or a diagnostic
 /// cannot be written.
 pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
-    let entry = &args.root.source.entry;
+    let path = &args.root.source.entry;
     let root = args.root.source.root_dir.as_deref();
+    let entry = if is_stdin(path) {
+        Entry::stdin(args.max_source_size)?
+    } else {
+        if let Some(status) = check_document(path, root, emitter)? {
+            return Ok(status);
+        }
+        Entry::read(path, args.max_source_size)?
+    };
+    if let Some(status) = hosted::check_interface(&entry, emitter)? {
+        return Ok(status);
+    }
+    let checked = match hosted::named(&entry, emitter)? {
+        Some(Ok(named)) => {
+            return hosted::check(args, &entry, &named, emitter);
+        }
+        Some(Err(())) => return Ok(Status::Failure),
+        None => checked_within(&args.root, &entry, emitter)?,
+    };
+    match checked {
+        Some(checked) => {
+            emitter.diagnostics(checked.warnings())?;
+            Ok(Status::Success)
+        }
+        None => Ok(Status::Failure),
+    }
+}
+
+/// Returns whether `check` and `eval` read the entry `path` from standard
+/// input.
+fn is_stdin(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// Checks an entry that is a package directory or document, and returns
+/// `None` for any other.
+fn check_document(
+    entry: &Path,
+    root: Option<&Path>,
+    emitter: &Emitter,
+) -> io::Result<Option<Status>> {
     if entry.is_dir() {
         if let Some(manifest) = first_document(entry, &[stav::manifest::FILE_NAME, "stav.pkg"])?
             && let Some(status) = document_command(
@@ -141,28 +182,11 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
                 emitter,
             )?
         {
-            return Ok(status);
+            return Ok(Some(status));
         }
-    } else if let Some(status) = document_command(entry, root, DocumentAction::Check, emitter)? {
-        return Ok(status);
+        return Ok(None);
     }
-    if let Some(status) = hosted::check_interface(args, emitter)? {
-        return Ok(status);
-    }
-    let checked = match hosted::named(&args.root.source.entry, emitter)? {
-        Some(Ok(named)) => {
-            return hosted::check(args, &named, emitter);
-        }
-        Some(Err(())) => return Ok(Status::Failure),
-        None => checked_within(&args.root, args.max_source_size, emitter)?,
-    };
-    match checked {
-        Some(checked) => {
-            emitter.diagnostics(checked.warnings())?;
-            Ok(Status::Success)
-        }
-        None => Ok(Status::Failure),
-    }
+    document_command(entry, root, DocumentAction::Check, emitter)
 }
 
 /// Returns the first stored document in order of preference, including dangling links.
@@ -357,10 +381,13 @@ fn absolute_spelling(path: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.root.source, emitter)? {
-        return Ok(status);
-    }
-    let Some(checked) = checked_within(&args.root, args.max_source_size, emitter)? else {
+    let source = &args.root.source;
+    let stdin = is_stdin(&source.entry);
+    let entry = match hosted::evaluable(source, stdin, args.max_source_size, emitter)? {
+        Ok(entry) => entry,
+        Err(status) => return Ok(status),
+    };
+    let Some(checked) = checked_within(&args.root, &entry, emitter)? else {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
@@ -438,10 +465,11 @@ pub(crate) struct CallArgs {
 /// be read, a diagnostic cannot be written, or standard output cannot be
 /// written.
 pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.source, emitter)? {
-        return Ok(status);
-    }
-    let Some(checked) = checked_library(&args.source, emitter)? else {
+    let entry = match hosted::evaluable(&args.source, false, MAX_SOURCE_LEN, emitter)? {
+        Ok(entry) => entry,
+        Err(status) => return Ok(status),
+    };
+    let Some(checked) = checked_library(&args.source, &entry, emitter)? else {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
@@ -547,10 +575,11 @@ pub(crate) fn format_of(output: Output) -> Format {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
-    if let Some(status) = hosted::refuse(&args.root.source, emitter)? {
-        return Ok(status);
-    }
-    let Some(checked) = checked(&args.root, emitter)? else {
+    let entry = match hosted::evaluable(&args.root.source, false, MAX_SOURCE_LEN, emitter)? {
+        Ok(entry) => entry,
+        Err(status) => return Ok(status),
+    };
+    let Some(checked) = checked(&args.root, &entry, emitter)? else {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
@@ -580,8 +609,8 @@ pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
 
 /// Loads and type checks a configuration root, or reports why it does not
 /// check.
-fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
-    match program(args, emitter)? {
+fn checked(args: &RootArgs, entry: &Entry, emitter: &Emitter) -> io::Result<Option<Checked>> {
+    match program(args, entry, emitter)? {
         Some((host, root)) => check_root(&host, root, emitter),
         None => Ok(None),
     }
@@ -590,40 +619,51 @@ fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
 /// Does what [`checked`] does for a command with `--max-source-size`.
 fn checked_within(
     args: &RootArgs,
-    max_source_size: usize,
+    entry: &Entry,
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
-    match program(args, emitter)? {
-        Some((host, root)) => check_root_within(host, root, max_source_size, emitter),
+    match program(args, entry, emitter)? {
+        Some((host, root)) => check_root_within(host, root, entry.max_len, emitter),
         None => Ok(None),
     }
 }
 
 /// Returns the host and the root of a configuration root, or `None` after
 /// reporting why its packages cannot be used.
-pub(crate) fn program(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<(Host, RootSpec)>> {
-    let (entry, import_root) = source_of(&args.source)?;
+pub(crate) fn program(
+    args: &RootArgs,
+    entry: &Entry,
+    emitter: &Emitter,
+) -> io::Result<Option<(Host, RootSpec)>> {
+    let (path, import_root) = source_of(&args.source, entry)?;
+    let host = host_of(&args.source, entry, &path);
     let mut root = RootSpec::new(
         args.root.clone(),
-        vec![entry],
+        Vec::new(),
         vec![ImportRoot::new(&import_root)],
     );
+    entry.add_to(&mut root, path);
     root.profile = args.source.profile.into();
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
-    Ok(Some((host_of(&args.source), root)))
+    Ok(Some((host, root)))
 }
 
 /// Loads and type checks a library root, or reports why it does not check.
-fn checked_library(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
-    let (entry, import_root) = source_of(args)?;
-    let mut root = RootSpec::library(vec![entry], vec![ImportRoot::new(&import_root)]);
+fn checked_library(
+    args: &SourceArgs,
+    entry: &Entry,
+    emitter: &Emitter,
+) -> io::Result<Option<Checked>> {
+    let (path, import_root) = source_of(args, entry)?;
+    let host = host_of(args, entry, &path);
+    let mut root = RootSpec::library(vec![path], vec![ImportRoot::new(&import_root)]);
     root.profile = args.profile.into();
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
-    check_root(&host_of(args), root, emitter)
+    check_root(&host, root, emitter)
 }
 
 /// Enables the packages of a root whose import root holds `stav.pkg.stav`, or
@@ -663,24 +703,22 @@ pub(crate) fn enable_packages(
 ///
 /// # Errors
 ///
-/// Returns an error when the entry file or the root directory cannot be
-/// read.
-pub(crate) fn source_of(args: &SourceArgs) -> io::Result<(PathBuf, PathBuf)> {
-    fs::metadata(&args.entry).map_err(|e| read_error(&args.entry, &e))?;
+/// Returns an error when the root directory cannot be read.
+pub(crate) fn source_of(args: &SourceArgs, entry: &Entry) -> io::Result<(PathBuf, PathBuf)> {
+    let path = &entry.path;
     Ok(match &args.root_dir {
-        Some(dir) => (entry_in(dir, &args.entry)?, dir.clone()),
+        Some(dir) => (entry_in(dir, path)?, dir.clone()),
         None => (
-            args.entry.clone(),
-            args.entry.parent().unwrap_or(Path::new("")).to_owned(),
+            path.clone(),
+            path.parent().unwrap_or(Path::new("")).to_owned(),
         ),
     })
 }
 
-/// Returns the host that serves the program's standard modules.
-fn host_of(args: &SourceArgs) -> Host {
-    Host::new(DiskLoader {
-        std_dir: args.std.clone(),
-    })
+/// Returns the host that serves the entry, which the root names `path`, and
+/// the program's standard modules.
+fn host_of(args: &SourceArgs, entry: &Entry, path: &Path) -> Host {
+    Host::new(entry.loader(path, args.std.clone()))
 }
 
 /// Does what [`check_root`] does under the limit of `--max-source-size`.
@@ -702,21 +740,11 @@ pub(crate) fn check_root(
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
     for entry in &mut root.entries {
-        if matches!(
-            entry.file_name().and_then(|name| name.to_str()),
-            Some(
-                stav::manifest::FILE_NAME
-                    | "stav.pkg"
-                    | stav::lock::FILE_NAME
-                    | stav::lock::LEGACY_FILE_NAME
-            )
-        ) {
-            let stored = stav::packages::reserved_spelling(entry.clone());
-            if stored != *entry {
-                root.entry_display_paths
-                    .insert(stored.clone(), entry.clone());
-                *entry = stored;
-            }
+        let stored = stored_entry(entry);
+        if stored != *entry {
+            root.entry_display_paths
+                .insert(stored.clone(), entry.clone());
+            *entry = stored;
         }
     }
     match stav::check(host, &root) {
@@ -725,6 +753,21 @@ pub(crate) fn check_root(
             emitter.diagnostics(&diagnostics)?;
             Ok(None)
         }
+    }
+}
+
+/// Returns the path that the checker loads for the entry `path`: the stored
+/// spelling of a name that is reserved for a package document.
+pub(crate) fn stored_entry(path: &Path) -> PathBuf {
+    let path = path.to_owned();
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(
+            stav::manifest::FILE_NAME
+            | "stav.pkg"
+            | stav::lock::FILE_NAME
+            | stav::lock::LEGACY_FILE_NAME,
+        ) => stav::packages::reserved_spelling(path),
+        _ => path,
     }
 }
 

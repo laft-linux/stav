@@ -1,7 +1,7 @@
 //! Helpers shared by the command's integration tests.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -42,9 +42,11 @@ pub(crate) fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
         .spawn()
         .expect("the stav binary starts");
     if let Some(mut input) = child.stdin.take() {
-        input
-            .write_all(stdin.as_bytes())
-            .expect("the standard input of stav can be written");
+        // A command that refuses its input stops reading it.
+        match input.write_all(stdin.as_bytes()) {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+            written => written.expect("the standard input of stav can be written"),
+        }
     }
     let output = child.wait_with_output().expect("stav finishes");
     format!(

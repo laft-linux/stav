@@ -124,6 +124,8 @@ A program that checks against its interface is then validated: `stav check` eval
 
 A copy of an interface that a URL names is revalidated first when it is an hour old. When an entry is itself an interface, whose first line is `#! interface`, `stav check` checks it and reports its errors.
 
+With `-` as the entry, `stav check` and [`stav eval`](#stav-eval) read the program from [standard input](#standard-input).
+
 | Option | Meaning |
 |---|---|
 | `--offline` | Checks against the cached copy of an interface that a URL names, without revalidating it. Without a copy, the check fails. |
@@ -220,6 +222,16 @@ Canonical JSON sorts keys and has no whitespace, so equal values always print th
 
 ```json
 {"labels":{"app.tier":"frontend","team":"core"},"name":"web","port":80}
+```
+
+### Standard input
+
+With `-` as the entry, `stav check` and `stav eval` read the program from standard input. It behaves as a file `<stdin>` in the current directory, so its imports, part files and path literals start there, and so does the search for a `stav.host` and a `stav.pkg.stav`. Diagnostics name `<stdin>`. The input may be as large as a source file. Write `./-` for a file with the name `-`.
+
+<!-- run: eval --path port - < service.stav -->
+
+```json
+80
 ```
 
 ### Selecting an attribute

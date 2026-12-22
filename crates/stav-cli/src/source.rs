@@ -124,7 +124,7 @@ pub(crate) fn read_file(path: &Path) -> io::Result<String> {
 
 /// Reads the resolved file at `path` and reports errors under its selected name.
 pub(crate) fn read_file_as(path: &Path, selected: &Path) -> io::Result<String> {
-    read_regular_file(path).map_err(|error| error.at(selected))
+    read_regular_file(path, MAX_SOURCE_LEN).map_err(|error| error.at(selected))
 }
 
 /// The reason a bounded source read failed, before the command adds its diagnostic.
@@ -166,17 +166,17 @@ impl SourceError {
     }
 }
 
-/// Reads bounded UTF-8 source from a regular file.
+/// Reads UTF-8 source of at most `max_len` bytes from a regular file.
 ///
 /// # Errors
 ///
 /// Reports filesystem errors, non-files, oversized sources and invalid UTF-8.
-pub(crate) fn read_regular_file(path: &Path) -> Result<String, SourceError> {
+pub(crate) fn read_regular_file(path: &Path, max_len: usize) -> Result<String, SourceError> {
     let validate = |metadata: fs::Metadata| {
         if !metadata.is_file() {
             return Err(SourceError::NotFile);
         }
-        if metadata.len() > MAX_SOURCE_LEN as u64 {
+        if metadata.len() > max_len as u64 {
             return Err(SourceError::TooLarge);
         }
         Ok(())
@@ -192,21 +192,26 @@ pub(crate) fn read_regular_file(path: &Path) -> Result<String, SourceError> {
     );
     let file = options.open(path)?;
     validate(file.metadata()?)?;
-    read_bounded(file)
+    read_bounded(file, max_len)
 }
 
 /// Reads the source text of `path` from `reader`, refusing text longer
 /// than the checker accepts.
 pub(crate) fn read_stream(reader: impl Read, path: &Path) -> io::Result<String> {
-    read_bounded(reader).map_err(|error| error.at(path))
+    read_bounded(reader, MAX_SOURCE_LEN).map_err(|error| error.at(path))
 }
 
-fn read_bounded(reader: impl Read) -> Result<String, SourceError> {
+/// Reads UTF-8 source of at most `max_len` bytes.
+///
+/// # Errors
+///
+/// Reports errors of the reader, oversized sources and invalid UTF-8.
+pub(crate) fn read_bounded(reader: impl Read, max_len: usize) -> Result<String, SourceError> {
     let mut bytes = Vec::new();
     reader
-        .take(MAX_SOURCE_LEN as u64 + 1)
+        .take((max_len as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_SOURCE_LEN {
+    if bytes.len() > max_len {
         return Err(SourceError::TooLarge);
     }
     String::from_utf8(bytes).map_err(|_| SourceError::InvalidUtf8)
