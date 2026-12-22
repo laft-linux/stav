@@ -400,7 +400,18 @@ fn resolve(reference: HostRef<'_>, dir: &Path, span: Span) -> Result<Reference, 
         check_referenced_interface(&joined)
             .map_err(|message| Box::new(Diagnostic::error("E0729", span, message)))?;
     }
-    Ok(Reference::Path(resolved.unwrap_or(joined)))
+    Ok(Reference::Path(resolved.unwrap_or_else(|_| {
+        unsaved_target(&joined).unwrap_or(joined)
+    })))
+}
+
+/// Returns the path that the file `path` will have once it is saved, so that
+/// every spelling and every link names an unsaved file alike. Returns `None`
+/// when its directory does not exist.
+fn unsaved_target(path: &Path) -> Option<PathBuf> {
+    let target = stav::packages::file_target_until(path, |_| false)?;
+    let dir = target.parent()?.canonicalize().ok()?;
+    Some(dir.join(target.file_name()?))
 }
 
 /// Checks the request URI and TLS server name before a URL selects a cached interface.

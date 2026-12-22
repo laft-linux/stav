@@ -38,7 +38,7 @@ The reference after `#! host`, or in `stav.host`, takes one of three forms:
 | A relative path | `./host.stav` | The file, relative to the file or `stav.host` that names it. It must stay inside the repository, or inside that directory when there is no repository. |
 | An `https://` URL | `https://example.com/editor/1.4/host.stav` | A copy in `$XDG_CACHE_HOME/stav/hosts/` |
 
-An application installs its interface under its name, as it installs a manual page, so a name is what most files use. An installed interface is read again for every check, so it matches the installed application. The editor reads it again when it checks an open file next. A relative path suits the repository of the application itself.
+An application installs its interface under its name, as it installs a manual page, so a name is what most files use. An installed interface is read again for every check, so it matches the installed application. The editor reads it again when it checks an open file next. A relative path suits the repository of the application itself. While such an interface is open in the editor, the files that name it are checked against its unsaved text.
 
 A copy of a URL is used for an hour, and then revalidated with a conditional request, which costs little when nothing changed. `stav check` revalidates before it checks. When the request fails, it checks with the copy and warns with [W0727](/reference/error-codes#w0727). `stav check --offline` never touches the network. The language server never makes a check wait: it checks with the copy and revalidates in the background. Before it downloads a URL for the first time, it asks.
 

@@ -343,12 +343,23 @@ struct Analysis {
 
 /// A host interface that a root is checked against, for locating its
 /// declarations and for finding other entries that name it.
+#[derive(Clone)]
 struct InterfaceFile {
     named: Named,
     loaded: interface::Loaded,
+    /// The document whose text is loaded, or the file when none is open.
+    uri: String,
 }
 
 impl InterfaceFile {
+    fn stored(named: &Named, loaded: interface::Loaded) -> Self {
+        Self {
+            named: named.clone(),
+            uri: uri::from_path(&loaded.origin),
+            loaded,
+        }
+    }
+
     /// Returns the lines in the file before the interface: one for the
     /// cached copy of a URL, which starts with its validators.
     fn lines_before(&self) -> u64 {
@@ -1075,8 +1086,7 @@ impl Server {
             if seen.contains(candidate) || named.reference != interface.named.reference {
                 return None;
             }
-            let mut found =
-                self.hosted_root(candidate, document, &interface.named, &interface.loaded);
+            let mut found = self.hosted_root(candidate, document, interface);
             if Analysis::file_at(&found.checked, &inner).is_none() {
                 found.file = None;
             }
@@ -1105,14 +1115,16 @@ impl Server {
             );
             return self.blocked(document, vec![plain_diagnostic(&index, &error)]);
         };
-        let loaded = match &named.reference {
-            Reference::Url(url) => self.cached(store, named, url),
-            reference => store
-                .read(reference)
+        let interface = match &named.reference {
+            Reference::Url(url) => self
+                .cached(store, named, url)
+                .map(|loaded| InterfaceFile::stored(named, loaded)),
+            _ => self
+                .read_interface(store, named)
                 .map_err(|reason| plain_diagnostic(&index, &interface::unusable(named, reason))),
         };
-        let loaded = match loaded {
-            Ok(loaded) => loaded,
+        let interface = match interface {
+            Ok(interface) => interface,
             Err(mut value) => {
                 if value["range"].is_null() {
                     value["range"] = range(&index, site_span(named));
@@ -1120,14 +1132,14 @@ impl Server {
                 return self.blocked(document, vec![value]);
             }
         };
-        let analysis = self.hosted_root(path, document, named, &loaded);
+        let analysis = self.hosted_root(path, document, &interface);
         if analysis.blocked || !analysis.checked.errors().is_some_and(|e| !e.is_empty()) {
             return analysis;
         }
         let found = self.includer(path, |candidate, source| {
             match interface::find(candidate, source) {
                 Ok(Some(other)) if other.reference == named.reference => {
-                    Some(self.hosted_root(candidate, document, named, &loaded))
+                    Some(self.hosted_root(candidate, document, &interface))
                 }
                 _ => None,
             }
@@ -1144,28 +1156,73 @@ impl Server {
         document: OpenProgram<'_>,
         named: &Named,
     ) -> Option<Analysis> {
-        let loaded = self.store.as_ref()?.read(&named.reference).ok()?;
-        Some(self.hosted_root(entry, document, named, &loaded)).filter(|a| !a.blocked)
+        let store = self.store.as_ref()?;
+        let interface = self.read_interface(store, named).ok()?;
+        Some(self.hosted_root(entry, document, &interface)).filter(|a| !a.blocked)
     }
 
-    /// Checks the root of the interface `loaded`, which `named` names, with
-    /// `entry` as its entry, and finds `document` among its files.
+    /// Reads the interface that `named` names: the editor's text of an
+    /// interface file that is open, and the stored text of any other
+    /// interface.
+    fn read_interface(&self, store: &Store, named: &Named) -> Result<InterfaceFile, String> {
+        let stored = || Ok(InterfaceFile::stored(named, store.read(&named.reference)?));
+        let Reference::Path(path) = &named.reference else {
+            return stored();
+        };
+        self.reads.insert(path);
+        if !matches!(reserved_path(path), Ok(None)) {
+            return stored();
+        }
+        match self.supplier(path) {
+            Some((_, text)) if text.len() > stav::MAX_SOURCE_LEN => {
+                Err(format!("`{}` is larger than 4 MiB", path.display()))
+            }
+            Some((uri, text)) => Ok(InterfaceFile {
+                named: named.clone(),
+                loaded: interface::Loaded {
+                    text: text.to_owned(),
+                    age: None,
+                    origin: path.clone(),
+                },
+                uri: uri.to_owned(),
+            }),
+            None => stored(),
+        }
+    }
+
+    /// Returns the URI and the text of the open document that supplies the
+    /// file at `path`: the one opened under the file's own name, or the first
+    /// that was opened under a link to it.
+    fn supplier(&self, path: &Path) -> Option<(&str, &str)> {
+        let key = buffer_key(path)?;
+        let open = |matches: &dyn Fn(&Document, &Path) -> bool| {
+            self.documents
+                .iter()
+                .find(|(_, doc)| doc.buffer_key().is_some_and(|other| matches(doc, other)))
+        };
+        open(&|doc, other| other == key && doc.path.as_deref() == Some(&key))
+            .or_else(|| open(&|_, other| other == key))
+            .or_else(|| {
+                open(&|_, other| may_name_one_entry(other, &key) && same_logical_entry(other, &key))
+            })
+            .map(|(uri, doc)| (uri.as_str(), doc.text.as_str()))
+    }
+
+    /// Checks the root of `interface` with `entry` as its entry, and finds
+    /// `document` among its files.
     fn hosted_root(
         &self,
         entry: &Path,
         document: OpenProgram<'_>,
-        named: &Named,
-        loaded: &interface::Loaded,
+        interface: &InterfaceFile,
     ) -> Analysis {
+        let InterfaceFile { named, loaded, .. } = interface;
         let dir = interface::import_root(entry);
         match interface::read_host(&loaded.origin, &loaded.text, self.overlay(document), &dir) {
             Ok((host, root)) => {
                 let mut analysis = self.check_root(host, root, entry, &dir, document);
                 analysis.config = false;
-                analysis.interface = Some(InterfaceFile {
-                    named: named.clone(),
-                    loaded: loaded.clone(),
-                });
+                analysis.interface = Some(interface.clone());
                 analysis
             }
             Err(errors) => {
@@ -1989,8 +2046,7 @@ impl Server {
                 let line = range[end]["line"].as_u64().unwrap_or_default();
                 range[end]["line"] = json!(line + interface.lines_before());
             }
-            let uri = uri::from_path(&interface.loaded.origin);
-            return Some(json!({"uri": uri, "range": range}));
+            return Some(json!({"uri": interface.uri, "range": range}));
         }
         let path = if let Some(module) = name.strip_prefix("std/") {
             self.options

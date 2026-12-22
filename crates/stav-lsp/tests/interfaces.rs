@@ -547,6 +547,232 @@ fn an_edit_refreshes_the_files_whose_interface_takes_values_from_it() {
     assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
 }
 
+fn close(server: &mut Server, path: &Path) {
+    let replies = server.handle(&json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri(path)}}}));
+    assert!(replies.is_empty());
+}
+
+/// Publishes the waiting diagnostics and returns the URIs in the order in
+/// which they were published, each with the codes of its diagnostics.
+fn published_codes(server: &mut Server) -> Vec<(String, Vec<String>)> {
+    server
+        .diagnostics()
+        .iter()
+        .map(|message| {
+            let params = &message["params"];
+            let codes = codes(&params["diagnostics"]);
+            (
+                params["uri"].as_str().expect("a URI").to_owned(),
+                codes.into_iter().map(str::to_owned).collect(),
+            )
+        })
+        .collect()
+}
+
+fn found(path: &Path, codes: &[&str]) -> (String, Vec<String>) {
+    let codes = codes.iter().map(|&code| code.to_owned()).collect();
+    (uri(path), codes)
+}
+
+#[test]
+fn a_relative_interface_that_is_open_is_read_from_the_editor() {
+    let dir = Dir::new();
+    let interface = dir.file("repo/app.stav", SERVICE);
+    let directive = "#! host ./app.stav\nname = \"n\"\nport = 81\n";
+    let by_host_file = "name = \"n\"\nport = 81\n";
+    let first = dir.file("repo/a.stav", directive);
+    let second = dir.file("repo/sub.stav", by_host_file);
+    let other = dir.file("repo/other.stav", "#! host other\n");
+    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    let mut server = server(dir.options(true));
+    open(&mut server, &first, directive);
+    open(&mut server, &second, by_host_file);
+    open(&mut server, &other, "#! host other\n");
+    open(&mut server, &interface, SERVICE);
+    server.diagnostics();
+
+    change(&mut server, &interface, &SERVICE.replace("65535", "80"));
+    assert_eq!(
+        published_codes(&mut server),
+        [
+            found(&first, &["E0803"]),
+            found(&interface, &[]),
+            found(&second, &["E0803"]),
+        ]
+    );
+    let shifted = SERVICE.replace("struct Config", "## The service.\nstruct Config");
+    change(&mut server, &interface, &shifted);
+    let place = request(
+        &mut server,
+        "textDocument/definition",
+        &first,
+        directive,
+        "port",
+    );
+    assert_eq!(place["uri"], uri(&interface));
+    assert_eq!(place["range"]["start"]["line"], 6);
+    change(
+        &mut server,
+        &interface,
+        "#! interface 1 stav 0.6.0\n#! root Missing\n",
+    );
+    assert_eq!(codes(&published(&mut server, &first)), ["E0727"]);
+    close(&mut server, &interface);
+    assert_eq!(
+        published_codes(&mut server),
+        [
+            found(&first, &[]),
+            found(&interface, &[]),
+            found(&second, &[]),
+        ],
+        "the saved interface counts once it is closed"
+    );
+}
+
+#[test]
+fn a_relative_interface_that_is_not_saved_yet_is_read_from_the_editor() {
+    let dir = Dir::new();
+    let text = "#! host ./app.stav\nname = \"n\"\nport = 0\n";
+    let path = dir.file("repo/a.stav", text);
+    let interface = dir.0.join("repo/app.stav");
+    let mut server = server(dir.options(true));
+    open(&mut server, &path, text);
+    assert_eq!(published_codes(&mut server), [found(&path, &["E0727"])]);
+    open(&mut server, &interface, SERVICE);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0803"]);
+    close(&mut server, &interface);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0727"]);
+
+    dir.file("repo/app.stav", SERVICE);
+    open(&mut server, &interface, SERVICE);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0803"]);
+    let large = format!("{SERVICE}{}", "#".repeat(4 << 20));
+    change(&mut server, &interface, &large);
+    let items = published(&mut server, &path);
+    assert_eq!(codes(&items), ["E0727"]);
+    let message = items[0]["message"].as_str().expect("a message");
+    assert!(message.contains("is larger than 4 MiB"), "{message}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_interface_is_read_from_the_buffer_of_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let text = "#! host ./linked.stav\nname = \"n\"\nport = 81\n";
+    let path = dir.file("repo/a.stav", text);
+    let interface = dir.file("repo/app.stav", SERVICE);
+    let link = dir.0.join("repo/linked.stav");
+    symlink("app.stav", &link).expect("the link is created");
+    let narrow = SERVICE.replace("65535", "80");
+    let mut server = server(dir.options(true));
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+    for opened in [&interface, &link] {
+        open(&mut server, opened, &narrow);
+        assert_eq!(codes(&published(&mut server, &path)), ["E0803"]);
+        close(&mut server, opened);
+        assert_eq!(published(&mut server, &path), json!([]));
+    }
+}
+
+#[test]
+fn every_spelling_of_an_unsaved_interface_names_the_same_one() {
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("repo/sub")).expect("the directory is created");
+    let entry = "#! host ./app.stav\ninclude \"./sub/part.stav\"\nname = \"n\"\n";
+    let text = "#! host ../app.stav\nport = 81\n";
+    dir.file("repo/main.stav", entry);
+    let part = dir.file("repo/sub/part.stav", text);
+    let interface = dir.0.join("repo/app.stav");
+    let mut server = server(dir.options(true));
+    open(&mut server, &interface, SERVICE);
+    open(&mut server, &part, text);
+    assert_eq!(published(&mut server, &part), json!([]));
+    let place = request(&mut server, "textDocument/definition", &part, text, "port");
+    assert_eq!(place["uri"], uri(&interface));
+    assert_eq!(place["range"]["start"]["line"], 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unsaved_interface_reads_from_the_directory_that_a_link_to_it_selects() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    for sub in [
+        "repo/schemas/host",
+        "repo/schemas/packages",
+        "repo/links",
+        "repo/packages",
+    ] {
+        fs::create_dir_all(dir.0.join(sub)).expect("the directory is created");
+    }
+    dir.file("repo/schemas/people.stav", "person ada { }\n");
+    dir.file("repo/people.stav", "person grace { }\n");
+    symlink(
+        "../schemas/host/new.stav",
+        dir.0.join("repo/links/host.stav"),
+    )
+    .expect("the link is created");
+    let interface = dir.0.join("repo/schemas/host/new.stav");
+    let text = "#! host ./links/host.stav\nowners = [ada]\n";
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(true));
+    open(&mut server, &interface, PEOPLE_HOST);
+    open(&mut server, &path, text);
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interface_open_under_its_own_name_wins_over_one_open_under_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let text = "#! host ./app.stav\nname = \"n\"\nport = 85\n";
+    let path = dir.file("repo/conf.stav", text);
+    let interface = dir.file("repo/app.stav", SERVICE);
+    let links = ["a.stav", "z.stav"].map(|name| {
+        let link = dir.0.join("repo").join(name);
+        symlink("app.stav", &link).expect("the link is created");
+        link
+    });
+    let mut server = server(dir.options(true));
+    open(&mut server, &interface, &SERVICE.replace("65535", "80"));
+    open(&mut server, &links[0], &SERVICE.replace("65535", "90"));
+    open(&mut server, &links[1], &SERVICE.replace("65535", "70"));
+    open(&mut server, &path, text);
+    assert_eq!(codes(&published(&mut server, &path)), ["E0803"]);
+    close(&mut server, &interface);
+    assert_eq!(
+        published(&mut server, &path),
+        json!([]),
+        "the first link counts when the file itself is closed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_place_in_an_interface_is_in_the_document_that_gave_its_text() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    let text = "#! host ./app.stav\nname = \"n\"\n";
+    let path = dir.file("repo/conf.stav", text);
+    dir.file("repo/app.stav", SERVICE);
+    let link = dir.0.join("repo/linked.stav");
+    symlink("app.stav", &link).expect("the link is created");
+    let shifted = SERVICE.replace("struct Config", "## The service.\nstruct Config");
+    let mut server = server(dir.options(true));
+    open(&mut server, &link, &shifted);
+    open(&mut server, &path, text);
+    let place = request(&mut server, "textDocument/definition", &path, text, "name");
+    assert_eq!(place["uri"], uri(&link));
+    assert_eq!(place["range"]["start"]["line"], 5);
+}
+
 #[test]
 fn an_error_in_an_included_file_stands_at_the_include() {
     let dir = Dir::new();
