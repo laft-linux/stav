@@ -250,6 +250,9 @@ impl Checker<'_> {
                 d.diagnostic.message,
             ));
         }
+        for unit in &self.units[mark.units.min(self.units.len())..] {
+            self.lets.skip(unit.file);
+        }
         self.calls.truncate(mark.calls);
         if let (SelfMode::Body(body), Some(edges)) = (&mut cx.self_mode, mark.edges) {
             body.graph.truncate(edges);

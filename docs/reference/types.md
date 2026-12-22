@@ -617,10 +617,11 @@ A binding whose type does not fit gives way, so the name is the variant and the 
 ```stav
 type Level = debug | info | warn
 
-struct Root { level: Level = info }
+struct Root { level: Level = info, limit: Int }
 
 let warn = 1
 
+limit = warn
 level = warn
 ```
 
@@ -628,9 +629,9 @@ level = warn
 
 ```text
 warning[W0302]: `warn` is the variant of `Level`, not the binding of type `Int`
-  ┌─ shadowed.stav:7:9
+  ┌─ shadowed.stav:8:9
   │
-7 │ level = warn
+8 │ level = warn
   │         ^^^^
   │
   = help: rename the binding, or give it a type that fits

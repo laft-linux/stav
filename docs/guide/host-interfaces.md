@@ -151,7 +151,7 @@ A `#! values-from` line keeps a list that grows, such as the people of a reposit
 
 Current and legacy package manifests and locks cannot supply block labels. A tool reads the source again every time it checks a file, so a new block or directory counts at once. The file or directory must lie inside the import root of the file being checked, so an interface installed by name or fetched from a URL cannot use it. A source that is missing, leaves the import root or does not parse is [E0727](/reference/error-codes#e0727) at its line.
 
-`stav check host.stav` checks an interface itself and reports its errors and warnings in full, and so does the editor.
+`stav check host.stav` checks an interface itself and reports its errors and warnings in full, and so does the editor. A check of a file that names the interface leaves out [`W0116`](/reference/error-codes#w0116) and [`W0303`](/reference/error-codes#w0303) for the text of the interface, because its author is the one who can change it.
 
 ## Evaluation errors
 

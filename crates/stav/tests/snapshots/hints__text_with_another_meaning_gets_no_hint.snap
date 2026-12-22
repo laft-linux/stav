@@ -31,7 +31,7 @@ checks
 
 type Maybe = null | some
 struct Q { m: Maybe }
-let q: Q = Q { m = null }
+let _q: Q = Q { m = null }
 ---
 checks
 

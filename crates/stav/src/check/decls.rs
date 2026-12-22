@@ -14,6 +14,7 @@ use super::types::{
     Predicate, Refinement, RefinementId, StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId,
     Type, TypeId, VarId, VariantDef,
 };
+use super::unread::LetKey;
 use super::{Checker, Cx, SelfMode, graph};
 use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
 use crate::diagnostic::Diagnostic;
@@ -219,6 +220,8 @@ pub(crate) struct PredicateArgs<'p> {
     pub(crate) file: FileId,
     /// The declaration that depends on what the arguments use.
     pub(crate) owner: Option<Node>,
+    /// The binding whose type holds the refinement.
+    pub(crate) reader: Option<LetKey>,
     /// Each argument with the type of its parameter.
     pub(crate) args: Vec<(Expr<'p>, TypeId)>,
 }
@@ -2254,9 +2257,21 @@ impl<'p> Checker<'p> {
                 nodes.push(value.syntax().index());
             }
         }
+        // A declaration that a binding only instantiates is read whether or
+        // not the binding is.
+        let reader = match p.owner {
+            Some(Node::Global(g)) => self.lets.reader().or_else(|| {
+                let global = &self.globals[g.index()];
+                matches!(global.kind, GlobalKind::Let(_))
+                    .then_some((global.file, global.span.start))
+            }),
+            None => self.lets.reader(),
+            _ => None,
+        };
         self.predicate_args.push(PredicateArgs {
             file,
             owner: p.owner,
+            reader,
             args: checked,
         });
         Some(Predicate::Call {
@@ -2275,6 +2290,7 @@ impl<'p> Checker<'p> {
                 SelfMode::Forbidden("a refinement"),
                 queued.owner,
             );
+            let outer = self.lets.read_by(queued.reader);
             for (value, ty) in queued.args {
                 let definition = self.begin_definition(&mut cx);
                 self.expr(&mut cx, value, Some(ty));
@@ -2282,6 +2298,7 @@ impl<'p> Checker<'p> {
                     self.fact(&cx, value.syntax(), super::model::Fact::Unchecked(read));
                 }
             }
+            self.lets.leave(outer);
         }
     }
 

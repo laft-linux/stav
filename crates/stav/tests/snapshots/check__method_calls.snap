@@ -16,3 +16,7 @@ uses Root defaults -> sort
 bodies unit 0
 unit 0 app/main.stav
   12:16 let first: Str
+--- warnings
+warning[W0303]: nothing reads `first`
+  --> app/main.stav:12:16
+  help: remove it, or rename it to `_first` to keep it

@@ -156,6 +156,7 @@ The first digits of a code name the area it belongs to.
 | [W0116](#w0116) | a `${name}` in a string that names a binding |
 | [W0301](#w0301) | a declaration that shadows a built-in type name |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
+| [W0303](#w0303) | a `let` that nothing reads |
 | [W0434](#w0434) | a `match` arm that can never match |
 | [W0607](#w0607) | a provisional cycle of `self` dependencies inside one body |
 | [W0703](#w0703) | a part file included twice into one body |
@@ -3513,6 +3514,36 @@ warning[W0302]: `warn` refers to a binding, not to the variant of `Level`
 Rename the binding, or write the variant qualified, as in `Level.warn`.
 
 A binding whose type does not fit gives way, so that `let warn = 1` with `level = warn` evaluates to the variant `warn`. The warning is the same, and its message says that the binding has a type that does not fit.
+
+### W0303
+
+Nothing reads a binding. The warning covers a top-level `let` of an entry file or a part file, a `let` statement in a body and a binding of a `let ... in` expression. A binding that only an unread binding reads is unread too, so both get the warning.
+
+<!-- file: w0303.stav -->
+
+```stav
+struct Root { port: Int }
+
+let offset = 80
+
+port = 8000
+```
+
+<!-- run: check w0303.stav -->
+
+```text
+warning[W0303]: nothing reads `offset`
+  ┌─ w0303.stav:3:5
+  │
+3 │ let offset = 80
+  │     ^^^^^^
+  │
+  = help: remove it, or rename it to `_offset` to keep it
+```
+
+Read the binding or remove it. To keep it, start its name with `_`, as in `_offset`. Such a name never gets the warning, and what its value reads counts as read.
+
+A top-level `let` of a module, of a prelude file or of a library, or of a file that the program also imports, never gets the warning, because other files can read it, and neither does a parameter. The value of an unread binding is still evaluated, and an error in it is still an error. A program with an error gets no warning of this kind, and neither does a file with a value that the application leaves unchecked, because the read may stand there.
 
 ### W0434
 

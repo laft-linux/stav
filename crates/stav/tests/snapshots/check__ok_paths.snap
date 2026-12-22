@@ -15,3 +15,7 @@ unit 0 app/main.stav
   4:1 let path (top level)
   5:1 a: Path (plain)
   6:1 c: List<Path> (plain)
+--- warnings
+warning[W0303]: nothing reads `path`
+  --> app/main.stav:4:5
+  help: remove it, or rename it to `_path` to keep it

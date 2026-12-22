@@ -167,7 +167,7 @@ pub(crate) fn check(
 fn own_warnings(checked: &Checked) -> Diagnostics {
     let own = checked.warnings().iter().filter(|item| {
         let in_interface = |file| checked.interface_section(file).is_some();
-        item.diagnostic.code != "W0116" || !item.file.is_some_and(in_interface)
+        !matches!(item.diagnostic.code, "W0116" | "W0303") || !item.file.is_some_and(in_interface)
     });
     checked.diagnostics(own.cloned())
 }

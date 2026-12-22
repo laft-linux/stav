@@ -17,6 +17,7 @@ use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, Expr, Item, Key, Stmt};
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
+use crate::syntax::NodeKind;
 
 /// The late contributions of one body and the fields they read through
 /// `self`. Nodes are fields of blocks, keyed by the path of the block from
@@ -239,6 +240,9 @@ impl<'p> Checker<'p> {
     }
 
     fn let_statement(&mut self, cx: &mut Cx, l: ast::Let<'p>) {
+        let outer = l
+            .name()
+            .map(|name| self.lets.enter((cx.file, name.span().start)));
         let annotation = l.ty().map(|t| self.resolve_local_type(cx, t));
         let saved = std::mem::take(&mut cx.reads);
         let definition = self.begin_definition(cx);
@@ -252,7 +256,17 @@ impl<'p> Checker<'p> {
         };
         let unchecked = self.end_definition(cx, definition);
         let reads = std::mem::replace(&mut cx.reads, saved);
-        let Some(name) = l.name() else { return };
+        let (Some(name), Some(outer)) = (l.name(), outer) else {
+            return;
+        };
+        self.lets.leave(outer);
+        let top_level = l
+            .syntax()
+            .parent()
+            .is_some_and(|node| node.kind() == NodeKind::File);
+        if !top_level || (self.root.is_some() && !self.lets.is_module(cx.file)) {
+            self.lets.declare(cx.file, name.text(), name.span());
+        }
         let id = self.local(cx, name.span(), name.text(), ty, reads);
         if let Some(read) = unchecked {
             if let Some(value) = l.value() {

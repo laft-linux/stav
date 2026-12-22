@@ -491,3 +491,31 @@ fn repl_reports_a_warning_once() {
     "#
     );
 }
+
+#[test]
+fn repl_does_not_call_a_declaration_unread() {
+    assert_snapshot!(
+        run(
+            "repl_does_not_call_a_declaration_unread",
+            &[],
+            &[],
+            "let x = 1\nlet y = let a = 1 in a\nlet z = let dead = 1 in 2\nx\n",
+        ),
+        @"
+    status: 0
+    --- stdout
+    1
+    1
+    2
+    1
+    --- stderr
+    warning[W0303]: nothing reads `dead`
+      ┌─ ./repl.stav:3:13
+      │
+    3 │ let z = let dead = 1 in 2
+      │             ^^^^
+      │
+      = help: remove it, or rename it to `_dead` to keep it
+    "
+    );
+}

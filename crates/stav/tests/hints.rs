@@ -109,9 +109,9 @@ fn the_named_replacement_checks() {
             "l = debug",
         ),
         (
-            "let debug = 1\nl = \"debug\"",
+            "let debug = 1\nn = debug\nl = \"debug\"",
             "write `Level.debug`, without quotes",
-            "let debug = 1\nl = Level.debug",
+            "let debug = 1\nn = debug\nl = Level.debug",
         ),
         ("n = \"80\"", "write `80`, without quotes", "n = 80"),
         ("f = \"1.5\"", "write `1.5`, without quotes", "f = 1.5"),

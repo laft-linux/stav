@@ -32,6 +32,7 @@ mod summary;
 mod tool;
 mod totality;
 pub(crate) mod types;
+mod unread;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -712,6 +713,12 @@ fn check_loaded(
         if loaded || tolerant {
             checker.run(root, check_extra);
         }
+        if !found
+            .iter()
+            .any(|d| d.diagnostic.severity == Severity::Error)
+        {
+            checker.report_unread_lets();
+        }
         checker.finish()
     };
     if loaded {
@@ -1016,6 +1023,8 @@ struct Checker<'p> {
     predicate_args: Vec<decls::PredicateArgs<'p>>,
     /// Every `${name}` in a string whose name is a binding.
     dollar_names: Vec<DollarName>,
+    /// Which bindings the program reads.
+    lets: unread::Lets,
     /// The part file units created but not checked yet, with the file and
     /// the struct they are a body of. Checking them from a queue instead of
     /// at their `include` keeps long chains of part files off the stack.
@@ -1105,6 +1114,7 @@ impl<'p> Checker<'p> {
             pending_predicates: Vec::new(),
             predicate_args: Vec::new(),
             dollar_names: Vec::new(),
+            lets: unread::Lets::new(&program.files),
             parts: Vec::new(),
             opaque: BTreeMap::new(),
             holders: (Vec::new(), Vec::new()),
@@ -1299,6 +1309,9 @@ impl<'p> Checker<'p> {
     }
 
     fn fact(&mut self, cx: &Cx, node: SyntaxNode<'_>, fact: Fact) {
+        if matches!(fact, Fact::Unchecked(_) | Fact::Opaque(_)) {
+            self.lets.skip(cx.file);
+        }
         if let Some(slot) = self
             .units
             .get_mut(cx.unit.index())

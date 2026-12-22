@@ -32,7 +32,7 @@ o = null
 #- case
 type Maybe = null | some
 struct Q { m: Maybe }
-let q: Q = Q { m = null }
+let _q: Q = Q { m = null }
 #- case
 let nil = none
 o = nil

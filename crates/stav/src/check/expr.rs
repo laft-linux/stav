@@ -1203,7 +1203,10 @@ impl<'p> Checker<'p> {
         if let Some(id) = cx.lookup(name) {
             let local = &self.units[cx.unit.index()].locals[id.index()];
             let (ty, reads, top) = (local.ty, local.reads.clone(), local.top);
-            if let Some(read) = local.unchecked.clone() {
+            let key = (cx.file, local.span.start);
+            let unchecked = local.unchecked.clone();
+            self.lets.read(key);
+            if let Some(read) = unchecked {
                 self.binding_read(cx, name, span, read);
                 return Some((TypeId::ERROR, Meaning::Plain));
             }
@@ -1260,6 +1263,7 @@ impl<'p> Checker<'p> {
             }
             GlobalKind::Let(l) => {
                 let name = global.name.clone();
+                self.lets.read((global.file, global.span.start));
                 if global.file == cx.file && cx.limit.is_some_and(|limit| l.start >= limit) {
                     self.error(
                         cx.file,
@@ -1351,6 +1355,7 @@ impl<'p> Checker<'p> {
             LetState::Pending => {}
         }
         let (file, node, annotation, start) = (global.file, global.node, l.annotation, l.start);
+        let outer = self.lets.enter((file, global.span.start));
         self.set_let_state(g, LetState::InProgress);
         let unit = self.file_unit(file);
         let self_mode = self.top_level_self_mode(file);
@@ -1391,6 +1396,7 @@ impl<'p> Checker<'p> {
         if let Some(decl) = decl {
             self.fact(&cx, decl.syntax(), Fact::Let(LetFact::Global(g)));
         }
+        self.lets.leave(outer);
         let reads = cx.reads;
         self.set_let_state(
             g,
@@ -2876,6 +2882,9 @@ impl<'p> Checker<'p> {
         }
         for binding in &bindings {
             let reads_start = cx.reads.len();
+            let outer = binding
+                .name()
+                .map(|name| self.lets.enter((cx.file, name.span().start)));
             let annotation = binding.ty().map(|t| self.resolve_local_type(cx, t));
             let ty = match (binding.value(), annotation) {
                 (Some(v), Some(a)) => {
@@ -2885,7 +2894,11 @@ impl<'p> Checker<'p> {
                 (Some(v), None) => self.expr(cx, v, None),
                 (None, a) => a.unwrap_or(TypeId::ERROR),
             };
-            let Some(name) = binding.name() else { continue };
+            let (Some(name), Some(outer)) = (binding.name(), outer) else {
+                continue;
+            };
+            self.lets.leave(outer);
+            self.lets.declare(cx.file, name.text(), name.span());
             let reads = cx.reads[reads_start..].to_vec();
             let id = self.local(cx, name.span(), name.text(), ty, reads);
             cx.scope.push((name.text().to_owned(), Binding::Local(id)));

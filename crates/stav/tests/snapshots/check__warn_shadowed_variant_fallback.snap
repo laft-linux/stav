@@ -12,6 +12,9 @@ unit 0 app/main.stav
   3:1 let warn (top level)
   4:1 log_level: Level (plain)
 --- warnings
+warning[W0303]: nothing reads `warn`
+  --> app/main.stav:3:5
+  help: remove it, or rename it to `_warn` to keep it
 warning[W0302]: `warn` is the variant of `Level`, not the binding of type `Int`
   --> app/main.stav:4:13
   help: rename the binding, or give it a type that fits

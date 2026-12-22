@@ -7,9 +7,11 @@
 //! inferred as it is in a file.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use stav::ast::{Item, Stmt};
 use stav::{Checked, Host, ImportRoot, Limits, LoadError, Loader, RelPath, RootSpec, Value};
 
 use crate::Status;
@@ -247,10 +249,11 @@ impl Session {
     /// did.
     fn declare(&mut self, text: &str, emitter: &Emitter) -> io::Result<Flow> {
         self.chunks.push(text.to_owned());
-        let accepted = match self.check(ACCEPT, true, emitter)? {
+        let tail = self.accept();
+        let accepted = match self.check(&tail, true, emitter)? {
             Candidate::Checked(checked) => {
                 let offset = self.chunk_offset();
-                self.warn(&checked, offset, emitter)?;
+                self.warn(&checked, &tail, offset, emitter)?;
                 true
             }
             Candidate::Reported => false,
@@ -296,11 +299,37 @@ impl Session {
         before
     }
 
-    /// Reports the warnings the last chunk introduced.
-    fn warn(&self, checked: &Checked, offset: usize, emitter: &Emitter) -> io::Result<()> {
+    /// Returns the text that a session with a new chunk checks with. It reads
+    /// every binding, because a later line may.
+    fn accept(&self) -> String {
+        let session = stav::parse(&self.chunks.join("\n"));
+        let names: BTreeSet<&str> = session
+            .file()
+            .items()
+            .filter_map(|item| match item {
+                Item::Stmt(Stmt::Let(decl)) => Some(decl.name()?.text()),
+                _ => None,
+            })
+            .collect();
+        let mut tail = ACCEPT.to_owned();
+        for name in names {
+            tail.push_str(&format!("let __repl_{name} = {name}\n"));
+        }
+        tail
+    }
+
+    /// Reports the warnings the last chunk introduced, for a session checked
+    /// with `tail`.
+    fn warn(
+        &self,
+        checked: &Checked,
+        tail: &str,
+        offset: usize,
+        emitter: &Emitter,
+    ) -> io::Result<()> {
         let mut source = self.chunks.join("\n");
         source.push('\n');
-        source.push_str(ACCEPT);
+        source.push_str(tail);
         let Some(session) = checked
             .files()
             .map(|(file, _)| file)
