@@ -32,6 +32,11 @@ impl<'c> Eval<'c> {
             spans.push(cx.at(e.syntax().span()));
             values.push(self.expr(cx, e)?);
         }
+        if values.iter().any(Val::holds_unknown)
+            && let Some(result) = self.unknown_builtin(b, &values, at)
+        {
+            return result;
+        }
         match b {
             Builtin::DecodeUtf8 => {
                 let (Some(Val::Bytes(bytes)), Some(sum)) =
@@ -93,6 +98,9 @@ impl<'c> Eval<'c> {
                 let mut acc = b0;
                 for item in &list.items {
                     acc = self.apply(f, vec![acc, item.clone()], at)?;
+                    if acc.holds_unknown() {
+                        return Ok(Val::Unknown);
+                    }
                 }
                 Ok(acc)
             }
@@ -103,6 +111,9 @@ impl<'c> Eval<'c> {
                 let mut entries = Vec::with_capacity(map.entries.len());
                 for (key, value) in &map.entries {
                     let result = self.apply(f, vec![key.clone(), value.clone()], at)?;
+                    if result.holds_unknown() {
+                        return Ok(Val::Unknown);
+                    }
                     if b == Builtin::MapValues {
                         entries.push((key.clone(), result));
                     } else if matches!(result, Val::Bool(true)) {
@@ -118,6 +129,9 @@ impl<'c> Eval<'c> {
                 let mut keyed = Vec::with_capacity(list.items.len());
                 for item in &list.items {
                     let key = self.apply(f, vec![item.clone()], at)?;
+                    if key.holds_unknown() {
+                        return Ok(Val::Unknown);
+                    }
                     keyed.push((key, item.clone()));
                 }
                 self.sort_by(&mut keyed, at, |(a, _), (b, _)| a.order(b))?;
@@ -130,6 +144,9 @@ impl<'c> Eval<'c> {
                 let mut out = Vec::new();
                 for item in &list.items {
                     let result = self.apply(f, vec![item.clone()], at)?;
+                    if result.holds_unknown() {
+                        return Ok(Val::Unknown);
+                    }
                     match (b, &result) {
                         (Builtin::Map, _) => out.push(result),
                         (Builtin::Filter, Val::Bool(true)) => out.push(item.clone()),

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::val::{FnVal, Val, drop_env};
+use super::val::{FnVal, Holds, Val, drop_env};
 use crate::check::model::{LocalId, UnitId};
 use crate::check::types::TypeId;
 
@@ -18,7 +18,12 @@ use crate::check::types::TypeId;
 /// chain of bindings made a body with N `let` bindings that each read the
 /// first take O(N²) work: 50 000 such bindings took minutes.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Env(Option<Rc<Node>>);
+pub(crate) struct Env {
+    root: Option<Rc<Node>>,
+    /// The most that a binding made on the way to this environment depends
+    /// on an unknown value.
+    holds: Holds,
+}
 
 /// The bits of a local that select a child of a node.
 const BITS: u32 = 4;
@@ -40,13 +45,19 @@ pub(crate) enum Node {
 impl Env {
     /// Returns the root of the trie, for dropping it without recursion.
     pub(crate) fn into_root(mut self) -> Option<Rc<Node>> {
-        self.0.take()
+        self.root.take()
+    }
+
+    /// Returns how far the bindings depend on an unknown value. A binding
+    /// that replaced another keeps what the other one held.
+    pub(crate) fn holds(&self) -> Holds {
+        self.holds
     }
 }
 
 impl Drop for Env {
     fn drop(&mut self) {
-        if let Some(root) = self.0.take() {
+        if let Some(root) = self.root.take() {
             drop_env(root);
         }
     }
@@ -59,6 +70,15 @@ pub(crate) enum Slot {
     /// A `let` statement whose value reads `self`, evaluated when a
     /// deferred contribution uses it.
     Late(Rc<LateLet>),
+}
+
+impl Slot {
+    fn holds(&self) -> Holds {
+        match self {
+            Slot::Ready(value) => value.holds(),
+            Slot::Late(late) => late.env.holds,
+        }
+    }
 }
 
 /// The value of a `let` statement that reads `self`.
@@ -75,7 +95,8 @@ pub(crate) struct LateLet {
 /// binding of `id`.
 pub(crate) fn bind(env: &Env, id: LocalId, slot: Slot) -> Env {
     let key = id.0;
-    let mut root = env.0.clone();
+    let holds = env.holds.max(slot.holds());
+    let mut root = env.root.clone();
     let mut shift = match root.as_deref() {
         Some(Node::Branch { shift, .. }) => *shift,
         _ => 0,
@@ -86,7 +107,10 @@ pub(crate) fn bind(env: &Env, id: LocalId, slot: Slot) -> Env {
         shift += BITS;
         root = Some(Rc::new(Node::Branch { shift, children }));
     }
-    Env(Some(insert(root.as_ref(), shift, key, slot)))
+    Env {
+        root: Some(insert(root.as_ref(), shift, key, slot)),
+        holds,
+    }
 }
 
 /// Returns a copy of the branch `node` at bit `shift` with `key` bound to
@@ -108,7 +132,7 @@ fn insert(node: Option<&Rc<Node>>, shift: u32, key: u32, slot: Slot) -> Rc<Node>
 /// Returns the binding of `id`.
 pub(crate) fn lookup(env: &Env, id: LocalId) -> Option<&Slot> {
     let key = id.0;
-    let mut node = env.0.as_deref()?;
+    let mut node = env.root.as_deref()?;
     if let Node::Branch { shift, .. } = node
         && key.checked_shr(shift + BITS).is_some_and(|rest| rest != 0)
     {
@@ -145,7 +169,7 @@ pub(crate) fn identity(a: &Env, b: &Env, work: &Cell<u64>) -> Ordering {
     while let Some(pair) = stack.pop() {
         work.set(work.get().saturating_add(1));
         let found = match pair {
-            Pair::Env(x, y) => match (&x.0, &y.0) {
+            Pair::Env(x, y) => match (&x.root, &y.root) {
                 (Some(x), Some(y)) => {
                     stack.push(Pair::Node(x, y));
                     Ordering::Equal

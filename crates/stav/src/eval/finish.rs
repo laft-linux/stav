@@ -8,6 +8,7 @@ use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Val};
+use super::validate::is_limit;
 use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::model::Fact;
@@ -42,7 +43,7 @@ impl<'c> Eval<'c> {
             }
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
-            self.check_refs(root, &value);
+            self.check_refs(root, Some(&value));
             self.collect_symbols(root, &mut Vec::new(), &mut symbols);
             return Ok((value, self.walk_spans(&[NodeId::ROOT]), symbols));
         }
@@ -165,7 +166,9 @@ impl<'c> Eval<'c> {
     /// they reach the final value.
     pub(crate) fn refine(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<()> {
         let mut found = Vec::new();
-        self.refinements(ty, value, at, Depth::Values, &mut found)?;
+        if let Err(stop) = self.refinements(ty, value, at, Depth::Values, &mut found) {
+            return Err(self.keep_found(stop, found.into_iter().take(1)));
+        }
         match found.into_iter().next() {
             Some(first) => Err(Stop::Stop(Box::new(first))),
             None => Ok(()),
@@ -174,7 +177,7 @@ impl<'c> Eval<'c> {
 
     /// Checks every refinement of the final value, attribute by attribute,
     /// so that each violation points at the contribution that set it.
-    fn final_refinements(&mut self, root: NodeId) -> R<()> {
+    pub(super) fn final_refinements(&mut self, root: NodeId) -> R<()> {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
             let Some(value) = self.final_value(n) else {
@@ -189,7 +192,9 @@ impl<'c> Eval<'c> {
             } else {
                 Depth::Top
             };
-            self.refinements(ty, &value, at, depth, &mut found)?;
+            if let Err(stop) = self.refinements(ty, &value, at, depth, &mut found) {
+                return Err(self.keep_found(stop, found));
+            }
             self.errors.extend(found);
             let inner = self
                 .c
@@ -197,26 +202,29 @@ impl<'c> Eval<'c> {
                 .unwrap_option(ty)
                 .unwrap_or_else(|| self.c.types.peel(ty));
             if let Type::Struct(id) = self.c.types.get(inner)
-                && !matches!(value, Val::None)
+                && !matches!(value, Val::None | Val::Unknown)
             {
                 let mut found = Vec::new();
                 self.finalizing.push(n);
                 let frames = [Frame::Node(n)];
                 let checked = self.struct_checks(*id, &frames, at, &mut found);
                 self.finalizing.pop();
-                checked?;
-                self.errors
-                    .extend(found.into_iter().map(|diagnostic| FileDiagnostic {
-                        file: Some(at.file),
-                        diagnostic,
-                    }));
+                let found = found.into_iter().map(|diagnostic| FileDiagnostic {
+                    file: Some(at.file),
+                    diagnostic,
+                });
+                if let Err(stop) = checked {
+                    return Err(self.keep_found(stop, found));
+                }
+                self.errors.extend(found);
             }
             stack.extend(inside.into_iter().rev());
         }
         Ok(())
     }
 
-    /// Checks the refinements of `ty` on `value` to the given depth.
+    /// Checks the refinements of `ty` on `value` to the given depth. An
+    /// unknown value is checked unless it may be `none`.
     fn refinements(
         &mut self,
         ty: TypeId,
@@ -225,7 +233,7 @@ impl<'c> Eval<'c> {
         depth: Depth,
         found: &mut Vec<FileDiagnostic>,
     ) -> R<()> {
-        if value.is_none() {
+        if value.is_none() || matches!(value, Val::Unknown) && !self.c.types.excludes_none(ty) {
             return Ok(());
         }
         let mut current = ty;
@@ -315,8 +323,8 @@ impl<'c> Eval<'c> {
     }
 
     /// Runs the checks of the struct `id` on the value that `frames` bind
-    /// `self` to, and adds each failure to `found`. A check that reads an
-    /// opaque field is never evaluated.
+    /// `self` to, and adds each failure to `found`, also when it stops at a
+    /// limit. A check that reads an opaque field is never evaluated.
     pub(crate) fn struct_checks(
         &mut self,
         id: StructId,
@@ -340,21 +348,29 @@ impl<'c> Eval<'c> {
                 frames,
             };
             let e = self.expr_at(unit, check.condition)?;
-            let Val::Bool(holds) = self.expr(&cx, e)? else {
-                return Err(self.bug(file, e.syntax().span(), "a check is not a `Bool`"));
-            };
-            if holds {
-                continue;
+            match self.expr(&cx, e)? {
+                Val::Bool(true) | Val::Unknown => continue,
+                Val::Bool(false) => {}
+                _ => return Err(self.bug(file, e.syntax().span(), "a check is not a `Bool`")),
             }
             let e = self.expr_at(unit, check.message)?;
-            let Val::Str(message) = self.expr(&cx, e)? else {
-                return Err(self.bug(file, e.syntax().span(), "a message is not a `Str`"));
-            };
-            let diagnostic =
+            let failure = |message: String| {
                 Diagnostic::error("E0806", at.span, format!("a check of `{name}` fails"))
-                    .with_label(Some(at.file), at.span, message.to_string())
-                    .with_label(Some(file), check.span, "check declared here");
-            found.push(diagnostic);
+                    .with_label(Some(at.file), at.span, message)
+                    .with_label(Some(file), check.span, "check declared here")
+            };
+            let message = match self.expr(&cx, e) {
+                Ok(Val::Str(message)) => message.to_string(),
+                Ok(Val::Unknown) => UNKNOWN_MESSAGE.to_owned(),
+                Ok(_) => return Err(self.bug(file, e.syntax().span(), "a message is not a `Str`")),
+                Err(stop) => {
+                    if matches!(&stop, Stop::Stop(stop) if is_limit(stop)) {
+                        found.push(failure("the message reaches a limit".to_owned()));
+                    }
+                    return Err(stop);
+                }
+            };
+            found.push(failure(message));
         }
         Ok(())
     }
@@ -372,7 +388,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the span of the root struct, or the start of the first entry
     /// file for a library root.
-    fn root_span(&self) -> SourceSpan {
+    pub(super) fn root_span(&self) -> SourceSpan {
         match self.root {
             Some(root) => {
                 let def = self.c.types.structure(root);
@@ -397,7 +413,11 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Returns the text that a diagnostic shows for `value`.
     pub(super) fn describe_value(&mut self, value: &Val, at: SourceSpan) -> R<String> {
+        if value.holds_unknown() {
+            return Ok("a value that depends on the application".to_owned());
+        }
         self.charge_byte_copies(value, super::CopyTarget::Output, at)?;
         let value = value.to_value(&self.c.types, &self.c.spec.import_roots);
         let text = value.describe();
@@ -414,6 +434,9 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
     ) -> R<Option<String>> {
         match predicate {
+            Predicate::Range { .. } | Predicate::NonEmpty if matches!(value, Val::Unknown) => {
+                Ok(None)
+            }
             Predicate::Range {
                 start,
                 end,
@@ -501,15 +524,18 @@ impl<'c> Eval<'c> {
     }
 
     /// Reports every reference whose label is neither a key of the target
-    /// map of its struct nor an implicit target of the host.
-    fn check_refs(&mut self, root: &Val, public: &Value) {
-        let mut targets: BTreeMap<StructId, BTreeSet<String>> = BTreeMap::new();
+    /// map of its struct nor an implicit target of the host. Without the
+    /// public form of the root, as in a validation, it skips the references
+    /// whose targets only the application knows.
+    pub(super) fn check_refs(&mut self, root: &Val, public: Option<&Value>) {
+        let mut targets: BTreeMap<StructId, Option<BTreeSet<String>>> = BTreeMap::new();
         let mut refs = Vec::new();
         self.collect_refs(root, &mut Vec::new(), &mut refs);
         for (field, r) in refs {
             let labels = targets
                 .entry(r.target)
                 .or_insert_with(|| self.target_labels(root, public, r.target));
+            let Some(labels) = labels else { continue };
             if labels.contains(&r.label) {
                 continue;
             }
@@ -541,8 +567,18 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Returns the labels a reference to struct `target` may name.
-    fn target_labels(&self, root: &Val, public: &Value, target: StructId) -> BTreeSet<String> {
+    /// Returns the labels a reference to struct `target` may name, or `None`
+    /// when they are not known: the target map is unknown, or `public` is
+    /// missing and the host may add implicit targets.
+    fn target_labels(
+        &self,
+        root: &Val,
+        public: Option<&Value>,
+        target: StructId,
+    ) -> Option<BTreeSet<String>> {
+        if public.is_none() && self.c.is_from_interface() {
+            return None;
+        }
         let mut labels = BTreeSet::new();
         if let Some(steps) = self.c.ref_targets.get(&target) {
             let mut current = Some(root.clone());
@@ -551,19 +587,24 @@ impl<'c> Eval<'c> {
                     (Some(Val::Struct(s)), crate::check::model::Step::Field(i)) => {
                         s.fields.get(*i).cloned()
                     }
+                    (Some(Val::Unknown), _) => return None,
                     _ => None,
                 };
             }
-            if let Some(Val::Map(map)) = current {
-                labels.extend(map.entries.iter().map(|(k, _)| k.text(&self.c.types)));
+            match current {
+                Some(Val::Map(map)) => {
+                    labels.extend(map.entries.iter().map(|(k, _)| k.text(&self.c.types)));
+                }
+                Some(Val::Unknown) => return None,
+                _ => {}
             }
         }
         for (targets, implicit) in &self.c.implicit_refs {
             if targets.contains(&target) {
-                labels.extend((implicit.labels)(public));
+                labels.extend((implicit.labels)(public?));
             }
         }
-        labels
+        Some(labels)
     }
 
     /// Returns the block kind of the target map of a struct and the name of
@@ -701,6 +742,10 @@ impl<'c> Eval<'c> {
     }
 }
 
+/// What a diagnostic shows for a message that is computed from an unknown
+/// value.
+pub(super) const UNKNOWN_MESSAGE: &str = "the message depends on the application";
+
 /// A symbol of the final value: the name of its symbol type, its text,
 /// the path of the value that holds it and the place that wrote it.
 #[derive(Debug, Clone)]
@@ -762,32 +807,5 @@ fn capability_error(value: &Val, at: SourceSpan) -> Option<Diagnostic> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::rc::Rc;
-
-    use super::super::val::{Seq, Val};
-    use super::capability_error;
-    use crate::check::FileId;
-    use crate::host_fn::Capability;
-    use crate::span::{SourceSpan, Span};
-
-    struct Mark;
-
-    fn at() -> SourceSpan {
-        SourceSpan {
-            file: FileId::new(0),
-            span: Span { start: 0, end: 0 },
-        }
-    }
-
-    #[test]
-    fn a_value_that_holds_a_capability_is_e0821() {
-        let value = Val::List(Rc::new(Seq {
-            items: vec![Val::Capability(Capability::new(Mark).erase())],
-            depth: 1,
-        }));
-        let diagnostic = capability_error(&value, at()).expect("the value holds a capability");
-        assert_eq!(diagnostic.code, "E0821");
-        assert!(capability_error(&Val::Int(1), at()).is_none());
-    }
-}
+#[path = "finish_tests.rs"]
+mod tests;

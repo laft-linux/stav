@@ -67,3 +67,10 @@ path = "fuzz_targets/renderer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "validator"
+path = "fuzz_targets/validator.rs"
+test = false
+doc = false
+bench = false

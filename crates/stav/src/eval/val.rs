@@ -51,6 +51,22 @@ pub(crate) enum Val {
     Part(Rc<PartVal>),
     /// A capability of an opaque type.
     Capability(Capability<dyn Any + Send + Sync>),
+    /// A value that only the application can supply. Only a validation makes
+    /// one, and it never reaches a [`Value`].
+    Unknown,
+}
+
+/// How far a value depends on an unknown one. Only a validation tracks it,
+/// and an evaluation leaves every value at [`Holds::Known`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Holds {
+    /// Nothing about the value is unknown.
+    #[default]
+    Known,
+    /// A function or a part inside the value captured an unknown value.
+    Captured,
+    /// The value is unknown, or an unknown value is inside it.
+    Unknown,
 }
 
 /// A path literal resolved inside its import root.
@@ -84,12 +100,14 @@ pub(crate) struct RefVal {
 pub(crate) struct Seq {
     pub(crate) items: Vec<Val>,
     pub(crate) depth: u32,
+    pub(crate) holds: Holds,
 }
 
 #[derive(Debug)]
 pub(crate) struct MapVal {
     pub(crate) entries: Vec<(Val, Val)>,
     pub(crate) depth: u32,
+    pub(crate) holds: Holds,
 }
 
 #[derive(Debug)]
@@ -103,6 +121,7 @@ pub(crate) struct StructVal {
     /// defaults. Contributing the value contributes only the set ones.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
+    pub(crate) holds: Holds,
 }
 
 #[derive(Debug)]
@@ -116,6 +135,7 @@ pub(crate) struct VariantVal {
     /// Which payload fields were given, as opposed to defaulted.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
+    pub(crate) holds: Holds,
 }
 
 /// One thing waiting to be dropped without recursing through the native
@@ -277,6 +297,9 @@ pub(crate) struct PartVal {
     /// The parts included into the body, outer ones before the ones
     /// included into them.
     pub(crate) nested: Vec<Nested>,
+    /// Whether the environment of the part captured an unknown value, so
+    /// that the identity of the part is not certain.
+    pub(crate) holds: Holds,
 }
 
 /// The identity of an included part.
@@ -336,6 +359,29 @@ impl Val {
             Val::Variant(v) => v.depth,
             _ => 0,
         }
+    }
+
+    /// Returns how far the value depends on an unknown one.
+    pub(crate) fn holds(&self) -> Holds {
+        match self {
+            Val::Unknown => Holds::Unknown,
+            Val::List(s) | Val::Set(s) => s.holds,
+            Val::Map(m) => m.holds,
+            Val::Struct(s) => s.holds,
+            Val::Variant(v) => v.holds,
+            Val::Part(p) => p.holds,
+            Val::Fn(f) => match f.as_ref() {
+                FnVal::Lambda { env, .. } => env.holds().min(Holds::Captured),
+                _ => Holds::Known,
+            },
+            _ => Holds::Known,
+        }
+    }
+
+    /// Returns whether the value is unknown or has an unknown value inside
+    /// it.
+    pub(crate) fn holds_unknown(&self) -> bool {
+        self.holds() == Holds::Unknown
     }
 
     pub(crate) fn is_none(&self) -> bool {
@@ -441,6 +487,7 @@ impl Val {
             Val::Capability(_) => 16,
             Val::FnName(_) => 17,
             Val::Bytes(_) => 18,
+            Val::Unknown => 19,
         }
     }
 
@@ -532,7 +579,9 @@ impl Val {
                     .collect()
             };
             match self {
-                Val::None | Val::Fn(_) | Val::Part(_) | Val::Capability(_) => Value::None,
+                Val::None | Val::Fn(_) | Val::Part(_) | Val::Capability(_) | Val::Unknown => {
+                    Value::None
+                }
                 Val::Bool(b) => Value::Bool(*b),
                 Val::Int(i) => Value::Int(*i),
                 Val::Float(f) => Value::Float(*f),

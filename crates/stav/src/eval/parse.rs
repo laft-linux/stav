@@ -61,11 +61,14 @@ impl Eval<'_> {
         let document = &mut kept.0[0];
         self.allocate(spent.bytes, at)?;
         self.charge(spent.values, at)?;
-        let outcome = self
+        let fits = self
             .conform(parsed, document)
             .map_err(Failure::Stopped)
-            .and_then(|()| self.fits(parsed, document, at, Input::Document))
-            .and_then(|()| self.convert(parsed, document, at, 0, Input::Document));
+            .and_then(|()| self.fits(parsed, document, at, Input::Document));
+        if self.met_unknown_symbol() && !matches!(fits, Err(Failure::Stopped(_))) {
+            return Ok(Val::Unknown);
+        }
+        let outcome = fits.and_then(|()| self.convert(parsed, document, at, 0, Input::Document));
         let converted = match outcome {
             Ok(converted) => converted,
             Err(Failure::Mismatch(reason)) => return self.parse_err(result, reason, at),

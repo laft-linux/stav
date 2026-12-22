@@ -363,6 +363,22 @@ impl Checked {
             .collect()
     }
 
+    /// Returns whether the host was built from an interface, which declares
+    /// what a host has without what it does.
+    pub(crate) fn is_from_interface(&self) -> bool {
+        self.registry.interface
+    }
+
+    /// Returns whether the application may give a top-level `let` another
+    /// value than the written one: an annotated `let` of a host module, or
+    /// any `let` of a host module that an interface declares.
+    pub(crate) fn let_from_application(&self, g: types::GlobalId) -> bool {
+        let file = self.program.file(self.globals[g.index()].file);
+        matches!(file.origin, Origin::HostModule(_))
+            && !self.is_fn(g)
+            && (self.is_from_interface() || self.let_annotation(g).is_some())
+    }
+
     /// Returns whether a top-level declaration is a function.
     pub(crate) fn is_fn(&self, g: types::GlobalId) -> bool {
         matches!(self.globals[g.index()].kind, decls::GlobalKind::Fn(_))

@@ -615,6 +615,15 @@ impl Types {
         }
     }
 
+    /// Returns whether no value of the type is `none`. A `Data` value may be
+    /// `none`, and so may a value whose type is a parameter.
+    pub(crate) fn excludes_none(&self, id: TypeId) -> bool {
+        !matches!(
+            self.get(self.peel(self.resolve(id))),
+            Type::Option(_) | Type::Data | Type::Param(_) | Type::Var(_) | Type::Error
+        )
+    }
+
     /// Returns whether the type contains [`Type::Error`] anywhere.
     pub(crate) fn has_error(&self, id: TypeId) -> bool {
         match self.get(id) {

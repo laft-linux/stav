@@ -132,6 +132,9 @@ impl<'c> Eval<'c> {
             return Err(self.bug(cx.file, at.span, "`try` has no operand"));
         };
         let value = self.expr(cx, operand)?;
+        if matches!(value, Val::Unknown) {
+            return Err(Stop::Return(Val::Unknown));
+        }
         if !result {
             return match value {
                 Val::None => Err(Stop::Return(Val::None)),
@@ -193,7 +196,9 @@ impl<'c> Eval<'c> {
         meaning: &Meaning,
         at: SourceSpan,
     ) -> R<Val> {
-        let text = self.string_text(cx, string)?;
+        let Some(text) = self.string_text(cx, string)? else {
+            return Ok(Val::Unknown);
+        };
         match meaning {
             Meaning::Symbol(s) => self.symbol(*s, &text, at),
             Meaning::RefLabel(t) => Ok(self.reference(*t, text, at)),
@@ -337,13 +342,18 @@ impl<'c> Eval<'c> {
             return self.new_list(Vec::new(), at);
         };
         let source = self.expr(cx, source)?;
+        if matches!(source, Val::Unknown) {
+            return self.left_out(cx.unit, [comp.syntax()]);
+        }
         let mut items = Vec::new();
         for element in elements(&source, binds.len() == 2) {
             let inner = cx.with_env(bind_element(&cx.env, binds, element));
-            if let Some(guard) = comp.guard()
-                && !self.truth(&inner, guard)?
-            {
-                continue;
+            if let Some(guard) = comp.guard() {
+                match self.truth(&inner, guard)? {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return self.left_out(cx.unit, [comp.syntax()]),
+                }
             }
             if let Some(value) = comp.value() {
                 items.push(self.expr(&inner, value)?);
@@ -356,10 +366,13 @@ impl<'c> Eval<'c> {
         let Some(condition) = branch.condition() else {
             return Err(self.bug(cx.file, at.span, "an `if` has no condition"));
         };
-        let taken = if self.truth(cx, condition)? {
-            branch.then_branch()
-        } else {
-            branch.else_branch()
+        let taken = match self.truth(cx, condition)? {
+            Some(true) => branch.then_branch(),
+            Some(false) => branch.else_branch(),
+            None => {
+                let branches = [branch.then_branch(), branch.else_branch()];
+                return self.left_out(cx.unit, branches.into_iter().flatten().map(Expr::syntax));
+            }
         };
         match taken {
             Some(e) => self.expr(cx, e),
@@ -389,10 +402,11 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Evaluates a condition.
-    pub(crate) fn truth(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<bool> {
+    /// Evaluates a condition. Returns `None` when it is unknown.
+    pub(crate) fn truth(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Option<bool>> {
         match self.expr(cx, e)? {
-            Val::Bool(b) => Ok(b),
+            Val::Bool(b) => Ok(Some(b)),
+            Val::Unknown => Ok(None),
             _ => Err(self.bug(cx.file, e.syntax().span(), "a condition is not a `Bool`")),
         }
     }
@@ -465,9 +479,10 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the value of a string, with its escapes decoded and its
-    /// interpolations evaluated.
-    pub(crate) fn string_text(&mut self, cx: &Cx<'_>, string: ast::Str<'c>) -> R<String> {
+    /// interpolations evaluated. Returns `None` when one of them is unknown.
+    pub(crate) fn string_text(&mut self, cx: &Cx<'_>, string: ast::Str<'c>) -> R<Option<String>> {
         let mut text = String::new();
+        let mut known = true;
         for part in string.parts() {
             match part {
                 StrPart::Text(token) => text.push_str(token.text()),
@@ -480,17 +495,25 @@ impl<'c> Eval<'c> {
                 StrPart::Interp(interp) => {
                     let Some(e) = interp.expr() else { continue };
                     let value = self.expr(cx, e)?;
-                    text.push_str(&value.text(&self.c.types));
+                    if value.holds_unknown() {
+                        known = false;
+                    } else {
+                        text.push_str(&value.text(&self.c.types));
+                    }
                 }
             }
             self.reserve_str(text.len(), cx.at(string.syntax().span()))?;
         }
-        Ok(text)
+        Ok(known.then_some(text))
     }
 
     /// Returns a value of a symbol type, with the text the host's parser
-    /// makes of it.
+    /// makes of it. The value is unknown in a validation against an
+    /// interface, which has no such parser.
     pub(crate) fn symbol(&mut self, ty: SymbolId, text: &str, at: SourceSpan) -> R<Val> {
+        if self.validation.as_ref().is_some_and(|v| v.interface) {
+            return Ok(Val::Unknown);
+        }
         let Some(def) = self.c.symbols.get(ty.index()) else {
             return Err(self.bug(at.file, at.span, "a symbol type is unknown"));
         };
@@ -594,6 +617,7 @@ impl<'c> Eval<'c> {
                 let child = self.merge.child(*node, &Seg::Field(field));
                 match child {
                     Some(child) => self.finalize(child),
+                    None if self.under_unknown(*node) => Ok(Val::Unknown),
                     None => Ok(Val::None),
                 }
             }
@@ -617,6 +641,7 @@ impl<'c> Eval<'c> {
                     return Err(self.bug(cx.file, at.span, "a field access has no base"));
                 };
                 match self.expr(cx, base)? {
+                    Val::Unknown => Ok(Val::Unknown),
                     Val::None if *optional => Ok(Val::None),
                     Val::Struct(s) => s
                         .fields
@@ -656,6 +681,7 @@ impl<'c> Eval<'c> {
         };
         let key = self.expr(cx, key)?;
         match (&base, &key) {
+            (Val::Unknown, _) | (_, Val::Unknown) => Ok(Val::Unknown),
             (Val::List(list), Val::Int(i)) => usize::try_from(*i)
                 .ok()
                 .and_then(|i| list.items.get(i))
@@ -691,6 +717,13 @@ impl<'c> Eval<'c> {
         bounds: [Option<Val>; 2],
         at: SourceSpan,
     ) -> R<Val> {
+        if [Some(&base), bounds[0].as_ref(), bounds[1].as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|v| matches!(v, Val::Unknown))
+        {
+            return Ok(Val::Unknown);
+        }
         let unit = match &base {
             Val::Bytes(_) => "bytes",
             Val::Str(_) => "characters",
@@ -748,11 +781,16 @@ impl<'c> Eval<'c> {
             _ => None,
         };
         let mut entries: BTreeMap<MapKey, Val> = BTreeMap::new();
+        let mut known = true;
         for entry in map.entries() {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 continue;
             };
-            let text = self.key_text(cx, key)?;
+            let Some(text) = self.key_text(cx, key)? else {
+                known = false;
+                self.expr(cx, value)?;
+                continue;
+            };
             let name = parts.is_some().then(|| text.clone());
             let key_at = cx.at(key.span());
             let key = self.map_key(key_sum, text, key_at)?;
@@ -781,6 +819,9 @@ impl<'c> Eval<'c> {
                     ));
                 }
             }
+        }
+        if !known {
+            return Ok(Val::Unknown);
         }
         self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
     }
@@ -823,13 +864,18 @@ impl<'c> Eval<'c> {
             return self.new_map(Vec::new(), at);
         };
         let source = self.expr(cx, source)?;
+        if matches!(source, Val::Unknown) {
+            return self.left_out(cx.unit, [comp.syntax()]);
+        }
         let mut entries: BTreeMap<MapKey, Val> = BTreeMap::new();
         for element in elements(&source, binds.len() == 2) {
             let inner = cx.with_env(bind_element(&cx.env, binds, element));
-            if let Some(guard) = comp.guard()
-                && !self.truth(&inner, guard)?
-            {
-                continue;
+            if let Some(guard) = comp.guard() {
+                match self.truth(&inner, guard)? {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => return self.left_out(cx.unit, [comp.syntax()]),
+                }
             }
             let (Some(key), Some(value)) = (comp.key(), comp.value()) else {
                 continue;
@@ -838,10 +884,15 @@ impl<'c> Eval<'c> {
             let key = match (key, key_meaning) {
                 (Key::Name(token), Some(meaning)) => self.name(&inner, token, meaning, key_at)?,
                 (key, _) => {
-                    let text = self.key_text(&inner, key)?;
+                    let Some(text) = self.key_text(&inner, key)? else {
+                        return self.left_out(cx.unit, [comp.syntax()]);
+                    };
                     self.map_key(key_sum, text, key_at)?
                 }
             };
+            if matches!(key, Val::Unknown) {
+                return self.left_out(cx.unit, [comp.syntax()]);
+            }
             let value = self.expr(&inner, value)?;
             self.step(key_at)?;
             match entries.entry(MapKey(key)) {
@@ -870,23 +921,36 @@ impl<'c> Eval<'c> {
         let op_at = binary.op_token().map_or(at, |t| cx.at(t.span()));
         match op {
             BinaryOp::And => {
-                return Ok(Val::Bool(self.truth(cx, lhs)? && self.truth(cx, rhs)?));
+                return match self.truth(cx, lhs)? {
+                    Some(true) => Ok(self.truth(cx, rhs)?.map_or(Val::Unknown, Val::Bool)),
+                    Some(false) => Ok(Val::Bool(false)),
+                    None => self.left_out(cx.unit, [rhs.syntax()]),
+                };
             }
             BinaryOp::Or => {
-                return Ok(Val::Bool(self.truth(cx, lhs)? || self.truth(cx, rhs)?));
+                return match self.truth(cx, lhs)? {
+                    Some(true) => Ok(Val::Bool(true)),
+                    Some(false) => Ok(self.truth(cx, rhs)?.map_or(Val::Unknown, Val::Bool)),
+                    None => self.left_out(cx.unit, [rhs.syntax()]),
+                };
             }
             BinaryOp::Coalesce => {
                 let left = self.expr(cx, lhs)?;
-                return if left.is_none() {
-                    self.expr(cx, rhs)
-                } else {
-                    Ok(left)
+                return match left {
+                    Val::None => self.expr(cx, rhs),
+                    Val::Unknown => self.left_out(cx.unit, [rhs.syntax()]),
+                    left => Ok(left),
                 };
             }
             _ => {}
         }
         let a = self.expr(cx, lhs)?;
         let b = self.expr(cx, rhs)?;
+        let concatenates =
+            op == BinaryOp::Concat && matches!((&a, &b), (Val::List(_), Val::List(_)));
+        if !concatenates && (a.holds_unknown() || b.holds_unknown()) {
+            return Ok(Val::Unknown);
+        }
         match op {
             BinaryOp::Eq => Ok(Val::Bool(self.equals(&a, &b, op_at)?)),
             BinaryOp::NotEq => Ok(Val::Bool(!self.equals(&a, &b, op_at)?)),
@@ -992,6 +1056,7 @@ impl<'c> Eval<'c> {
         };
         let value = self.expr(cx, operand)?;
         match (op, value) {
+            (_, Val::Unknown) => Ok(Val::Unknown),
             (UnaryOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
             (UnaryOp::Neg, Val::Int(i)) => i
                 .checked_neg()

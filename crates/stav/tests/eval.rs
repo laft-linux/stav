@@ -256,6 +256,31 @@ fn fixtures_evaluate_to_their_snapshots() {
 }
 
 #[test]
+fn validating_a_fixture_reports_only_errors_that_its_evaluation_meets() {
+    for path in every_fixture() {
+        let text = fs::read_to_string(&path).expect("fixture is readable");
+        let fixture = fixture(&text);
+        let Ok(checked) = check(&fixture.host, &fixture.root) else {
+            continue;
+        };
+        let lines = |errors: Option<stav::Diagnostics>| -> Vec<String> {
+            errors
+                .iter()
+                .flat_map(|e| e.iter())
+                .map(|e| format!("{:?}", e.diagnostic))
+                .collect()
+        };
+        let expected = lines(checked.eval(&fixture.limits).err());
+        let found = lines(checked.validate(&fixture.limits).err());
+        let certain = match fixture.host.host_modules.is_empty() {
+            true => found.iter().all(|error| expected.contains(error)),
+            false => found.is_empty() || !expected.is_empty(),
+        };
+        assert!(certain, "{}: {found:?}", path.display());
+    }
+}
+
+#[test]
 fn evaluating_twice_gives_identical_canonical_json() {
     for path in fixtures() {
         let text = fs::read_to_string(&path).expect("the fixture is readable");
@@ -1457,6 +1482,19 @@ mod random {
         })
     }
 
+    /// Returns the code and the place of each error, or `None` when a limit
+    /// stopped the run.
+    fn located(errors: Option<stav::Diagnostics>) -> Option<Vec<String>> {
+        let errors = errors.map_or_else(Vec::new, |errors| {
+            errors
+                .iter()
+                .map(|e| format!("{} {:?}", e.diagnostic.code, e.diagnostic.span))
+                .collect()
+        });
+        let limit = |e: &String| ["E0611", "E0612", "E0617"].iter().any(|c| e.starts_with(c));
+        (!errors.iter().any(limit)).then_some(errors)
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -1464,6 +1502,15 @@ mod random {
         fn evaluation_never_panics_and_is_deterministic(text in program()) {
             let first = outcome(&text);
             prop_assert_eq!(&first, &outcome(&text));
+        }
+
+        #[test]
+        fn validating_a_program_without_a_host_reports_the_errors_of_its_evaluation(text in program()) {
+            let fixture = fixture(&text);
+            let checked = check(&fixture.host, &fixture.root).expect("the program checks");
+            let expected = located(checked.eval(&fixture.limits).err());
+            prop_assume!(expected.is_some());
+            prop_assert_eq!(located(checked.validate(&fixture.limits).err()), expected);
         }
 
         #[test]

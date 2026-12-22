@@ -169,7 +169,7 @@ impl Frozen {
                     fields: values(&v.fields)?,
                     set: v.set.clone(),
                 },
-                Val::Fn(_) | Val::Part(_) | Val::Capability(_) => return None,
+                Val::Fn(_) | Val::Part(_) | Val::Capability(_) | Val::Unknown => return None,
             })
         })
     }

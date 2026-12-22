@@ -101,6 +101,9 @@ enum Shape {
     /// An option whose presence depends on an unchecked contribution: the
     /// deciding `none`, if one decides it, and the unchecked contribution.
     Undecided(Option<u32>, u32),
+    /// An attribute whose value, and the value of everything inside it,
+    /// depends on the application.
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +138,14 @@ struct Node {
     replacement: Option<Prio>,
     state: State,
     coverage: Cell<[Option<bool>; PRIORITIES]>,
+    /// Whether a statement that depends on an unknown value was left out of
+    /// the body here.
+    skipped: bool,
+    /// Whether one was left out of a body inside this attribute.
+    skipped_below: bool,
+    /// Whether the attribute is unknown because of such a statement, so that
+    /// the contributions at it may be deleted.
+    undecided: bool,
 }
 
 impl Node {
@@ -156,6 +167,9 @@ impl Node {
             replacement: None,
             state: State::Open,
             coverage: Cell::new([None; PRIORITIES]),
+            skipped: false,
+            skipped_below: false,
+            undecided: false,
         }
     }
 }
@@ -280,6 +294,16 @@ impl Merge {
         self.invalidate_coverage(n, Some(priority));
         self.node_mut(n).contribs.push(id);
         n
+    }
+
+    /// Records that a statement of the body at `path` was left out.
+    fn skip(&mut self, path: &[Seg]) {
+        let mut n = NodeId::ROOT;
+        for seg in path {
+            self.node_mut(n).skipped_below = true;
+            n = self.child_or_new(n, seg.clone());
+        }
+        self.node_mut(n).skipped = true;
     }
 
     /// Records a possible fallback without evaluating or selecting it.
@@ -433,6 +457,8 @@ enum Presence {
     Conflict(Vec<u32>),
     /// The presence depends on an unchecked contribution.
     Undecided(Option<u32>, u32),
+    /// The presence depends on the application.
+    Unknown,
 }
 
 /// What a selected path names.
@@ -468,7 +494,11 @@ impl<'c> Eval<'c> {
                     format!("an attribute path is longer than {} steps", self.depth),
                 ));
             }
-            self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
+            if matches!(p.contrib.kind, Kind::Skipped) {
+                self.merge.skip(&p.path);
+            } else {
+                self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
+            }
         }
         let Some(root_ty) = self.root_ty else {
             let at = SourceSpan {
@@ -477,16 +507,16 @@ impl<'c> Eval<'c> {
             };
             return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
         };
-        self.static_paths(NodeId::ROOT, root_ty, false);
+        self.static_paths(NodeId::ROOT, root_ty, false)?;
         self.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
         self.structure(NodeId::ROOT, root_ty)?;
-        self.static_paths(NodeId::ROOT, root_ty, true);
+        self.static_paths(NodeId::ROOT, root_ty, true)?;
         if !self.errors.is_empty() {
             return Ok(Vec::new());
         }
         self.phase = Phase::Shapes;
         self.prepare_default_shapes()?;
-        self.static_paths(NodeId::ROOT, root_ty, true);
+        self.static_paths(NodeId::ROOT, root_ty, true)?;
         self.merge.static_checked = true;
         if !self.errors.is_empty() {
             return Ok(Vec::new());
@@ -641,6 +671,7 @@ impl<'c> Eval<'c> {
             let mut waiting = false;
             while let Some(c) = current {
                 let ancestor = self.merge.node(c);
+                waiting |= ancestor.shape == Shape::Unknown;
                 let shared_map = c == n
                     && matches!(
                         self.c.types.get(self.c.types.peel(ancestor.ty)),
@@ -756,12 +787,22 @@ impl<'c> Eval<'c> {
             let node = self.merge.node_mut(n);
             node.winners.clear();
             node.pending.clear();
+            node.undecided = false;
         }
         if self.node_field(n).is_some() {
             self.merge.set_shape(n, Shape::Opaque);
             return Ok(());
         }
+        if self.validation.is_some() && self.skipped_decides(n) {
+            self.merge.node_mut(n).undecided = true;
+            self.merge.set_shape(n, Shape::Unknown);
+            return Ok(());
+        }
         if self.replace_or_delete(n) {
+            return Ok(());
+        }
+        if self.validation.is_some() && self.has_unknown_whole(n) {
+            self.merge.set_shape(n, Shape::Unknown);
             return Ok(());
         }
         let types = &self.c.types;
@@ -800,13 +841,17 @@ impl<'c> Eval<'c> {
                         && structural
                         && self.whole_conflict(n).is_some();
                     if !whole_conflict {
-                        self.conflict(n, &ids, "E0501");
+                        self.conflict(n, &ids, "E0501")?;
                     }
                     self.merge.set_shape(n, Shape::Conflict);
                     return Ok(());
                 }
                 Presence::Undecided(none, unchecked) => {
                     self.merge.set_shape(n, Shape::Undecided(none, unchecked));
+                    return Ok(());
+                }
+                Presence::Unknown => {
+                    self.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
                 Presence::Present => {}
@@ -904,6 +949,10 @@ impl<'c> Eval<'c> {
                         Type::List(_) | Type::Set(_) | Type::Data
                     )
                 {
+                    if self.inclusion_is_unknown(&winners) {
+                        self.merge.set_shape(n, Shape::Unknown);
+                        return Ok(());
+                    }
                     self.drop_included(&mut winners)?;
                 }
                 winners.sort_by_key(|&id| self.merge.contrib(id).seq);
@@ -913,6 +962,71 @@ impl<'c> Eval<'c> {
             }
         }
         Ok(())
+    }
+
+    /// Returns whether a statement that was left out at or under `n` may
+    /// decide more than the values it sets itself. Left out of the body at
+    /// `n`, it may set anything there. Left out further in, it may still
+    /// outrank an `absent` or a `none`, survive an `exact`, or cover a whole
+    /// value or a default that is evaluated at `n` otherwise. A contribution
+    /// that may be deleted leaves an `absent` undecided too.
+    fn skipped_decides(&self, n: NodeId) -> bool {
+        let node = self.merge.node(n);
+        if node.skipped {
+            return true;
+        }
+        let absent = |n: NodeId| {
+            let mut ids = self.merge.node(n).contribs.iter();
+            ids.any(|&id| matches!(self.merge.contrib(id).kind, Kind::Absent))
+        };
+        if absent(n) && self.holds_deletable(n)
+            || node
+                .children
+                .values()
+                .any(|&child| absent(child) && self.holds_deletable(child))
+        {
+            return true;
+        }
+        if !node.skipped_below {
+            return false;
+        }
+        let decided = node.contribs.iter().any(|&id| {
+            let contrib = self.merge.contrib(id);
+            match &contrib.kind {
+                Kind::Spent => false,
+                Kind::Value(Val::None) | Kind::Deferred(_) | Kind::Absent => true,
+                _ => contrib.prio == Prio::Exact,
+            }
+        });
+        decided
+            || node.children.values().any(|&child| {
+                let inner = self.merge.node(child);
+                (inner.skipped || inner.skipped_below) && absent(child)
+            })
+    }
+
+    /// Returns whether an unknown whole value takes part at `n`, whose
+    /// parts may lie at any path under it.
+    fn has_unknown_whole(&self, n: NodeId) -> bool {
+        let mut ids = self.merge.node(n).contribs.iter();
+        ids.any(|&id| matches!(self.merge.contrib(id).kind, Kind::Unknown))
+    }
+
+    /// Returns whether `n` lies at or inside an attribute that is unknown as
+    /// a whole.
+    pub(crate) fn under_unknown(&self, n: NodeId) -> bool {
+        if self.validation.is_none() {
+            return false;
+        }
+        let mut current = Some(n);
+        while let Some(c) = current {
+            let node = self.merge.node(c);
+            if node.shape == Shape::Unknown {
+                return true;
+            }
+            current = node.parent;
+        }
+        false
     }
 
     /// Replaces or deletes the attribute, and returns whether it is deleted.
@@ -999,7 +1113,10 @@ impl<'c> Eval<'c> {
 
     /// Types fixed paths before coverage queries, optionally validating wholes.
     /// Absent options and unselected variants are included, but late values are not.
-    fn static_paths(&mut self, n: NodeId, ty: TypeId, validate: bool) {
+    fn static_paths(&mut self, n: NodeId, ty: TypeId, validate: bool) -> R<()> {
+        if self.merge.node(n).shape == Shape::Unknown {
+            return Ok(());
+        }
         self.merge.set_type(n, ty);
         self.classify_wholes(n);
         let inner = self
@@ -1017,7 +1134,7 @@ impl<'c> Eval<'c> {
             ))
             && let Some(ids) = self.whole_conflict(n)
         {
-            self.conflict(n, &ids, "E0504");
+            self.conflict(n, &ids, "E0504")?;
         }
         let children: Vec<(Seg, NodeId)> = self
             .merge
@@ -1052,7 +1169,7 @@ impl<'c> Eval<'c> {
                         .collect();
                     for (i, ty) in fields {
                         if let Some(field) = self.merge.child(child, &field_seg(i)) {
-                            grow(|| self.static_paths(field, ty, validate));
+                            grow(|| self.static_paths(field, ty, validate))?;
                         }
                     }
                     None
@@ -1060,9 +1177,10 @@ impl<'c> Eval<'c> {
                 _ => None,
             };
             if let Some(ty) = child_ty {
-                grow(|| self.static_paths(child, ty, validate));
+                grow(|| self.static_paths(child, ty, validate))?;
             }
         }
+        Ok(())
     }
 
     /// Classifies only expressions that genuinely read `self` as late wholes.
@@ -1101,7 +1219,7 @@ impl<'c> Eval<'c> {
             let mut competitors: Vec<u32> = at
                 .iter()
                 .copied()
-                .chain(self.merge.below_static(n))
+                .chain(self.rivals_below(n))
                 .filter(|&other| {
                     let other_contrib = self.merge.contrib(other);
                     let kind = self.merge.static_kind(other);
@@ -1110,8 +1228,10 @@ impl<'c> Eval<'c> {
                         && other_contrib.prio != Prio::Declared
                         && !(option
                             && at.contains(&other)
-                            && (matches!(kind, Kind::Value(Val::None))
-                                || matches!(kind, Kind::Unchecked(u) if u.whole)))
+                            && (matches!(
+                                kind,
+                                Kind::Value(Val::None | Val::Unknown) | Kind::Unknown
+                            ) || matches!(kind, Kind::Unchecked(u) if u.whole)))
                         && other_contrib.prio <= contrib.prio
                 })
                 .collect();
@@ -1123,6 +1243,43 @@ impl<'c> Eval<'c> {
             }
         }
         None
+    }
+
+    /// Returns the contributions under `n` that the validation of whole
+    /// values sees and that certainly remain. Inside an attribute that is
+    /// unknown, no `absent` was applied, so what lies there may be deleted.
+    fn rivals_below(&self, n: NodeId) -> Vec<u32> {
+        let below = self.merge.below_static(n);
+        if self.validation.is_none() {
+            return below;
+        }
+        let certain = |id: &u32| !self.may_be_deleted(self.merge.locations[*id as usize], n);
+        below.into_iter().filter(certain).collect()
+    }
+
+    /// Returns whether a contribution at `at`, inside `top`, lies in an
+    /// attribute that is unknown and whose `absent` entries were not applied.
+    fn may_be_deleted(&self, at: NodeId, top: NodeId) -> bool {
+        if self.merge.node(at).undecided {
+            return true;
+        }
+        let mut current = self.merge.node(at).parent;
+        while let Some(c) = current.filter(|&c| c != top) {
+            if self.merge.node(c).shape == Shape::Unknown {
+                return true;
+            }
+            current = self.merge.node(c).parent;
+        }
+        false
+    }
+
+    /// Returns whether a contribution inside `n` may be deleted, so that
+    /// what it decides at `n` is uncertain.
+    fn holds_deletable(&self, n: NodeId) -> bool {
+        let below = self.merge.below(n);
+        below
+            .into_iter()
+            .any(|id| self.may_be_deleted(self.merge.locations[id as usize], n))
     }
 
     /// Defers implicit defaults until enclosing whole values have supplied
@@ -1172,6 +1329,12 @@ impl<'c> Eval<'c> {
 
     fn covered_inner(&self, n: NodeId, priority: Prio) -> bool {
         let node = self.merge.node(n);
+        if node.contribs.iter().any(|&id| {
+            let c = self.merge.contrib(id);
+            c.prio > priority && matches!(c.kind, Kind::Unknown)
+        }) {
+            return true;
+        }
         let option = self.c.types.unwrap_option(node.ty);
         let inner = option.unwrap_or_else(|| self.c.types.peel(node.ty));
         let whole = |kind: &Kind| match kind {
@@ -1518,6 +1681,13 @@ impl<'c> Eval<'c> {
         }
         let prio = |id: &u32| self.merge.contrib(*id).prio;
         let top = none.iter().chain(&present).map(prio).max();
+        if self.merge.node(n).contribs.iter().any(|id| {
+            matches!(self.merge.contrib(*id).kind, Kind::Value(Val::Unknown))
+                && Some(prio(id)) == top
+        }) || self.validation.is_some() && !none.is_empty() && self.holds_deletable(n)
+        {
+            return Ok(Presence::Unknown);
+        }
         if top != Some(Prio::Default) {
             return Ok(self.decide_presence(n, &none, &present));
         }
@@ -1527,6 +1697,10 @@ impl<'c> Eval<'c> {
             .copied()
             .filter(|id| prio(id) == Prio::Default)
             .collect();
+        let at_default = |ids: &[u32]| ids.iter().any(|id| prio(id) == Prio::Default);
+        if at_default(&none) && at_default(&present) && self.inclusion_is_unknown(&winners) {
+            return Ok(Presence::Unknown);
+        }
         let dropped = self.included_winners(&winners)?;
         none.retain(|id| !dropped.contains(id));
         present.retain(|id| !dropped.contains(id));
@@ -1804,7 +1978,7 @@ impl<'c> Eval<'c> {
             return Ok(());
         };
         if variants.iter().any(|&v| v != variant) {
-            self.conflict(n, &winners, "E0502");
+            self.conflict(n, &winners, "E0502")?;
             self.merge.set_shape(n, Shape::Conflict);
             return Ok(());
         }
@@ -1815,6 +1989,11 @@ impl<'c> Eval<'c> {
 
     fn payload(&mut self, n: NodeId, s: SumId, variant: u32) -> R<()> {
         self.merge.set_type(n, TypeId::ERROR);
+        if self.validation.is_some() && self.skipped_decides(n) {
+            self.merge.node_mut(n).undecided = true;
+            self.merge.set_shape(n, Shape::Unknown);
+            return Ok(());
+        }
         self.merge.set_shape(n, Shape::Payload(s, variant));
         let params: Vec<TypeId> = self
             .c
@@ -1888,8 +2067,12 @@ impl<'c> Eval<'c> {
 
     fn finalize_inner(&mut self, n: NodeId) -> R<Option<Val>> {
         self.settle(n)?;
+        if self.under_unknown(n) {
+            return Ok(Some(Val::Unknown));
+        }
         let at = self.node_at(n);
         match self.merge.node(n).shape.clone() {
+            Shape::Unknown => Ok(Some(Val::Unknown)),
             Shape::Open | Shape::Unset | Shape::Deleted => Ok(None),
             Shape::Absent => Ok(self.merge.is_set(n).then_some(Val::None)),
             Shape::Conflict => Ok(Some(Val::None)),
@@ -2118,6 +2301,9 @@ impl<'c> Eval<'c> {
                     Shape::Payload(s, v) => self.payload(c, s, v)?,
                     _ => self.structure(c, ty)?,
                 }
+                if self.merge.node(c).shape == Shape::Unknown {
+                    return Ok(());
+                }
             }
         }
     }
@@ -2160,6 +2346,7 @@ impl<'c> Eval<'c> {
                 .find(|p| p.path.is_empty())
                 .and_then(|p| match p.contrib.kind {
                     Kind::Value(v) => Some((v, p.contrib.parts)),
+                    Kind::Unknown => Some((Val::Unknown, None)),
                     _ => None,
                 })
                 .unwrap_or((Val::None, None));
@@ -2177,6 +2364,11 @@ impl<'c> Eval<'c> {
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let at = self.node_at(n);
+        if matches!(types.get(inner), Type::List(_) | Type::Set(_))
+            && self.list_is_unknown(&winners, &values)
+        {
+            return Ok(Some(Val::Unknown));
+        }
         if matches!(types.get(inner), Type::List(_) | Type::Set(_))
             && values.iter().any(|(v, _)| v.is_none())
             && values.iter().any(|(v, _)| !v.is_none())
@@ -2202,6 +2394,7 @@ impl<'c> Eval<'c> {
                         .find(|p| p.path.is_empty())
                         .and_then(|p| match p.contrib.kind {
                             Kind::Value(v) => Some(v),
+                            Kind::Unknown => Some(Val::Unknown),
                             _ => None,
                         })
                         .unwrap_or(Val::None);
@@ -2218,6 +2411,9 @@ impl<'c> Eval<'c> {
                 let mut items = Vec::new();
                 'items: for item in values.iter().flat_map(|(v, _)| v.items()) {
                     for other in &removed {
+                        if item.holds_unknown() || other.holds_unknown() {
+                            return Ok(Some(Val::Unknown));
+                        }
                         if self.equals(item, other, at)? {
                             continue 'items;
                         }
@@ -2235,6 +2431,9 @@ impl<'c> Eval<'c> {
                     && self.c.types.unwrap_option(ty).is_none()
                     && self.merge_edition(n).larger_int_wins() =>
             {
+                if values.iter().any(|(v, _)| v.holds_unknown()) {
+                    return Ok(Some(Val::Unknown));
+                }
                 let largest = values.iter().filter_map(|(v, _)| match v {
                     Val::Int(i) => Some(*i),
                     _ => None,
@@ -2243,6 +2442,9 @@ impl<'c> Eval<'c> {
                     Some(i) => Ok(Some(Val::Int(i))),
                     None => self.scalar(n, &[], values, at).map(Some),
                 }
+            }
+            _ if values.iter().any(|(v, _)| v.holds_unknown()) => {
+                self.scalar(n, &[], values, at).map(Some)
             }
             _ => match self.earlier_dropped_equal(n, &values, at)? {
                 Some(value) => Ok(Some(value)),
@@ -2285,7 +2487,8 @@ impl<'c> Eval<'c> {
     /// body dropped, when it comes before every winner in `values` and
     /// every one of them and every other dropped winner compares equal to
     /// it. Equal winners then give the value they gave before any was
-    /// dropped. A dropped winner that was not evaluated takes no part.
+    /// dropped. A dropped winner that was not evaluated takes no part, and
+    /// one that holds an unknown leaves the value unknown.
     fn earlier_dropped_equal(
         &mut self,
         n: NodeId,
@@ -2308,6 +2511,9 @@ impl<'c> Eval<'c> {
         };
         if values.iter().any(|(_, id)| seq(*id) < seq(*first_id)) {
             return Ok(None);
+        }
+        if dropped.iter().any(|(v, _)| v.holds_unknown()) {
+            return Ok(Some(Val::Unknown));
         }
         let first = first.clone();
         for (value, _) in values.iter().chain(&dropped) {
@@ -2365,8 +2571,21 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Returns whether the winners of a list or a set do not decide its
+    /// elements: one of them is unknown, or a `none` competes and it is
+    /// uncertain which of them another one overrides.
+    fn list_is_unknown(&self, winners: &[u32], values: &[(Val, u32)]) -> bool {
+        values.iter().any(|(v, _)| matches!(v, Val::Unknown))
+            || values.iter().any(|(v, _)| v.is_none())
+                && winners
+                    .first()
+                    .is_some_and(|&id| self.merge.contrib(id).prio == Prio::Default)
+                && self.inclusion_is_unknown(winners)
+    }
+
     /// Returns the value of equal winners, or reports `E0501` and returns
-    /// the first.
+    /// the first. A winner that holds an unknown conflicts with nothing, and
+    /// leaves the value unknown when it is not the only one.
     fn scalar(
         &mut self,
         n: NodeId,
@@ -2374,18 +2593,28 @@ impl<'c> Eval<'c> {
         values: Vec<(Val, u32)>,
         at: SourceSpan,
     ) -> R<Val> {
-        let Some(first) = values.first().map(|(v, _)| v.clone()) else {
-            return Ok(Val::None);
+        if let [(value, _)] = values.as_slice()
+            && value.holds_unknown()
+        {
+            return Ok(value.clone());
+        }
+        let mut known = values.iter().filter(|(v, _)| !v.holds_unknown());
+        let Some(first) = known.next().map(|(v, _)| v.clone()) else {
+            return Ok(match values.is_empty() {
+                true => Val::None,
+                false => Val::Unknown,
+            });
         };
-        for (value, _) in &values {
+        let uncertain = values.iter().any(|(v, _)| v.holds_unknown());
+        for (value, _) in values.iter().filter(|(v, _)| !v.holds_unknown()) {
             if !self.equals(value, &first, at)? {
                 let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
                 let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
-                self.report_conflict(n, keys, &ids, Some(&shown), "E0501");
+                self.report_conflict(n, keys, &ids, Some(&shown), "E0501")?;
                 break;
             }
         }
-        Ok(first)
+        Ok(if uncertain { Val::Unknown } else { first })
     }
 
     /// Merges `Data` values by their shape: maps and structs per key,
@@ -2398,6 +2627,9 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
     ) -> R<Val> {
         grow(|| {
+            if values.iter().any(|(v, _)| matches!(v, Val::Unknown)) {
+                return Ok(Val::Unknown);
+            }
             let shape = |v: &Val| match v {
                 Val::Map(_) | Val::Struct(_) => 0,
                 Val::List(_) => 1,
@@ -2410,7 +2642,7 @@ impl<'c> Eval<'c> {
             if values.iter().any(|(v, _)| shape(v) != first) {
                 let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
                 let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
-                self.report_conflict(n, keys, &ids, Some(&shown), "E0503");
+                self.report_conflict(n, keys, &ids, Some(&shown), "E0503")?;
                 return Ok(Val::None);
             }
             match first {
@@ -2494,12 +2726,18 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn conflict(&mut self, n: NodeId, ids: &[u32], code: &'static str) {
-        self.report_conflict(n, &[], ids, None, code);
+    fn conflict(&mut self, n: NodeId, ids: &[u32], code: &'static str) -> R<()> {
+        self.report_conflict(n, &[], ids, None, code)
     }
 
     /// Reports contributions of equal priority that do not agree, citing
     /// every one of them.
+    ///
+    /// # Errors
+    ///
+    /// A limit that describing a value reaches stops a validation, which
+    /// keeps the conflict without the values it did not describe. An
+    /// evaluation records the limit in place of the conflict and goes on.
     fn report_conflict(
         &mut self,
         n: NodeId,
@@ -2507,12 +2745,14 @@ impl<'c> Eval<'c> {
         ids: &[u32],
         values: Option<&[Val]>,
         code: &'static str,
-    ) {
+    ) -> R<()> {
         let mut path = self.attr_path(n);
         for key in keys {
             path = path.join(key.clone());
         }
-        let Some(&first) = ids.first() else { return };
+        let Some(&first) = ids.first() else {
+            return Ok(());
+        };
         let primary = self.merge.contrib(first).at();
         let win = if code == "E0501"
             && ids
@@ -2565,11 +2805,18 @@ impl<'c> Eval<'c> {
                 (Some(value), _) | (None, Kind::Value(value)) => {
                     match self.describe(value, code, contrib.at()) {
                         Ok(text) => text,
+                        Err(stop) if self.validation.is_some() => {
+                            self.errors.push(FileDiagnostic {
+                                file: Some(primary.file),
+                                diagnostic,
+                            });
+                            return Err(stop);
+                        }
                         Err(Stop::Stop(stop)) => {
                             self.errors.push(*stop);
-                            return;
+                            return Ok(());
                         }
-                        Err(Stop::Return(_)) => return,
+                        Err(Stop::Return(_)) => return Ok(()),
                     }
                 }
                 (None, Kind::Select(v)) => {
@@ -2581,6 +2828,9 @@ impl<'c> Eval<'c> {
                 (None, Kind::Unchecked(_)) => "an unchecked value".to_owned(),
                 (None, Kind::Absent) => "`absent`".to_owned(),
                 (None, Kind::Remove(_)) => "a removal".to_owned(),
+                (None, Kind::Unknown | Kind::Skipped) => {
+                    "a value that depends on the application".to_owned()
+                }
             };
             let mut label = format!("{what} ({})", contrib.prio.name());
             if let Some(site) = contrib.via.as_ref().and_then(|v| v.first()) {
@@ -2592,6 +2842,7 @@ impl<'c> Eval<'c> {
             file: Some(primary.file),
             diagnostic,
         });
+        Ok(())
     }
 
     fn describe(&mut self, value: &Val, code: &str, at: SourceSpan) -> R<String> {

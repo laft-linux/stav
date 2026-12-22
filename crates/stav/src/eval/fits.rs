@@ -165,6 +165,11 @@ impl Eval<'_> {
                         ))
                     }
                 }
+                (Type::Symbol(_), Value::Str(_) | Value::Symbol { .. })
+                    if self.symbol_is_unknown() =>
+                {
+                    Ok(())
+                }
                 (Type::Symbol(s), Value::Str(text) | Value::Symbol { text, .. }) => {
                     let Some(def) = self.c.symbols.get(s.index()) else {
                         return Err(misfit(path, "the symbol type is unknown"));

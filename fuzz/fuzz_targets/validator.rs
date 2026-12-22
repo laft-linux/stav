@@ -1,0 +1,144 @@
+//! Validates arbitrary UTF-8 as an entry file, against a host with
+//! functions and against its interface. Validation must never panic and
+//! always terminate, every diagnostic must point into its file, and an
+//! error may be reported only when no evaluation succeeds, whatever the
+//! host functions return.
+
+#![no_main]
+#![forbid(unsafe_code)]
+
+use libfuzzer_sys::fuzz_target;
+use stav::{
+    Checked, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits, MemoryLoader, RootSpec,
+    Source, Value,
+};
+
+const PRELUDE: &str = "\
+    type Pick = nothing | one(n: Int where ..=60) | many(items: List<Int>)\n\
+    struct Item {\n  v: Int where ..=60 = 0\n  w: Str = \"#{self.v}\"\n  l: List<Int> = []\n  \
+    check self.v != 13 : \"thirteen\"\n}\n\
+    struct Deep {\n  n: Int = 1\n  item: Item = {}\n  opt: Option<Item>\n  \
+    items: Map<Str, Item> = {} block entry\n}\n\
+    struct User {\n  id: Int = 0\n}\n\
+    struct Root {\n  n: Int where ..=60 = 1\n  s: Str = \"s\"\n  tags: Set<Str> where ..=3 = []\n  \
+    list: List<Int> where ..=4 = []\n  items: Map<Str, Item> where ..=2 = {} block item\n  \
+    opt: Option<Int where ..=60>\n  sub: Option<Item>\n  one: Item = {}\n  \
+    made: Item = Item { v = 3, l = [1] }\n  built: Item = Item { v = self.n }\n  \
+    pick: Pick = nothing\n  data: Data = {}\n  deep: Deep = {}\n  deeper: Option<Deep>\n  \
+    users: Map<Str, User> = {} block user\n  owner: Option<Ref<User>>\n  \
+    late: Int where ..=300 = self.n + len(self.list)\n  need: Int\n  \
+    check self.late != 13 : \"thirteen\"\n}\n";
+
+const MODULE: &str = "let base: Item = Item { v = 1 / 0 }\nlet count: Int = 3\nlet seven = 7\n";
+
+const LIMIT_CODES: [&str; 3] = ["E0611", "E0612", "E0617"];
+
+/// The answers that the host functions give, one host for each.
+const SEEDS: [i64; 5] = [0, 1, 2, 5, 11];
+
+/// Returns an integer from -2 to 9 that the seed and the argument decide.
+fn drawn(seed: i64, argument: i64) -> i64 {
+    argument
+        .wrapping_mul(7)
+        .wrapping_add(seed.wrapping_mul(5))
+        .rem_euclid(12)
+        - 2
+}
+
+fn host(source: &str, seed: i64) -> Host {
+    let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
+    builder.prelude.push(Source::new("root.stav", PRELUDE));
+    let length = move |n: i64| drawn(seed, n).rem_euclid(3) as usize;
+    builder
+        .module("ns/app")
+        .source(MODULE)
+        .function("num", HostFn::new(move |n: i64| Ok(drawn(seed, n))))
+        .function("flag", HostFn::new(move |n: i64| Ok(drawn(seed, n) > 3)))
+        .function(
+            "word",
+            HostFn::new(move |n: i64| Ok(["a", "b", "c"][length(n)].to_owned())),
+        )
+        .function("nums", HostFn::new(move |n: i64| Ok(vec![n; length(n)])))
+        .function(
+            "names",
+            HostFn::new(move |n: i64| Ok(vec!["a".to_owned(); length(n)])),
+        )
+        .function(
+            "pick",
+            HostFn::new(move |n: i64| Ok(Some(drawn(seed, n)).filter(|n| *n > 1))),
+        );
+    builder.build().expect("the host is valid")
+}
+
+fn values(seed: i64) -> HostValues {
+    let item = vec![("v".to_owned(), Value::Int(drawn(seed, 3)))];
+    HostValues::new()
+        .with("ns/app", "base", Value::Map(item))
+        .with("ns/app", "count", Value::Int(drawn(seed, 4)))
+}
+
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.steps = 100_000;
+    limits.value_bytes = 16 * 1024 * 1024;
+    limits.string_bytes = 1024 * 1024;
+    limits.collection_len = 100_000;
+    limits
+}
+
+/// Returns the errors that validation reports, apart from a limit.
+fn reported(checked: &Checked) -> Vec<String> {
+    let Err(errors) = checked.validate(&limits()) else {
+        return Vec::new();
+    };
+    assert!(errors.has_errors());
+    for item in errors.iter() {
+        if let Some(file) = item.file {
+            let source = errors.source(file).expect("the file of an error exists");
+            assert!(source.get(item.diagnostic.span.range()).is_some());
+            for label in &item.diagnostic.labels {
+                let file = label.file.unwrap_or(file);
+                let source = errors.source(file).expect("the file of a label exists");
+                assert!(source.get(label.span.range()).is_some());
+            }
+        }
+    }
+    errors
+        .iter()
+        .filter(|e| !LIMIT_CODES.contains(&e.diagnostic.code))
+        .map(|e| format!("{} {}", e.diagnostic.code, e.diagnostic.message))
+        .collect()
+}
+
+fuzz_target!(|input: &str| {
+    let source = format!("import \"ns/app\" as app\n{input}");
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let first = host(&source, 0);
+    let Ok(checked) = stav::check(&first, &root) else {
+        return;
+    };
+    let mut errors = reported(&checked);
+    let text = first.interface(&root).expect("the host has an interface");
+    let loader = MemoryLoader::new().with_file("app/main.stav", source.as_str());
+    let (declared, mut declared_root) =
+        Host::from_interface("app.stav", &text, loader).expect("the interface is valid");
+    declared_root.entries.push("app/main.stav".into());
+    declared_root.import_roots.push(ImportRoot::new("app"));
+    let against = stav::check(&declared, &declared_root).expect("the interface checks alike");
+    errors.extend(reported(&against));
+    if errors.is_empty() {
+        return;
+    }
+    for seed in SEEDS {
+        let host = host(&source, seed);
+        let checked = stav::check(&host, &root).expect("every host checks alike");
+        assert!(
+            checked.eval_with(&limits(), &values(seed)).is_err(),
+            "validation reports {errors:?}, and an evaluation succeeds"
+        );
+    }
+});

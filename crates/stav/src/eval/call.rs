@@ -102,11 +102,17 @@ impl<'c> Eval<'c> {
                     };
                     let e = self.expr_at(cx.unit, node)?;
                     let value = self.expr(cx, e)?;
+                    if self.validation.is_some() {
+                        continue;
+                    }
                     let value_at = cx.at(e.syntax().span());
                     args.push(self.host_value(*param, &value, value_at)?);
                     if function.callable.cost.is_some() {
                         cost_inputs.push((value, value_at));
                     }
+                }
+                if self.validation.is_some() {
+                    return Ok(Val::Unknown);
                 }
                 self.host_call(h, args, cost_inputs, at)
             }
@@ -117,6 +123,7 @@ impl<'c> Eval<'c> {
                 let e = self.expr_at(cx.unit, *node)?;
                 match self.expr(cx, e)? {
                     Val::Str(text) => self.symbol(s, &text, cx.at(e.syntax().span())),
+                    Val::Unknown => Ok(Val::Unknown),
                     _ => Err(self.bug(cx.file, at.span, "a constructor argument is not a string")),
                 }
             }
@@ -124,15 +131,22 @@ impl<'c> Eval<'c> {
                 let Some(callee) = call.callee() else {
                     return Err(self.bug(cx.file, at.span, "a call has no callee"));
                 };
-                let Val::Fn(f) = self.expr(cx, callee)? else {
-                    return Err(self.bug(cx.file, at.span, "a called value is not a function"));
+                let f = match self.expr(cx, callee)? {
+                    Val::Fn(f) => Some(f),
+                    Val::Unknown => None,
+                    _ => {
+                        return Err(self.bug(cx.file, at.span, "a called value is not a function"));
+                    }
                 };
                 let mut args = Vec::new();
                 for node in fact.args.iter().flatten() {
                     let e = self.expr_at(cx.unit, *node)?;
                     args.push(self.expr(cx, e)?);
                 }
-                self.apply(&f, args, at)
+                match f {
+                    Some(f) => self.apply(&f, args, at),
+                    None => Ok(Val::Unknown),
+                }
             }
         }
     }
@@ -488,6 +502,7 @@ impl<'c> Eval<'c> {
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
+                        holds: v.holds,
                     }))
                 }
                 (Val::Variant(v), Type::Sum(s)) => {
@@ -516,6 +531,7 @@ impl<'c> Eval<'c> {
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
+                        holds: v.holds,
                     }))
                 }
                 (Val::Tag(sum, decl, index), Type::Sum(s)) => {
@@ -535,6 +551,7 @@ impl<'c> Eval<'c> {
                     Val::List(Rc::new(Seq {
                         items,
                         depth: seq.depth,
+                        holds: seq.holds,
                     }))
                 }
                 (Val::Set(seq), Type::Set(item)) => {
@@ -546,6 +563,7 @@ impl<'c> Eval<'c> {
                     Val::Set(Rc::new(Seq {
                         items,
                         depth: seq.depth,
+                        holds: seq.holds,
                     }))
                 }
                 (Val::Map(map), Type::Map(key, item)) => {
@@ -557,6 +575,7 @@ impl<'c> Eval<'c> {
                     Val::Map(Rc::new(MapVal {
                         entries,
                         depth: map.depth,
+                        holds: map.holds,
                     }))
                 }
                 (value, _) => value,
@@ -636,6 +655,7 @@ impl<'c> Eval<'c> {
                 }
                 self.call_global(*g, args, at)
             }
+            FnVal::Host(_) if self.validation.is_some() => Ok(Val::Unknown),
             FnVal::Host(h) => {
                 let params = self.c.host_fns.function(*h).params.clone();
                 if args.len() != params.len() {
@@ -710,7 +730,7 @@ impl<'c> Eval<'c> {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 continue;
             };
-            let name = self.key_text(cx, key)?;
+            let name = self.static_name(cx, key)?;
             let Some((index, _)) = self.c.types.structure(id).field(&name) else {
                 return Err(self.bug(
                     cx.file,
@@ -746,9 +766,15 @@ impl<'c> Eval<'c> {
         let (Some(base), Some(fields)) = (with.base(), with.fields()) else {
             return Err(self.bug(cx.file, at.span, "a record update is incomplete"));
         };
-        let base = self.expr(cx, base)?;
-        let Val::Struct(base) = base else {
-            return Err(self.bug(cx.file, at.span, "a record update has no struct"));
+        let base = match self.expr(cx, base)? {
+            Val::Struct(base) => base,
+            Val::Unknown => {
+                for value in fields.entries().filter_map(ast::MapEntry::value) {
+                    self.expr(cx, value)?;
+                }
+                return Ok(Val::Unknown);
+            }
+            _ => return Err(self.bug(cx.file, at.span, "a record update has no struct")),
         };
         let id = base.id;
         let mut values = base.fields.clone();
@@ -757,7 +783,7 @@ impl<'c> Eval<'c> {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 continue;
             };
-            let name = self.key_text(cx, key)?;
+            let name = self.static_name(cx, key)?;
             let Some((index, _)) = self.c.types.structure(id).field(&name) else {
                 return Err(self.bug(
                     cx.file,
@@ -831,7 +857,14 @@ impl<'c> Eval<'c> {
         let frames = [Frame::Building(index)];
         let checked = self.struct_checks(id, &frames, at, &mut found);
         self.caches.building.truncate(index);
-        checked?;
+        if let Err(stop) = checked {
+            let first = found.into_iter().next();
+            let first = first.and_then(|first| match self.stop(at, first) {
+                Stop::Stop(first) => Some(*first),
+                Stop::Return(_) => None,
+            });
+            return Err(self.keep_found(stop, first));
+        }
         if let Some(first) = found.into_iter().next() {
             return Err(self.stop(at, first));
         }

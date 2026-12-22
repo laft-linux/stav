@@ -27,6 +27,7 @@ mod opaque;
 mod parse;
 mod pattern;
 pub(crate) mod val;
+mod validate;
 
 pub use self::body::Prio as Priority;
 pub use self::input::HostValues;
@@ -41,7 +42,8 @@ use self::env::Env;
 use self::frozen::Frozen;
 use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
-use self::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
+use self::val::{FnVal, Holds, MapVal, Seq, StructVal, Val, VariantVal};
+use self::validate::Validation;
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
@@ -1163,6 +1165,8 @@ pub(crate) struct Eval<'c> {
     /// The attributes being finalized, innermost last.
     pub(crate) finalizing: Vec<NodeId>,
     pub(crate) selection: Selection,
+    /// The state of a validation, or none in an evaluation.
+    pub(crate) validation: Option<Validation>,
 }
 
 /// The state of a top-level `let` or function.
@@ -1227,6 +1231,7 @@ impl<'c> Eval<'c> {
             phase: Phase::Statements,
             finalizing: Vec::new(),
             selection: Selection::default(),
+            validation: None,
         }
     }
 
@@ -1699,6 +1704,15 @@ impl<'c> Eval<'c> {
         Ok(depth.saturating_add(1))
     }
 
+    /// Returns how far a value built from `items` depends on an unknown one,
+    /// which only a validation has.
+    fn holds<'a>(&self, items: impl IntoIterator<Item = &'a Val>) -> Holds {
+        if self.validation.is_none() {
+            return Holds::Known;
+        }
+        items.into_iter().map(Val::holds).max().unwrap_or_default()
+    }
+
     /// Removes adjacent equal values, checking the cancellation flag as it
     /// scans.
     fn dedup_sorted(&self, items: &mut Vec<Val>, at: SourceSpan) -> R<()> {
@@ -1717,15 +1731,30 @@ impl<'c> Eval<'c> {
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
         let depth = self.value_depth(&items, at)?;
         self.collection(items.len(), depth, at)?;
-        Ok(Val::List(Rc::new(Seq { items, depth })))
+        let holds = self.holds(&items);
+        Ok(Val::List(Rc::new(Seq {
+            items,
+            depth,
+            holds,
+        })))
     }
 
+    /// Builds a set from elements in any order. One that holds an unknown may
+    /// equal another, so the set is then unknown as a whole.
     pub(crate) fn new_set(&mut self, mut items: Vec<Val>, at: SourceSpan) -> R<Val> {
+        let holds = self.holds(&items);
+        if holds == Holds::Unknown {
+            return Ok(Val::Unknown);
+        }
         self.sort_by(&mut items, at, |a, b| a.order(b))?;
         self.dedup_sorted(&mut items, at)?;
         let depth = self.value_depth(&items, at)?;
         self.collection(items.len(), depth, at)?;
-        Ok(Val::Set(Rc::new(Seq { items, depth })))
+        Ok(Val::Set(Rc::new(Seq {
+            items,
+            depth,
+            holds,
+        })))
     }
 
     /// Builds a map from entries whose keys are distinct.
@@ -1733,7 +1762,12 @@ impl<'c> Eval<'c> {
         self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
         let depth = self.value_depth(entries.iter().map(|(_, v)| v), at)?;
         self.collection(entries.len(), depth, at)?;
-        Ok(Val::Map(Rc::new(MapVal { entries, depth })))
+        let holds = self.holds(entries.iter().map(|(_, v)| v));
+        Ok(Val::Map(Rc::new(MapVal {
+            entries,
+            depth,
+            holds,
+        })))
     }
 
     pub(crate) fn new_struct(&mut self, id: StructId, fields: Vec<Val>, at: SourceSpan) -> R<Val> {
@@ -1752,12 +1786,14 @@ impl<'c> Eval<'c> {
     ) -> R<Val> {
         let depth = self.value_depth(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
+        let holds = self.holds(&fields);
         Ok(Val::Struct(Rc::new(StructVal {
             id,
             decl: self.c.types.structs[id.index()].decl.unwrap_or(id),
             fields,
             set,
             depth,
+            holds,
         })))
     }
 
@@ -1788,6 +1824,7 @@ impl<'c> Eval<'c> {
         };
         let depth = self.value_depth(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
+        let holds = self.holds(&fields);
         Ok(Val::Variant(Rc::new(VariantVal {
             sum,
             decl,
@@ -1795,6 +1832,7 @@ impl<'c> Eval<'c> {
             fields,
             set,
             depth,
+            holds,
         })))
     }
 
@@ -1855,7 +1893,12 @@ impl<'c> Eval<'c> {
 
     /// Evaluates the value of a top-level `let`, checking it against its
     /// annotation.
+    /// A validation leaves the value unknown where the application may give
+    /// another one than the written one.
     pub(crate) fn global_let(&mut self, g: GlobalId, frames: &[merge::Frame]) -> R<Val> {
+        if self.validation.is_some() && self.c.let_from_application(g) {
+            return Ok(Val::Unknown);
+        }
         let global = &self.c.globals[g.index()];
         let file = global.file;
         let Some(unit) = self.file_unit(file) else {

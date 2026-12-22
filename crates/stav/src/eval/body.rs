@@ -17,7 +17,7 @@ use std::sync::Arc;
 use super::env::{Env, LateLet, Slot, bind, identity};
 use super::expr::Cx;
 use super::merge::{Frame, Seg};
-use super::val::{Nested, PartId, PartVal, Val};
+use super::val::{Holds, Nested, PartId, PartVal, Val};
 use super::{Eval, R, grow};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
@@ -108,6 +108,14 @@ pub(crate) enum Kind {
     /// The right side is `remove(x)`: `x` is removed from the list or set
     /// when no contribution of a higher priority merged into it.
     Remove(Removal),
+    /// A whole struct, map or sum with payload, or an `Option` of one, whose
+    /// value is unknown. The merge knows its priority, but not the paths
+    /// under its own that it supplies.
+    Unknown,
+    /// A statement that depends on an unknown value did not run in the body
+    /// at the path. It may have contributed anything at or under the path,
+    /// at any priority.
+    Skipped,
 }
 
 impl Kind {
@@ -599,6 +607,10 @@ impl<'c> Eval<'c> {
                     return Ok(());
                 };
                 let source = self.expr(&body.cx(), collection)?;
+                if matches!(source, Val::Unknown) {
+                    self.skip(body, node.span(), out);
+                    return Ok(());
+                }
                 let env = body.env.clone();
                 for (key, value) in elements(&source, fact.binds.len() == 2) {
                     body.env = env.clone();
@@ -798,7 +810,7 @@ impl<'c> Eval<'c> {
                         let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                             continue;
                         };
-                        let name = self.key_text(cx, key)?;
+                        let name = self.static_name(cx, key)?;
                         let def = self.c.types.structure(s);
                         let Some((index, field)) = def.field(&name) else {
                             return Err(self.bug(
@@ -954,14 +966,15 @@ impl<'c> Eval<'c> {
             if computed && !resolve_computed {
                 continue;
             }
-            let name = if body.defer_values
+            let known = if body.defer_values
                 && let Key::Str(string) = key
             {
                 let cache_key = (body.unit, string.syntax().index());
                 if let Some(found) = self.caches.defaults.get(&cache_key) {
                     self.record.reuse_fragment(cache_key, &found.record);
                     match &found.value {
-                        Val::Str(text) => text.to_string(),
+                        Val::Str(text) => Some(text.to_string()),
+                        Val::Unknown => None,
                         _ => {
                             return Err(self.bug(
                                 cx.file,
@@ -979,7 +992,9 @@ impl<'c> Eval<'c> {
                     self.caches.defaults.insert(
                         cache_key,
                         DefaultFragment {
-                            value: Val::Str(text.as_str().into()),
+                            value: text
+                                .as_deref()
+                                .map_or(Val::Unknown, |text| Val::Str(text.into())),
                             parts: None,
                             record,
                         },
@@ -988,6 +1003,21 @@ impl<'c> Eval<'c> {
                 }
             } else {
                 self.key_text(&cx, key)?
+            };
+            let Some(name) = known else {
+                out.push(Pending {
+                    path: path.clone(),
+                    contrib: template.with(Kind::Unknown),
+                });
+                self.contribute(
+                    body,
+                    path.clone(),
+                    value_ty,
+                    value,
+                    template,
+                    &mut Vec::new(),
+                )?;
+                continue;
             };
             if !keys.insert(name.clone()) {
                 return Err(self.fail(
@@ -1108,6 +1138,22 @@ impl<'c> Eval<'c> {
                         self.decompose(sub, *value_ty, val.clone(), template, out);
                     }
                 }
+                (Val::Unknown, shape) => {
+                    let splits = match shape {
+                        Type::Struct(_) | Type::Map(..) => true,
+                        Type::Sum(s) => !types.sum(*s).is_nullary(),
+                        _ => false,
+                    };
+                    let kind = if splits {
+                        Kind::Unknown
+                    } else {
+                        Kind::Value(value)
+                    };
+                    out.push(Pending {
+                        path,
+                        contrib: template.with(kind),
+                    });
+                }
                 _ => out.push(Pending {
                     path,
                     contrib: template.with(Kind::Value(value)),
@@ -1139,12 +1185,31 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the text of a key: an identifier, or the value of a string,
-    /// interpolated if it must be.
-    pub(crate) fn key_text(&mut self, cx: &Cx<'_>, key: Key<'c>) -> R<String> {
+    /// interpolated if it must be. Returns `None` when it is unknown.
+    pub(crate) fn key_text(&mut self, cx: &Cx<'_>, key: Key<'c>) -> R<Option<String>> {
         match key {
-            Key::Name(token) => Ok(token.text().to_owned()),
+            Key::Name(token) => Ok(Some(token.text().to_owned())),
             Key::Str(string) => self.string_text(cx, string),
         }
+    }
+
+    /// Returns the name of a field that a struct literal or a record update
+    /// sets, which is never computed from a value.
+    pub(crate) fn static_name(&mut self, cx: &Cx<'_>, key: Key<'c>) -> R<String> {
+        self.key_text(cx, key)?
+            .ok_or_else(|| self.bug(cx.file, key.span(), "a field name is unknown"))
+    }
+
+    /// Records that the statement at `span` of `body` depends on an unknown
+    /// value, so that it does not run.
+    fn skip(&mut self, body: &Body, span: Span, out: &mut Vec<Pending>) {
+        if let Some(validation) = &mut self.validation {
+            validation.skipped = true;
+        }
+        out.push(Pending {
+            path: body.base.clone(),
+            contrib: body.contrib(Prio::Plain, Kind::Skipped, span),
+        });
     }
 
     fn block(&mut self, body: &mut Body, block: ast::Block<'c>, out: &mut Vec<Pending>) -> R<()> {
@@ -1165,7 +1230,13 @@ impl<'c> Eval<'c> {
             BlockRule::Clause => {
                 let label = match (&fact.label, block.label()) {
                     (Some(LabelFact::Static(text)), _) => text.clone(),
-                    (_, Some(key)) => self.key_text(&body.cx(), key)?,
+                    (_, Some(key)) => match self.key_text(&body.cx(), key)? {
+                        Some(text) => text,
+                        None => {
+                            self.skip(body, span, out);
+                            return Ok(());
+                        }
+                    },
                     _ => return Err(self.bug(body.file, span, "a block has no label")),
                 };
                 path.push(Seg::Key(label.into()));
@@ -1251,12 +1322,19 @@ impl<'c> Eval<'c> {
                     let Some(value) = include.value() else {
                         return Ok(());
                     };
-                    let Val::Part(part) = self.expr(&body.cx(), value)? else {
-                        return Err(self.bug(
-                            body.file,
-                            node.span(),
-                            "an included value is not a part",
-                        ));
+                    let part = match self.expr(&body.cx(), value)? {
+                        Val::Part(part) => part,
+                        Val::Unknown => {
+                            self.skip(body, node.span(), out);
+                            return Ok(());
+                        }
+                        _ => {
+                            return Err(self.bug(
+                                body.file,
+                                node.span(),
+                                "an included value is not a part",
+                            ));
+                        }
                     };
                     let size = part.contributions.len() + part.nested.len();
                     self.charge(u64::try_from(size).unwrap_or(u64::MAX), site)?;
@@ -1287,8 +1365,24 @@ impl<'c> Eval<'c> {
                             if let Some(from) = body.body {
                                 self.bodies.include(from, own);
                             }
+                            if self.repeats_unknown(&body.base, PartId::Value(part.id)) {
+                                self.skip(body, node.span(), out);
+                                return Ok(());
+                            }
                             if !self.first_include(&body.base, PartId::Value(part.id)) {
                                 return Ok(());
+                            }
+                            let nested = match self.validation {
+                                Some(_) => part.nested.as_slice(),
+                                None => &[],
+                            };
+                            for nested in nested {
+                                let mut full = body.base.clone();
+                                full.extend(nested.base.iter().cloned());
+                                if self.repeats_unknown(&full, nested.part) {
+                                    self.skip(body, node.span(), out);
+                                    return Ok(());
+                                }
                             }
                             self.unseen(&body.base, &part, own)
                         }
@@ -1405,7 +1499,10 @@ impl<'c> Eval<'c> {
         let Some(condition) = branch.condition() else {
             return Ok(());
         };
-        let taken = matches!(self.expr(&body.cx(), condition)?, Val::Bool(true));
+        let Some(taken) = self.truth(&body.cx(), condition)? else {
+            self.skip(body, condition.syntax().span(), out);
+            return Ok(());
+        };
         if taken {
             if let Some(inner) = branch.then_body() {
                 self.statements(body, inner.statements(), out)?;
@@ -1446,10 +1543,15 @@ impl<'c> Eval<'c> {
         let next = u32::try_from(self.part_ids.len()).unwrap_or(u32::MAX);
         let id = *self.part_ids.entry(key).or_insert(next);
         self.charge(self.work.take(), cx.at(part.syntax().span()))?;
+        let holds = cx.env.holds().min(Holds::Captured);
+        if let Some(validation) = &mut self.validation {
+            validation.part(id, (cx.unit, part.syntax().index()), holds);
+        }
         Ok(Val::Part(Rc::new(PartVal {
             id,
             contributions: out,
             nested: frame.nested,
+            holds,
         })))
     }
 
