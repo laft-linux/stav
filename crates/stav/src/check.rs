@@ -38,8 +38,8 @@ pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
 pub use highlight::{Highlight, HighlightKind};
 pub use host::{
-    FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MemoryLoader,
-    Profile, RelPath, RootSpec, Source, SymbolType, ValueSource,
+    FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LIMIT,
+    MemoryLoader, Profile, RelPath, RootSpec, Source, SymbolType, ValueSource,
 };
 pub use load::{FileId, MAX_SOURCE_LEN};
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};

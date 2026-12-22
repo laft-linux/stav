@@ -171,15 +171,25 @@ fn within<T: AsRef<str>>(read: Result<T, LoadError>, max_len: usize) -> Result<T
     }
 }
 
-/// Returns the limit in force for the `max_source_len` of a host, which is
-/// `u32::MAX` bytes at most. Every index into one file then fits 32 bits.
+/// The largest limit in bytes that a host can have, whatever it sets in
+/// [`Host::max_source_len`]. It is `u32::MAX` at most, so that every index
+/// into one file fits 32 bits.
 ///
 /// It is also at most a sixteenth of the largest allocation. A written byte
 /// takes up to six when it is escaped, and a growing string doubles its
 /// capacity, so no text that is written reaches that bound.
+pub const MAX_SOURCE_LIMIT: usize = {
+    let space = isize::MAX as usize / 16;
+    if space as u64 > u32::MAX as u64 {
+        u32::MAX as usize
+    } else {
+        space
+    }
+};
+
+/// Returns the limit in force for the `max_source_len` of a host.
 pub(crate) fn source_limit(max_source_len: usize) -> usize {
-    let largest = u32::try_from(isize::MAX / 16).unwrap_or(u32::MAX);
-    max_source_len.min(largest as usize)
+    max_source_len.min(MAX_SOURCE_LIMIT)
 }
 
 /// Why a [`Loader`] could not read a file.
@@ -428,8 +438,7 @@ pub struct Host {
     /// [`MAX_SOURCE_LEN`] even when its own limit is lower.
     ///
     /// A check takes more time as well as more memory for a larger file. No
-    /// value raises the limit above `u32::MAX` bytes, or above a sixteenth of
-    /// `isize::MAX` where that is less.
+    /// value raises the limit above [`MAX_SOURCE_LIMIT`].
     ///
     /// The limit counts the text of one file. An evaluation has [`Limits`] of
     /// its own, which an application with large files may have to raise too.

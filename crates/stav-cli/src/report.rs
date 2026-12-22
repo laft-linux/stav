@@ -55,6 +55,8 @@ pub(crate) struct Emitter {
     color: ColorChoice,
     stdout_color: ColorChoice,
     interface: Option<InterfaceFile>,
+    /// Whether the command takes `--max-source-size`.
+    size_option: bool,
 }
 
 impl Emitter {
@@ -72,6 +74,16 @@ impl Emitter {
             color: choice(io::stderr().is_terminal()),
             stdout_color: choice(io::stdout().is_terminal()),
             interface: None,
+            size_option: false,
+        }
+    }
+
+    /// Returns an emitter for a command that takes `--max-source-size`.
+    pub(crate) fn with_size_option(&self) -> Self {
+        Self {
+            interface: self.interface.clone(),
+            size_option: true,
+            ..*self
         }
     }
 
@@ -122,7 +134,22 @@ impl Emitter {
     pub(crate) fn diagnostics(&self, diagnostics: &Diagnostics) -> io::Result<()> {
         let sources = Sources::of(diagnostics, self.interface.as_ref());
         for item in diagnostics.iter() {
-            self.emit(&sources, item.file.map(FileId::index), &item.diagnostic)?;
+            let file = item.file.map(FileId::index);
+            // The library names the setting of a host, which a command either
+            // offers as an option or not at all.
+            let raisable = |help: &String| help.contains("raise the limit");
+            if item.diagnostic.code == "E0706"
+                && item.diagnostic.help.as_ref().is_some_and(raisable)
+            {
+                let help = match self.size_option {
+                    true => "split the file, or raise the limit with `--max-source-size`",
+                    false => "split the file",
+                };
+                let diagnostic = item.diagnostic.clone().with_help(help);
+                self.emit(&sources, file, &diagnostic)?;
+                continue;
+            }
+            self.emit(&sources, file, &item.diagnostic)?;
         }
         Ok(())
     }

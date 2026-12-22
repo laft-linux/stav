@@ -8,6 +8,29 @@ use stav::MAX_SOURCE_LEN;
 
 use crate::read_error;
 
+/// Parses the size that an option gives: a number of bytes, or a whole number
+/// directly before `KiB`, `MiB` or `GiB`. A larger size than a host can have as
+/// its limit gives that limit, so that no read goes on for longer.
+pub(crate) fn parse_size(text: &str) -> Result<usize, String> {
+    let units = [("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
+    let (number, unit) = units
+        .into_iter()
+        .find_map(|(name, unit)| Some((text.strip_suffix(name)?, unit)))
+        .unwrap_or((text, 1));
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(
+            "expected a number of bytes, or a number with the unit KiB, MiB or GiB, such as 16MiB"
+                .to_owned(),
+        );
+    }
+    number
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .map(|size| size.min(stav::MAX_SOURCE_LIMIT))
+        .ok_or_else(|| "the size is too large".to_owned())
+}
+
 /// Identifies the entry supplying a reserved role, keeping disk lookup failures
 /// alongside errors inspecting the link chain.
 pub(crate) fn reserved_path(path: &Path) -> io::Result<Option<PathBuf>> {

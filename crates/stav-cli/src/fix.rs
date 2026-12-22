@@ -65,8 +65,10 @@ pub(crate) fn run(args: &FixArgs, emitter: &Emitter) -> io::Result<Status> {
     }
     let program = match hosted::named(&source.entry, emitter)? {
         Some(Err(())) => return Ok(Status::Failure),
-        Some(Ok(named)) => hosted::program(source, &named, args.offline, emitter)?
-            .map(|(host, root, interface)| (host, root, Some(interface))),
+        Some(Ok(named)) => {
+            hosted::program(source, &named, args.offline, stav::MAX_SOURCE_LEN, emitter)?
+                .map(|(host, root, interface)| (host, root, Some(interface)))
+        }
         None => crate::run::program(&args.root, emitter)?.map(|(host, root)| (host, root, None)),
     };
     let Some((mut host, root, interface)) = program else {

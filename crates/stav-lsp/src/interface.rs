@@ -475,6 +475,22 @@ pub fn read_host(
     loader: impl Loader + 'static,
     root: &Path,
 ) -> Result<(Host, RootSpec), Diagnostics> {
+    read_host_within(origin, text, loader, root, stav::MAX_SOURCE_LEN)
+}
+
+/// Does what [`read_host`] does for a host with the size limit
+/// `max_source_len`, which the files that the directives name follow too.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_host`].
+pub fn read_host_within(
+    origin: &Path,
+    text: &str,
+    loader: impl Loader + 'static,
+    root: &Path,
+    max_source_len: usize,
+) -> Result<(Host, RootSpec), Diagnostics> {
     let name = origin.display().to_string();
     if let Err(message) = check_supplied_interface(origin) {
         let diagnostic = Diagnostic::error("E0727", Span { start: 0, end: 0 }, message);
@@ -483,12 +499,13 @@ pub fn read_host(
     let selected = reserved_spelling(origin.to_owned());
     let path = place(&selected, root);
     let root = ImportRoot::new(root);
-    Host::from_selected_interface(
+    Host::from_interface_within(
         &name,
         text,
         loader,
         &selected,
         path.as_ref().map(|path| (&root, path)),
+        max_source_len,
     )
 }
 

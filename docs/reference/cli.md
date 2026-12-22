@@ -127,6 +127,9 @@ A copy of an interface that a URL names is revalidated first when it is an hour 
 | Option | Meaning |
 |---|---|
 | `--offline` | Checks against the cached copy of an interface that a URL names, without revalidating it. Without a copy, the check fails. |
+| `--max-source-size <SIZE>` | Sets the largest source file that the program may have. The size is a number of bytes, or a whole number directly before `KiB`, `MiB` or `GiB`, such as `16MiB`. The default is `4MiB`. |
+
+The size limit keeps a file from somebody else from filling the memory, so raise it only for files that you trust. No size raises it above 4 GiB, or above 128 MiB on a 32-bit system. A higher limit costs time as well, because a check of a large file takes longer. The limit covers the entry, its imports and part files, the modules of `--std` and the files that supply labels to a [host interface](/guide/host-interfaces). A larger file of the program is [`E0706`](/reference/error-codes#e0706). A package, a manifest, a lock and the interface that a file names keep the limit of 4 MiB. An interface that is itself the entry is held to the option as well. The other commands have no option for the limit, which is 4 MiB there.
 
 <!-- file: levels.stav -->
 
@@ -154,6 +157,13 @@ warning[W0434]: this arm can never match
   = help: remove it, or move it before the arms that cover it
 ```
 
+<!-- run: check --max-source-size 100 levels.stav -->
+
+```text
+error[E0706]: `levels.stav` is larger than 100 bytes
+ = help: split the file, or raise the limit with `--max-source-size`
+```
+
 ## `stav eval`
 
 `stav eval <ENTRY>` type checks the program, evaluates it and prints its value. When the program does not check, nothing is evaluated. When evaluation fails, nothing is printed on standard output. A file that names a [host interface](/guide/host-interfaces) is refused with exit status 2, as `stav why` and `stav call` refuse it, because the functions of an interface have no body.
@@ -166,6 +176,7 @@ warning[W0434]: this arm can never match
 | `--canonical` | Prints canonical JSON (RFC 8785) on one line. It cannot be combined with `--output`. |
 | `--path <ATTR>` | Prints only the attribute at this path. |
 | `--fuel <STEPS>` | Sets the number of evaluation steps after which evaluation stops. The default is 50000000. |
+| `--max-source-size <SIZE>` | Sets the largest source file that the program may have. The size is a number of bytes, or a whole number directly before `KiB`, `MiB` or `GiB`, such as `16MiB`. The default is `4MiB`. |
 
 <!-- file: service.stav -->
 

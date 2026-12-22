@@ -96,9 +96,10 @@ pub use call::{
 };
 pub use check::{
     Checked, Completion, CompletionKind, Description, FieldName, FileId, Highlight, HighlightKind,
-    Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, MemoryLoader,
-    Profile, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant,
-    Source, SymbolType, ValueSource, analyze, check, is_builtin_type_name,
+    Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN,
+    MAX_SOURCE_LIMIT, MemoryLoader, Profile, RelPath, RootSpec, SchemaField, SchemaIndex,
+    SchemaStruct, SchemaSum, SchemaVariant, Source, SymbolType, ValueSource, analyze, check,
+    is_builtin_type_name,
 };
 pub use data::{DataError, DataReader, Lenient};
 pub use de::ConvertError;

@@ -12,6 +12,7 @@ use stav::{
 };
 
 use crate::report::Emitter;
+use crate::source::parse_size;
 use crate::{Status, read_error};
 use crate::{exchange, hosted};
 use stav_caps::DiskLoader;
@@ -76,6 +77,11 @@ pub(crate) struct CheckArgs {
     /// without revalidating it.
     #[arg(long)]
     pub(crate) offline: bool,
+    /// The largest source file that the program may have: a number of bytes,
+    /// or a whole number of KiB, MiB or GiB, such as `16MiB`. The files of
+    /// packages, the manifest, the lock and a host interface keep 4 MiB.
+    #[arg(long, value_name = "SIZE", default_value = "4MiB", value_parser = parse_size)]
+    pub(crate) max_source_size: usize,
 }
 
 /// The format `eval` prints the value in.
@@ -109,6 +115,11 @@ pub(crate) struct EvalArgs {
     /// The number of evaluation steps after which evaluation stops.
     #[arg(long, value_name = "STEPS", default_value_t = Limits::default().steps)]
     pub(crate) fuel: u64,
+    /// The largest source file that the program may have: a number of bytes,
+    /// or a whole number of KiB, MiB or GiB, such as `16MiB`. The files of
+    /// packages, the manifest, the lock and a host interface keep 4 MiB.
+    #[arg(long, value_name = "SIZE", default_value = "4MiB", value_parser = parse_size)]
+    pub(crate) max_source_size: usize,
 }
 
 /// Type checks the program and reports its diagnostics. A program that names
@@ -135,15 +146,15 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
     } else if let Some(status) = document_command(entry, root, DocumentAction::Check, emitter)? {
         return Ok(status);
     }
-    if let Some(status) = hosted::check_interface(&args.root.source, emitter)? {
+    if let Some(status) = hosted::check_interface(args, emitter)? {
         return Ok(status);
     }
     let checked = match hosted::named(&args.root.source.entry, emitter)? {
         Some(Ok(named)) => {
-            return hosted::check(&args.root.source, &named, args.offline, emitter);
+            return hosted::check(args, &named, emitter);
         }
         Some(Err(())) => return Ok(Status::Failure),
-        None => checked(&args.root, emitter)?,
+        None => checked_within(&args.root, args.max_source_size, emitter)?,
     };
     match checked {
         Some(checked) => {
@@ -349,7 +360,7 @@ pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
     if let Some(status) = hosted::refuse(&args.root.source, emitter)? {
         return Ok(status);
     }
-    let Some(checked) = checked(&args.root, emitter)? else {
+    let Some(checked) = checked_within(&args.root, args.max_source_size, emitter)? else {
         return Ok(Status::Failure);
     };
     emitter.diagnostics(checked.warnings())?;
@@ -576,6 +587,18 @@ fn checked(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<Checked>> {
     }
 }
 
+/// Does what [`checked`] does for a command with `--max-source-size`.
+fn checked_within(
+    args: &RootArgs,
+    max_source_size: usize,
+    emitter: &Emitter,
+) -> io::Result<Option<Checked>> {
+    match program(args, emitter)? {
+        Some((host, root)) => check_root_within(host, root, max_source_size, emitter),
+        None => Ok(None),
+    }
+}
+
 /// Returns the host and the root of a configuration root, or `None` after
 /// reporting why its packages cannot be used.
 pub(crate) fn program(args: &RootArgs, emitter: &Emitter) -> io::Result<Option<(Host, RootSpec)>> {
@@ -660,7 +683,19 @@ fn host_of(args: &SourceArgs) -> Host {
     })
 }
 
-/// Type checks the program at `root` and reports its diagnostics.
+/// Does what [`check_root`] does under the limit of `--max-source-size`.
+pub(crate) fn check_root_within(
+    mut host: Host,
+    root: RootSpec,
+    max_source_size: usize,
+    emitter: &Emitter,
+) -> io::Result<Option<Checked>> {
+    host.max_source_len = max_source_size;
+    check_root(&host, root, &emitter.with_size_option())
+}
+
+/// Type checks the program at `root` and reports its diagnostics, in which
+/// the entries keep the names they were given.
 pub(crate) fn check_root(
     host: &Host,
     mut root: RootSpec,

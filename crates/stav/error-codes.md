@@ -2850,7 +2850,7 @@ Point the import or include at a `.stav` file.
 
 A source file is larger than the limit of the host, which is 4 MiB unless the host sets another one. The message names the limit in force. The limit keeps a file from somebody else from filling the memory.
 
-Split the file into smaller files. A program that embeds Stav and trusts its files can [raise the limit](/guide/embedding#the-size-of-a-source-file). Nothing raises the limit of 4 MiB for the files of a package, a package manifest and a lock.
+Split the file into smaller files. A program that embeds Stav and trusts its files can [raise the limit](/guide/embedding#the-size-of-a-source-file), and `stav check` and `stav eval` take it from `--max-source-size`. Nothing raises the limit of 4 MiB for the files of a package, a package manifest and a lock.
 
 ### E0707
 

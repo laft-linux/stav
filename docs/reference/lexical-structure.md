@@ -9,7 +9,7 @@ A Stav source file has the extension `.stav` and is UTF-8 text.
 - A file must not start with a byte order mark. One is reported as [E0101](/reference/error-codes#e0101).
 - Lines end with a line feed. A carriage return anywhere in a file, including inside a string, is [E0114](/reference/error-codes#e0114).
 - A file that is not valid UTF-8 cannot be read at all. The `stav` command reports it as [E0701](/reference/error-codes#e0701).
-- The language sets no largest size. The program that embeds Stav decides how large a source file may be, and refuses a larger one with [E0706](/reference/error-codes#e0706). The limit is 4 MiB unless the host sets [another one](/guide/embedding#the-size-of-a-source-file).
+- The language sets no largest size. The program that embeds Stav decides how large a source file may be, and refuses a larger one with [E0706](/reference/error-codes#e0706). The limit is 4 MiB unless the host sets [another one](/guide/embedding#the-size-of-a-source-file). [`stav check`](/reference/cli#stav-check) and [`stav eval`](/reference/cli#stav-eval) take it from `--max-source-size`.
 
 The formatter, the checker and the evaluator all work on the same tokens, so a file that lexes cleanly behaves the same in every command.
 

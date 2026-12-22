@@ -2393,6 +2393,121 @@ fn oversized_program_reports_the_selected_entry_spelling() {
 }
 
 #[test]
+fn the_size_limit_of_source_files_is_an_option_of_check_and_eval() {
+    let large = format!("struct Root {{ n: Int = 1 }}\n#{}\n", "x".repeat(5 << 20));
+    let hosted = format!("#! host editor\nname = \"a\"\n#{}\n", "x".repeat(5 << 20));
+    let dir = fixture(
+        "the_size_limit_of_source_files_is_an_option_of_check_and_eval",
+        &[
+            ("app.stav", &large),
+            ("data/stav/hosts/editor.stav", EDITOR),
+            ("repo/.jj/repo", ""),
+            ("repo/editor.stav", &hosted),
+        ],
+    );
+    let size = large.len().to_string();
+    for args in [
+        &["check", "--max-source-size", &size, "app.stav"][..],
+        &["check", "--max-source-size", "5121KiB", "app.stav"],
+        &["check", "--max-source-size=16MiB", "repo/editor.stav"],
+        &["eval", "--max-source-size", "1GiB", "app.stav"],
+    ] {
+        let output = stav(&dir, args, "");
+        assert!(output.starts_with("status: 0\n"), "{args:?} {output}");
+    }
+    assert_snapshot!(stav(&dir, &["check", "app.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0706]: `app.stav` is larger than 4 MiB
+     = help: split the file, or raise the limit with `--max-source-size`
+    ");
+    assert_snapshot!(stav(&dir, &["check", "repo/editor.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0706]: `repo/editor.stav` is larger than 4 MiB
+     = help: split the file, or raise the limit with `--max-source-size`
+    ");
+    assert_snapshot!(stav(&dir, &["eval", "--max-source-size", "5000KiB", "app.stav"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0706]: `app.stav` is larger than 5000 KiB
+     = help: split the file, or raise the limit with `--max-source-size`
+    ");
+    assert_snapshot!(stav(&dir, &["why", "app.stav", "n"], ""), @r"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0706]: `app.stav` is larger than 4 MiB
+     = help: split the file
+    ");
+    let fix = stav(&dir, &["fix", "app.stav", "--edition", "1"], "");
+    assert!(fix.contains(" = help: split the file\n"), "{fix}");
+}
+
+#[test]
+fn the_size_limit_of_source_files_covers_a_file_that_supplies_labels() {
+    let interface = "#! interface 1 stav 0.1.0\n#! root Team\n#! symbol Person person words\n#! values-from Person labels ../people.stav person\n\nstruct Team { lead: Person, people: Map<Str, P> = {} block person }\nstruct P {}\n";
+    let people = format!("person ada {{}}\n#{}\n", "x".repeat(5 << 20));
+    let dir = fixture(
+        "the_size_limit_of_source_files_covers_a_file_that_supplies_labels",
+        &[
+            (".jj/repo", ""),
+            ("people.stav", &people),
+            ("interface/team.stav", interface),
+            (
+                "app/main.stav",
+                "#! host ../interface/team.stav\ninclude \"../people.stav\"\nlead = ada\n",
+            ),
+        ],
+    );
+    let check = |size: &str, file: &str| {
+        let args = ["check", "--max-source-size", size, file];
+        stav(&dir, &args, "")
+    };
+    for file in ["app/main.stav", "interface/team.stav"] {
+        let accepted = check("16MiB", file);
+        assert!(accepted.starts_with("status: 0\n"), "{accepted}");
+        let refused = check("1KiB", file);
+        assert!(refused.contains("error[E0727]"), "{refused}");
+    }
+    let refused = check("1KiB", "interface/team.stav");
+    let reason = "`../people.stav` cannot be read: it is larger than 1 KiB";
+    assert!(refused.contains(reason), "{refused}");
+}
+
+#[test]
+fn the_size_limit_of_source_files_refuses_anything_but_a_size() {
+    let files = [("app.stav", "struct Root {}\n")];
+    let dir = fixture("the_size_limit_refuses_anything_but_a_size", &files);
+    for size in [
+        "",
+        "MiB",
+        "-1",
+        "+1",
+        "1.5MiB",
+        "1 MiB",
+        "1MB",
+        "1mib",
+        "1M",
+        "1_000",
+        "0x10",
+        "all",
+        "99999999999999999999",
+        "99999999999GiB",
+    ] {
+        for command in ["check", "eval"] {
+            let option = format!("--max-source-size={size}");
+            let output = stav(&dir, &[command, &option, "app.stav"], "");
+            assert!(output.starts_with("status: 2\n"), "{size} {output}");
+            assert!(!output.contains("unexpected argument"), "{size} {output}");
+        }
+    }
+}
+
+#[test]
 fn why_shows_the_selected_entry_spelling_for_a_contribution() {
     let dir = fixture(
         "why_entry_spelling",
