@@ -30,10 +30,15 @@ impl<'c> Eval<'c> {
         found: &[(Selected, Val)],
         paths: &[Vec<Seg>],
     ) -> R<(Value, SpanTree, Vec<Symbol>)> {
-        for (selected, _) in found {
-            if let Selected::Node(n) = selected {
-                self.final_refinements(*n)?;
-            }
+        let selected: Vec<NodeId> = found
+            .iter()
+            .filter_map(|(selected, _)| match selected {
+                Selected::Node(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        for n in self.outermost(&selected) {
+            self.final_refinements(n)?;
         }
         let mut symbols = Vec::new();
         if let Some((_, root)) = found

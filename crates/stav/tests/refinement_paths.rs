@@ -2,8 +2,9 @@
 //! it a type, and that no path checks a value again for the same type.
 
 use stav::{
-    Arg, CallOptions, Checked, Diagnostics, Host, HostBuilder, HostFn, HostValue, HostValues,
-    ImportRoot, Limits, MemoryLoader, Param, RootSpec, Signature, StavTy, StavType, Value, check,
+    Arg, AttrPath, CallOptions, Checked, Diagnostics, Host, HostBuilder, HostFn, HostValue,
+    HostValues, ImportRoot, Limits, MemoryLoader, Param, RootSpec, Signature, StavTy, StavType,
+    Value, check,
 };
 
 const NAMES: &str = "\
@@ -472,4 +473,37 @@ fn a_value_is_not_checked_again_for_what_a_predicate_checked() {
     }
     let taken = steps(&format!("{chain}let x: Int where f16 && slow = 1")) - plain;
     assert!(taken < 2 * once, "{taken} and {once}");
+}
+
+#[test]
+fn overlapping_selections_check_an_attribute_once() {
+    let source = "struct Inner { n: Int where slow = 1, m: Map<Str where nonEmpty, Int> = {} }\n\
+                  fn slow(n: Int) -> Bool = fold(range(0, 100), true, fn(ok, i) = ok)\n\
+                  struct Root { inner: Inner = {} }\n";
+    let evaluate = |source: &str, paths: &[AttrPath], steps: u64| {
+        let mut limits = Limits::default();
+        limits.steps = steps;
+        checked(source).eval_selected(&limits, &HostValues::new(), paths)
+    };
+    let all = [
+        AttrPath::new(["inner", "m"]),
+        AttrPath::root(),
+        AttrPath::new(["inner"]),
+        AttrPath::new(["inner", "n"]),
+        AttrPath::root(),
+    ];
+    let bad = format!("{source}inner.m = {{ \"\" = 1 }}\ninner.n = 2\n");
+    for paths in [&all[..1], &all[1..2], &all[..], &all[2..4]] {
+        assert_eq!(
+            codes(evaluate(&bad, paths, 100_000)),
+            ["E0803"],
+            "{paths:?}"
+        );
+    }
+    let fewest = |paths: &[AttrPath]| {
+        (1..10_000)
+            .find(|&steps| evaluate(source, paths, steps).is_ok())
+            .expect("the program evaluates")
+    };
+    assert_eq!(fewest(&all), fewest(&all[1..2]));
 }
