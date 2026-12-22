@@ -491,6 +491,62 @@ fn a_file_that_another_file_includes_is_not_an_entry() {
     assert_eq!(codes(&alone), ["E0801"], "{alone}");
 }
 
+fn change(server: &mut Server, path: &Path, text: &str) {
+    let replies = server.handle(&json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri(path), "version": 2}, "contentChanges": [{"text": text}]}}));
+    assert!(replies.is_empty());
+}
+
+#[test]
+fn an_edit_refreshes_the_files_that_were_validated_through_the_changed_file() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    let outer = "include \"./part.stav\"\nname = \"n\"\n";
+    let main = dir.file("repo/main.stav", outer);
+    let part = dir.file("repo/part.stav", "port = 81\n");
+    fs::create_dir(dir.0.join("repo/sub")).expect("the directory is created");
+    let other = dir.file("repo/sub/other.stav", "name = \"o\"\n");
+    let mut server = server(dir.options(true));
+    open(&mut server, &main, outer);
+    open(&mut server, &other, "name = \"o\"\n");
+    open(&mut server, &part, "port = 81\n");
+    assert_eq!(published(&mut server, &part), json!([]));
+
+    change(&mut server, &other, "name = \"p\"\n");
+    request(
+        &mut server,
+        "textDocument/hover",
+        &part,
+        "port = 81\n",
+        "port",
+    );
+    assert_eq!(server.diagnostics().len(), 1);
+
+    change(&mut server, &main, "name = \"n\"\n");
+    let items = published(&mut server, &part);
+    assert_eq!(codes(&items), ["E0801"], "{items}");
+    change(&mut server, &main, outer);
+    assert_eq!(published(&mut server, &part), json!([]));
+}
+
+#[test]
+fn an_edit_refreshes_the_files_whose_interface_takes_values_from_it() {
+    let dir = Dir::new();
+    for sub in ["repo/interface", "repo/packages"] {
+        fs::create_dir_all(dir.0.join(sub)).expect("the directory is created");
+    }
+    dir.file("repo/interface/host.stav", PEOPLE_HOST);
+    let people = dir.file("repo/people.stav", "person ada { }\n");
+    let text = "#! host ./interface/host.stav\nowners = [ada]\n";
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    open(&mut server, &people, "person ada { }\n");
+    assert_eq!(published(&mut server, &path), json!([]));
+    change(&mut server, &people, "person grace { }\n");
+    assert_eq!(codes(&published(&mut server, &path)), ["E0450"]);
+}
+
 #[test]
 fn an_error_in_an_included_file_stands_at_the_include() {
     let dir = Dir::new();

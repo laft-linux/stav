@@ -384,6 +384,219 @@ fn an_open_document_is_read_by_the_files_that_import_it() {
     assert_eq!(of_main["params"]["diagnostics"], json!([]));
 }
 
+fn did_close(path: &Path) -> Value {
+    json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri(path)}}})
+}
+
+/// Publishes the waiting diagnostics and returns the URIs in the order in
+/// which they were published, each with the codes of its diagnostics.
+fn published_codes(server: &mut Server) -> Vec<(String, Vec<String>)> {
+    server
+        .diagnostics()
+        .iter()
+        .map(|message| {
+            let params = &message["params"];
+            let items = params["diagnostics"].as_array().expect("a list");
+            let codes = items
+                .iter()
+                .map(|item| item["code"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            (params["uri"].as_str().expect("a URI").to_owned(), codes)
+        })
+        .collect()
+}
+
+fn found(path: &Path, codes: &[&str]) -> (String, Vec<String>) {
+    let codes = codes.iter().map(|&code| code.to_owned()).collect();
+    (uri(path), codes)
+}
+
+const PORT_ENTRY: &str = "import \"./ports.stav\" as ports\n\
+                          struct Root { port: Int where 1..=65535 = ports.http }\n";
+
+#[test]
+fn an_edit_refreshes_the_open_files_that_read_the_changed_file() {
+    let dir = Dir::new();
+    let wrong = "let http = 70000\n";
+    let source = "struct Root {}\n";
+    let first = dir.file("first.stav", PORT_ENTRY);
+    let other = dir.file("other.stav", source);
+    let ports = dir.file("ports.stav", wrong);
+    let second = dir.file("second.stav", PORT_ENTRY);
+    let mut server = initialized(json!({}));
+    for (path, text) in [
+        (&second, PORT_ENTRY),
+        (&ports, wrong),
+        (&other, source),
+        (&first, PORT_ENTRY),
+    ] {
+        open(&mut server, path, text);
+    }
+    assert_eq!(
+        published_codes(&mut server),
+        [
+            found(&first, &["E0803"]),
+            found(&other, &[]),
+            found(&ports, &[]),
+            found(&second, &["E0803"]),
+        ]
+    );
+    server.handle(&did_change(&ports, 2, "let http = 80\n"));
+    let refreshed = [found(&first, &[]), found(&ports, &[]), found(&second, &[])];
+    assert_eq!(published_codes(&mut server), refreshed);
+
+    server.handle(&did_change(&ports, 3, "let http = 0\n"));
+    server.handle(&did_change(&other, 2, source));
+    server.handle(&did_change(&ports, 4, "let http = 8080\n"));
+    server.handle(&did_close(&second));
+    assert_eq!(
+        published_codes(&mut server),
+        [
+            found(&first, &[]),
+            found(&other, &[]),
+            found(&ports, &[]),
+            found(&second, &[]),
+        ]
+    );
+    server.handle(&did_close(&ports));
+    assert_eq!(
+        published_codes(&mut server),
+        [found(&first, &["E0803"]), found(&ports, &[])],
+        "the saved text counts once the module is closed"
+    );
+}
+
+#[test]
+fn a_file_that_only_a_query_read_refreshes_nothing() {
+    let dir = Dir::new();
+    let text = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.n }\n";
+    let main = dir.file("main.stav", text);
+    let other = dir.file("other.stav", "let x = 1\n");
+    let leaves: Vec<PathBuf> = (0..3)
+        .map(|i| dir.file(&format!("leaf{i}.stav"), "let n = 1\n"))
+        .collect();
+    let lib = |leaf: usize| {
+        let text = format!("import \"./leaf{leaf}.stav\" as leaf\nlet n = leaf.n\n");
+        dir.file("lib.stav", &text);
+    };
+    lib(0);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, text);
+    open(&mut server, &other, "let x = 1\n");
+    server.diagnostics();
+    for leaf in [1, 2] {
+        lib(leaf);
+        server.handle(&did_change(&other, 2, "let x = 1\n"));
+        request(&mut server, "textDocument/hover", at(&main, text, "lib.n"));
+    }
+    server.diagnostics();
+    open(&mut server, &leaves[1], "let n = 1\n");
+    assert_eq!(published_codes(&mut server), [found(&leaves[1], &[])]);
+    open(&mut server, &leaves[0], "let n = 1\n");
+    assert_eq!(
+        published_codes(&mut server),
+        [found(&leaves[0], &[]), found(&main, &[])],
+        "the published diagnostics come from the first text of the module"
+    );
+}
+
+#[test]
+fn files_that_read_each_other_are_refreshed_once() {
+    let dir = Dir::new();
+    let a = "import \"./b.stav\" as b\nlet x = 1\n";
+    let b = "import \"./a.stav\" as a\nlet y = 1\n";
+    let (first, second) = (dir.file("a.stav", a), dir.file("b.stav", b));
+    let mut server = initialized(json!({}));
+    open(&mut server, &first, a);
+    open(&mut server, &second, b);
+    let before = published_codes(&mut server);
+    assert!(
+        before.iter().all(|(_, codes)| !codes.is_empty()),
+        "{before:?}"
+    );
+    server.handle(&did_change(&second, 2, "let y = 1\n"));
+    assert_eq!(
+        published_codes(&mut server),
+        [found(&first, &[]), found(&second, &[])]
+    );
+}
+
+#[test]
+fn a_part_is_refreshed_by_the_entry_that_starts_or_stops_including_it() {
+    let dir = Dir::new();
+    let alone = "struct Root { port: Int }\nport = 1\n";
+    let including = "struct Root { port: Str }\ninclude \"./part.stav\"\n";
+    let entry = dir.file("main.stav", alone);
+    let part = dir.file("part.stav", "port = 80\n");
+    let mut server = initialized(json!({}));
+    open(&mut server, &entry, alone);
+    open(&mut server, &part, "port = 80\n");
+    server.diagnostics();
+    server.handle(&did_change(&entry, 2, including));
+    let refreshed = published_codes(&mut server);
+    assert_eq!(refreshed[1], found(&part, &["E0401"]));
+    server.handle(&did_change(&entry, 3, alone));
+    let refreshed = published_codes(&mut server);
+    assert_eq!(refreshed[1], found(&part, &[""]), "only the note is left");
+}
+
+#[test]
+fn opening_a_file_that_was_missing_refreshes_the_files_that_tried_to_read_it() {
+    for sub in ["", "sub/"] {
+        let dir = Dir::new();
+        let text =
+            format!("import \"./{sub}lib.stav\" as lib\nstruct Root {{ n: Int = lib.base }}\n");
+        let main = dir.file("main.stav", &text);
+        let mut server = initialized(json!({}));
+        open(&mut server, &main, &text);
+        assert_eq!(published_codes(&mut server), [found(&main, &["E0701"])]);
+        fs::create_dir_all(dir.0.join(sub)).unwrap();
+        let lib = dir.file(&format!("{sub}lib.stav"), LIB);
+        open(&mut server, &lib, LIB);
+        let mut refreshed = published_codes(&mut server);
+        refreshed.sort();
+        let mut expected = [found(&main, &[]), found(&lib, &[])];
+        expected.sort();
+        assert_eq!(refreshed, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_refreshes_the_files_that_read_it_under_another_spelling() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("real")).unwrap();
+    symlink("real", dir.0.join("linked")).unwrap();
+    let target = dir.file("real/target.stav", "let http = 80\n");
+    symlink("target.stav", dir.0.join("real/ports.stav")).unwrap();
+    let main = dir.file("real/main.stav", PORT_ENTRY);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main, PORT_ENTRY);
+    for spelling in [
+        "real/target.stav",
+        "linked/target.stav",
+        "linked/ports.stav",
+        "linked/../real/ports.stav",
+    ] {
+        let ports = dir.0.join(spelling);
+        open(&mut server, &ports, "let http = 80\n");
+        assert_eq!(published(&mut server, &main), json!([]), "{spelling}");
+        server.handle(&did_change(&ports, 2, "let http = 0\n"));
+        let codes = published_codes(&mut server);
+        assert_eq!(codes.len(), 2, "{spelling}");
+        assert!(codes.contains(&found(&main, &["E0803"])), "{spelling}");
+        server.handle(&did_close(&ports));
+        assert_eq!(published(&mut server, &main), json!([]), "{spelling}");
+    }
+    let linked = dir.0.join("linked/main.stav");
+    open(&mut server, &linked, PORT_ENTRY);
+    server.diagnostics();
+    server.handle(&did_open(&target, "let http = 0\n"));
+    assert!(published_codes(&mut server).contains(&found(&linked, &["E0803"])));
+}
+
 #[test]
 fn hover_counts_utf16_positions() {
     let dir = Dir::new();
@@ -3281,7 +3494,8 @@ fn manifest_consumers_follow_buffers_on_dangling_link_chains() {
     dir.file("app/stav.lock.stav", EMPTY_LOCK);
     let source = "struct Root {}\n";
     let main = dir.file("app/main.stav", source);
-    let unrelated = dir.file("unrelated.stav", source);
+    fs::create_dir(dir.0.join("other")).unwrap();
+    let unrelated = dir.file("other/unrelated.stav", source);
     for name in [
         "shared/new.stav",
         "linked/new.stav",

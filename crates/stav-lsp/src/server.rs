@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -90,6 +91,9 @@ pub struct Server {
     /// Scanning buffers for each root took 0.45 s for a 24-document debug refresh
     /// and 1.59 s for 48 documents in the same directory.
     unsaved_manifests: RefCell<BTreeMap<OsString, bool>>,
+    /// What the analysis that is running has read. The loader of a root,
+    /// which its host owns, adds to it too.
+    reads: SharedReads,
     initialized: bool,
     shutdown: bool,
     /// Whether the editor can watch files for the server.
@@ -134,6 +138,78 @@ struct Document {
     analysis: Option<Analysis>,
     /// Package document links from the last selected analysis survive unrelated buffer edits.
     package_targets: BTreeSet<PathBuf>,
+    /// What the analysis whose diagnostics were published last has read. It
+    /// outlives the analysis, because a change discards every analysis and
+    /// queues only the documents that read the changed file.
+    reads: Reads,
+    /// What the current analysis has read, unless it is published.
+    unpublished_reads: Option<Reads>,
+}
+
+/// The files that an analysis read or tried to read.
+#[derive(Default)]
+struct Reads {
+    /// The files, by the keys of their buffers.
+    files: BTreeSet<PathBuf>,
+    /// The paths that select no file and no place for one, such as a path in
+    /// a missing directory. A later change may give them a file.
+    unresolved: BTreeSet<PathBuf>,
+}
+
+impl Reads {
+    fn insert(&mut self, path: &Path) {
+        match buffer_key(path) {
+            Some(key) => self.files.insert(key),
+            None => self.unresolved.insert(path.to_owned()),
+        };
+    }
+
+    fn append(&mut self, mut other: Reads) {
+        self.files.append(&mut other.files);
+        self.unresolved.append(&mut other.unresolved);
+    }
+
+    /// Returns whether the file whose buffer has the key `key` is among them.
+    /// `resolved` keeps the keys that the unresolved paths have now, for the
+    /// next call about the same change.
+    fn contains(&self, key: &Path, resolved: &mut BTreeMap<PathBuf, Option<PathBuf>>) -> bool {
+        // Comparing entries reads the file system. With 24 documents of 40
+        // imports each open, an edit made 2242 `statx` calls without the
+        // comparison of the names.
+        let same = |read: &Path| may_name_one_entry(read, key) && same_logical_entry(read, key);
+        self.files.contains(key)
+            || self.files.iter().any(|read| same(read))
+            || self.unresolved.iter().any(|path| {
+                resolved
+                    .entry(path.clone())
+                    .or_insert_with(|| buffer_key(path))
+                    .as_deref()
+                    .is_some_and(same)
+            })
+    }
+}
+
+/// The reads of the running analysis, shared by the server and the loaders
+/// that it gives to hosts. The lock keeps [`Server`] able to move between
+/// threads, and nothing ever waits for it.
+#[derive(Clone, Default)]
+struct SharedReads(Arc<Mutex<Reads>>);
+
+impl SharedReads {
+    fn insert(&self, path: &Path) {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.insert(path);
+    }
+
+    /// Adds the file whose buffer has the key `key`.
+    fn insert_key(&self, key: PathBuf) {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.files.insert(key);
+    }
+
+    fn take(&self) -> Reads {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// The logical entry selected by the editor and the file links through which
@@ -316,6 +392,7 @@ impl Server {
             documents: BTreeMap::new(),
             stale: BTreeSet::new(),
             unsaved_manifests: RefCell::default(),
+            reads: SharedReads::default(),
             initialized: false,
             shutdown: false,
             watch: false,
@@ -438,8 +515,13 @@ impl Server {
                     false => Vec::new(),
                 };
                 let mut params = json!({"uri": uri, "diagnostics": items});
-                if let Some(version) = self.documents.get(&uri).and_then(|doc| doc.version) {
-                    params["version"] = json!(version);
+                if let Some(document) = self.documents.get_mut(&uri) {
+                    if let Some(version) = document.version {
+                        params["version"] = json!(version);
+                    }
+                    if let Some(reads) = document.unpublished_reads.take() {
+                        document.reads = reads;
+                    }
                 }
                 json!({
                     "jsonrpc": "2.0",
@@ -492,6 +574,8 @@ impl Server {
                         version: params["textDocument"]["version"].as_i64(),
                         analysis: None,
                         package_targets: BTreeSet::new(),
+                        reads: Reads::default(),
+                        unpublished_reads: None,
                     },
                 );
                 self.changed(uri, true);
@@ -521,8 +605,9 @@ impl Server {
     }
 
     /// Imports can use any open buffer, so queries always need fresh analyses.
-    /// Republish other documents when package data can change, or when opening
-    /// or closing an unsaved file can change a host interface's path markers.
+    /// Republish the documents that read the changed file, and every document
+    /// when package data can change, or when opening or closing an unsaved file
+    /// can change a host interface's path markers.
     /// With 24 independent programs open, a full refresh on one edit would
     /// check and publish all 24 again.
     fn changed(&mut self, uri: String, opened_or_closed: bool) {
@@ -554,13 +639,29 @@ impl Server {
             self.refresh_all();
         } else {
             self.forget_analyses();
+            if let Some(key) = uri::to_path(&uri).as_deref().and_then(buffer_key) {
+                let mut resolved = BTreeMap::new();
+                self.queue(|other, document| {
+                    other == uri || document.reads.contains(&key, &mut resolved)
+                });
+            }
         }
         self.stale.insert(uri);
     }
 
     fn refresh_all(&mut self) {
         self.forget_analyses();
-        self.stale.extend(self.documents.keys().cloned());
+        self.queue(|_, _| true);
+    }
+
+    /// Queues the open documents that `select` returns true for, given their
+    /// URIs, so that their diagnostics are published again.
+    fn queue(&mut self, mut select: impl FnMut(&str, &Document) -> bool) {
+        for (uri, document) in &self.documents {
+            if select(uri, document) {
+                self.stale.insert(uri.clone());
+            }
+        }
     }
 
     fn forget_analyses(&mut self) {
@@ -799,6 +900,7 @@ impl Server {
                 .as_mut()
                 .map(|analysis| std::mem::take(&mut analysis.package_targets))
                 .unwrap_or_default();
+            document.unpublished_reads = Some(self.reads.take());
             document.analysis = analysis;
         }
     }
@@ -945,6 +1047,10 @@ impl Server {
         let Some(document) = self.documents.get_mut(uri) else {
             return;
         };
+        document
+            .unpublished_reads
+            .get_or_insert_default()
+            .append(self.reads.take());
         if let Some(outermost) = &mut outermost {
             document
                 .package_targets
@@ -1173,19 +1279,33 @@ impl Server {
     ) -> Option<Analysis> {
         let parent = spelled_parent(path)?;
         for dir in parent.ancestors() {
-            let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+            let mut candidates: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
                 .into_iter()
                 .flatten()
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|p| {
+                .filter_map(|entry| {
+                    let entry = entry.ok()?;
+                    let regular = entry.file_type().is_ok_and(|kind| kind.is_file());
+                    Some((entry.path(), regular))
+                })
+                .filter(|(p, _)| {
                     p.extension().is_some_and(|e| e == "stav")
                         && p != path
                         && matches!(reserved_path(p), Ok(None))
                 })
                 .collect();
             candidates.sort();
+            // The listing has the stored names, so the directory of regular
+            // files is resolved once for all of them.
+            let stored = OnceCell::new();
             let mut found_entry = false;
-            for candidate in candidates {
+            for (candidate, regular) in candidates {
+                match candidate.file_name().filter(|_| regular) {
+                    Some(name) => {
+                        let dir = stored.get_or_init(|| stored_path(&real(dir)));
+                        self.reads.insert_key(dir.join(name));
+                    }
+                    None => self.reads.insert(&candidate),
+                }
                 let Some(source) = self.source_of(&candidate) else {
                     continue;
                 };
@@ -1311,6 +1431,7 @@ impl Server {
                 std_dir: self.options.std_dir.clone(),
             },
             open,
+            reads: self.reads.clone(),
         }
     }
 
@@ -1897,6 +2018,7 @@ impl Server {
 struct Overlay {
     disk: DiskLoader,
     open: BTreeMap<PathBuf, String>,
+    reads: SharedReads,
 }
 
 impl Overlay {
@@ -1929,6 +2051,7 @@ impl Loader for Overlay {
         rel: &RelPath,
         max_len: usize,
     ) -> Result<String, LoadError> {
+        self.reads.insert(&root.path().join(rel.to_path()));
         let buffer = |path: &Path| self.buffer(path).map(String::as_str);
         DiskLoader::read_with_buffer_within(root, rel, max_len, buffer)
     }
@@ -2075,6 +2198,16 @@ fn normalized_alias(path: &Path, logical: &Path) -> Option<PathBuf> {
     let normalized = normalize(path);
     (normalized != path && same_logical_entry(&logical_path(&normalized), logical))
         .then_some(normalized)
+}
+
+/// Returns whether a file system may store one entry for the names of both
+/// paths: equal names, names that differ only in case, and any names beyond
+/// ASCII, whose folding depends on the file system.
+fn may_name_one_entry(left: &Path, right: &Path) -> bool {
+    match (left.file_name(), right.file_name()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) || !(a.is_ascii() && b.is_ascii()),
+        _ => true,
+    }
 }
 
 /// A search-only directory can hide the stored spelling of an entry.
