@@ -3,6 +3,7 @@
 The `stav` command formats, type checks and evaluates Stav programs, explains where the value of an attribute comes from, and serves editors as a language server. It is the `stav-cli` package on crates.io, and [installation](/guide/installation) shows how to install it.
 
 ```sh
+stav init [DIR]
 stav fmt [--check] <PATH>...
 stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
@@ -28,6 +29,27 @@ stav lsp [OPTIONS]
 | `--color never` | Never colors diagnostics. |
 
 Diagnostics always go to standard error, and values and file lists to standard output. [Diagnostics](/reference/diagnostics) describes both formats.
+
+## `stav init`
+
+`stav init [DIR]` writes a first program as `app.stav` into the directory, the current one by default, and creates the directory when it does not exist. The program shows a struct, refinements, a sum type, a function and blocks. The command prints how to evaluate it:
+
+<!-- run: init demo -->
+
+```text
+wrote `demo/app.stav`, which this command evaluates:
+
+  stav eval demo/app.stav
+```
+
+<!-- run: eval -o toml --path upstreams.dev demo/app.stav -->
+
+```toml
+url = "http://127.0.0.1:9000"
+weight = 10
+```
+
+When anything has the name `app.stav` already, a link to a missing file included, the command changes nothing and exits with status 2.
 
 ## `stav fmt`
 
@@ -857,7 +879,7 @@ A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0
 |---|---|
 | 0 | Success. Warnings do not change the status. |
 | 1 | A diagnostic is an error, `fmt --check` found a file that would change, `fix` found a construct that needs a manual change, or `fetch` could not resolve, download or verify a dependency. |
-| 2 | The command line is wrong, for example an unknown option or value, an edition that `fix` cannot move a file to, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
+| 2 | The command line is wrong, for example an unknown option or value, `init` found the name `app.stav` taken, an edition that `fix` cannot move a file to, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
 | 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file, an arguments file that is not a JSON array, or a fixture that does not answer the requests of an exchange. |
 
 <!-- run: eval missing.stav -->

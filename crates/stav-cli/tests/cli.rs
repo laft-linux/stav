@@ -14,29 +14,7 @@ use insta::assert_snapshot;
 
 /// A program with a sum type, blocks, a function and refinements that
 /// every upstream satisfies.
-const APP: &str = r#"type Level = debug | info | warn | error
-
-struct Upstream {
-  url:    Str where matches(r"https?://.*")
-  weight: Int where 1..=100 = 10
-}
-
-struct Root {
-  listen:    Str = "127.0.0.1:8080"
-  log_level: Level = info
-  upstreams: Map<Str, Upstream> = {} block upstream
-}
-
-fn local(port: Int where 1..=65535) -> Upstream =
-  Upstream { url = "http://127.0.0.1:#{port}" }
-
-log_level = warn
-
-upstream primary { url = "https://a.example.org", weight = 90 }
-upstream backup { url = "https://b.example.org" }
-
-upstreams.dev = local(9000)
-"#;
+const APP: &str = include_str!("../src/init.stav");
 
 /// A program with two unknown names, each with a suggestion.
 const UNKNOWN_NAMES: &str = "type Mode = strict | lenient
@@ -5921,4 +5899,73 @@ fn an_entry_larger_than_the_limit_is_not_read() {
         let message = "error[E0706]: `app.stav` is larger than 4 MiB";
         assert!(output.contains(message), "{args:?} {output}");
     }
+}
+
+#[test]
+fn init_writes_a_program_that_evaluates() {
+    let dir = fixture("init_writes_a_program_that_evaluates", &[]);
+    assert_snapshot!(stav(&dir, &["init"], ""), @r"
+    status: 0
+    --- stdout
+    wrote `app.stav`, which this command evaluates:
+
+      stav eval app.stav
+    --- stderr
+    ");
+    assert_eq!(fs::read_to_string(dir.join("app.stav")).unwrap(), APP);
+    assert!(stav(&dir, &["eval", "app.stav"], "").starts_with("status: 0\n"));
+    assert!(stav(&dir, &["fmt", "--check", "app.stav"], "").starts_with("status: 0\n"));
+
+    assert_snapshot!(stav(&dir, &["init", "my new/it's"], ""), @r"
+    status: 0
+    --- stdout
+    wrote `my new/it's/app.stav`, which this command evaluates:
+
+      stav eval 'my new/it'\''s/app.stav'
+    --- stderr
+    ");
+    assert_eq!(
+        fs::read_to_string(dir.join("my new/it's/app.stav")).unwrap(),
+        APP
+    );
+    let dashed = stav(&dir, &["init", "--", "-x"], "");
+    assert!(dashed.contains("  stav eval ./-x/app.stav\n"), "{dashed}");
+}
+
+#[test]
+fn init_changes_nothing_where_the_name_is_taken() {
+    let dir = fixture(
+        "init_changes_nothing_where_the_name_is_taken",
+        &[("app.stav", "mine"), ("taken/app.stav/x", "")],
+    );
+    assert_snapshot!(stav(&dir, &["init"], ""), @r"
+    status: 2
+    --- stdout
+    --- stderr
+    error: `app.stav` exists already, so nothing was changed
+    ");
+    assert_eq!(fs::read_to_string(dir.join("app.stav")).unwrap(), "mine");
+    assert!(stav(&dir, &["init", "taken"], "").starts_with("status: 2\n"));
+    let file = stav(&dir, &["init", "app.stav"], "");
+    assert!(file.starts_with("status: 3\n"), "{file}");
+}
+
+#[cfg(unix)]
+#[test]
+fn init_does_not_write_through_a_dangling_link() {
+    let dir = fixture("init_does_not_write_through_a_dangling_link", &[]);
+    std::os::unix::fs::symlink("target.stav", dir.join("app.stav")).unwrap();
+    let refused = stav(&dir, &["init"], "");
+    assert!(refused.starts_with("status: 2\n"), "{refused}");
+    assert!(refused.contains("`app.stav` exists already"), "{refused}");
+    assert!(!dir.join("target.stav").exists());
+}
+
+#[test]
+fn init_writes_the_program_of_the_readme() {
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = fs::read_to_string(readme).unwrap();
+    let (_, rest) = readme.split_once("```stav\n").unwrap();
+    let (program, _) = rest.split_once("```").unwrap();
+    assert_eq!(program.replace("\r\n", "\n"), APP);
 }

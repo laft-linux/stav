@@ -15,6 +15,7 @@ mod fetch;
 mod fix;
 mod fmt;
 mod hosted;
+mod init;
 mod repl;
 mod report;
 mod run;
@@ -44,6 +45,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Writes a first program as `app.stav` and prints the command that
+    /// evaluates it.
+    Init(init::InitArgs),
     /// Formats files in place.
     Fmt {
         /// Lists the files that would change instead of changing them.
@@ -112,6 +116,7 @@ fn main() -> ExitCode {
     let emitter = Emitter::new(cli.message_format, cli.color);
     let result = match &cli.command {
         Command::Fmt { check, paths } => fmt::run(paths, *check, &emitter),
+        Command::Init(args) => init::run(args),
         Command::Check(args) => run::check(args, &emitter),
         Command::Eval(args) => run::eval(args, &emitter),
         Command::Call(args) => run::call(args, &emitter),

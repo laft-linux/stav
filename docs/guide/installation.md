@@ -40,6 +40,13 @@ cd stav
 cargo install --path crates/stav-cli
 ```
 
+`stav init` writes a small program as `app.stav` into the current directory and prints the command that evaluates it:
+
+```sh
+stav init
+stav eval app.stav
+```
+
 ## The library
 
 To embed Stav in a Rust program, add the `stav` crate. Add `serde` with its `derive` feature as well if you want to read values into your own types:
