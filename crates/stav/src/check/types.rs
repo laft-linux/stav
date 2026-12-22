@@ -267,6 +267,58 @@ pub(crate) enum Number {
     Float(f64),
 }
 
+impl Number {
+    /// Returns whether the number is outside the range from `start` to `end`,
+    /// where a missing bound is open. Two integers compare as integers, and
+    /// any other pair as floats.
+    pub(crate) fn is_outside(
+        self,
+        start: Option<Self>,
+        end: Option<Self>,
+        inclusive: bool,
+    ) -> bool {
+        start.is_some_and(|start| self.is_below(start))
+            || end.is_some_and(|end| match inclusive {
+                true => end.is_below(self),
+                false => !self.is_below(end),
+            })
+    }
+
+    fn is_below(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a < b,
+            (a, b) => a.to_float() < b.to_float(),
+        }
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "comparing an integer with a float compares as floats"
+    )]
+    fn to_float(self) -> f64 {
+        match self {
+            Self::Int(n) => n as f64,
+            Self::Float(n) => n,
+        }
+    }
+}
+
+impl std::fmt::Display for Number {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Int(n) => write!(f, "{n}"),
+            Self::Float(n) => write!(f, "{n:?}"),
+        }
+    }
+}
+
+/// Returns a range as a refinement writes it, such as `1..=8`.
+pub(crate) fn range_text(start: Option<Number>, end: Option<Number>, inclusive: bool) -> String {
+    let bound = |bound: Option<Number>| bound.map(|n| n.to_string()).unwrap_or_default();
+    let dots = if inclusive { "..=" } else { ".." };
+    format!("{}{dots}{}", bound(start), bound(end))
+}
+
 /// One predicate of a refinement.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Predicate {

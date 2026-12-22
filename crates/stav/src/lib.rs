@@ -61,6 +61,7 @@ pub mod ast;
 mod bytes;
 mod call;
 mod check;
+mod data;
 mod de;
 mod diagnostic;
 mod edition;
@@ -95,6 +96,7 @@ pub use check::{
     Profile, RelPath, RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant,
     Source, SymbolType, ValueSource, analyze, check, is_builtin_type_name,
 };
+pub use data::{DataError, DataReader, Lenient};
 pub use de::ConvertError;
 pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, Label, Severity};
 pub use edition::{Edition, edition};

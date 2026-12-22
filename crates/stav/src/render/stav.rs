@@ -276,6 +276,42 @@ impl Checked {
         }
     }
 
+    /// Returns the name under which the program looks up its root struct `id`.
+    pub(crate) fn root_name(&self, id: StructId) -> &str {
+        let declared = &self.types.structure(id).name;
+        self.spec.root_struct.as_deref().unwrap_or(declared)
+    }
+
+    /// Returns whether the prelude declares the root struct `id` under the
+    /// name of the root, so that every document sees it.
+    pub(crate) fn prelude_declares_root(&self, id: StructId) -> bool {
+        match self.prelude.types.get(self.root_name(id)) {
+            Some(TypeItem::Struct(s)) => *s == id,
+            Some(TypeItem::Alias(a)) => {
+                self.aliases[a.index()]
+                    .ty
+                    .and_then(|ty| self.types.as_struct(ty))
+                    == Some(id)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns whether a document writes `variant` with the name of its type,
+    /// because the bare name would mean something else or give a warning. With
+    /// `attribute`, the variant is the whole value of a root field.
+    pub(crate) fn qualifies_variant(&self, variant: &VariantDef, attribute: bool) -> bool {
+        // A binding that fits wins name resolution. One that is skipped
+        // still produces W0302. Both require a qualifier here.
+        let name = variant.name.as_str();
+        let reserved_call = variant.fields.as_ref().is_some_and(|params| {
+            name == PATH_CONSTRUCTOR
+                || PRIORITY_MARKERS.contains(&name)
+                || (attribute && name == Builtin::Remove.name() && params.len() == 1)
+        });
+        reserved_call || self.prelude.values.contains_key(name)
+    }
+
     fn render_error(&self, at: Option<SourceSpan>, message: String, help: &str) -> Diagnostics {
         self.diagnostics([FileDiagnostic {
             file: at.map(|at| at.file),
@@ -324,18 +360,8 @@ impl Checked {
             file: def.file,
             span: def.span,
         };
-        let root_name = self.spec.root_struct.as_deref().unwrap_or(&def.name);
-        let prelude_root = match self.prelude.types.get(root_name) {
-            Some(TypeItem::Struct(s)) => *s == id,
-            Some(TypeItem::Alias(a)) => {
-                self.aliases[a.index()]
-                    .ty
-                    .and_then(|ty| self.types.as_struct(ty))
-                    == Some(id)
-            }
-            _ => false,
-        };
-        if !prelude_root {
+        let root_name = self.root_name(id);
+        if !self.prelude_declares_root(id) {
             return Err(self.render_error(
                 Some(at),
                 format!("the root `{root_name}` must be declared in the prelude"),
@@ -745,9 +771,28 @@ fn validate_schema(
     Ok(())
 }
 
+/// Returns the attribute key that names the field `name` in a file of
+/// `edition`, a string literal when the edition reads the name as a keyword.
+pub(crate) fn field_key(name: &str, edition: Edition) -> String {
+    match TokenKind::keyword(name, edition) {
+        Some(_) => string_literal(name),
+        None => name.to_owned(),
+    }
+}
+
+/// Returns whether a document writes the value of a root field of type `ty`
+/// inside `exact(...)`, where `ty` has no `Option` or refinement at its top.
+pub(crate) fn takes_exact(types: &Types, ty: &Type) -> bool {
+    match ty {
+        Type::List(_) | Type::Map(_, _) | Type::Set(_) | Type::Struct(_) | Type::Data => true,
+        Type::Sum(id) => !types.sum(*id).is_nullary(),
+        _ => false,
+    }
+}
+
 /// Returns the first line of a document of `edition`: its `#! edition`
 /// directive after the first edition, and nothing for the first.
-fn directive(edition: Edition) -> String {
+pub(crate) fn directive(edition: Edition) -> String {
     match edition == Edition::FIRST {
         true => String::new(),
         false => format!("#! edition {}\n", edition.number()),
@@ -816,10 +861,7 @@ impl Writer<'_> {
     /// Returns the attribute key that names the field `name`, a string
     /// literal when the edition reads the name as a keyword.
     fn spelled(&self, name: &str) -> String {
-        match self.reserved(name) {
-            true => string_literal(name),
-            false => name.to_owned(),
-        }
+        field_key(name, self.edition)
     }
 
     /// Refuses `name`, the name of `what` at a place where the text cannot
@@ -943,15 +985,7 @@ impl Writer<'_> {
             self.source.push_str(" = ");
             let exact = self.intent == Output::Data
                 && depth == 0
-                && match self.types.get(ty) {
-                    Type::List(_)
-                    | Type::Map(_, _)
-                    | Type::Set(_)
-                    | Type::Struct(_)
-                    | Type::Data => true,
-                    Type::Sum(id) => !self.types.sum(*id).is_nullary(),
-                    _ => false,
-                };
+                && takes_exact(self.types, self.types.get(ty));
             if exact {
                 if self.checked.prelude.values.contains_key("exact") {
                     return Err(Refusal::new(
@@ -1447,14 +1481,7 @@ impl Writer<'_> {
                             "use a variant of the declared sum type",
                         ));
                     };
-                    // A binding that fits wins name resolution. One that is skipped
-                    // still produces W0302. Both require a qualifier here.
-                    let reserved_call = variant.fields.as_ref().is_some_and(|params| {
-                        name == PATH_CONSTRUCTOR
-                            || PRIORITY_MARKERS.contains(&name.as_str())
-                            || (attribute && name == Builtin::Remove.name() && params.len() == 1)
-                    });
-                    if reserved_call || self.checked.prelude.values.contains_key(name) {
+                    if self.checked.qualifies_variant(variant, attribute) {
                         let qualifier = &self.types.sum(sum.decl.unwrap_or(*id)).name;
                         if self.checked.prelude.values.contains_key(qualifier) {
                             return Err(Refusal::new(

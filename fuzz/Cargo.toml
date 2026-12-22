@@ -74,3 +74,10 @@ path = "fuzz_targets/validator.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "data_reader"
+path = "fuzz_targets/data_reader.rs"
+test = false
+doc = false
+bench = false

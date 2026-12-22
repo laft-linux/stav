@@ -148,6 +148,7 @@ The first digits of a code name the area it belongs to.
 | [E0805](#e0805) | an attribute that does not exist or does not convert |
 | [E0806](#e0806) | a value that fails a `check` of its struct |
 | [E0807](#e0807) | a value or schema that cannot be written as Stav data |
+| [E0808](#e0808) | a schema that a data reader does not support |
 | [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [E0825](#e0825) | a persisted continuation that no longer names a function of the expected type |
@@ -3343,6 +3344,28 @@ Change the value so that `c` holds, change the rule, or give the field a default
 ### E0807
 
 The value cannot be written as Stav source for the checked root type. An attribute expression requires a visible path of the root type. Declare the root schema under its configured name in the host prelude. A required variant qualifier must be visible in expression scope. Warnings in the generated document prevent rendering. Warnings in captured schema sources are allowed. Verification refuses to call a nondeterministic host function. Every hidden field needs a default. References and `FnName` types are unsupported. A host symbol needs its declared symbol type. Paths must lie inside the destination import root. A struct or variant inside `Data` needs a declared type, and a map inside `Data` needs unique keys in string order. The whole formatted document, including field names and layout, must fit the 4 MiB source limit. If it would be larger, the diagnostic names the field and the limit. A data document must evaluate to the complete supplied value with hidden defaults and the host’s implicit parts. An editable configuration may omit struct fields. Every field it writes must keep its supplied value after merging.
+
+### E0808
+
+An application asked for a data reader, which reads machine-written documents without checking and evaluating them as programs, and the schema needs an evaluation or holds values that are not plain data. The reader supports `Bool`, `Int`, `Float`, `Str`, `Bytes`, `List`, `Set`, `Map`, `Option`, structs and sum types, with refinements by ranges, `nonEmpty` and `matches`.
+
+It refuses `Data`, `Path`, host symbols, references, function names and opaque types, types that contain themselves, an `Option` directly inside an `Option`, and refinements of map keys. It also refuses a `check` clause, a refinement that calls a function, a top-level `let` in the prelude, a host with implicit parts, and a root that the prelude does not declare. It refuses a root whose `RootSpec` marks fields opaque. A hidden field needs a default, unless it is an `Option`.
+
+A default must be a literal as `render_stav` writes it: map keys are strings in quotes, a `Float` has a fraction or an exponent, fields and arguments stand in the order of their declaration, and a variant has no type name in front unless its own name is taken.
+
+```stav
+struct Server {
+  port: Int = 8000 + 80
+}
+```
+
+Write the default as a literal.
+
+```stav
+struct Server {
+  port: Int = 8080
+}
+```
 
 ### E0821
 

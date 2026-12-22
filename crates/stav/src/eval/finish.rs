@@ -12,7 +12,7 @@ use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::model::Fact;
 use crate::check::suggest::did_you_mean;
-use crate::check::types::{Number, Predicate, RefinementId, StructId, Type, TypeId};
+use crate::check::types::{Number, Predicate, RefinementId, StructId, Type, TypeId, range_text};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
 use crate::span::{SourceSpan, Span};
 use crate::value::{AttrPath, Value};
@@ -451,29 +451,12 @@ impl<'c> Eval<'c> {
                         _ => return Ok(None),
                     }
                 };
-                let below = |a: Number, b: Number| match (a, b) {
-                    (Number::Int(a), Number::Int(b)) => a < b,
-                    (a, b) => float(a) < float(b),
-                };
-                let outside = start.is_some_and(|s| below(x, s))
-                    || end.is_some_and(|e| {
-                        if *inclusive {
-                            below(e, x)
-                        } else {
-                            !below(x, e)
-                        }
-                    });
-                if !outside {
+                if !x.is_outside(*start, *end, *inclusive) {
                     return Ok(None);
                 }
-                let range = format!(
-                    "{}{}{}",
-                    start.map(number).unwrap_or_default(),
-                    if *inclusive { "..=" } else { ".." },
-                    end.map(number).unwrap_or_default()
-                );
+                let range = range_text(*start, *end, *inclusive);
                 Ok(Some(if *measured {
-                    format!("the length {} is not in {range}", number(x))
+                    format!("the length {x} is not in {range}")
                 } else {
                     format!("{} is not in {range}", self.describe_value(value, at)?)
                 }))
@@ -765,21 +748,6 @@ enum Depth {
     Values,
     /// Also those of the fields of every struct and variant inside.
     Fields,
-}
-
-fn float(n: Number) -> f64 {
-    match n {
-        #[allow(clippy::cast_precision_loss, reason = "bounds are compared as floats")]
-        Number::Int(i) => i as f64,
-        Number::Float(f) => f,
-    }
-}
-
-fn number(n: Number) -> String {
-    match n {
-        Number::Int(i) => i.to_string(),
-        Number::Float(f) => format!("{f:?}"),
-    }
 }
 
 /// Where a selected path ends, relative to the struct that holds it.

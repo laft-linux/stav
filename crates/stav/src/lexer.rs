@@ -33,6 +33,8 @@
 //! A single-line string and its interpolations end at the end of the line.
 //! An interpolation inside a multi-line string may span several lines.
 
+use std::borrow::Cow;
+
 use crate::diagnostic::Diagnostic;
 use crate::edition::{self, Edition};
 use crate::span::Span;
@@ -1397,11 +1399,11 @@ impl<'a> Lexer<'a> {
     }
 }
 
-fn is_ident_start(c: char) -> bool {
+pub(crate) fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
-fn is_ident_char(b: u8) -> bool {
+pub(crate) fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
@@ -1520,13 +1522,20 @@ pub(crate) fn parse_int(text: &str) -> Option<i64> {
         Some("0b") => (&text[2..], 2),
         _ => (text, 10),
     };
-    i64::from_str_radix(&digits.replace('_', ""), radix).ok()
+    i64::from_str_radix(&without_separators(digits), radix).ok()
+}
+
+fn without_separators(digits: &str) -> Cow<'_, str> {
+    match digits.contains('_') {
+        true => Cow::Owned(digits.replace('_', "")),
+        false => Cow::Borrowed(digits),
+    }
 }
 
 /// Returns the value of a float literal, or `None` when it is malformed or
 /// not finite.
 pub(crate) fn parse_float(text: &str) -> Option<f64> {
-    text.replace('_', "")
+    without_separators(text)
         .parse::<f64>()
         .ok()
         .filter(|f| f.is_finite())

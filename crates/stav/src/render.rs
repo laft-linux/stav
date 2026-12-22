@@ -1,7 +1,7 @@
 //! Rendering values as Stav, JSON, TOML and YAML.
 
 pub(crate) mod json;
-mod stav;
+pub(crate) mod stav;
 pub(crate) mod toml;
 pub(crate) mod yaml;
 
