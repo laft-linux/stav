@@ -247,6 +247,41 @@ impl TokenKind {
         matches!(self, Self::Whitespace | Self::Comment | Self::DocComment)
     }
 
+    /// Returns whether an expression can start with the token.
+    pub(crate) fn starts_expression(self) -> bool {
+        use TokenKind as T;
+        matches!(
+            self,
+            T::Ident
+                | T::TypeIdent
+                | T::SymWord
+                | T::Int
+                | T::Float
+                | T::Bytes
+                | T::Path
+                | T::StrStart
+                | T::MStrStart
+                | T::RawStrStart
+                | T::RawMStrStart
+                | T::TrueKw
+                | T::FalseKw
+                | T::NoneKw
+                | T::AbsentKw
+                | T::SelfKw
+                | T::LBracket
+                | T::LBrace
+                | T::LParen
+                | T::LetKw
+                | T::FnKw
+                | T::IfKw
+                | T::MatchKw
+                | T::PartKw
+                | T::Bang
+                | T::Minus
+                | T::TryKw
+        )
+    }
+
     /// Returns the keyword that `word` is in the files of `edition`, or
     /// `None` when it is a name there.
     pub(crate) fn keyword(word: &str, edition: Edition) -> Option<Self> {

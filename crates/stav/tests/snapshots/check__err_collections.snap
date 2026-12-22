@@ -7,6 +7,7 @@ error[E0401]: expected `Int`, found `List<Int>`
   --> app/main.stav:5:5
 error[E0401]: expected `Int`, found `Str`
   --> app/main.stav:5:11
+  help: write `1`, without quotes
 error[E0401]: expected `Int`, found `List<Int>`
   --> app/main.stav:6:5
 error[E0401]: expected `Int`, found `Str`

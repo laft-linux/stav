@@ -1027,9 +1027,15 @@ impl<'p> Checker<'p> {
         name: &str,
         candidates: impl IntoIterator<Item = &'a str>,
     ) -> Option<String> {
-        let left = self.suggestions.get().checked_sub(1)?;
-        self.suggestions.set(left);
+        self.take_suggestion()?;
         suggest::did_you_mean(name, candidates)
+    }
+
+    /// Uses up one of the suggestions of the check, or returns `None` when
+    /// none is left.
+    fn take_suggestion(&self) -> Option<()> {
+        self.suggestions.set(self.suggestions.get().checked_sub(1)?);
+        Some(())
     }
 
     /// Returns whether the check has suggestions left, so that a caller

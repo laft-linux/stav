@@ -423,7 +423,7 @@ Indent every line at least as far as the closing `"""`, or move the closing `"""
 
 ### E0113
 
-The file contains a character that starts no token, such as a single `&`. When a likely meaning exists, the help says what to write instead.
+The file contains a character that starts no token, such as a single `&`. When a likely meaning exists, the help says what to write instead. A text in single quotes on one line is one error, because strings use double quotes.
 
 <!-- file: e0113.stav -->
 
@@ -1212,6 +1212,8 @@ error[E0401]: expected `Int`, found `Str`
   │
 3 │ port = "8080"
   │        ^^^^^^
+  │
+  = help: write `8080`, without quotes
 ```
 
 Give a value of the expected type. Stav never converts implicitly between `Int` and `Str`, so write `8080` here, or `parseInt(...)` and `toStr(...)` when a conversion is meant.

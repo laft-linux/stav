@@ -660,9 +660,26 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Returns the text up to the next `'` on the line, when that `'` ends
+    /// a string in single quotes that starts at the current position. A `#`
+    /// may start a comment and a `"` a string, so neither may stand between
+    /// the quotes, and inside an interpolation a brace may end it.
+    fn single_quoted(&self) -> Option<&'a str> {
+        let rest = self.src.get(self.pos + 1..)?;
+        let in_interp = matches!(self.modes.last(), Some(Mode::Interp { .. }));
+        let end = rest.find(|c| {
+            matches!(c, '\'' | '"' | '#' | '\n') || (in_interp && matches!(c, '{' | '}'))
+        })?;
+        rest[end..].starts_with('\'').then(|| &rest[..end])
+    }
+
     fn lex_unexpected(&mut self, c: char) {
         let start = self.pos;
+        let single_quoted = (c == '\'').then(|| self.single_quoted()).flatten();
         self.pos += c.len_utf8();
+        if let Some(text) = single_quoted {
+            self.pos = start + text.len() + 2;
+        }
         self.push(TokenKind::Error, start);
         let end = self.pos;
         match c {
@@ -689,13 +706,15 @@ impl<'a> Lexer<'a> {
                 format!("invalid whitespace character U+{:04X}", c as u32),
                 Some("use spaces or tabs".to_owned()),
             ),
-            c => self.error(
-                "E0113",
-                start,
-                end,
-                format!("unexpected character {}", describe_char(c)),
-                None,
-            ),
+            c => {
+                self.error(
+                    "E0113",
+                    start,
+                    end,
+                    format!("unexpected character {}", describe_char(c)),
+                    single_quoted.map(single_quotes_help),
+                );
+            }
         }
     }
 
@@ -1442,6 +1461,17 @@ fn separators_between_digits(text: &str, radix: u32) -> bool {
 fn has_leading_zero(text: &str) -> bool {
     let whole = text.split(['.', 'e', 'E']).next().unwrap_or_default();
     whole.len() > 1 && whole.starts_with('0')
+}
+
+/// Returns the help for `text` in single quotes. A backslash does not mean
+/// the same in every kind of string, and a control character cannot be
+/// written as it is in all of them, so text with one is not repeated.
+fn single_quotes_help(text: &str) -> String {
+    if text.contains(|c: char| c == '\\' || c.is_control()) {
+        "strings use double quotes".to_owned()
+    } else {
+        format!("strings use double quotes: `\"{text}\"`")
+    }
 }
 
 fn leading_zero_help(text: &str, is_float: bool) -> String {

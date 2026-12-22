@@ -1,0 +1,851 @@
+---
+source: crates/stav/tests/hints.rs
+expression: "snapshot(\"foreign_syntax.stav\")"
+---
+n: 8080
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: write `n = 8080`
+
+s = 'x'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"x"`
+
+// text
+---
+error[E0210]: expected a declaration or a statement, found `/`
+  --> app/main.stav:1:1
+  help: comments start with `#`
+
+s = "a" + "b"
+---
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Str` and `Str`
+  --> app/main.stav:1:9
+  help: join strings with `++`
+
+o = null
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:5
+  help: the absent value is `none`
+
+o = nil
+---
+error[E0302]: unknown name `nil`
+  --> app/main.stav:1:5
+  help: the absent value is `none`
+
+b = true and false
+---
+error[E0210]: expected a line break, found `and`
+  --> app/main.stav:1:10
+  help: write `&&`
+
+b = true or false
+---
+error[E0210]: expected a line break, found `or`
+  --> app/main.stav:1:10
+  help: write `||`
+
+b = not true
+---
+error[E0210]: expected a line break, found `true`
+  --> app/main.stav:1:9
+  help: write `!`
+
+n = true ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if true { 1 } else { 2 }`
+
+l = "debug"
+---
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:1:5
+  help: write `debug`, without quotes
+
+n = "80"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+  help: write `80`, without quotes
+
+b = "true"
+---
+error[E0401]: expected `Bool`, found `Str`
+  --> app/main.stav:1:5
+  help: write `true`, without quotes
+
+n = "abc".length()
+---
+error[E0302]: unknown function `length`
+  --> app/main.stav:1:11
+  help: the built-in is `len`
+
+n = "abc".size()
+---
+error[E0302]: unknown function `size`
+  --> app/main.stav:1:11
+  help: the built-in is `len`
+
+n = "abc".count()
+---
+error[E0302]: unknown function `count`
+  --> app/main.stav:1:11
+  help: the built-in is `len`
+
+{
+  "n": 1
+}
+---
+error[E0210]: expected a declaration or a statement, found `{`
+  --> app/main.stav:1:1
+  help: a file is a list of statements, without braces around it
+error[E0210]: expected a declaration or a statement, found `}`
+  --> app/main.stav:3:1
+
+n: 8080 # the port
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: write `n = 8080`
+
+n: 8080,
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+n: 1 + 2
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+n: 
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+n:
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+s: "x"
+---
+error[E0201]: expected `=` or `{` after `s`, found `:`
+  --> app/main.stav:1:2
+  help: write `s = "x"`
+
+s: "a#{1}"
+---
+error[E0201]: expected `=` or `{` after `s`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+"n": 8080
+---
+error[E0201]: expected `=` after the attribute key, found `:`
+  --> app/main.stav:1:4
+  help: write `"n" = 8080`
+
+b: true
+---
+error[E0201]: expected `=` or `{` after `b`, found `:`
+  --> app/main.stav:1:2
+  help: write `b = true`
+
+o: none
+---
+error[E0201]: expected `=` or `{` after `o`, found `:`
+  --> app/main.stav:1:2
+  help: write `o = none`
+
+xs: ["a"]
+---
+error[E0201]: expected `=` or `{` after `xs`, found `:`
+  --> app/main.stav:1:3
+  help: attributes are set with `=`
+
+m = { a: 1 }
+---
+error[E0210]: expected `=`, found `:`
+  --> app/main.stav:1:8
+
+m = { a: 1, b: 2 }
+---
+error[E0210]: expected `=`, found `:`
+  --> app/main.stav:1:8
+error[E0210]: expected `=`, found `:`
+  --> app/main.stav:1:14
+
+m = { "a": 1 }
+---
+error[E0210]: expected `=`, found `:`
+  --> app/main.stav:1:10
+
+s = ''
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `""`
+
+s = 'a b'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"a b"`
+
+s = 'it
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+
+s = 'a' ++ 'b'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"a"`
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:12
+  help: strings use double quotes: `"b"`
+
+s = 'a # b'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+
+s = 'a "b" c'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:13
+
+s = 'a\b'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes
+
+'s' = "x"
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:1
+  help: strings use double quotes: `"s"`
+
+xs = ['a']
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:7
+  help: strings use double quotes: `"a"`
+
+xs = ['a', 'b']
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:7
+  help: strings use double quotes: `"a"`
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:12
+  help: strings use double quotes: `"b"`
+
+s = "#{'x'}"
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:8
+  help: strings use double quotes: `"x"`
+
+l = 'debug'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"debug"`
+
+s = 'x'
+n = "80"
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"x"`
+
+s = 'x
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+
+n = 1
+// text
+---
+error[E0210]: expected a declaration or a statement, found `/`
+  --> app/main.stav:2:1
+  help: comments start with `#`
+
+n = 1 // text
+---
+error[E0210]: expected an expression, found `/`
+  --> app/main.stav:1:8
+
+/ text
+---
+error[E0210]: expected a declaration or a statement, found `/`
+  --> app/main.stav:1:1
+
+/* text */
+---
+error[E0210]: expected a declaration or a statement, found `/`
+  --> app/main.stav:1:1
+
+part_ = part {
+  // text
+}
+---
+error[E0210]: expected a statement, found `/`
+  --> app/main.stav:2:3
+  help: comments start with `#`
+
+type T = Int
+//
+---
+error[E0210]: expected a declaration or a statement, found `/`
+  --> app/main.stav:2:1
+  help: comments start with `#`
+
+s = "a" + "b" + "c"
+---
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Str` and `Str`
+  --> app/main.stav:1:9
+  help: join strings with `++`
+
+n = 1
+s = "#{n}" + 1
+---
+error[E0302]: unknown name `n`
+  --> app/main.stav:2:8
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Str` and `Int`
+  --> app/main.stav:2:12
+
+let a = "x"
+s = a + a
+---
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Str` and `Str`
+  --> app/main.stav:2:7
+  help: join strings with `++`
+
+s = ["a"] + ["b"]
+---
+error[E0401]: `+` needs two `Int` or two `Float` values, found `List<Str>` and `List<Str>`
+  --> app/main.stav:1:11
+
+os = null
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:6
+  help: the absent value is `none`
+
+ol = nil
+---
+error[E0302]: unknown name `nil`, which is not a variant of `Level`
+  --> app/main.stav:1:6
+  help: the absent value is `none`
+
+l = null
+---
+error[E0302]: unknown name `null`, which is not a variant of `Level`
+  --> app/main.stav:1:5
+
+n = null
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:5
+
+n = 1
+xs = null
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:2:6
+
+o = null + 1
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:5
+
+shape = null
+---
+error[E0302]: unknown name `null`, which is not a variant of `Shape`
+  --> app/main.stav:1:9
+
+n = fold([1], 0, fn(a, x) = null)
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:29
+
+b = (true and false)
+---
+error[E0210]: expected `)`, found `and`
+  --> app/main.stav:1:11
+  help: write `&&`
+
+b = true and
+---
+error[E0210]: expected a line break, found `and`
+  --> app/main.stav:1:10
+
+b = 1 < 2 and 2 < 3
+---
+error[E0210]: expected a line break, found `and`
+  --> app/main.stav:1:11
+  help: write `&&`
+
+if true and false { n = 1 }
+---
+error[E0210]: expected `{`, found `and`
+  --> app/main.stav:1:9
+  help: write `&&`
+
+b = not (true)
+---
+error[E0302]: unknown function `not`
+  --> app/main.stav:1:5
+
+b = not 1 < 2
+---
+error[E0210]: expected a line break, found `1`
+  --> app/main.stav:1:9
+  help: write `!`
+
+b = not self.b
+---
+error[E0210]: expected a line break, found `self`
+  --> app/main.stav:1:9
+  help: write `!`
+
+b = !true and not false
+---
+error[E0210]: expected a line break, found `and`
+  --> app/main.stav:1:11
+  help: write `&&`
+
+b = true && not true
+---
+error[E0210]: expected a line break, found `true`
+  --> app/main.stav:1:17
+  help: write `!`
+
+n = true ? 1 : 2 # text
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if true { 1 } else { 2 }`
+
+n = 1 < 2 ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:11
+  help: write `if ... { ... } else { ... }`
+
+s = true ? "a" : "b"
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if ... { ... } else { ... }`
+
+n = true ? (1) : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if ... { ... } else { ... }`
+
+n = true ? 1
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if ... { ... } else { ... }`
+
+n = true ?
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+
+n = (true ? 1 : 2)
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:11
+  help: write `if true { 1 } else { 2 }`
+
+n = self.b ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:12
+  help: write `if ... { ... } else { ... }`
+
+b = true
+n = true ? 1 : 2, s = "x"
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:2:10
+  help: write `if true { 1 } else { 2 }`
+
+n = true ? 1:2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if true { 1 } else { 2 }`
+
+l = true ? debug : info
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if true { debug } else { info }`
+
+l = true ? debug:info
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if ... { ... } else { ... }`
+
+ol = "info"
+---
+error[E0401]: expected `Option<Level>`, found `Str`
+  --> app/main.stav:1:6
+  help: write `info`, without quotes
+
+let debug = 1
+l = "debug"
+---
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:2:5
+  help: write `Level.debug`, without quotes
+
+let debug: Level = info
+l = "debug"
+---
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:2:5
+  help: write `Level.debug`, without quotes
+
+l = true ? "debug" : "info"
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:10
+  help: write `if ... { ... } else { ... }`
+
+l = if true { "debug" } else { "info" }
+---
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:1:15
+  help: write `debug`, without quotes
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:1:32
+  help: write `info`, without quotes
+
+b = self.l == "debug"
+---
+error[E0401]: expected `Level`, found `Str`
+  --> app/main.stav:1:15
+  help: write `debug`, without quotes
+
+n = "-80"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+
+n = "0x1f"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+  help: write `0x1f`, without quotes
+
+n = "1_000"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+  help: write `1_000`, without quotes
+
+f = "1.5"
+---
+error[E0401]: expected `Float`, found `Str`
+  --> app/main.stav:1:5
+  help: write `1.5`, without quotes
+
+o = "80"
+---
+error[E0401]: expected `Option<Int>`, found `Str`
+  --> app/main.stav:1:5
+  help: write `80`, without quotes
+
+w = "5"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+
+b = "false"
+---
+error[E0401]: expected `Bool`, found `Str`
+  --> app/main.stav:1:5
+  help: write `false`, without quotes
+
+b = !"true"
+---
+error[E0401]: expected `Bool`, found `Str`
+  --> app/main.stav:1:6
+  help: write `true`, without quotes
+
+n = "80" # text
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+  help: write `80`, without quotes
+
+n = r"80"
+---
+error[E0401]: expected `Int`, found `Str`
+  --> app/main.stav:1:5
+  help: write `80`, without quotes
+
+let xs1 = [1, 2]
+n = xs1.length()
+---
+error[E0302]: unknown function `length`
+  --> app/main.stav:2:9
+  help: the built-in is `len`
+
+n = { a = 1 }.size()
+---
+error[E0302]: unknown function `size`
+  --> app/main.stav:1:15
+  help: the built-in is `len`
+
+n = toSet([1]).count()
+---
+error[E0302]: unknown function `count`
+  --> app/main.stav:1:16
+  help: the built-in is `len`
+
+n = b"ab".length()
+---
+error[E0302]: unknown function `length`
+  --> app/main.stav:1:11
+  help: the built-in is `len`
+
+n = length("abc")
+---
+error[E0302]: unknown function `length`
+  --> app/main.stav:1:5
+
+n = self.xs.length()
+---
+error[E0302]: unknown function `length`
+  --> app/main.stav:1:13
+  help: the built-in is `len`
+
+
+# text
+{
+  n = 1
+}
+---
+error[E0210]: expected a declaration or a statement, found `{`
+  --> app/main.stav:3:1
+  help: a file is a list of statements, without braces around it
+error[E0210]: expected a declaration or a statement, found `}`
+  --> app/main.stav:5:1
+
+{}
+---
+error[E0210]: expected a declaration or a statement, found `{`
+  --> app/main.stav:1:1
+  help: a file is a list of statements, without braces around it
+
+{ "n": 1 }
+---
+error[E0210]: expected a declaration or a statement, found `{`
+  --> app/main.stav:1:1
+  help: a file is a list of statements, without braces around it
+
+n = 1
+{
+---
+error[E0210]: expected a declaration or a statement, found `{`
+  --> app/main.stav:2:1
+
+n: 0755
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+error[E0106]: number `0755` has a leading zero
+  --> app/main.stav:1:4
+  help: write `0o755` for an octal number, or remove the leading zero
+
+n:
+  8080
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+s: """
+  x
+  """
+---
+error[E0201]: expected `=` or `{` after `s`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+let r = 1
+s = r'x'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:2:6
+  help: strings use double quotes: `"x"`
+
+s = "#{'a}b'"
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:8
+
+s = 'a{b'
+n = 1
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"a{b"`
+
+s = 'it's'
+---
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:5
+  help: strings use double quotes: `"it"`
+error[E0113]: unexpected character `'`
+  --> app/main.stav:1:10
+
+b = not not true
+---
+error[E0210]: expected a line break, found `not`
+  --> app/main.stav:1:9
+  help: write `!`
+
+xs = [true and false]
+---
+error[E0210]: expected a line break, `,` or `]`, found `and`
+  --> app/main.stav:1:12
+  help: write `&&`
+
+s = "#{true and false}"
+---
+error[E0210]: expected `}`, found `and`
+  --> app/main.stav:1:13
+  help: write `&&`
+
+let debug = 1
+ol = "debug"
+---
+error[E0401]: expected `Option<Level>`, found `Str`
+  --> app/main.stav:2:6
+  help: write `Level.debug`, without quotes
+
+s = "a"
+  + "b"
+---
+error[E0210]: expected a declaration or a statement, found `+`
+  --> app/main.stav:2:3
+
+b = self.o == null
+---
+error[E0302]: unknown name `null`
+  --> app/main.stav:1:15
+  help: the absent value is `none`
+
+b: absent
+---
+error[E0201]: expected `=` or `{` after `b`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+n: ./a
+---
+error[E0201]: expected `=` or `{` after `n`, found `:`
+  --> app/main.stav:1:2
+  help: write `n = ./a`
+
+n = [1][0] ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:12
+  help: write `if ... { ... } else { ... }`
+
+shape = "dot"
+---
+error[E0401]: expected `Shape`, found `Str`
+  --> app/main.stav:1:9
+  help: write `dot`, without quotes
+
+x: 1 {
+---
+error[E0201]: expected `=` or `{` after `x`, found `:`
+  --> app/main.stav:1:2
+  help: attributes are set with `=`
+
+let a = 5
+n = a ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:2:7
+  help: write `if a { 1 } else { 2 }`
+
+n = (true ? 1 : 2
+  + 3)
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:11
+  help: write `if ... { ... } else { ... }`
+
+n = 1 ? 2 : 3
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:7
+  help: write `if ... { ... } else { ... }`
+
+s = """
+    x
+  """
+n = true ? 1 : 2
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:4:10
+  help: write `if true { 1 } else { 2 }`
+
+s = "#{true ? 1 : 2}"
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:13
+  help: write `if true { 1 } else { 2 }`
+
+"#{1}": 2
+---
+error[E0201]: expected `=` after the attribute key, found `:`
+  --> app/main.stav:1:7
+  help: attributes are set with `=`
+
+m = { not = 1 }
+b = not true
+---
+error[E0210]: expected a line break, found `true`
+  --> app/main.stav:2:9
+  help: write `!`
+
+xs = [true ? 1 : 2, false ? 3 : 4]
+---
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:12
+  help: write `if true { 1 } else { 2 }`
+error[E0113]: unexpected character `?`
+  --> app/main.stav:1:27
+  help: write `if false { 3 } else { 4 }`

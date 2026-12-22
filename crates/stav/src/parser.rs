@@ -98,15 +98,23 @@ pub fn parse(source: &str) -> Parsed {
     let (lexed, edition) = lex_file(source);
     let mut parser = Parser::new(source, lexed.tokens);
     parser.file();
+    parser.drop_hints_for_bound_words();
     let Parser {
         mut tokens,
         builder,
         diagnostics: syntax_diagnostics,
+        lexical_help,
         ..
     } = parser;
     tokens.pop();
     let tree = builder.finish(source, tokens, edition);
     let mut diagnostics = lexed.diagnostics;
+    for diagnostic in &mut diagnostics {
+        let start = diagnostic.span.start;
+        if let Ok(i) = lexical_help.binary_search_by_key(&start, |(at, _)| *at) {
+            diagnostic.help = Some(lexical_help[i].1.clone());
+        }
+    }
     if edition.is_some() {
         diagnostics.extend(syntax_diagnostics);
     }
@@ -133,7 +141,29 @@ pub(crate) struct Parser<'s> {
     delims: Vec<usize>,
     /// Whether the file has had an item other than `import`.
     past_imports: bool,
+    /// The index one past the last token of the operand or operation parsed
+    /// last.
+    operand_end: Option<usize>,
+    /// The index of the first token of the whole expression parsed last, and
+    /// the index one past its last token.
+    last_expr: Option<(usize, usize)>,
+    /// The index one past the name `not`, when it was the last expression
+    /// without operators.
+    bare_not: Option<usize>,
+    /// Whether the file binds each of [`OPERATOR_WORDS`].
+    bound_words: [bool; OPERATOR_WORDS.len()],
+    /// The help that the parser found for errors of the lexer, by where the
+    /// error starts, in source order.
+    lexical_help: Vec<(usize, String)>,
 }
+
+/// Words written as operators, with the hint for each. The parser gives no
+/// other help with these texts.
+const OPERATOR_WORDS: [(&str, &str); 3] = [
+    ("and", "write `&&`"),
+    ("or", "write `||`"),
+    ("not", "write `!`"),
+];
 
 impl<'s> Parser<'s> {
     fn new(source: &'s str, tokens: Vec<Token>) -> Self {
@@ -151,6 +181,11 @@ impl<'s> Parser<'s> {
             depth: 0,
             delims: Vec::new(),
             past_imports: false,
+            operand_end: None,
+            last_expr: None,
+            bare_not: None,
+            bound_words: [false; OPERATOR_WORDS.len()],
+            lexical_help: Vec::new(),
         }
     }
 
@@ -529,11 +564,102 @@ impl<'s> Parser<'s> {
 
     /// Reports that `what` was expected at the current token.
     fn expected(&mut self, what: &str) {
+        self.expected_with(what, self.operator_hint());
+    }
+
+    fn expected_with(&mut self, what: &str, help: Option<String>) {
         self.unexpected(
             "E0210",
             |found| format!("expected {what}, found {found}"),
-            None,
+            help,
         );
+    }
+
+    /// Returns a hint when an operand ends before the current token and the
+    /// two tokens around that place read as an operator written as a word.
+    fn operator_hint(&self) -> Option<String> {
+        let end = self.operand_end.filter(|&end| end == self.pos)?;
+        let current = self.current_text();
+        let word = if matches!(current, "and" | "or") && self.nth(1).starts_expression() {
+            current
+        } else if self.bare_not == Some(end) && self.current().starts_expression() {
+            "not"
+        } else {
+            return None;
+        };
+        OPERATOR_WORDS
+            .iter()
+            .find(|(name, _)| *name == word)
+            .map(|(_, hint)| (*hint).to_owned())
+    }
+
+    /// Removes the hints about words written as operators when the file
+    /// binds the word, because the word is a name there.
+    fn drop_hints_for_bound_words(&mut self) {
+        for ((_, hint), bound) in OPERATOR_WORDS.into_iter().zip(self.bound_words) {
+            if bound {
+                for diagnostic in &mut self.diagnostics {
+                    if diagnostic.help.as_deref() == Some(hint) {
+                        diagnostic.help = None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Notes that the file binds the name at the current token, when the
+    /// name is a word that others write as an operator.
+    fn note_binding(&mut self) {
+        let name = self.current_text();
+        if let Some(i) = OPERATOR_WORDS.iter().position(|(word, _)| *word == name) {
+            self.bound_words[i] = true;
+        }
+    }
+
+    /// Returns what to write in place of the conditional `a ? b : c` whose
+    /// `?` is the current token. The hint has the whole expression when each
+    /// of its three parts is one token and nothing else belongs to them.
+    fn conditional_hint(&self) -> Option<String> {
+        use TokenKind as T;
+        let (start, end) = self.last_expr.filter(|&(_, end)| end == self.pos)?;
+        let first = self.nth(1);
+        // `x? {` and `x? [` read as a postfix operator, not as a
+        // conditional.
+        if !first.starts_expression() || matches!(first, T::LBrace | T::LBracket) {
+            return None;
+        }
+        let single = |kind| {
+            matches!(
+                kind,
+                T::Ident
+                    | T::Int
+                    | T::Float
+                    | T::Bytes
+                    | T::Path
+                    | T::TrueKw
+                    | T::FalseKw
+                    | T::NoneKw
+            )
+        };
+        let whole = end - start == 1
+            && matches!(self.tokens[start].kind, T::Ident | T::TrueKw | T::FalseKw)
+            && single(first)
+            && self.nth(2) == T::Colon
+            && single(self.nth(3))
+            && matches!(
+                self.nth(4),
+                T::Newline | T::Eof | T::Comma | T::RParen | T::RBracket | T::RBrace
+            );
+        Some(if whole {
+            format!(
+                "write `if {} {{ {} }} else {{ {} }}`",
+                self.text(start),
+                self.text(self.nth_index(1)),
+                self.text(self.nth_index(3))
+            )
+        } else {
+            "write `if ... { ... } else { ... }`".to_owned()
+        })
     }
 
     /// Reports the current token with a message built from its description.
@@ -548,6 +674,12 @@ impl<'s> Parser<'s> {
         let index = self.real_next();
         let token = self.tokens[index];
         if token.kind == TokenKind::Error {
+            if !self.recovering
+                && self.text(index) == "?"
+                && let Some(help) = self.conditional_hint()
+            {
+                self.lexical_help.push((token.span.start, help));
+            }
             self.recovering = true;
             return;
         }

@@ -719,6 +719,13 @@ impl<'p> Checker<'p> {
                     if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_))
             )
         };
+        let no_arguments = base
+            .syntax()
+            .parent()
+            .and_then(|field| field.parent())
+            .and_then(ast::Call::cast)
+            .and_then(ast::Call::args)
+            .is_some_and(|list| list.args().next().is_none());
         let help = if matches!(found, Some(ValueItem::Module(_))) {
             Some(format!(
                 "`{text}` is an import, and a method call names a top-level `fn` or a built-in"
@@ -738,6 +745,13 @@ impl<'p> Checker<'p> {
                 candidates.extend(self.host_fns.method_names(opaque).map(str::to_owned));
             }
             self.did_you_mean(text, candidates.iter().map(String::as_str))
+                .or_else(|| {
+                    (no_arguments
+                        && matches!(text, "length" | "size" | "count")
+                        && self.has_len(ty)
+                        && !names_a_fn("len"))
+                    .then(|| "the built-in is `len`".to_owned())
+                })
         };
         let noun = if opaque.is_some() {
             "method"

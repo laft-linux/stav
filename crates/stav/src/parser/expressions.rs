@@ -42,6 +42,7 @@ impl Parser<'_> {
         if !self.enter() {
             return;
         }
+        let start = self.nth_index(0);
         match self.current() {
             T::LetKw => self.let_expr(no_struct),
             T::FnKw => self.lambda(no_struct),
@@ -50,6 +51,7 @@ impl Parser<'_> {
             T::PartKw => self.part_expr(),
             _ => self.binary(0, no_struct),
         }
+        self.last_expr = Some((start, self.pos));
         self.leave();
     }
 
@@ -84,6 +86,7 @@ impl Parser<'_> {
             self.finish_node();
         }
         self.depth = depth;
+        self.operand_end = Some(self.pos);
     }
 
     /// Parses a unary expression and returns whether it found one.
@@ -222,7 +225,13 @@ impl Parser<'_> {
             {
                 self.struct_lit();
             }
-            T::Ident | T::TypeIdent => self.single(NodeKind::Name),
+            T::Ident | T::TypeIdent => {
+                let not = self.current_text() == "not";
+                self.single(NodeKind::Name);
+                if not {
+                    self.bare_not = Some(self.pos);
+                }
+            }
             T::LetKw | T::FnKw | T::IfKw | T::MatchKw | T::PartKw => {
                 let keyword = self.current_text();
                 let article = if kind == T::IfKw { "an" } else { "a" };
@@ -401,7 +410,7 @@ impl Parser<'_> {
         let mut named: Vec<&str> = Vec::new();
         let mut misplaced = false;
         self.comma_list(opener, T::RParen, "an argument", |p| {
-            if !is_expr_start(p.current()) {
+            if !p.current().starts_expression() {
                 p.expected("an argument");
                 return;
             }
@@ -590,6 +599,9 @@ impl Parser<'_> {
             }
             T::Ident | T::TypeIdent => {
                 let checkpoint = self.checkpoint();
+                if !matches!(self.nth(1), T::Dot | T::LParen) {
+                    self.note_binding();
+                }
                 self.bump();
                 while self.at(T::Dot) && is_name(self.nth(1)) {
                     self.bump();
@@ -615,6 +627,9 @@ impl Parser<'_> {
                             rest = true;
                         } else if is_name(p.current()) {
                             p.start_node(NodeKind::FieldPat);
+                            if p.nth(1) != T::Eq {
+                                p.note_binding();
+                            }
                             p.bump();
                             if p.eat(T::Eq) {
                                 p.pattern();
@@ -642,33 +657,4 @@ fn is_pattern_start(kind: T) -> bool {
     is_name(kind)
         || is_string_start(kind)
         || matches!(kind, T::Int | T::Minus | T::TrueKw | T::FalseKw | T::NoneKw)
-}
-
-fn is_expr_start(kind: T) -> bool {
-    is_name(kind)
-        || is_string_start(kind)
-        || matches!(
-            kind,
-            T::Int
-                | T::Float
-                | T::Bytes
-                | T::Path
-                | T::TrueKw
-                | T::FalseKw
-                | T::NoneKw
-                | T::AbsentKw
-                | T::SymWord
-                | T::SelfKw
-                | T::LBracket
-                | T::LBrace
-                | T::LParen
-                | T::LetKw
-                | T::FnKw
-                | T::IfKw
-                | T::MatchKw
-                | T::PartKw
-                | T::Bang
-                | T::Minus
-                | T::TryKw
-        )
 }

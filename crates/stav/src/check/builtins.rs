@@ -217,6 +217,12 @@ enum Shape {
 }
 
 impl<'p> Checker<'p> {
+    /// Returns whether `len` takes a value of type `ty`.
+    pub(super) fn has_len(&self, ty: TypeId) -> bool {
+        self.types.peel(ty) == TypeId::BYTES
+            || !matches!(self.shape(ty), Shape::Other | Shape::Error)
+    }
+
     fn shape(&self, ty: TypeId) -> Shape {
         match self.types.get(self.types.peel(ty)) {
             Type::Str => Shape::Str,

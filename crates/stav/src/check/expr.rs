@@ -17,8 +17,10 @@ use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
+use crate::lexer::single_token;
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
+use crate::token::TokenKind;
 
 /// The type supplied by the enclosing expression. A hint guides inference
 /// while allowing a method receiver to synthesize its own opaque type.
@@ -120,7 +122,12 @@ impl<'p> Checker<'p> {
                             .with_help("functions, parts and capabilities are not data"),
                         );
                     } else {
-                        self.mismatch(cx.file, e.syntax().span(), exp, ty);
+                        let help = if self.types.is_refined(exp) {
+                            None
+                        } else {
+                            self.quoted_literal_help(cx, e, data_target)
+                        };
+                        self.mismatch_with_help(cx.file, e.syntax().span(), exp, ty, help);
                     }
                 }
                 exp
@@ -138,6 +145,38 @@ impl<'p> Checker<'p> {
             && self.unify(found, expected)
     }
 
+    /// Returns a hint for a string whose text would be a value of the type
+    /// `want` without its quotes.
+    fn quoted_literal_help(&self, cx: &Cx, e: Expr<'p>, want: TypeId) -> Option<String> {
+        let Expr::Str(string) = e else { return None };
+        let text = string.value()?;
+        let unquoted = match self.types.get(want) {
+            Type::Int => single_token(&text) == Some(TokenKind::Int),
+            Type::Float => single_token(&text) == Some(TokenKind::Float),
+            Type::Bool => matches!(text.as_str(), "true" | "false"),
+            Type::Sum(s) => {
+                self.take_suggestion()?;
+                let sum = self.types.sum(*s);
+                let (_, variant) = sum.variant(&text)?;
+                if variant.fields.is_some() {
+                    return None;
+                }
+                let bound = |name: &str| {
+                    cx.lookup(name).is_some() || self.lookup_value(cx.file, name).is_some()
+                };
+                if bound(&text) {
+                    let item = self.lookup_type(cx.file, &sum.name)?;
+                    let named = !bound(&sum.name)
+                        && matches!(self.expand_alias(item), TypeItem::Sum(found) if found == *s);
+                    return named.then(|| format!("write `{}.{text}`, without quotes", sum.name));
+                }
+                true
+            }
+            _ => false,
+        };
+        unquoted.then(|| format!("write `{text}`, without quotes"))
+    }
+
     /// Reports that a value of type `found` is not accepted where
     /// `expected` is.
     pub(super) fn mismatch(
@@ -147,6 +186,17 @@ impl<'p> Checker<'p> {
         expected: TypeId,
         found: TypeId,
     ) {
+        self.mismatch_with_help(file, span, expected, found, None);
+    }
+
+    fn mismatch_with_help(
+        &mut self,
+        file: super::FileId,
+        span: Span,
+        expected: TypeId,
+        found: TypeId,
+        help: Option<String>,
+    ) {
         if self.types.has_error(expected) || self.types.has_error(found) {
             return;
         }
@@ -155,7 +205,8 @@ impl<'p> Checker<'p> {
             self.types.render_plain(self.types.resolve(found)),
         );
         let mut diagnostic =
-            Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"));
+            Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"))
+                .with_optional_help(help);
         if let Some((at, note)) = &self.signature_note
             && *at == span
         {
@@ -769,7 +820,7 @@ impl<'p> Checker<'p> {
             return (TypeId::ERROR, Meaning::Plain);
         }
         if !self.used_too_early(cx, name, span) {
-            self.unknown_name(cx, name, span, want);
+            self.unknown_name(cx, name, span, expected);
         }
         (TypeId::ERROR, Meaning::Plain)
     }
@@ -990,7 +1041,8 @@ impl<'p> Checker<'p> {
         true
     }
 
-    fn unknown_name(&mut self, cx: &Cx, name: &str, span: Span, want: Option<TypeId>) {
+    fn unknown_name(&mut self, cx: &Cx, name: &str, span: Span, expected: Option<TypeId>) {
+        let want = self.look_through(expected);
         let mut candidates: Vec<String> = Vec::new();
         if self.may_suggest() {
             candidates.extend(cx.scope.names().map(str::to_owned));
@@ -1008,7 +1060,13 @@ impl<'p> Checker<'p> {
                 sum.name
             );
         }
-        let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
+        let help = self
+            .did_you_mean(name, candidates.iter().map(String::as_str))
+            .or_else(|| {
+                (matches!(name, "null" | "nil")
+                    && expected.is_some_and(|e| self.types.unwrap_option(e).is_some()))
+                .then(|| "the absent value is `none`".to_owned())
+            });
         self.error(
             cx.file,
             Diagnostic::error("E0302", span, message).with_optional_help(help),
@@ -2635,6 +2693,8 @@ impl<'p> Checker<'p> {
                 } else {
                     "two `Int` or two `Float` values"
                 };
+                let help = (op == BinaryOp::Add && pl == TypeId::STR && pr == TypeId::STR)
+                    .then(|| "join strings with `++`".to_owned());
                 let (l, r) = (self.types.render_plain(l), self.types.render_plain(r));
                 self.error(
                     cx.file,
@@ -2642,7 +2702,8 @@ impl<'p> Checker<'p> {
                         "E0401",
                         span,
                         format!("`{symbol}` needs {what}, found `{l}` and `{r}`"),
-                    ),
+                    )
+                    .with_optional_help(help),
                 );
                 TypeId::ERROR
             }

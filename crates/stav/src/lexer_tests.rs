@@ -537,6 +537,26 @@ fn lone_question_mark_and_ampersand_are_errors() {
 }
 
 #[test]
+fn text_in_single_quotes_on_one_line_is_one_error() {
+    assert_snapshot!(render("'a {' 'b\n'c # '"), @r##"
+    0..5     "'a {'" Error
+    5..6     " " Whitespace
+    6..7     "'" Error
+    7..8     "b" Ident
+    8..9     "\n" Newline
+    9..10    "'" Error
+    10..11   "c" Ident
+    11..12   " " Whitespace
+    12..15   "# '" Comment
+    15..15   "" Eof
+    error[E0113] 0..5: unexpected character `'`
+      help: strings use double quotes: `"a {"`
+    error[E0113] 6..7: unexpected character `'`
+    error[E0113] 9..10: unexpected character `'`
+    "##);
+}
+
+#[test]
 fn comments_run_to_the_end_of_the_line() {
     assert_snapshot!(render("# line\n## doc\n##\n###x\n##x\na # trailing"), @r####"
     0..6     "# line" Comment

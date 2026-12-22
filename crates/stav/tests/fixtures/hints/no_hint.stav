@@ -1,0 +1,189 @@
+type Level = debug | info
+type Shape = dot | circle(r: Int)
+struct Root {
+  n: Int = 0
+  b: Bool = false
+  s: Str = ""
+  o: Option<Int> = none
+  l: Level = info
+  f: Float = 0.0
+  w: Int where 1..=9 = 1
+  ol: Option<Level> = none
+  os: Option<Str> = none
+  shape: Shape = dot
+  xs: List<Str> = []
+  m: Map<Str, Int> = {}
+}
+#- case
+fn not(x: Bool) -> Bool = !x
+b = not(true)
+#- case
+let not = true
+b = not
+#- case
+fn not(x: Bool) -> Bool = !x
+b = not true
+#- case
+let not = true
+b = not true
+#- case
+let null: Option<Int> = none
+o = null
+#- case
+type Maybe = null | some
+struct Q { m: Maybe }
+let q: Q = Q { m = null }
+#- case
+let nil = none
+o = nil
+#- case
+n = "080"
+#- case
+n = "abc"
+#- case
+n = "8 0"
+#- case
+n = " 80"
+#- case
+n = ""
+#- case
+n = "9223372036854775808"
+#- case
+n = "1.5"
+#- case
+f = "1"
+#- case
+b = "yes"
+#- case
+n = "#{80}"
+#- case
+n = """
+  80
+  """
+#- case
+n = 5.size()
+#- case
+let x = 5
+n = x.size()
+#- case
+let x = true
+n = x.length()
+#- case
+l = "warn"
+#- case
+l = "Debug"
+#- case
+shape = "circle"
+#- case
+l = "deb#{1}ug"
+#- case
+let length = 1
+n = "abc".length()
+#- case
+fn count(s: Str) -> Int = 1
+n = "abc".count()
+#- case
+struct S { size: Int }
+let v = S { size = 1 }
+n = v.size()
+#- case
+let and = true
+b = and
+#- case
+n = 1 and
+#- case
+let or = 1
+n = or
+#- case
+n = true
+#- case
+s = 80
+#- case
+s = "x" "y"
+#- case
+b = true andalso false
+#- case
+n = 1 / 2
+#- case
+n = 1 + "a"
+#- case
+n = "a" - "b"
+#- case
+s = "a" * "b"
+#- case
+xs = "a"
+#- case
+os = "x"
+#- case
+n = none
+#- case
+let nul = 1
+n = nil
+#- case
+x = "80"
+#- case
+s = "{"
+#- case
+n = { a = 1 }
+#- case
+a b: 1
+#- case
+o = null()
+#- case
+let and = true
+b = true and false
+#- case
+fn or(a: Bool, b: Bool) -> Bool = a || b
+b = true or false
+#- case
+let Level = 1
+let debug = 1
+l = "debug"
+#- case
+b = true and
+#- case
+n = 1 ? : 2
+#- case
+type T = Int?
+#- case
+n = f(1)? + 2
+#- case
+s = 1.not true
+#- case
+fn len(x: Str) -> Int = 1
+n = "abc".length()
+#- case
+let x = "a" + 1
+#- case
+xs = null
+#- case
+n = 1
+/ / text
+#- case
+b = match true { not => not true }
+#- case
+b = match true { true | not => true and not }
+#- case
+b = match true { not if not => true, not => not true }
+#- case
+let f = fn(
+  not
+) = not true
+#- case
+b = match self.shape { circle(not) => not true, dot => false }
+#- case
+for not in [true] { b = not true }
+#- case
+b = and true
+#- case
+b = self. not true
+#- case
+n = "abc".count("a")
+#- case
+w = "5"
+#- case
+st? { a = 1 }
+#- case
+if f()? { n = 1 }
+#- case
+n = f(1)? [0]

@@ -658,6 +658,16 @@ impl Types {
         id
     }
 
+    /// Returns whether the type has a refinement at its top, or is an
+    /// `Option` whose content has one.
+    pub(crate) fn is_refined(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            Type::Refined(..) => true,
+            Type::Option(inner) => self.is_refined(*inner),
+            _ => false,
+        }
+    }
+
     /// Returns the type without refinements at its top, and the content
     /// type of an `Option` without its refinements.
     pub(crate) fn unwrap_option(&self, id: TypeId) -> Option<TypeId> {

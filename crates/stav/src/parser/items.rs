@@ -1,6 +1,7 @@
 //! Files, declarations, statements and types.
 
 use super::{Parser, is_closer, is_name, is_string_start};
+use crate::lexer::lex;
 use crate::span::Span;
 use crate::syntax::NodeKind;
 use crate::token::TokenKind as T;
@@ -26,6 +27,12 @@ impl Parser<'_> {
             let kind = self.current();
             if kind == T::Eof {
                 break;
+            }
+            if kind == T::LBrace && !after_item {
+                self.expected_with(
+                    "a declaration or a statement",
+                    Some("a file is a list of statements, without braces around it".to_owned()),
+                );
             }
             after_item = true;
             if is_closer(kind) {
@@ -68,10 +75,50 @@ impl Parser<'_> {
             T::ImportKw | T::StructKw | T::TypeKw | T::FnKw => self.declaration(top_level),
             T::Ident if top_level && self.at_opaque_decl() => self.opaque_decl(),
             kind if is_name(kind) || is_string_start(kind) => self.keyed(Keyed::Statement),
-            _ if top_level => self.expected("a declaration or a statement"),
-            _ => self.expected("a statement"),
+            _ => {
+                let what = if top_level {
+                    "a declaration or a statement"
+                } else {
+                    "a statement"
+                };
+                self.expected_with(what, self.comment_hint());
+            }
         }
         self.leave();
+    }
+
+    /// Returns a hint when two slashes stand where a statement starts.
+    fn comment_hint(&self) -> Option<String> {
+        let slash = self.nth_index(0);
+        self.tokens[slash..]
+            .iter()
+            .take(2)
+            .all(|token| token.kind == T::Slash)
+            .then(|| "comments start with `#`".to_owned())
+    }
+
+    /// Returns a hint when a `:` stands where the `=` of the attribute that
+    /// starts at the token `key` belongs. The hint has the whole statement
+    /// when the key is `plain`, without interpolation, and the rest of the
+    /// line is one literal.
+    fn colon_hint(&self, key: usize, plain: bool) -> Option<String> {
+        if !self.at(T::Colon) {
+            return None;
+        }
+        let colon = self.nth_index(0);
+        let first = self.nth_index(1);
+        let last = self.tokens.len() - 1;
+        let end = self.layout.ends[first].max(first + 1).min(last);
+        let next = self.next_index(end);
+        let key = &self.source[self.tokens[key].span.start..self.tokens[colon].span.start];
+        let value = &self.source[self.tokens[colon].span.end..self.tokens[end - 1].span.end];
+        let ends_line = matches!(self.tokens[next].kind, T::Newline | T::Eof);
+        if plain && ends_line && !value.contains('\n') && is_literal(value.trim_start()) {
+            let (key, value) = (key.trim_end(), value.trim_start());
+            Some(format!("write `{key} = {value}`"))
+        } else {
+            Some("attributes are set with `=`".to_owned())
+        }
     }
 
     fn declaration(&mut self, top_level: bool) {
@@ -325,6 +372,7 @@ impl Parser<'_> {
             self.bump();
             self.bump();
         }
+        self.note_binding();
         self.name("a function name");
         self.type_param_list();
         if self.at(T::LParen) {
@@ -447,6 +495,7 @@ impl Parser<'_> {
             let message = format!("expected a name, found symbol word `{text}`");
             self.error("E0206", self.current_span(), message, help);
         }
+        self.note_binding();
         self.bump();
     }
 
@@ -510,8 +559,10 @@ impl Parser<'_> {
 
     /// Parses the one or two names after `for`.
     pub(super) fn loop_names(&mut self) {
+        self.note_binding();
         self.name("a name");
         if self.eat(T::Comma) {
+            self.note_binding();
             self.name("a name");
         }
     }
@@ -618,13 +669,13 @@ impl Parser<'_> {
                     self.unexpected(
                         "E0201",
                         |found| format!("expected `=` or `{{` after `{name}`, found {found}"),
-                        None,
+                        self.colon_hint(first, true),
                     );
                 } else {
                     self.unexpected(
                         "E0201",
                         |found| format!("expected `=` after the attribute key, found {found}"),
-                        None,
+                        self.colon_hint(first, interpolation.is_none()),
                     );
                 }
                 self.start_node_at(checkpoint, NodeKind::Error);
@@ -805,4 +856,21 @@ impl Parser<'_> {
             self.expected("a number");
         }
     }
+}
+
+/// Returns whether `text` is one valid literal of a value, without
+/// interpolation.
+fn is_literal(text: &str) -> bool {
+    let lexed = lex(text);
+    let mut kinds = lexed.tokens.iter().map(|token| token.kind);
+    let literal = match kinds.next() {
+        Some(T::StrStart | T::RawStrStart) => {
+            kinds.all(|kind| matches!(kind, T::StrText | T::StrEscape | T::StrEnd | T::Eof))
+        }
+        Some(T::Int | T::Float | T::Bytes | T::Path | T::TrueKw | T::FalseKw | T::NoneKw) => {
+            kinds.eq([T::Eof])
+        }
+        _ => false,
+    };
+    literal && lexed.diagnostics.is_empty()
 }

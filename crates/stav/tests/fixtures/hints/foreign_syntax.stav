@@ -1,0 +1,320 @@
+type Level = debug | info
+type Shape = dot | circle(r: Int)
+struct Root {
+  n: Int = 0
+  b: Bool = false
+  s: Str = ""
+  o: Option<Int> = none
+  l: Level = info
+  f: Float = 0.0
+  w: Int where 1..=9 = 1
+  ol: Option<Level> = none
+  os: Option<Str> = none
+  shape: Shape = dot
+  xs: List<Str> = []
+  m: Map<Str, Int> = {}
+}
+#- case
+n: 8080
+#- case
+s = 'x'
+#- case
+// text
+#- case
+s = "a" + "b"
+#- case
+o = null
+#- case
+o = nil
+#- case
+b = true and false
+#- case
+b = true or false
+#- case
+b = not true
+#- case
+n = true ? 1 : 2
+#- case
+l = "debug"
+#- case
+n = "80"
+#- case
+b = "true"
+#- case
+n = "abc".length()
+#- case
+n = "abc".size()
+#- case
+n = "abc".count()
+#- case
+{
+  "n": 1
+}
+#- case
+n: 8080 # the port
+#- case
+n: 8080,
+#- case
+n: 1 + 2
+#- case
+n: 
+#- case
+n:
+#- case
+s: "x"
+#- case
+s: "a#{1}"
+#- case
+"n": 8080
+#- case
+b: true
+#- case
+o: none
+#- case
+xs: ["a"]
+#- case
+m = { a: 1 }
+#- case
+m = { a: 1, b: 2 }
+#- case
+m = { "a": 1 }
+#- case
+s = ''
+#- case
+s = 'a b'
+#- case
+s = 'it
+#- case
+s = 'a' ++ 'b'
+#- case
+s = 'a # b'
+#- case
+s = 'a "b" c'
+#- case
+s = 'a\b'
+#- case
+'s' = "x"
+#- case
+xs = ['a']
+#- case
+xs = ['a', 'b']
+#- case
+s = "#{'x'}"
+#- case
+l = 'debug'
+#- case
+s = 'x'
+n = "80"
+#- case
+s = 'x
+#- case
+n = 1
+// text
+#- case
+n = 1 // text
+#- case
+/ text
+#- case
+/* text */
+#- case
+part_ = part {
+  // text
+}
+#- case
+type T = Int
+//
+#- case
+s = "a" + "b" + "c"
+#- case
+n = 1
+s = "#{n}" + 1
+#- case
+let a = "x"
+s = a + a
+#- case
+s = ["a"] + ["b"]
+#- case
+os = null
+#- case
+ol = nil
+#- case
+l = null
+#- case
+n = null
+#- case
+n = 1
+xs = null
+#- case
+o = null + 1
+#- case
+shape = null
+#- case
+n = fold([1], 0, fn(a, x) = null)
+#- case
+b = (true and false)
+#- case
+b = true and
+#- case
+b = 1 < 2 and 2 < 3
+#- case
+if true and false { n = 1 }
+#- case
+b = not (true)
+#- case
+b = not 1 < 2
+#- case
+b = not self.b
+#- case
+b = !true and not false
+#- case
+b = true && not true
+#- case
+n = true ? 1 : 2 # text
+#- case
+n = 1 < 2 ? 1 : 2
+#- case
+s = true ? "a" : "b"
+#- case
+n = true ? (1) : 2
+#- case
+n = true ? 1
+#- case
+n = true ?
+#- case
+n = (true ? 1 : 2)
+#- case
+n = self.b ? 1 : 2
+#- case
+b = true
+n = true ? 1 : 2, s = "x"
+#- case
+n = true ? 1:2
+#- case
+l = true ? debug : info
+#- case
+l = true ? debug:info
+#- case
+ol = "info"
+#- case
+let debug = 1
+l = "debug"
+#- case
+let debug: Level = info
+l = "debug"
+#- case
+l = true ? "debug" : "info"
+#- case
+l = if true { "debug" } else { "info" }
+#- case
+b = self.l == "debug"
+#- case
+n = "-80"
+#- case
+n = "0x1f"
+#- case
+n = "1_000"
+#- case
+f = "1.5"
+#- case
+o = "80"
+#- case
+w = "5"
+#- case
+b = "false"
+#- case
+b = !"true"
+#- case
+n = "80" # text
+#- case
+n = r"80"
+#- case
+let xs1 = [1, 2]
+n = xs1.length()
+#- case
+n = { a = 1 }.size()
+#- case
+n = toSet([1]).count()
+#- case
+n = b"ab".length()
+#- case
+n = length("abc")
+#- case
+n = self.xs.length()
+#- case
+
+# text
+{
+  n = 1
+}
+#- case
+{}
+#- case
+{ "n": 1 }
+#- case
+n = 1
+{
+#- case
+n: 0755
+#- case
+n:
+  8080
+#- case
+s: """
+  x
+  """
+#- case
+let r = 1
+s = r'x'
+#- case
+s = "#{'a}b'"
+#- case
+s = 'a{b'
+n = 1
+#- case
+s = 'it's'
+#- case
+b = not not true
+#- case
+xs = [true and false]
+#- case
+s = "#{true and false}"
+#- case
+let debug = 1
+ol = "debug"
+#- case
+s = "a"
+  + "b"
+#- case
+b = self.o == null
+#- case
+b: absent
+#- case
+n: ./a
+#- case
+n = [1][0] ? 1 : 2
+#- case
+shape = "dot"
+#- case
+x: 1 {
+#- case
+let a = 5
+n = a ? 1 : 2
+#- case
+n = (true ? 1 : 2
+  + 3)
+#- case
+n = 1 ? 2 : 3
+#- case
+s = """
+    x
+  """
+n = true ? 1 : 2
+#- case
+s = "#{true ? 1 : 2}"
+#- case
+"#{1}": 2
+#- case
+m = { not = 1 }
+b = not true
+#- case
+xs = [true ? 1 : 2, false ? 3 : 4]

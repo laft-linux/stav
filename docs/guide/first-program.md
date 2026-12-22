@@ -60,6 +60,8 @@ error[E0401]: expected `Int`, found `Str`
   │
 7 │ port = "8080"
   │        ^^^^^^
+  │
+  = help: write `8080`, without quotes
 ```
 
 Stav reports the error before it evaluates anything. Nothing is printed on standard output, and the command exits with status 1. Every diagnostic has a code, here `E0401`, and the [error code index](../reference/error-codes) explains each one.
