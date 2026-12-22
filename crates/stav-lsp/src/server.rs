@@ -129,6 +129,8 @@ struct Document {
     /// build, compared with 0.209 s for one spelling.
     reserved_paths: OnceCell<Option<PackageBufferPaths>>,
     text: String,
+    /// The version that the editor gave `text`, if it gave one.
+    version: Option<i64>,
     analysis: Option<Analysis>,
     /// Package document links from the last selected analysis survive unrelated buffer edits.
     package_targets: BTreeSet<PathBuf>,
@@ -424,7 +426,8 @@ impl Server {
     }
 
     /// Publishes the diagnostics of every document that changed since they
-    /// were last published.
+    /// were last published, in the order of their URIs, with the version of
+    /// the text that they describe.
     pub fn diagnostics(&mut self) -> Vec<Value> {
         let stale = std::mem::take(&mut self.stale);
         stale
@@ -434,10 +437,14 @@ impl Server {
                     true => self.document_diagnostics(&uri),
                     false => Vec::new(),
                 };
+                let mut params = json!({"uri": uri, "diagnostics": items});
+                if let Some(version) = self.documents.get(&uri).and_then(|doc| doc.version) {
+                    params["version"] = json!(version);
+                }
                 json!({
                     "jsonrpc": "2.0",
                     "method": "textDocument/publishDiagnostics",
-                    "params": {"uri": uri, "diagnostics": items},
+                    "params": params,
                 })
             })
             .collect()
@@ -482,6 +489,7 @@ impl Server {
                         buffer_key: OnceCell::new(),
                         reserved_paths: OnceCell::new(),
                         text: text.to_owned(),
+                        version: params["textDocument"]["version"].as_i64(),
                         analysis: None,
                         package_targets: BTreeSet::new(),
                     },
@@ -493,7 +501,11 @@ impl Server {
                     .as_array()
                     .and_then(|changes| changes.last())
                     .and_then(|change| change["text"].as_str());
-                if let (Some(text), Some(document)) = (text, self.documents.get_mut(&uri)) {
+                let Some(document) = self.documents.get_mut(&uri) else {
+                    return Vec::new();
+                };
+                document.version = params["textDocument"]["version"].as_i64();
+                if let Some(text) = text {
                     document.text = text.to_owned();
                     document.package_targets.clear();
                     self.changed(uri, false);

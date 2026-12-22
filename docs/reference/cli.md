@@ -702,7 +702,7 @@ A dependency that cannot be downloaded or unpacked, an archive without a package
 
 It gives every open document:
 
-- **Diagnostics**, 150 ms after the last change: syntax errors, type errors, warnings and, for a configuration, the errors of evaluating it. The editor's evaluation stops after 2000000 steps, a twenty-fifth of what `stav eval` allows, so that a heavy configuration does not slow every keystroke; such a document shows a hint instead of its evaluation errors. A document that fails to load or parse shows only those failures, because what the checker would add then is mostly their consequence.
+- **Diagnostics**, 150 ms after the last change: syntax errors, type errors, warnings and, for a configuration, the errors of evaluating it. The editor's evaluation stops after 2000000 steps, a twenty-fifth of what `stav eval` allows, so that a heavy configuration does not slow every keystroke; such a document shows a hint instead of its evaluation errors. A document that fails to load or parse shows only those failures, because what the checker would add then is mostly their consequence. Published diagnostics carry the version of the text that they describe.
 - **Hover** with the type and doc comment of a name, at its uses and where it is declared.
 - **Go to definition**, also into imported files, part files, standard modules and the files of packages.
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.

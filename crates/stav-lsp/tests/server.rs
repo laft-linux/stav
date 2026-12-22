@@ -152,6 +152,53 @@ fn diagnostics_are_published_for_a_changed_document() {
 }
 
 #[test]
+fn diagnostics_carry_the_version_of_the_text_they_describe() {
+    let dir = Dir::new();
+    let wrong = "struct Root { n: Int = \"1\" }\n";
+    let right = "struct Root { n: Int = 1 }\n";
+    let path = dir.file("main.stav", wrong);
+    let mut server = initialized(json!({}));
+    let mut published_after = |message: Value| {
+        server.handle(&message);
+        let published = server.diagnostics();
+        assert_eq!(published.len(), 1);
+        let params = &published[0]["params"];
+        let codes: Vec<Value> = params["diagnostics"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|item| item["code"].clone())
+            .collect();
+        (params.get("version").cloned(), codes)
+    };
+    assert_eq!(
+        published_after(did_open(&path, wrong)),
+        (Some(json!(1)), vec![json!("E0401")])
+    );
+    assert_eq!(
+        published_after(did_change(&path, 5, right)),
+        (Some(json!(5)), vec![])
+    );
+    let unversioned = json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri(&path), "version": null}, "contentChanges": [{"text": wrong}]}});
+    assert_eq!(published_after(unversioned), (None, vec![json!("E0401")]));
+    let close = json!({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri(&path)}}});
+    assert_eq!(published_after(close), (None, vec![]));
+}
+
+#[test]
+fn a_change_without_content_moves_the_version_of_waiting_diagnostics() {
+    let dir = Dir::new();
+    let text = "struct Root {}\n";
+    let path = dir.file("main.stav", text);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, text);
+    server.handle(&json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": uri(&path), "version": 2}, "contentChanges": []}}));
+    let published = server.diagnostics();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["params"]["version"], 2);
+}
+
+#[test]
 fn an_independent_edit_publishes_only_the_changed_document() {
     let dir = Dir::new();
     let mut server = initialized(json!({}));
