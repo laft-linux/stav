@@ -2212,10 +2212,10 @@ error[E0503]: `Data` values of different shapes for `settings`
 4 │ settings = ["a", "b"]
   │            ---------- a list (plain)
   │
-  = help: a higher priority contribution replaces the others: mark one with `force(...)`, or the others with `default(...)`
+  = help: keep one of them, or mark the one that should win with `force(...)`
 ```
 
-Give one of them a higher priority. A `force(...)` or `default(...)` resolves every conflict of this kind.
+Keep one of them, or give one a higher priority than the others, as the help says. Two values marked with `exact(...)` have no higher priority left, so one of them has to go.
 
 ### E0504
 

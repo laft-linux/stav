@@ -1229,7 +1229,7 @@ replaced = force(["a", "list"])
 }
 ```
 
-Winners of different shapes at equal priority are [`E0503`](/reference/error-codes#e0503). A higher priority contribution replaces lower ones whatever their shape, as `replaced` shows, so `force(...)` or `default(...)` resolves every such conflict.
+Winners of different shapes at equal priority are [`E0503`](/reference/error-codes#e0503). A higher priority contribution replaces lower ones whatever their shape, as `replaced` shows, so marking one plain winner with `force(...)` resolves such a conflict.
 
 <!-- file: data-conflict.stav -->
 
@@ -1253,7 +1253,7 @@ error[E0503]: `Data` values of different shapes for `settings`
 4 │ settings = ["a", "list"]
   │            ------------- a list (plain)
   │
-  = help: a higher priority contribution replaces the others: mark one with `force(...)`, or the others with `default(...)`
+  = help: keep one of them, or mark the one that should win with `force(...)`
 ```
 
 ## Order

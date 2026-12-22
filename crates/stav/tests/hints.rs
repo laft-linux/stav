@@ -406,6 +406,53 @@ fn the_help_of_a_conflict_names_no_priority_that_may_not_settle_it() {
 }
 
 #[test]
+fn the_help_of_values_that_cannot_merge_names_only_a_priority_that_settles_it() {
+    let schema = "type Mode = off(a: Int = 0) | on(b: Int = 80)\n\
+        struct Root { d: Data = none, m: Mode = off() }\n";
+    let one_block = "keep the blocks of one variant, or select the variant with `force(...)`";
+    for (text, code, help) in [
+        ("d = [1]\nd = 2", "E0503", RAISE_PLAIN),
+        ("d = { a = 1 }\nd = [1]", "E0503", RAISE_PLAIN),
+        ("d = default([1])\nd = default(2)", "E0503", RAISE_DEFAULT),
+        ("d = force([1])\nd = force(2)", "E0503", RAISE_FORCE),
+        ("d = force({ a = 1 })\nd = force(2)", "E0503", KEEP),
+        ("d = exact([1])\nd = exact(2)", "E0503", KEEP),
+        ("d = { a = [1] }\nd = { a = 2 }", "E0503", KEEP),
+        ("let force = 1\nd = [force]\nd = 2", "E0503", KEEP),
+        ("m off {}\nm on {}", "E0502", one_block),
+        ("m = force(off())\nm = force(on())", "E0501", KEEP),
+    ] {
+        let text = format!("{schema}{text}\n");
+        assert_eq!(outcome(&text), Err((code, Some(help.to_owned()))), "{text}");
+    }
+    for (text, value) in [
+        (
+            "d = [1]\nd = force(2)",
+            "{\"d\":2,\"m\":{\"off\":{\"a\":0}}}",
+        ),
+        (
+            "d = { a = 1 }\nd = force([1])",
+            "{\"d\":[1],\"m\":{\"off\":{\"a\":0}}}",
+        ),
+        (
+            "d = default([1])\nd = 2",
+            "{\"d\":2,\"m\":{\"off\":{\"a\":0}}}",
+        ),
+        (
+            "d = force([1])\nd = exact(2)",
+            "{\"d\":2,\"m\":{\"off\":{\"a\":0}}}",
+        ),
+        (
+            "m off {}\nm on {}\nm = force(on())",
+            "{\"d\":null,\"m\":{\"on\":{\"b\":80}}}",
+        ),
+    ] {
+        let text = format!("{schema}{text}\n");
+        assert_eq!(outcome(&text).as_deref(), Ok(value), "{text}");
+    }
+}
+
+#[test]
 fn the_smallest_int_names_its_expression() {
     let schema = "struct Root { n: Int = 0, b: Bool = false }\n";
     let largest = "the largest integer is 9223372036854775807";

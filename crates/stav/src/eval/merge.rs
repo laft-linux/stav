@@ -2862,7 +2862,7 @@ impl<'c> Eval<'c> {
             ),
             "E0503" => (
                 format!("`Data` values of different shapes for `{path}`"),
-                "a higher priority contribution replaces the others: mark one with `force(...)`, or the others with `default(...)`",
+                self.conflict_help(n, ids, keys.is_empty()),
             ),
             _ => (
                 format!("conflicting values for `{path}`"),
