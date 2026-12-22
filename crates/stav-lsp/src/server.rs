@@ -1189,16 +1189,21 @@ impl Server {
     /// file at `path`: the one opened under the file's own name, or the first
     /// that was opened under a link to it.
     fn supplier(&self, path: &Path) -> Option<(&str, &str)> {
-        let key = buffer_key(path)?;
+        self.supplier_of_key(&buffer_key(path)?)
+    }
+
+    /// Returns what [`Server::supplier`] does, for the file whose buffer has
+    /// the key `key`.
+    fn supplier_of_key(&self, key: &Path) -> Option<(&str, &str)> {
         let open = |matches: &dyn Fn(&Document, &Path) -> bool| {
             self.documents
                 .iter()
                 .find(|(_, doc)| doc.buffer_key().is_some_and(|other| matches(doc, other)))
         };
-        open(&|doc, other| other == key && doc.path.as_deref() == Some(&key))
+        open(&|doc, other| other == key && doc.path.as_deref() == Some(key))
             .or_else(|| open(&|_, other| other == key))
             .or_else(|| {
-                open(&|_, other| may_name_one_entry(other, &key) && same_logical_entry(other, &key))
+                open(&|_, other| may_name_one_entry(other, key) && same_logical_entry(other, key))
             })
             .map(|(uri, doc)| (uri.as_str(), doc.text.as_str()))
     }
@@ -1351,14 +1356,18 @@ impl Server {
             let stored = OnceCell::new();
             let mut found_entry = false;
             for (candidate, regular) in candidates {
-                match candidate.file_name().filter(|_| regular) {
+                let key = match candidate.file_name().filter(|_| regular) {
                     Some(name) => {
                         let dir = stored.get_or_init(|| stored_path(&real(dir)));
-                        self.reads.insert_key(dir.join(name));
+                        Some(dir.join(name))
                     }
+                    None => buffer_key(&candidate),
+                };
+                match &key {
+                    Some(key) => self.reads.insert_key(key.clone()),
                     None => self.reads.insert(&candidate),
                 }
-                let Some(source) = self.source_of(&candidate) else {
+                let Some(source) = self.source_of(&candidate, key.as_deref()) else {
                     continue;
                 };
                 let Some(analysis) = check(&candidate, &source) else {
@@ -1457,13 +1466,9 @@ impl Server {
     /// Returns the text of the file at `path`: the editor's when it is
     /// open, else the file's when it is a regular file small enough to be
     /// a source.
-    fn source_of(&self, path: &Path) -> Option<String> {
-        if let Some(document) = self
-            .documents
-            .values()
-            .find(|d| d.file_path() == Some(path))
-        {
-            return Some(document.text.clone());
+    fn source_of(&self, path: &Path, key: Option<&Path>) -> Option<String> {
+        if let Some((_, text)) = key.and_then(|key| self.supplier_of_key(key)) {
+            return Some(text.to_owned());
         }
         interface::read_limited(path, stav::MAX_SOURCE_LEN as u64).ok()
     }
@@ -1471,13 +1476,18 @@ impl Server {
     /// Returns the loader of a root: the open documents from the editor,
     /// and every other file from disk.
     fn overlay(&self, document: OpenProgram<'_>) -> Overlay {
-        let open = self
-            .documents
-            .iter()
-            .filter(|(uri, _)| uri.as_str() != document.uri)
-            .filter_map(|(_, doc)| Some((doc.buffer_key()?.to_owned(), doc.text.clone())))
-            .chain(buffer_key(document.stored).map(|key| (key, document.text.to_owned())))
-            .collect();
+        let mut open = BTreeMap::new();
+        for doc in self.documents.values() {
+            let Some(key) = doc.buffer_key() else {
+                continue;
+            };
+            if doc.path.as_deref() == Some(key) || !open.contains_key(key) {
+                open.insert(key.to_owned(), doc.text.clone());
+            }
+        }
+        if let Some(key) = buffer_key(document.stored) {
+            open.insert(key, document.text.to_owned());
+        }
         Overlay {
             disk: DiskLoader {
                 std_dir: self.options.std_dir.clone(),

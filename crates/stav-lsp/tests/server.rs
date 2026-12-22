@@ -500,6 +500,56 @@ fn a_file_that_only_a_query_read_refreshes_nothing() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_entry_open_under_a_linked_name_is_read_from_its_buffer() {
+    use std::os::unix::fs::symlink;
+
+    let entry = "struct Root { port: Int }\ninclude \"./part.stav\"\n";
+    let part = "port = \"x\"\n";
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("app")).expect("the directory is created");
+    symlink("app", dir.0.join("linked")).expect("the link is created");
+    dir.file("app/main.stav", "let x = 1\n");
+    let path = dir.file("app/part.stav", part);
+    let mut server = initialized(json!({}));
+    open(&mut server, &dir.0.join("linked/main.stav"), entry);
+    open(&mut server, &path, part);
+    assert_eq!(published(&mut server, &path)[0]["code"], "E0401");
+
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("app/entries")).expect("the directory is created");
+    let target = dir.file("app/entries/main.stav", "let x = 1\n");
+    symlink("entries/main.stav", dir.0.join("app/main.stav")).expect("the link is created");
+    let path = dir.file("app/part.stav", part);
+    let mut server = initialized(json!({}));
+    open(&mut server, &target, entry);
+    open(&mut server, &path, part);
+    assert_eq!(published(&mut server, &path)[0]["code"], "E0401");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_open_under_two_names_is_read_from_the_buffer_of_its_own_name() {
+    use std::os::unix::fs::symlink;
+
+    let entry = "struct Root { port: Int }\ninclude \"./part.stav\"\n";
+    let dir = Dir::new();
+    fs::create_dir(dir.0.join("app")).expect("the directory is created");
+    symlink("app", dir.0.join("linked")).expect("the link is created");
+    let main = dir.file("app/main.stav", entry);
+    let part = dir.file("app/part.stav", "port = 1\n");
+    let mut server = initialized(json!({}));
+    open(&mut server, &part, "port = 2\n");
+    open(
+        &mut server,
+        &dir.0.join("linked/part.stav"),
+        "port = \"x\"\n",
+    );
+    open(&mut server, &main, entry);
+    assert_eq!(published(&mut server, &main), json!([]));
+}
+
 #[test]
 fn files_that_read_each_other_are_refreshed_once() {
     let dir = Dir::new();
