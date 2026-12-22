@@ -56,3 +56,10 @@ unimplemented = "warn"
 unwrap_used = "warn"
 undocumented_unsafe_blocks = "warn"
 print_stdout = "warn"
+
+# How an application that cares about its speed builds, for the budget test of
+# the data reader.
+[profile.budget]
+inherits = "release"
+lto = true
+codegen-units = 1

@@ -215,4 +215,6 @@ A program that embeds Stav receives diagnostics as a `stav::Diagnostics` value. 
 - `has_errors()` tells whether at least one diagnostic is an error, and `file_name(...)` and `source(...)` return the name and text of a file.
 - Its `Display` form writes each diagnostic as a line `error[CODE]: message`, followed by indented lines for the location as `--> file:line:column`, each label, each note and the help.
 
+A `DataReader` reports no diagnostics when it refuses a document. Its `read` returns a `stav::DataError`, which has one message and one span and no code, as [reading data documents](/guide/embedding#read-data-documents) describes.
+
 [Embedding in Rust](/guide/embedding) shows a complete host that checks, evaluates and reports diagnostics.

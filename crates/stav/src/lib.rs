@@ -51,6 +51,10 @@
 //!
 //! # Other entry points
 //!
+//! [`Checked::data_reader`] prepares a [`DataReader`], which reads the
+//! documents that [`Checked::render_stav`] writes into Rust types without
+//! evaluating them.
+//!
 //! [`lex`] splits source text into tokens, [`parse`] builds a lossless
 //! [`SyntaxTree`] with a typed view in [`ast`], and [`format()`] lays source
 //! text out in its canonical form.

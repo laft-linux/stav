@@ -179,7 +179,7 @@ assert_eq!(evaluated.to_canonical_json().unwrap_err().path, path);
 
 Every writer takes the [edition](/reference/editions) of the file that its text goes into as its last argument and writes text that means the value in that edition. A host that replaces a file passes the edition that `stav::edition` reads from it, and a host that writes a new file passes the edition it chooses, usually `Edition::FIRST` until it moves its files to a newer one. `render_stav` and `render_stav_source` start a document of a later edition with its `#! edition` directive and check it under that edition. `render_stav_at` writes no directive, because its text goes into a file whose directive already stands. A field name that the edition reads as a keyword is written as a quoted key, such as `"name" = 1`, and so is the label of a block. So is a payload field that a block of its variant assigns, such as `md on { "name" = 1 }`. A name that the edition reserves where the text cannot quote it, such as a variant, a payload field of a variant call, or a field or payload field written as a block, is [E0807](/reference/error-codes#e0807).
 
-Use `checked.render_stav(destination, value, &limits, edition)` for data that a program writes and rereads, such as a lock file. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
+Use `checked.render_stav(destination, value, &limits, edition)` for data that a program writes and rereads, such as a lock file. [A data reader](#read-data-documents) reads such a document back without an evaluation. Supply the complete root value. The method returns the source text only after checking that it evaluates to the supplied value. Verification uses the sources, implicit parts and host registrations captured at check time.
 
 The renderer writes `Bytes` using the same [canonical byte literal](/reference/lexical-structure#byte-literals) as `stav fmt`. Even 1 MiB of arbitrary bytes needs at most 1,398,109 bytes for the literal, including its prefix and quotes. The 4 MiB source limit applies to the whole formatted document, including keys, indentation and line breaks. If the document would be too large, rendering returns a diagnostic naming the field and limit before producing any output.
 
@@ -220,6 +220,132 @@ A field with a host symbol type uses a word when the type accepts words and the 
 A missing hidden default, a reference, a `FnName` type or a path from another import root produces [E0807](/reference/error-codes#e0807).
 
 A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
+
+### Read data documents
+
+An application that keeps its own state in Stav, such as a lock file or the sessions of an editor, writes the file with `render_stav` and reads it back often. `checked.data_reader(edition)` prepares a `DataReader` for such documents. It checks a document against the schema and deserializes it into a Rust type in one pass over the text, without checking and evaluating it as a program. In an optimized build, a read takes at most twice the time and the memory that reading the same data from compact JSON takes, which a test of the crate measures on three kinds of data.
+
+Prepare the reader once for each schema and keep it. It takes the schema from the prelude and nothing from the entry files, it can be shared between threads, and it outlives the checked program. The same checked program writes the documents:
+
+```rust
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::path::Path;
+
+use serde::Deserialize;
+use stav::{Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source, Value};
+
+const SCHEMA: &str = r#"
+struct Session {
+  file: Str where nonEmpty
+  line: Int where 1.. = 1
+}
+
+struct State {
+  theme:    Str = "dark"
+  sessions: Map<Str, Session> = {}
+}
+"#;
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Session {
+    file: String,
+    line: u32,
+}
+
+#[derive(Deserialize)]
+struct State {
+    theme: String,
+    sessions: BTreeMap<String, Session>,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut host = Host::new(MemoryLoader::new().with_file("state/empty.stav", ""));
+    host.prelude.push(Source::new("schema.stav", SCHEMA));
+    let entries = vec!["state/empty.stav".into()];
+    let root = RootSpec::new("State", entries, vec![ImportRoot::new("state")]);
+    let schema = stav::check(&host, &root)?;
+    let reader = schema.data_reader(Edition::FIRST)?;
+
+    let session = Value::Struct {
+        name: "Session".to_owned(),
+        fields: vec![
+            ("file".to_owned(), Value::Str("notes.txt".to_owned())),
+            ("line".to_owned(), Value::Int(12)),
+        ],
+    };
+    let state = Value::Struct {
+        name: "State".to_owned(),
+        fields: vec![
+            ("theme".to_owned(), Value::Str("light".to_owned())),
+            ("sessions".to_owned(), Value::Map(vec![("main".to_owned(), session)])),
+        ],
+    };
+    let destination = Path::new("state/state.stav");
+    let text = schema.render_stav(destination, &state, &Limits::default(), Edition::FIRST)?;
+
+    let state: State = reader.read(&text)?;
+    assert_eq!(state.theme, "light");
+    assert_eq!(state.sessions["main"].file, "notes.txt");
+    assert_eq!(state.sessions["main"].line, 12);
+    Ok(())
+}
+```
+
+The library does no I/O here either, so the application stores `text` and loads it again. Replace the file as a whole: write a new file beside it and rename it over the old one. A document that was cut short can still read, because a cut between two root fields leaves a valid document when the missing fields have defaults, and a cut inside the last number leaves a shorter number.
+
+A field that a document omits has its declared default, and an `Option` without a default is `none`. A document that was written before the schema gained a field with a default therefore still reads.
+
+One bad entry of a map does not have to lose the others. Read the values of the map as `Lenient`, and an entry that breaks the schema or does not fit the Rust type becomes `Lenient::Refused` with the reason, while the reader goes on with the next one:
+
+```rust
+# use std::collections::BTreeMap;
+# use serde::Deserialize;
+# use stav::{Edition, Host, ImportRoot, MemoryLoader, RootSpec, Source};
+# const SCHEMA: &str = "struct Session { file: Str where nonEmpty, line: Int where 1.. = 1 }\nstruct State { sessions: Map<Str, Session> = {} }\n";
+# #[derive(Debug, PartialEq, Deserialize)]
+# struct Session {
+#     file: String,
+#     line: u32,
+# }
+use stav::Lenient;
+
+#[derive(Deserialize)]
+struct State {
+    sessions: BTreeMap<String, Lenient<Session>>,
+}
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let mut host = Host::new(MemoryLoader::new().with_file("state/empty.stav", ""));
+# host.prelude.push(Source::new("schema.stav", SCHEMA));
+# let root = RootSpec::new("State", vec!["state/empty.stav".into()], vec![ImportRoot::new("state")]);
+# let reader = stav::check(&host, &root)?.data_reader(Edition::FIRST)?;
+let text = r#"sessions = exact({
+  "draft" = { file = "draft.txt", line = 0 },
+  "main" = { file = "notes.txt", line = 12 },
+})
+"#;
+let state: State = reader.read(text)?;
+for (name, session) in &state.sessions {
+    match session {
+        Lenient::Valid(session) => println!("{name}: {}", session.file),
+        Lenient::Refused(reason) => eprintln!("skipped {name}: {reason}"),
+    }
+}
+# let refused = "line 2, column 42: 0 is not in 1..";
+# assert_eq!(state.sessions["draft"], Lenient::Refused(refused.to_owned()));
+# assert!(matches!(&state.sessions["main"], Lenient::Valid(session) if session.line == 12));
+# Ok(())
+# }
+```
+
+The value of a refused entry must still be plain data with matching brackets, and the keys of the map must still be in order. `Lenient` keeps a broken entry only where it is the value type of a map.
+
+The reader takes the forms that `render_stav` writes and nothing else. Spaces, line breaks and trailing commas are free, but fields stand in the order of their declaration, map keys and set elements in canonical order, and composite root fields inside `exact(...)`. It refuses comments, references to names, function calls, operators, interpolation, blocks, `let`, `include` and `import`, even where the document is valid Stav. The document must also be written in the edition that the reader was prepared for. A file that people edit therefore stays with `check` and `eval`, which accept the whole language and report every problem with its code.
+
+A schema can use `Bool`, `Int`, `Float`, `Str`, `Bytes`, `List`, `Set`, `Map`, `Option`, structs and sum types, with refinements by ranges, `nonEmpty` and `matches`. `data_reader` returns [E0808](/reference/error-codes#e0808) for a schema that needs an evaluation, such as one with a `check` clause, a refinement that calls a function or a top-level `let`, and for types such as `Path` and `Data`. Declare the root in the prelude. A default has to be a literal in the form that `render_stav` writes: `1.0` rather than `1` for a `Float`, quoted map keys, fields in the order of their declaration, and `8080` rather than `8000 + 80`.
+
+When `read` refuses a document, the `DataError` holds one message and the span of the text it is about. The reader never falls back to an evaluation on its own, so the application decides when to pay for one. An application that wants to accept the document anyway, or to show the diagnostics of the compiler, serves it as an entry file and calls `check` and `eval`. One that can do without the state keeps the refused file under another name and starts from the defaults.
 
 ## Call a function
 
