@@ -19,6 +19,7 @@ use super::body::{
 use super::call::Building;
 use super::env::Env;
 use super::opaque::{Need, Phase};
+use super::possible::{Possibles, Reach};
 use super::val::{Key, Val};
 use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
@@ -51,6 +52,9 @@ pub(crate) enum Seg {
     Key(Rc<str>),
     /// A computed entry's instance, used only in the static dependency graph.
     Placeholder(u32),
+    /// Every key of a map, only in the path of a contribution that an
+    /// evaluation may make under one of them.
+    Any,
     /// The payload of a variant of a tagged sum.
     Variant(u32),
 }
@@ -101,8 +105,8 @@ enum Shape {
     /// An option whose presence depends on an unchecked contribution: the
     /// deciding `none`, if one decides it, and the unchecked contribution.
     Undecided(Option<u32>, u32),
-    /// An attribute whose value, and the value of everything inside it,
-    /// depends on the application.
+    /// An attribute that is unknown as a whole. The merge does not look
+    /// inside it.
     Unknown,
 }
 
@@ -138,14 +142,6 @@ struct Node {
     replacement: Option<Prio>,
     state: State,
     coverage: Cell<[Option<bool>; PRIORITIES]>,
-    /// Whether a statement that depends on an unknown value was left out of
-    /// the body here.
-    skipped: bool,
-    /// Whether one was left out of a body inside this attribute.
-    skipped_below: bool,
-    /// Whether the attribute is unknown because of such a statement, so that
-    /// the contributions at it may be deleted.
-    undecided: bool,
 }
 
 impl Node {
@@ -167,9 +163,6 @@ impl Node {
             replacement: None,
             state: State::Open,
             coverage: Cell::new([None; PRIORITIES]),
-            skipped: false,
-            skipped_below: false,
-            undecided: false,
         }
     }
 }
@@ -194,6 +187,10 @@ pub(crate) struct Merge {
     /// The kinds of the `default(...)` winners that an including body
     /// dropped, so that validating whole values still sees them.
     dropped: BTreeMap<u32, Kind>,
+    /// The contributions that an evaluation may or may not make.
+    possible: Possibles,
+    /// Whether a whole value of unknown parts was ever contributed.
+    unknown_wholes: bool,
 }
 
 impl Merge {
@@ -246,6 +243,7 @@ impl Merge {
     fn set_kind(&mut self, id: u32, kind: Kind) {
         let priority = self.contrib(id).prio;
         self.dropped.remove(&id);
+        self.unknown_wholes |= matches!(kind, Kind::Unknown);
         self.contribs[id as usize].kind = kind;
         self.invalidate_coverage(self.locations[id as usize], Some(priority));
     }
@@ -282,7 +280,14 @@ impl Merge {
         id
     }
 
-    fn insert(&mut self, base: NodeId, path: &[Seg], contrib: Contrib) -> NodeId {
+    fn insert(&mut self, base: NodeId, path: &[Seg], contrib: Contrib) {
+        if let Kind::Possible(possible) = contrib.kind {
+            let mut full = self.path(base);
+            full.extend(path.iter().cloned());
+            self.possible.add(&full, contrib.prio, possible);
+            return;
+        }
+        self.unknown_wholes |= matches!(contrib.kind, Kind::Unknown);
         let mut n = base;
         for seg in path {
             n = self.child_or_new(n, seg.clone());
@@ -293,17 +298,67 @@ impl Merge {
         self.locations.push(n);
         self.invalidate_coverage(n, Some(priority));
         self.node_mut(n).contribs.push(id);
-        n
     }
 
-    /// Records that a statement of the body at `path` was left out.
-    fn skip(&mut self, path: &[Seg]) {
-        let mut n = NodeId::ROOT;
-        for seg in path {
-            self.node_mut(n).skipped_below = true;
-            n = self.child_or_new(n, seg.clone());
+    /// Returns what may change the attribute `n` beside its certain
+    /// contributions: the possible ones, and the whole values of unknown
+    /// parts at it and around it.
+    fn reach(&self, n: NodeId) -> Reach {
+        let mut reach = match self.possible.is_empty() {
+            true => Reach::default(),
+            false => self.possible.reach(&self.path(n)),
+        };
+        let mut current = self.unknown_wholes.then_some(n);
+        while let Some(c) = current {
+            let node = self.node(c);
+            reach.above = reach.above.max(self.unknown_whole(&node.contribs));
+            current = node.parent;
         }
-        self.node_mut(n).skipped = true;
+        reach
+    }
+
+    /// Returns the highest priority of the whole values of unknown parts
+    /// among `ids`.
+    fn unknown_whole(&self, ids: &[u32]) -> Option<Prio> {
+        ids.iter()
+            .map(|&id| self.contrib(id))
+            .filter(|c| matches!(c.kind, Kind::Unknown))
+            .map(|c| c.prio)
+            .max()
+    }
+
+    /// Returns whether an evaluation may not evaluate a contribution of the
+    /// priority `prio` at `n`, because another one that may lie at, above or
+    /// under `n` may replace it.
+    fn may_be_replaced(&self, n: NodeId, prio: Prio) -> bool {
+        let inside = match self.unknown_wholes {
+            true => self.unknown_whole(&self.below(n)),
+            false => None,
+        };
+        self.reach(n)
+            .top()
+            .max(inside)
+            .is_some_and(|top| top >= prio)
+    }
+
+    /// Returns whether everything inside `n` is unknown, because what may
+    /// lie at or around it, of the priority `above`, may replace it all. A
+    /// declared default counts for nothing, because it cannot fail beside a
+    /// contribution that replaces it. A contribution inside `n` that only
+    /// certain contributions replace still takes part in the checks of
+    /// whole values.
+    fn is_unknown_throughout(&self, n: NodeId, above: Option<Prio>) -> bool {
+        let highest = |ids: &[u32]| {
+            let live = ids.iter().map(|&id| self.contrib(id));
+            live.filter(|c| !matches!(c.kind, Kind::Spent))
+                .map(|c| c.prio)
+                .max()
+        };
+        if above.is_none() || highest(&self.node(n).contribs) > above {
+            return false;
+        }
+        let inside = highest(&self.below(n));
+        inside <= Some(Prio::Declared) || inside <= self.possible.reach(&self.path(n)).above
     }
 
     /// Records a possible fallback without evaluating or selecting it.
@@ -387,6 +442,19 @@ impl Merge {
             stack.extend(node.children.values().copied());
         }
         false
+    }
+
+    /// Returns whether a contribution creates the entry `n` of a map. An
+    /// entry that contributions only remove from has no value.
+    fn creates_entry(&self, n: NodeId) -> bool {
+        let sets = |&id: &u32| {
+            !matches!(
+                self.contrib(id).kind,
+                Kind::Spent | Kind::Absent | Kind::Remove(_)
+            )
+        };
+        let node = self.node(n);
+        node.contribs.iter().any(sets) || node.children.values().any(|&child| self.is_set(child))
     }
 
     /// Returns the contributions under `n`, not at it.
@@ -494,11 +562,7 @@ impl<'c> Eval<'c> {
                     format!("an attribute path is longer than {} steps", self.depth),
                 ));
             }
-            if matches!(p.contrib.kind, Kind::Skipped) {
-                self.merge.skip(&p.path);
-            } else {
-                self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
-            }
+            self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
         }
         let Some(root_ty) = self.root_ty else {
             let at = SourceSpan {
@@ -521,6 +585,7 @@ impl<'c> Eval<'c> {
         if !self.errors.is_empty() {
             return Ok(Vec::new());
         }
+        self.withdraw_uncertain()?;
         self.phase = Phase::Needs;
         let mut selected = Vec::with_capacity(paths.len());
         for (i, path) in paths.iter().enumerate() {
@@ -578,7 +643,8 @@ impl<'c> Eval<'c> {
                     && node
                         .parent
                         .is_some_and(|owner| fallback_owners.contains(&owner))
-                    && !self.covered(n, Prio::Declared);
+                    && !self.covered(n, Prio::Declared)
+                    && !self.merge.may_be_replaced(n, Prio::Declared);
             if deferred {
                 self.finalize(n)?;
             }
@@ -701,10 +767,14 @@ impl<'c> Eval<'c> {
                 let Kind::Deferred(deferred) = &contrib.kind else {
                     break;
                 };
-                let out = self.run_deferred(deferred, &contrib)?;
-                self.merge.set_kind(id, Kind::Spent);
-                for p in out {
-                    self.merge.insert(n, &p.path, p.contrib);
+                if self.merge.may_be_replaced(n, contrib.prio) {
+                    self.merge.set_kind(id, Kind::Unknown);
+                } else {
+                    let out = self.run_deferred(deferred, &contrib)?;
+                    self.merge.set_kind(id, Kind::Spent);
+                    for p in out {
+                        self.merge.insert(n, &p.path, p.contrib);
+                    }
                 }
                 self.refresh_default_checks(n);
                 let ty = self.merge.node(n).ty;
@@ -712,6 +782,53 @@ impl<'c> Eval<'c> {
             }
         }
         Ok(())
+    }
+
+    /// Makes every suspended contribution that an evaluation may not evaluate
+    /// a whole value of unknown parts, so that it is not evaluated and none
+    /// of its reads can be part of a cycle. Each one may leave others
+    /// uncertain in turn.
+    fn withdraw_uncertain(&mut self) -> R<()> {
+        if self.validation.is_none() {
+            return Ok(());
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut index = 0;
+            while index < self.merge.nodes.len() {
+                let n = NodeId(u32::try_from(index).unwrap_or(u32::MAX));
+                index += 1;
+                let uncertain: Vec<u32> = self
+                    .merge
+                    .node(n)
+                    .pending
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        let prio = self.merge.contrib(id).prio;
+                        !self.covered(n, prio) && self.merge.may_be_replaced(n, prio)
+                    })
+                    .collect();
+                if uncertain.is_empty() {
+                    continue;
+                }
+                for id in uncertain {
+                    self.merge.set_kind(id, Kind::Unknown);
+                }
+                self.restructure(n)?;
+                changed = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Structures `n` again after a contribution at it changed.
+    fn restructure(&mut self, n: NodeId) -> R<()> {
+        match self.merge.node(n).shape {
+            Shape::Payload(s, v) => self.payload(n, s, v),
+            _ => self.structure(n, self.merge.node(n).ty),
+        }
     }
 
     /// Rebuilds fallbacks whose eligibility changed when a fixed shape arrived.
@@ -787,24 +904,19 @@ impl<'c> Eval<'c> {
             let node = self.merge.node_mut(n);
             node.winners.clear();
             node.pending.clear();
-            node.undecided = false;
         }
         if self.node_field(n).is_some() {
-            self.merge.set_shape(n, Shape::Opaque);
-            return Ok(());
-        }
-        if self.validation.is_some() && self.skipped_decides(n) {
-            self.merge.node_mut(n).undecided = true;
-            self.merge.set_shape(n, Shape::Unknown);
+            let shape = match self.validation {
+                Some(_) => Shape::Unknown,
+                None => Shape::Opaque,
+            };
+            self.merge.set_shape(n, shape);
             return Ok(());
         }
         if self.replace_or_delete(n) {
             return Ok(());
         }
-        if self.validation.is_some() && self.has_unknown_whole(n) {
-            self.merge.set_shape(n, Shape::Unknown);
-            return Ok(());
-        }
+        let reach = self.merge.reach(n);
         let types = &self.c.types;
         let option = types.unwrap_option(ty).is_some();
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
@@ -831,7 +943,7 @@ impl<'c> Eval<'c> {
         ) || matches!(types.get(inner), Type::Sum(s) if !types.sum(*s).is_nullary());
         self.classify_wholes(n);
         if option {
-            match self.presence(n)? {
+            match self.presence(n, reach)? {
                 Presence::Absent => {
                     self.merge.set_shape(n, Shape::Absent);
                     return Ok(());
@@ -872,9 +984,14 @@ impl<'c> Eval<'c> {
             .collect();
         match self.c.types.get(inner).clone() {
             Type::Struct(s) => {
+                if n != NodeId::ROOT && self.merge.is_unknown_throughout(n, reach.above) {
+                    self.merge.set_shape(n, Shape::Unknown);
+                    return Ok(());
+                }
                 if !option
                     && n != NodeId::ROOT
                     && !self.merge.is_set(n)
+                    && reach.top().is_none()
                     && (self.merge.static_checked || self.merge.node(n).checks.is_empty())
                 {
                     self.merge.set_shape(n, Shape::Unset);
@@ -900,6 +1017,10 @@ impl<'c> Eval<'c> {
                 }
             }
             Type::Map(k, v) => {
+                if !self.keys_are_known(n, reach) {
+                    self.merge.set_shape(n, Shape::Unknown);
+                    return Ok(());
+                }
                 if !option
                     && !self.merge.is_set(n)
                     && (self.merge.static_checked || self.merge.node(n).checks.is_empty())
@@ -921,7 +1042,7 @@ impl<'c> Eval<'c> {
                     self.structure(child, v)?;
                 }
             }
-            Type::Sum(s) if self.has_selection(n) => self.tagged(n, s, deferred)?,
+            Type::Sum(s) if self.has_selection(n) => self.tagged(n, s, deferred, reach)?,
             _ => {
                 let candidates: Vec<u32> = self
                     .merge
@@ -939,6 +1060,13 @@ impl<'c> Eval<'c> {
                     .iter()
                     .map(|&id| self.merge.contrib(id).prio)
                     .max();
+                let selects = matches!(self.c.types.get(inner), Type::Sum(s) if !self.c.types.sum(*s).is_nullary());
+                if reach.above.max(reach.mark) >= top && reach.top().is_some()
+                    || selects && reach.mark.max(reach.below).is_some()
+                {
+                    self.merge.set_shape(n, Shape::Unknown);
+                    return Ok(());
+                }
                 let mut winners: Vec<u32> = candidates
                     .into_iter()
                     .filter(|&id| Some(self.merge.contrib(id).prio) == top)
@@ -964,52 +1092,29 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
-    /// Returns whether a statement that was left out at or under `n` may
-    /// decide more than the values it sets itself. Left out of the body at
-    /// `n`, it may set anything there. Left out further in, it may still
-    /// outrank an `absent` or a `none`, survive an `exact`, or cover a whole
-    /// value or a default that is evaluated at `n` otherwise. A contribution
-    /// that may be deleted leaves an `absent` undecided too.
-    fn skipped_decides(&self, n: NodeId) -> bool {
-        let node = self.merge.node(n);
-        if node.skipped {
-            return true;
-        }
-        let absent = |n: NodeId| {
-            let mut ids = self.merge.node(n).contribs.iter();
-            ids.any(|&id| matches!(self.merge.contrib(id).kind, Kind::Absent))
-        };
-        if absent(n) && self.holds_deletable(n)
-            || node
-                .children
-                .values()
-                .any(|&child| absent(child) && self.holds_deletable(child))
-        {
-            return true;
-        }
-        if !node.skipped_below {
+    /// Returns whether every evaluation gives the map `n` the same keys: no
+    /// contribution that may lie at or around it can set it as a whole, and
+    /// the ones that may lie inside it lie under keys that certain
+    /// contributions create, and delete none.
+    fn keys_are_known(&mut self, n: NodeId, reach: Reach) -> bool {
+        if reach.above.is_some() {
             return false;
         }
-        let decided = node.contribs.iter().any(|&id| {
-            let contrib = self.merge.contrib(id);
-            match &contrib.kind {
-                Kind::Spent => false,
-                Kind::Value(Val::None) | Kind::Deferred(_) | Kind::Absent => true,
-                _ => contrib.prio == Prio::Exact,
-            }
-        });
-        decided
-            || node.children.values().any(|&child| {
-                let inner = self.merge.node(child);
-                (inner.skipped || inner.skipped_below) && absent(child)
+        if reach.top().is_none() {
+            return true;
+        }
+        let path = self.merge.path(n);
+        let Some(keys) = self.merge.possible.keys(&path) else {
+            return false;
+        };
+        let children: Vec<Option<NodeId>> =
+            keys.iter().map(|key| self.merge.child(n, key)).collect();
+        self.merge.is_set(n)
+            && children.into_iter().all(|child| {
+                child.is_some_and(|child| {
+                    !self.replace_or_delete(child) && self.merge.creates_entry(child)
+                })
             })
-    }
-
-    /// Returns whether an unknown whole value takes part at `n`, whose
-    /// parts may lie at any path under it.
-    fn has_unknown_whole(&self, n: NodeId) -> bool {
-        let mut ids = self.merge.node(n).contribs.iter();
-        ids.any(|&id| matches!(self.merge.contrib(id).kind, Kind::Unknown))
     }
 
     /// Returns whether `n` lies at or inside an attribute that is unknown as
@@ -1114,9 +1219,6 @@ impl<'c> Eval<'c> {
     /// Types fixed paths before coverage queries, optionally validating wholes.
     /// Absent options and unselected variants are included, but late values are not.
     fn static_paths(&mut self, n: NodeId, ty: TypeId, validate: bool) -> R<()> {
-        if self.merge.node(n).shape == Shape::Unknown {
-            return Ok(());
-        }
         self.merge.set_type(n, ty);
         self.classify_wholes(n);
         let inner = self
@@ -1135,6 +1237,9 @@ impl<'c> Eval<'c> {
             && let Some(ids) = self.whole_conflict(n)
         {
             self.conflict(n, &ids, "E0504")?;
+        }
+        if self.merge.node(n).shape == Shape::Unknown {
+            return Ok(());
         }
         let children: Vec<(Seg, NodeId)> = self
             .merge
@@ -1219,7 +1324,7 @@ impl<'c> Eval<'c> {
             let mut competitors: Vec<u32> = at
                 .iter()
                 .copied()
-                .chain(self.rivals_below(n))
+                .chain(self.merge.below_static(n))
                 .filter(|&other| {
                     let other_contrib = self.merge.contrib(other);
                     let kind = self.merge.static_kind(other);
@@ -1228,11 +1333,10 @@ impl<'c> Eval<'c> {
                         && other_contrib.prio != Prio::Declared
                         && !(option
                             && at.contains(&other)
-                            && (matches!(
-                                kind,
-                                Kind::Value(Val::None | Val::Unknown) | Kind::Unknown
-                            ) || matches!(kind, Kind::Unchecked(u) if u.whole)))
+                            && (matches!(kind, Kind::Value(Val::None) | Kind::Unknown)
+                                || matches!(kind, Kind::Unchecked(u) if u.whole)))
                         && other_contrib.prio <= contrib.prio
+                        && !self.may_be_deleted(n, other)
                 })
                 .collect();
             if !competitors.is_empty() {
@@ -1245,41 +1349,27 @@ impl<'c> Eval<'c> {
         None
     }
 
-    /// Returns the contributions under `n` that the validation of whole
-    /// values sees and that certainly remain. Inside an attribute that is
-    /// unknown, no `absent` was applied, so what lies there may be deleted.
-    fn rivals_below(&self, n: NodeId) -> Vec<u32> {
-        let below = self.merge.below_static(n);
+    /// Returns whether an evaluation may delete or replace the contribution
+    /// `id`, which lies at or inside `n`, before it checks the whole values
+    /// at `n`. A possible contribution may, and so may a certain one inside
+    /// an attribute that is unknown as a whole, where none was applied.
+    fn may_be_deleted(&self, n: NodeId, id: u32) -> bool {
         if self.validation.is_none() {
-            return below;
+            return false;
         }
-        let certain = |id: &u32| !self.may_be_deleted(self.merge.locations[*id as usize], n);
-        below.into_iter().filter(certain).collect()
-    }
-
-    /// Returns whether a contribution at `at`, inside `top`, lies in an
-    /// attribute that is unknown and whose `absent` entries were not applied.
-    fn may_be_deleted(&self, at: NodeId, top: NodeId) -> bool {
-        if self.merge.node(at).undecided {
+        let at = self.merge.locations[id as usize];
+        let above = self.merge.possible.reach(&self.merge.path(at)).above;
+        if above >= Some(self.merge.contrib(id).prio) {
             return true;
         }
-        let mut current = self.merge.node(at).parent;
-        while let Some(c) = current.filter(|&c| c != top) {
-            if self.merge.node(c).shape == Shape::Unknown {
+        let mut current = Some(at);
+        while let Some(c) = current.filter(|&c| c != n) {
+            current = self.merge.node(c).parent;
+            if current.is_some_and(|c| self.merge.node(c).shape == Shape::Unknown) {
                 return true;
             }
-            current = self.merge.node(c).parent;
         }
         false
-    }
-
-    /// Returns whether a contribution inside `n` may be deleted, so that
-    /// what it decides at `n` is uncertain.
-    fn holds_deletable(&self, n: NodeId) -> bool {
-        let below = self.merge.below(n);
-        below
-            .into_iter()
-            .any(|id| self.may_be_deleted(self.merge.locations[id as usize], n))
     }
 
     /// Defers implicit defaults until enclosing whole values have supplied
@@ -1443,6 +1533,10 @@ impl<'c> Eval<'c> {
     fn insert_generated(&mut self, base: NodeId, pending: Pending) {
         let mut n = base;
         if self.replaced(n, pending.contrib.prio) {
+            return;
+        }
+        if matches!(pending.contrib.kind, Kind::Possible(_)) {
+            self.merge.insert(n, &pending.path, pending.contrib);
             return;
         }
         for seg in &pending.path {
@@ -1657,7 +1751,11 @@ impl<'c> Eval<'c> {
     /// includes take no part in the decision. Such a `none` is discarded,
     /// and so is every other one at the attribute itself when the
     /// attribute is `none`.
-    fn presence(&mut self, n: NodeId) -> R<Presence> {
+    ///
+    /// What lies inside the attribute can only make it present, so what may
+    /// lie there leaves a decision for `none` uncertain, but not one for a
+    /// value.
+    fn presence(&mut self, n: NodeId, reach: Reach) -> R<Presence> {
         let merge = &self.merge;
         let mut none: Vec<u32> = Vec::new();
         let mut present: Vec<u32> = Vec::new();
@@ -1681,12 +1779,11 @@ impl<'c> Eval<'c> {
         }
         let prio = |id: &u32| self.merge.contrib(*id).prio;
         let top = none.iter().chain(&present).map(prio).max();
-        if self.merge.node(n).contribs.iter().any(|id| {
-            matches!(self.merge.contrib(*id).kind, Kind::Value(Val::Unknown))
-                && Some(prio(id)) == top
-        }) || self.validation.is_some() && !none.is_empty() && self.holds_deletable(n)
-        {
-            return Ok(Presence::Unknown);
+        if reach.top().is_some() && reach.top() >= top {
+            let undecided = none.iter().map(prio).max().max(reach.above);
+            if present.iter().map(prio).max() <= undecided {
+                return Ok(Presence::Unknown);
+            }
         }
         if top != Some(Prio::Default) {
             return Ok(self.decide_presence(n, &none, &present));
@@ -1936,7 +2033,7 @@ impl<'c> Eval<'c> {
 
     /// Structures a sum selected by tagged blocks. Whole values become a
     /// selection and payload contributions at their own priority.
-    fn tagged(&mut self, n: NodeId, s: SumId, deferred: Vec<u32>) -> R<()> {
+    fn tagged(&mut self, n: NodeId, s: SumId, deferred: Vec<u32>, reach: Reach) -> R<()> {
         let ids = self.merge.node(n).contribs.clone();
         for id in ids {
             self.expand_sum_payload(n, s, id);
@@ -1953,9 +2050,13 @@ impl<'c> Eval<'c> {
             .iter()
             .map(|&id| self.merge.contrib(id).prio)
             .max();
-        let undecided = deferred
-            .iter()
-            .any(|&id| Some(self.merge.contrib(id).prio) >= top);
+        let pending = deferred.iter().map(|&id| self.merge.contrib(id).prio).max();
+        let undecided = pending.is_some() && pending >= top;
+        let reached = reach.above.max(reach.mark);
+        if reached.is_some() && reached >= top.max(pending) {
+            self.merge.set_shape(n, Shape::Unknown);
+            return Ok(());
+        }
         self.merge.node_mut(n).pending = deferred;
         if undecided {
             self.merge.set_shape(n, Shape::Tagged(None));
@@ -1989,11 +2090,6 @@ impl<'c> Eval<'c> {
 
     fn payload(&mut self, n: NodeId, s: SumId, variant: u32) -> R<()> {
         self.merge.set_type(n, TypeId::ERROR);
-        if self.validation.is_some() && self.skipped_decides(n) {
-            self.merge.node_mut(n).undecided = true;
-            self.merge.set_shape(n, Shape::Unknown);
-            return Ok(());
-        }
         self.merge.set_shape(n, Shape::Payload(s, variant));
         let params: Vec<TypeId> = self
             .c
@@ -2255,6 +2351,8 @@ impl<'c> Eval<'c> {
                 let contrib = self.merge.contrib(id).clone();
                 if self.replaced(c, contrib.prio) {
                     self.merge.set_kind(id, Kind::Spent);
+                } else if self.merge.may_be_replaced(c, contrib.prio) {
+                    self.merge.set_kind(id, Kind::Unknown);
                 } else if let Kind::Unchecked(_) = &contrib.kind {
                     if !self.covered_path(c, n, contrib.prio) {
                         return Err(self.opaque_need(n, Need::Contribution(id)));
@@ -2296,11 +2394,7 @@ impl<'c> Eval<'c> {
                         self.insert_generated(c, p);
                     }
                 }
-                let ty = self.merge.node(c).ty;
-                match self.merge.node(c).shape {
-                    Shape::Payload(s, v) => self.payload(c, s, v)?,
-                    _ => self.structure(c, ty)?,
-                }
+                self.restructure(c)?;
                 if self.merge.node(c).shape == Shape::Unknown {
                     return Ok(());
                 }
@@ -2828,7 +2922,7 @@ impl<'c> Eval<'c> {
                 (None, Kind::Unchecked(_)) => "an unchecked value".to_owned(),
                 (None, Kind::Absent) => "`absent`".to_owned(),
                 (None, Kind::Remove(_)) => "a removal".to_owned(),
-                (None, Kind::Unknown | Kind::Skipped) => {
+                (None, Kind::Unknown | Kind::Possible(_)) => {
                     "a value that depends on the application".to_owned()
                 }
             };
@@ -2912,7 +3006,7 @@ impl<'c> Eval<'c> {
                 };
                 name.unwrap_or_else(|| format!("#{i}"))
             }
-            None => String::new(),
+            Some(Seg::Any) | None => String::new(),
         }
     }
 
@@ -3058,6 +3152,7 @@ impl<'c> Eval<'c> {
                 literal(id)
                     && !self.declared_replaced(n, id)
                     && !self.covered_path(n, n, self.merge.contrib(id).prio)
+                    && !self.merge.may_be_replaced(n, self.merge.contrib(id).prio)
                     && (!node.checks.contains(&id)
                         || node
                             .parent
@@ -3095,12 +3190,16 @@ impl<'c> Eval<'c> {
                 }
             }
             let node = self.merge.node(n);
+            if node.shape == Shape::Unknown {
+                continue;
+            }
             let mut leaf_deferred = node.winners.clone();
             leaf_deferred.extend(self.removals(n));
             if node
                 .parent
                 .is_some_and(|owner| fallback_owners.contains(&owner))
                 && !self.covered(n, Prio::Declared)
+                && !self.merge.may_be_replaced(n, Prio::Declared)
             {
                 leaf_deferred.extend(node.checks.iter().copied());
             }

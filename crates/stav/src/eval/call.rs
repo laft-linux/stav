@@ -12,7 +12,7 @@ use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
 use super::{Eval, R, grow};
 use crate::ast;
 use crate::check::decls::GlobalKind;
-use crate::check::model::{CallFact, Callee, Fact, Meaning};
+use crate::check::model::{CallFact, Callee, Fact, Meaning, Read};
 use crate::check::types::{GlobalId, HostId, ParamDef, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Label};
 use crate::host_fn::{AdapterError, CallCx, HostValue};
@@ -49,6 +49,13 @@ impl<'c> Eval<'c> {
     ) -> R<Val> {
         match fact.callee {
             Callee::Global(g) => {
+                if self.validation.is_some() && self.unchecked_fn(g).is_some() {
+                    for node in fact.args.iter().flatten() {
+                        let e = self.expr_at(cx.unit, *node)?;
+                        self.expr(cx, e)?;
+                    }
+                    return Ok(Val::Unknown);
+                }
                 self.checked_fn(g, at)?;
                 let params = match &self.c.globals[g.index()].kind {
                     GlobalKind::Fn(sig) => &sig.params,
@@ -449,23 +456,26 @@ impl<'c> Eval<'c> {
     /// Stops with `E0619` when the body of the function `g`, called at
     /// `at`, reads an opaque field.
     fn checked_fn(&self, g: GlobalId, at: SourceSpan) -> R<()> {
-        let global = &self.c.globals[g.index()];
-        match &global.kind {
-            GlobalKind::Fn(sig) => match &sig.unchecked {
-                Some(read) => {
-                    let mut stop = self.entered(read);
-                    if let Stop::Stop(stop) = &mut stop {
-                        stop.diagnostic.labels.push(Label {
-                            file: Some(at.file),
-                            span: at.span,
-                            message: format!("in this call of `{}`", global.name),
-                        });
-                    }
-                    Err(stop)
-                }
-                None => Ok(()),
-            },
-            GlobalKind::Let(_) => Ok(()),
+        let Some(read) = self.unchecked_fn(g) else {
+            return Ok(());
+        };
+        let mut stop = self.entered(read);
+        if let Stop::Stop(stop) = &mut stop {
+            stop.diagnostic.labels.push(Label {
+                file: Some(at.file),
+                span: at.span,
+                message: format!("in this call of `{}`", self.c.globals[g.index()].name),
+            });
+        }
+        Err(stop)
+    }
+
+    /// Returns the first read of an opaque field in the body of the function
+    /// `g`.
+    fn unchecked_fn(&self, g: GlobalId) -> Option<&'c Read> {
+        match &self.c.globals[g.index()].kind {
+            GlobalKind::Fn(sig) => sig.unchecked.as_deref(),
+            GlobalKind::Let(_) => None,
         }
     }
 
@@ -646,6 +656,9 @@ impl<'c> Eval<'c> {
     /// Calls a function value with every argument positional.
     pub(crate) fn apply(&mut self, f: &FnVal, args: Vec<Val>, at: SourceSpan) -> R<Val> {
         match f {
+            FnVal::Global(g) if self.validation.is_some() && self.unchecked_fn(*g).is_some() => {
+                Ok(Val::Unknown)
+            }
             FnVal::Global(g) => {
                 self.checked_fn(*g, at)?;
                 if let GlobalKind::Fn(sig) = &self.c.globals[g.index()].kind {

@@ -12,7 +12,7 @@ use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
 use super::{Eval, R, Stop, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
-use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, SelfRead, UnitId};
+use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, Read, SelfRead, UnitId};
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
@@ -60,13 +60,27 @@ impl<'c> Eval<'c> {
         result
     }
 
+    /// Returns the value of an expression that reads an opaque field, which
+    /// a validation leaves unknown. The expression is a definition of its
+    /// own and never lies inside a function, so no `try` in it can return.
+    ///
+    /// # Errors
+    ///
+    /// Stops with `E0619` in an evaluation.
+    fn unchecked(&self, read: &Read) -> R<Val> {
+        match self.validation {
+            Some(_) => Ok(Val::Unknown),
+            None => Err(self.entered(read)),
+        }
+    }
+
     /// Dispatches on the kind of expression. Every arm calls a function of
     /// its own, so that this frame stays small, because evaluation recurses
     /// through it once per nested expression.
     fn expr_inner(&mut self, cx: &Cx<'_>, e: Expr<'c>, at: SourceSpan) -> R<Val> {
         let (ty, meaning) = match self.fact(cx.unit, e.syntax().index()) {
             Fact::Expr(f) => (f.ty, &f.meaning),
-            Fact::Unchecked(read) => return Err(self.entered(read)),
+            Fact::Unchecked(read) => return self.unchecked(read),
             _ => return Err(self.bug(cx.file, at.span, "an expression has no facts")),
         };
         match e {
@@ -239,7 +253,7 @@ impl<'c> Eval<'c> {
         let at = cx.at(e.syntax().span());
         let fact = match self.fact(cx.unit, e.syntax().index()) {
             Fact::Expr(fact) => fact,
-            Fact::Unchecked(read) => return Err(self.entered(read)),
+            Fact::Unchecked(read) => return Ok((self.unchecked(read)?, None)),
             _ => return Err(self.bug(cx.file, at.span, "an expression has no facts")),
         };
         let ty = fact.ty;

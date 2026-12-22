@@ -2,10 +2,12 @@
 //!
 //! A validation runs the evaluator with [`Val::Unknown`] in place of every
 //! value that only the application can supply. An expression whose result
-//! depends on such a value is unknown too, and a statement that depends on
-//! one leaves the body that holds it unknown. The checks of an evaluation
-//! skip what is unknown, so every error that remains is an error of every
-//! evaluation.
+//! depends on such a value is unknown too. A statement that depends on one
+//! runs its bodies without reporting their errors, and what they contribute
+//! may only make values unknown. A check of an evaluation fails here only
+//! when it fails for every value that an unknown may stand for. An error
+//! other than a limit therefore means that every evaluation fails, possibly
+//! earlier and with another error.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,10 +33,12 @@ pub(crate) struct Validation {
     /// Whether the host was built from an interface, which has no parser
     /// for its symbols.
     pub(crate) interface: bool,
-    /// Whether a statement that depends on an unknown value was left out.
-    /// It may include one body into another, so which `default(...)` an
-    /// including body overrides is then uncertain.
-    pub(crate) skipped: bool,
+    /// Whether an evaluation may not run the current statement, because one
+    /// around it depends on an unknown value.
+    possible: bool,
+    /// Whether a body may or may not include another one, so that it is
+    /// uncertain which `default(...)` an including body overrides.
+    includes_possibly: bool,
     /// Whether a part captured an unknown value, so that two parts of one
     /// expression may or may not be the same part.
     ambiguous: bool,
@@ -74,10 +78,14 @@ impl Checked {
     /// of host modules, whose values the host may give, every value of an
     /// opaque type, and, for a host built from an interface, every symbol
     /// and every top-level `let` of a host module. An expression whose
-    /// result depends on an unknown value is unknown, and so is what a
-    /// statement that depends on one may set. No host function is called,
-    /// for any host. The parser of a symbol type does run, except for a
-    /// host built from an interface.
+    /// result depends on an unknown value is unknown, and so is an attribute
+    /// that a statement that depends on one may change. The bodies of such a
+    /// statement run, but their errors are not reported. No host function
+    /// is called, for any host. The parser of a symbol type does run, except
+    /// for a host built from an interface.
+    ///
+    /// An opaque field of the root is unknown too, and so is the result of
+    /// all code that an evaluation refuses to run because it reads one.
     ///
     /// An error is reported only when every evaluation of the whole program
     /// fails, whatever the functions of the application return. Such an
@@ -85,10 +93,8 @@ impl Checked {
     /// one. `Ok(())` does not mean that a file is right: an error that
     /// depends on an unknown value is not reported, and [`Checked::eval`]
     /// may still find it. An interface does not hold the implicit parts of
-    /// its host, so validation does not know what they set. A root with
-    /// opaque fields is not evaluated, so validation gives no evaluation
-    /// errors for it. A library root has only its top-level `let`s to
-    /// evaluate.
+    /// its host, so validation does not know what they set. A library root
+    /// has only its top-level `let`s to evaluate.
     ///
     /// Reaching a limit stops validation. That is not an error of the
     /// program, because the application evaluates it under its own limits
@@ -129,9 +135,6 @@ impl Checked {
     pub fn validate(&self, limits: &Limits) -> Result<(), Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
-        }
-        if !self.spec.opaque.is_empty() {
-            return Ok(());
         }
         let mut eval = Eval::new(self, *limits, self.root.zip(self.root_ty), None, None);
         eval.validation = Some(Validation {
@@ -253,6 +256,37 @@ impl Eval<'_> {
             .is_some_and(|v| v.met_symbol.take())
     }
 
+    /// Sets whether the code that runs next is code that an evaluation may
+    /// not run, and returns whether the code before it was.
+    pub(crate) fn set_possible(&mut self, possible: bool) -> bool {
+        match &mut self.validation {
+            Some(validation) => std::mem::replace(&mut validation.possible, possible),
+            None => false,
+        }
+    }
+
+    /// Returns whether an evaluation may not run the current code.
+    pub(crate) fn is_possible(&self) -> bool {
+        self.validation.as_ref().is_some_and(|v| v.possible)
+    }
+
+    /// Records that a body may or may not include another one.
+    pub(crate) fn include_possibly(&mut self) {
+        if let Some(validation) = &mut self.validation {
+            validation.includes_possibly = true;
+        }
+    }
+
+    /// Returns whether the part `id` captured an unknown value, so that
+    /// another part with that identity may differ from it.
+    pub(crate) fn captured_unknown(&self, id: PartId) -> bool {
+        let (Some(validation), PartId::Value(id)) = (&self.validation, id) else {
+            return false;
+        };
+        let part = validation.parts.get(id as usize);
+        part.is_some_and(|&(_, captured)| captured)
+    }
+
     /// Records that the part `id` is included into the block at `base`, and
     /// returns whether it may be the same part as an earlier one there
     /// without being certain to be: one expression made both, and one of
@@ -286,7 +320,8 @@ impl Eval<'_> {
                 .map(|&id| self.merge.contrib(id).body)
                 .collect()
         };
-        winners.len() > 1 && (validation.ambiguous || validation.skipped && bodies().len() > 1)
+        winners.len() > 1
+            && (validation.ambiguous || validation.includes_possibly && bodies().len() > 1)
     }
 
     /// Returns the result of a built-in function when one of `values` holds

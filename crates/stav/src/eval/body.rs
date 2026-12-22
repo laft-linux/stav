@@ -17,13 +17,15 @@ use std::sync::Arc;
 use super::env::{Env, LateLet, Slot, bind, identity};
 use super::expr::Cx;
 use super::merge::{Frame, Seg};
+use super::possible::Possible;
 use super::val::{Holds, Nested, PartId, PartVal, Val};
-use super::{Eval, R, grow};
+use super::validate::is_limit;
+use super::{Eval, R, Stop, grow};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
 use crate::check::model::{
-    AttrFact, BlockRule, Callee, Fact, IncludeFact, LabelFact, LetFact, Meaning, OpaqueFact,
-    Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
+    AttrFact, BlockFact, BlockRule, Callee, Fact, IncludeFact, LabelFact, LetFact, Meaning,
+    OpaqueFact, Priority, Read, ReadKind, SelfRead, Step, Target, UnitId,
 };
 use crate::check::types::{Type, TypeId};
 use crate::span::{SourceSpan, Span};
@@ -108,14 +110,13 @@ pub(crate) enum Kind {
     /// The right side is `remove(x)`: `x` is removed from the list or set
     /// when no contribution of a higher priority merged into it.
     Remove(Removal),
-    /// A whole struct, map or sum with payload, or an `Option` of one, whose
-    /// value is unknown. The merge knows its priority, but not the paths
-    /// under its own that it supplies.
+    /// A whole value that is unknown and whose type is a struct, a map, a
+    /// sum with payload or an `Option`. The merge knows its priority, but
+    /// not whether it is `none` or which paths under its own it supplies.
     Unknown,
-    /// A statement that depends on an unknown value did not run in the body
-    /// at the path. It may have contributed anything at or under the path,
-    /// at any priority.
-    Skipped,
+    /// A contribution that an evaluation may or may not make, because it
+    /// depends on an unknown value. The merge never uses its value.
+    Possible(Possible),
 }
 
 impl Kind {
@@ -318,6 +319,14 @@ impl Contrib {
 pub(crate) struct Pending {
     pub(crate) path: Vec<Seg>,
     pub(crate) contrib: Contrib,
+}
+
+impl Pending {
+    /// Makes the contribution one that an evaluation may not make.
+    fn make_possible(&mut self) {
+        let possible = Possible::of(&self.contrib.kind, self.contrib.prio);
+        self.contrib.kind = Kind::Possible(possible);
+    }
 }
 
 /// A `part { }` body being evaluated.
@@ -591,7 +600,11 @@ impl<'c> Eval<'c> {
         };
         self.step(at)?;
         if let Fact::Unchecked(read) = self.fact(body.unit, node.index()) {
-            return Err(self.entered(read));
+            if self.validation.is_none() {
+                return Err(self.entered(read));
+            }
+            self.anything(body, node.span(), out);
+            return Ok(());
         }
         match statement {
             Stmt::Let(l) => self.let_statement(body, l),
@@ -608,8 +621,15 @@ impl<'c> Eval<'c> {
                 };
                 let source = self.expr(&body.cx(), collection)?;
                 if matches!(source, Val::Unknown) {
-                    self.skip(body, node.span(), out);
-                    return Ok(());
+                    return self.possibly(body, out, |eval, body, out| {
+                        for &id in &fact.binds {
+                            body.env = bind(&body.env, id, Slot::Ready(Val::Unknown));
+                        }
+                        match each.body() {
+                            Some(inner) => eval.statements(body, inner.statements(), out),
+                            None => Ok(()),
+                        }
+                    });
                 }
                 let env = body.env.clone();
                 for (key, value) in elements(&source, fact.binds.len() == 2) {
@@ -674,7 +694,7 @@ impl<'c> Eval<'c> {
         let fact = match self.fact(body.unit, node.index()) {
             Fact::Attr(fact) => fact,
             Fact::Opaque(opaque) => {
-                out.push(self.opaque_contribution(body, opaque, node.span()));
+                self.opaque_contribution(body, opaque, node.span(), out);
                 return Ok(());
             }
             _ => return Err(self.bug(body.file, node.span(), "an attribute has no facts")),
@@ -711,7 +731,10 @@ impl<'c> Eval<'c> {
         let (ty, reads) = (fact.ty, &fact.reads);
         let span = x.syntax().span();
         let kind = if let Fact::Unchecked(read) = self.fact(body.unit, x.syntax().index()) {
-            Kind::Unchecked(Rc::new(Unchecked::new(read)))
+            match self.validation {
+                Some(_) => Kind::Remove(Removal::Value(Val::Unknown)),
+                None => Kind::Unchecked(Rc::new(Unchecked::new(read))),
+            }
         } else if reads.is_empty() {
             let (value, _) = self.written(&body.cx(), x)?;
             Kind::Remove(Removal::Value(value))
@@ -754,6 +777,10 @@ impl<'c> Eval<'c> {
             let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
             let meaning = match self.fact(cx.unit, e.syntax().index()) {
                 Fact::Expr(f) => Some(&f.meaning),
+                Fact::Unchecked(_) if self.validation.is_some() => {
+                    self.decompose(path, ty, Val::Unknown, template, out);
+                    return Ok(());
+                }
                 Fact::Unchecked(read) => {
                     out.push(Pending {
                         path,
@@ -1005,18 +1032,13 @@ impl<'c> Eval<'c> {
                 self.key_text(&cx, key)?
             };
             let Some(name) = known else {
-                out.push(Pending {
-                    path: path.clone(),
-                    contrib: template.with(Kind::Unknown),
-                });
-                self.contribute(
-                    body,
-                    path.clone(),
-                    value_ty,
-                    value,
-                    template,
-                    &mut Vec::new(),
-                )?;
+                let mut sub = path.clone();
+                sub.push(Seg::Any);
+                let start = out.len();
+                self.contribute(body, sub, value_ty, value, template, out)?;
+                for pending in &mut out[start..] {
+                    pending.make_possible();
+                }
                 continue;
             };
             if !keys.insert(name.clone()) {
@@ -1105,7 +1127,8 @@ impl<'c> Eval<'c> {
     ) {
         grow(|| {
             let types = &self.c.types;
-            let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+            let option = types.unwrap_option(ty);
+            let inner = option.unwrap_or_else(|| types.peel(ty));
             match (&value, types.get(inner)) {
                 (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
                     out.push(Pending {
@@ -1144,7 +1167,7 @@ impl<'c> Eval<'c> {
                         Type::Sum(s) => !types.sum(*s).is_nullary(),
                         _ => false,
                     };
-                    let kind = if splits {
+                    let kind = if option.is_some() || splits {
                         Kind::Unknown
                     } else {
                         Kind::Value(value)
@@ -1162,26 +1185,39 @@ impl<'c> Eval<'c> {
         })
     }
 
-    /// Returns the unchecked contribution of a statement that writes an
-    /// opaque field.
-    fn opaque_contribution(&self, body: &Body, opaque: &OpaqueFact, span: Span) -> Pending {
+    /// Adds the unchecked contribution of a statement that writes an opaque
+    /// field. In a validation nothing is known of the statement but that it
+    /// contributes inside the field, where it may set or delete anything. It
+    /// then counts as a removal, which conflicts with no whole value.
+    fn opaque_contribution(
+        &self,
+        body: &Body,
+        opaque: &OpaqueFact,
+        span: Span,
+        out: &mut Vec<Pending>,
+    ) {
         let mut path = body.base.clone();
         path.extend(opaque.steps.iter().map(|step| match step {
             Step::Field(i) => Seg::Field(u32::try_from(*i).unwrap_or(u32::MAX)),
             Step::Key(k) => Seg::Key(k.as_str().into()),
         }));
-        let unchecked = Unchecked {
-            read: opaque.read.clone(),
-            whole: false,
+        let prio = Prio::from(opaque.priority);
+        let kind = if self.validation.is_some() {
+            out.push(Pending {
+                path: path.clone(),
+                contrib: body.contrib(prio, Kind::Possible(Possible::Anything), span),
+            });
+            Kind::Remove(Removal::Value(Val::Unknown))
+        } else {
+            Kind::Unchecked(Rc::new(Unchecked {
+                read: opaque.read.clone(),
+                whole: false,
+            }))
         };
-        Pending {
+        out.push(Pending {
             path,
-            contrib: body.contrib(
-                Prio::from(opaque.priority),
-                Kind::Unchecked(Rc::new(unchecked)),
-                span,
-            ),
-        }
+            contrib: body.contrib(prio, kind, span),
+        });
     }
 
     /// Returns the text of a key: an identifier, or the value of a string,
@@ -1200,16 +1236,63 @@ impl<'c> Eval<'c> {
             .ok_or_else(|| self.bug(cx.file, key.span(), "a field name is unknown"))
     }
 
-    /// Records that the statement at `span` of `body` depends on an unknown
-    /// value, so that it does not run.
-    fn skip(&mut self, body: &Body, span: Span, out: &mut Vec<Pending>) {
-        if let Some(validation) = &mut self.validation {
-            validation.skipped = true;
+    /// Runs `bodies`, the bodies of a statement that depends on an unknown
+    /// value, as code that an evaluation may or may not run. Their
+    /// contributions are possible ones.
+    ///
+    /// # Errors
+    ///
+    /// Stops only at a limit. Every other error ends the bodies, because an
+    /// evaluation that runs them fails, and is not reported.
+    fn possibly(
+        &mut self,
+        body: &mut Body,
+        out: &mut Vec<Pending>,
+        bodies: impl FnOnce(&mut Self, &mut Body, &mut Vec<Pending>) -> R<()>,
+    ) -> R<()> {
+        let env = body.env.clone();
+        let errors = self.errors.len();
+        let start = out.len();
+        let outer = self.set_possible(true);
+        let result = bodies(self, body, out);
+        self.set_possible(outer);
+        body.env = env;
+        if let Err(stop) = result {
+            self.errors.truncate(errors);
+            if matches!(&stop, Stop::Stop(stop) if is_limit(stop)) {
+                return Err(stop);
+            }
         }
+        if !outer {
+            for pending in &mut out[start..] {
+                pending.make_possible();
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that the statement at `span` of `body` may contribute
+    /// anything under the path of the body, and may include any body.
+    fn anything(&mut self, body: &Body, span: Span, out: &mut Vec<Pending>) {
+        self.include_possibly();
         out.push(Pending {
             path: body.base.clone(),
-            contrib: body.contrib(Prio::Plain, Kind::Skipped, span),
+            contrib: body.contrib(Prio::Exact, Kind::Possible(Possible::Anything), span),
         });
+    }
+
+    /// Adds the contributions of a part that an evaluation may or may not
+    /// include into `body`.
+    fn possible_part(&mut self, body: &Body, part: &PartVal, out: &mut Vec<Pending>) {
+        self.include_possibly();
+        out.extend(part.contributions.iter().map(|pending| {
+            let contrib = &pending.contrib;
+            let possible = Possible::of(&contrib.kind, contrib.prio);
+            Pending {
+                path: body.base.iter().chain(&pending.path).cloned().collect(),
+                contrib: contrib.with(Kind::Possible(possible)),
+            }
+        }));
     }
 
     fn block(&mut self, body: &mut Body, block: ast::Block<'c>, out: &mut Vec<Pending>) -> R<()> {
@@ -1217,29 +1300,49 @@ impl<'c> Eval<'c> {
         let fact = match self.fact(body.unit, node.index()) {
             Fact::Block(fact) => fact,
             Fact::Opaque(opaque) => {
-                out.push(self.opaque_contribution(body, opaque, node.span()));
+                self.include_possibly();
+                self.opaque_contribution(body, opaque, node.span(), out);
                 return Ok(());
             }
             _ => return Err(self.bug(body.file, node.span(), "a block has no facts")),
         };
+        let label = match (fact.rule, &fact.label, block.label()) {
+            (BlockRule::Clause, Some(LabelFact::Static(text)), _) => {
+                Some(Seg::Key(text.as_str().into()))
+            }
+            (BlockRule::Clause, _, Some(key)) => match self.key_text(&body.cx(), key)? {
+                Some(text) => Some(Seg::Key(text.into())),
+                None => {
+                    return self.possibly(body, out, |eval, body, out| {
+                        eval.block_body(body, block, fact, Some(Seg::Any), out)
+                    });
+                }
+            },
+            _ => None,
+        };
+        self.block_body(body, block, fact, label, out)
+    }
+
+    /// Contributes the attribute that a block maps to, and the statements of
+    /// the block, where `label` is the key that the block names.
+    fn block_body(
+        &mut self,
+        body: &mut Body,
+        block: ast::Block<'c>,
+        fact: &BlockFact,
+        label: Option<Seg>,
+        out: &mut Vec<Pending>,
+    ) -> R<()> {
         let field = Seg::Field(u32::try_from(fact.field).unwrap_or(u32::MAX));
-        let span = node.span();
+        let span = block.syntax().span();
         let mut path = body.base.clone();
         path.push(field);
         match fact.rule {
             BlockRule::Clause => {
-                let label = match (&fact.label, block.label()) {
-                    (Some(LabelFact::Static(text)), _) => text.clone(),
-                    (_, Some(key)) => match self.key_text(&body.cx(), key)? {
-                        Some(text) => text,
-                        None => {
-                            self.skip(body, span, out);
-                            return Ok(());
-                        }
-                    },
-                    _ => return Err(self.bug(body.file, span, "a block has no label")),
+                let Some(label) = label else {
+                    return Err(self.bug(body.file, span, "a block has no label"));
                 };
-                path.push(Seg::Key(label.into()));
+                path.push(label);
                 out.push(Pending {
                     path: path.clone(),
                     contrib: body.contrib(Prio::Plain, Kind::Present, span),
@@ -1289,6 +1392,13 @@ impl<'c> Eval<'c> {
                 Fact::Include(IncludeFact::File(unit)) => {
                     let unit = *unit;
                     let id = PartId::File(self.unit_file(unit));
+                    if self.is_possible() {
+                        self.include_possibly();
+                        if self.is_included(&body.base, id) {
+                            return Ok(());
+                        }
+                        return self.part_file(unit, body.base.clone(), None, None, out);
+                    }
                     chain.insert(0, site);
                     let via = Some(Rc::new(chain));
                     let Some(frame) = self.parts.last_mut() else {
@@ -1325,7 +1435,7 @@ impl<'c> Eval<'c> {
                     let part = match self.expr(&body.cx(), value)? {
                         Val::Part(part) => part,
                         Val::Unknown => {
-                            self.skip(body, node.span(), out);
+                            self.anything(body, node.span(), out);
                             return Ok(());
                         }
                         _ => {
@@ -1338,6 +1448,14 @@ impl<'c> Eval<'c> {
                     };
                     let size = part.contributions.len() + part.nested.len();
                     self.charge(u64::try_from(size).unwrap_or(u64::MAX), site)?;
+                    if self.is_possible() {
+                        if self.is_included(&body.base, PartId::Value(part.id)) {
+                            self.include_possibly();
+                        } else {
+                            self.possible_part(body, &part, out);
+                        }
+                        return Ok(());
+                    }
                     let (keep, owners) = match self.parts.last_mut() {
                         Some(frame) => {
                             let own = frame.nested.len();
@@ -1366,7 +1484,7 @@ impl<'c> Eval<'c> {
                                 self.bodies.include(from, own);
                             }
                             if self.repeats_unknown(&body.base, PartId::Value(part.id)) {
-                                self.skip(body, node.span(), out);
+                                self.possible_part(body, &part, out);
                                 return Ok(());
                             }
                             if !self.first_include(&body.base, PartId::Value(part.id)) {
@@ -1380,7 +1498,7 @@ impl<'c> Eval<'c> {
                                 let mut full = body.base.clone();
                                 full.extend(nested.base.iter().cloned());
                                 if self.repeats_unknown(&full, nested.part) {
-                                    self.skip(body, node.span(), out);
+                                    self.possible_part(body, &part, out);
                                     return Ok(());
                                 }
                             }
@@ -1403,6 +1521,15 @@ impl<'c> Eval<'c> {
                 _ => Ok(()),
             }
         })
+    }
+
+    /// Returns whether every evaluation includes the part `id` into the block
+    /// at `base` of the root before the current statement, so that including
+    /// it again adds nothing.
+    fn is_included(&self, base: &[Seg], id: PartId) -> bool {
+        self.parts.is_empty()
+            && !self.captured_unknown(id)
+            && self.included.contains(&(base.to_vec(), id))
     }
 
     /// Records that the part `id` is included into the block at `base` of
@@ -1499,15 +1626,32 @@ impl<'c> Eval<'c> {
         let Some(condition) = branch.condition() else {
             return Ok(());
         };
-        let Some(taken) = self.truth(&body.cx(), condition)? else {
-            self.skip(body, condition.syntax().span(), out);
-            return Ok(());
-        };
-        if taken {
-            if let Some(inner) = branch.then_body() {
-                self.statements(body, inner.statements(), out)?;
+        match self.truth(&body.cx(), condition)? {
+            Some(taken) => self.branch(body, branch, taken, out),
+            None => {
+                self.possibly(body, out, |eval, body, out| {
+                    eval.branch(body, branch, true, out)
+                })?;
+                self.possibly(body, out, |eval, body, out| {
+                    eval.branch(body, branch, false, out)
+                })
             }
-            return Ok(());
+        }
+    }
+
+    /// Runs the branch of an `if` statement that its condition selects.
+    fn branch(
+        &mut self,
+        body: &mut Body,
+        branch: ast::IfStmt<'c>,
+        taken: bool,
+        out: &mut Vec<Pending>,
+    ) -> R<()> {
+        if taken {
+            return match branch.then_body() {
+                Some(inner) => self.statements(body, inner.statements(), out),
+                None => Ok(()),
+            };
         }
         match branch.else_branch() {
             Some(ast::ElseBranch::Body(inner)) => self.statements(body, inner.statements(), out),
@@ -1530,10 +1674,12 @@ impl<'c> Eval<'c> {
         };
         let mut out = Vec::new();
         self.parts.push(PartFrame::default());
-        if let Some(inner) = part.body() {
-            self.statements(&mut body, inner.statements(), &mut out)?;
-        }
+        let result = match part.body() {
+            Some(inner) => self.statements(&mut body, inner.statements(), &mut out),
+            None => Ok(()),
+        };
         let frame = self.parts.pop().unwrap_or_default();
+        result?;
         let key = PartKey {
             unit: cx.unit,
             node: part.syntax().index(),

@@ -1,19 +1,20 @@
 //! Validates arbitrary UTF-8 as an entry file, against a host with
-//! functions and against its interface. Validation must never panic and
-//! always terminate, every diagnostic must point into its file, and an
-//! error may be reported only when no evaluation succeeds, whatever the
-//! host functions return.
+//! functions and against its interface, with and without opaque fields.
+//! Validation must never panic and always terminate, every diagnostic must
+//! point into its file, and an error may be reported only when no
+//! evaluation succeeds, whatever the host functions return.
 
 #![no_main]
 #![forbid(unsafe_code)]
 
 use libfuzzer_sys::fuzz_target;
 use stav::{
-    Checked, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits, MemoryLoader, RootSpec,
-    Source, Value,
+    Checked, FieldName, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits, MemoryLoader,
+    RootSpec, Source, Value,
 };
 
 const PRELUDE: &str = "\
+    type Mode = dark | light\n\
     type Pick = nothing | one(n: Int where ..=60) | many(items: List<Int>)\n\
     struct Item {\n  v: Int where ..=60 = 0\n  w: Str = \"#{self.v}\"\n  l: List<Int> = []\n  \
     check self.v != 13 : \"thirteen\"\n}\n\
@@ -25,7 +26,8 @@ const PRELUDE: &str = "\
     opt: Option<Int where ..=60>\n  sub: Option<Item>\n  one: Item = {}\n  \
     made: Item = Item { v = 3, l = [1] }\n  built: Item = Item { v = self.n }\n  \
     pick: Pick = nothing\n  data: Data = {}\n  deep: Deep = {}\n  deeper: Option<Deep>\n  \
-    users: Map<Str, User> = {} block user\n  owner: Option<Ref<User>>\n  \
+    users: Map<Str, User> = {} block user\n  owner: Option<Ref<User>>\n  mode: Option<Mode>\n  \
+    lists: Map<Str, List<Int>> where ..=1 = {}\n  hidden: Item = {}\n  \
     late: Int where ..=300 = self.n + len(self.list)\n  need: Int\n  \
     check self.late != 13 : \"thirteen\"\n}\n";
 
@@ -110,6 +112,23 @@ fn reported(checked: &Checked) -> Vec<String> {
         .collect()
 }
 
+/// Returns the errors that validation reports for `root`, against the host
+/// and against its interface. Returns `None` when the program does not check.
+fn found(source: &str, root: &RootSpec) -> Option<Vec<String>> {
+    let host = host(source, 0);
+    let checked = stav::check(&host, root).ok()?;
+    let mut errors = reported(&checked);
+    let text = host.interface(root).expect("the host has an interface");
+    let loader = MemoryLoader::new().with_file("app/main.stav", source);
+    let (declared, mut declared_root) =
+        Host::from_interface("app.stav", &text, loader).expect("the interface is valid");
+    declared_root.entries.push("app/main.stav".into());
+    declared_root.import_roots.push(ImportRoot::new("app"));
+    let against = stav::check(&declared, &declared_root).expect("the interface checks alike");
+    errors.extend(reported(&against));
+    Some(errors)
+}
+
 fuzz_target!(|input: &str| {
     let source = format!("import \"ns/app\" as app\n{input}");
     let root = RootSpec::new(
@@ -117,19 +136,15 @@ fuzz_target!(|input: &str| {
         vec!["app/main.stav".into()],
         vec![ImportRoot::new("app")],
     );
-    let first = host(&source, 0);
-    let Ok(checked) = stav::check(&first, &root) else {
+    let Some(mut errors) = found(&source, &root) else {
         return;
     };
-    let mut errors = reported(&checked);
-    let text = first.interface(&root).expect("the host has an interface");
-    let loader = MemoryLoader::new().with_file("app/main.stav", source.as_str());
-    let (declared, mut declared_root) =
-        Host::from_interface("app.stav", &text, loader).expect("the interface is valid");
-    declared_root.entries.push("app/main.stav".into());
-    declared_root.import_roots.push(ImportRoot::new("app"));
-    let against = stav::check(&declared, &declared_root).expect("the interface checks alike");
-    errors.extend(reported(&against));
+    let mut selected = root.clone();
+    selected.opaque = vec![
+        FieldName::new("Item", "l"),
+        FieldName::new("Root", "hidden"),
+    ];
+    errors.extend(found(&source, &selected).unwrap_or_default());
     if errors.is_empty() {
         return;
     }

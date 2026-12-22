@@ -639,15 +639,84 @@ fn a_program_that_does_not_check_returns_its_errors() {
     assert_eq!(found.to_string(), expected.to_string());
 }
 
-#[test]
-fn a_root_with_opaque_fields_is_not_evaluated() {
-    let host = Host::new(MemoryLoader::new().with_file(
-        "app/main.stav",
-        "struct Root { a: Int = 0, extra: Int = 0 }\na = 1 / 0\n",
-    ));
+/// Checks a file against the interface that `host` gives for `root`.
+fn against_interface(host: &Host, root: &RootSpec, source: &str) -> Checked {
+    let text = host.interface(root).expect("the host has an interface");
+    for field in &root.opaque {
+        assert!(text.contains(&format!("#! opaque {field}\n")), "{text}");
+    }
+    let loader = MemoryLoader::new().with_file("app/main.stav", source);
+    let (host, mut root) = Host::from_interface("app.stav", &text, loader)
+        .unwrap_or_else(|errors| panic!("the interface is invalid:\n{errors}"));
+    root.entries.push("app/main.stav".into());
+    root.import_roots.push(ImportRoot::new("app"));
+    checked(&host, &root)
+}
+
+/// Checks a file against the interface of a host that declares `types`, with
+/// the struct `Root`, and has the opaque fields `fields`.
+fn beside_opaque(types: &str, fields: &[(&str, &str)], source: &str) -> Checked {
+    let mut builder = HostBuilder::new(MemoryLoader::new());
+    builder.prelude.push(Source::new("root.stav", types));
+    let host = builder.build().expect("the host is valid");
     let mut root = app();
-    root.opaque.push(FieldName::new("Root", "extra"));
-    assert!(checked(&host, &root).validate(&Limits::default()).is_ok());
+    let opaque = fields.iter().map(|(s, f)| FieldName::new(*s, *f));
+    root.opaque.extend(opaque);
+    against_interface(&host, &root, source)
+}
+
+/// Asserts that a file evaluates while the fields `fields` are not opaque,
+/// and that validation reports nothing when they are.
+#[track_caller]
+fn assert_accepted_beside_opaque(types: &str, fields: &[(&str, &str)], source: &str) {
+    if let Err(errors) = plain(&format!("{types}{source}")).eval(&Limits::default()) {
+        panic!("the file does not evaluate:\n{errors}");
+    }
+    let checked = beside_opaque(types, fields, source);
+    assert_eq!(codes(checked.validate(&Limits::default())), [""; 0]);
+}
+
+/// Validates a file against an interface whose root has the opaque field
+/// `extra`.
+fn opaque_codes(source: &str) -> Vec<&'static str> {
+    let types = "struct Extra { width: Int = 0, names: List<Str> = [] }\n\
+                 struct Holder { extra: Option<Extra>, n: Int = 0 }\n\
+                 struct Root { port: Int where ..=99 = 0, level: Int = 0, extra: Extra, holder: Option<Holder>, l: List<Int> where ..1 = [] }\n";
+    let checked = beside_opaque(types, &[("Root", "extra"), ("Holder", "extra")], source);
+    assert_eq!(
+        codes(checked.eval(&Limits::default()).map(|_| ())).first(),
+        Some(&"E0619")
+    );
+    codes(checked.validate(&Limits::default()))
+}
+
+#[test]
+fn an_opaque_field_is_unknown_and_never_missing() {
+    let source = "extra { width = 1 }\nlevel = len(self.extra.names)\nport = 700";
+    assert_eq!(opaque_codes(source), ["E0803"]);
+    assert_eq!(opaque_codes("port = 700"), ["E0803"]);
+    assert!(opaque_codes("extra { width = 1 / 0 }\nlevel = len(self.extra.names)").is_empty());
+}
+
+#[test]
+fn code_that_reads_an_opaque_field_has_an_unknown_result() {
+    for source in [
+        "port = 700 + len(self.extra.names)",
+        "let e = Holder { n = 1 }\nport = 700 + e.n",
+        "fn w(n: Int) -> Int = (Holder { n = n }).n\nport = 700 + w(1)",
+        "fn w(n: Int) -> Int = (Holder { n = n }).n\nl = map([1, 2], w)\nl = remove(w(1))",
+        "l = [1]\nl = remove(self.extra.width)",
+        "if (Holder { n = 1 }).n > 0 { port = force(1) }\nport = 700",
+        "holder = none\nholder { extra { width = force(1) } }",
+        "holder = force(none)\nholder { extra { width = exact(1) } }\n\
+         level = if self.holder == none { 1 / 0 } else { 0 }",
+    ] {
+        assert!(opaque_codes(source).is_empty(), "{source}");
+    }
+    let source = "if (Holder { n = 1 }).n > 0 { port = force(1) }\nlevel = 1 / 0";
+    assert_eq!(opaque_codes(source), ["E0603"]);
+    let source = "fn w(n: Int) -> Int = (Holder { n = n }).n\nlevel = w(1 / 0)";
+    assert_eq!(opaque_codes(source), ["E0603"]);
 }
 
 #[test]
@@ -814,10 +883,13 @@ fn a_part_nested_twice_with_an_unknown_argument_may_be_one_part() {
 fn a_skipped_include_may_decide_which_default_wins() {
     let source = "let low: Part<Server> = part { port = default(1) }\n\
                   let high: Part<Config> = part {\n server { port = default(2)\n name = \"a\" }\n \
-                  sub { if ui.enabled() { port = 1 } }\n}\n\
+                  sub { if ui.enabled() { include low } }\n}\n\
                   include high\nserver { include low }\n";
     assert!(errors(source).is_empty());
-    let certain = source.replace("sub { if ui.enabled() { port = 1 } }", "");
+    let certain = source.replace(
+        "if ui.enabled() { include low }",
+        "if ui.enabled() { port = 1 }",
+    );
     assert_eq!(errors(&certain), ["E0501"]);
 }
 
@@ -879,7 +951,9 @@ fn an_unknown_whole_value_covers_what_lies_under_it() {
 #[test]
 fn an_instance_of_a_map_beside_a_skipped_statement_stays_known() {
     assert_eq!(
-        errors("host a { if ui.enabled() { port = 1 } }\nhost b { name = \"b\"\n port = 70000 }"),
+        errors(
+            "host a { name = \"a\"\n if ui.enabled() { port = 1 } }\nhost b { name = \"b\"\n port = 70000 }"
+        ),
         ["E0803"]
     );
 }
@@ -898,13 +972,21 @@ fn a_validation_and_an_evaluation_leave_a_plain_program_alike() {
 /// Checks a file that declares its own struct `Root`, against a module
 /// `app/ui` whose functions give empty results.
 fn own(source: &str) -> Checked {
+    own_beside(&[], source)
+}
+
+/// Checks a file as [`own`] does, beside the other files of its directory.
+fn own_beside(files: &[(&str, &str)], source: &str) -> Checked {
     let edition = "#! edition 2\n";
     let (header, source) = match source.strip_prefix(edition) {
         Some(rest) => (edition, rest),
         None => ("", source),
     };
     let source = format!("{header}import \"app/ui\" as ui\n{source}\n");
-    let loader = MemoryLoader::new().with_file("app/main.stav", source);
+    let mut loader = MemoryLoader::new().with_file("app/main.stav", source);
+    for (name, text) in files {
+        loader = loader.with_file(format!("app/{name}"), *text);
+    }
     let mut builder = HostBuilder::new(loader);
     builder
         .module("app/ui")
@@ -1134,6 +1216,680 @@ fn a_predicate_that_accepts_no_value_rejects_an_unknown_one() {
     assert!(errors(data).is_empty());
 }
 
+#[test]
+fn a_possible_contribution_of_a_lower_priority_changes_nothing() {
+    let source = |right: &str| format!("if ui.enabled() {{ port = {right} }}\nport = 70000");
+    assert_eq!(errors(&source("default(80)")), ["E0803"]);
+    assert!(errors(&source("80")).is_empty());
+    assert!(errors(&source("force(80)")).is_empty());
+}
+
+#[test]
+fn only_the_attributes_that_a_statement_may_set_are_unknown() {
+    let wrong = "port = 70000";
+    for statement in [
+        "if ui.enabled() { cols = 1 } else { level = 1 }",
+        "for h in ui.hosts() { tags = [h] }",
+        "host \"#{ui.host()}\" { name = \"a\" }",
+        "servers = { \"#{ui.host()}\" = Server { name = \"a\" } }",
+        "server { name = \"a\"\n if ui.enabled() { port = 1 } }",
+    ] {
+        assert_eq!(
+            errors(&format!("{statement}\n{wrong}")),
+            ["E0803"],
+            "{statement}"
+        );
+    }
+    for statement in [
+        "if ui.enabled() { port = 1 }",
+        "if ui.enabled() { cols = 1 } else { port = 1 }",
+        "if ui.enabled() { cols = 1 } else if ui.enabled() { port = 1 }",
+        "for h in ui.hosts() { port = 1 }",
+        "for h in ui.hosts() { if h == \"a\" { port = 1 } }",
+        "for i, h in ui.hosts() { let n = i + 1\n port = n }",
+        "if ui.enabled() { include part { port = 1 } }",
+        "let p: Part<Config> = if ui.enabled() { part { } } else { part { cols = 1 } }\ninclude p",
+    ] {
+        assert!(
+            errors(&format!("{statement}\n{wrong}")).is_empty(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_field_is_reported_unless_a_statement_may_set_it() {
+    let found = |source: &str| codes(against(source).validate(&Limits::default()));
+    assert_eq!(found("if ui.enabled() { port = 81 }"), ["E0801"]);
+    assert!(found("if ui.enabled() { name = \"x\" }").is_empty());
+    assert_eq!(
+        errors("server { if ui.enabled() { port = 81 } }"),
+        ["E0801"]
+    );
+    assert_eq!(
+        errors("server { port = 1 }\nif ui.enabled() { server { port = 81 } }"),
+        ["E0801"]
+    );
+    assert!(errors("server { port = 1 }\nif ui.enabled() { server { name = \"a\" } }").is_empty());
+    assert!(errors("if ui.enabled() { server { port = 81 } }").is_empty());
+}
+
+#[test]
+fn a_part_in_an_unknown_choice_may_set_any_field_of_its_block() {
+    let source = "let p: Part<Server> = if ui.enabled() { part { name = \"a\" } } else { part { } }\n\
+                  server { include p }\n";
+    assert_eq!(errors(&format!("{source}port = 70000")), ["E0803"]);
+    assert!(errors(&format!("{source}server {{ port = 70000 }}")).is_empty());
+    assert!(errors(&format!("{source}server {{ port = exact(70000) }}")).is_empty());
+}
+
+#[test]
+fn an_error_in_a_possible_body_ends_it_and_is_not_reported() {
+    assert!(errors("if ui.enabled() { port = 1 / 0 }").is_empty());
+    assert!(errors("for h in ui.hosts() { level = 1 / 0 }").is_empty());
+    assert!(errors("host \"#{ui.host()}\" { port = 1 / 0 }").is_empty());
+    assert!(errors("if ui.enabled() { include part { level = 1 / 0 } }\nlevel = 1").is_empty());
+    let after = "if ui.enabled() { level = 1 / 0\n port = force(1) }\nport = 70000";
+    assert_eq!(errors(after), ["E0803"]);
+    let inner =
+        "if ui.enabled() { if ui.enabled() { level = 1 / 0 }\n port = force(1) }\nport = 70000";
+    assert!(errors(inner).is_empty());
+    assert_eq!(
+        errors("if ui.enabled() { level = 1 / 0 }\nlevel = 1 / 0"),
+        ["E0603"]
+    );
+}
+
+#[test]
+fn an_error_in_a_possible_body_leaves_the_statements_after_it_alone() {
+    let source = "fn bad(n: Int) -> Int = n / 0\n\
+                  if ui.enabled() { include part { level = bad(1) } }\n\
+                  let p: Part<Server> = part { name = \"a\" }\n\
+                  server { include p\n include p }\nport = bad(1)";
+    let found = against(&format!("name = \"n\"\n{source}"))
+        .validate(&Limits::default())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(found.matches("in this call of `bad`").count(), 1, "{found}");
+}
+
+#[test]
+fn a_limit_in_a_possible_body_stops_validation_without_its_errors() {
+    let source = "name = \"n\"\nif ui.enabled() { range = Range { min = 20, max = len(range(0, 100000)) - 100000 } }";
+    let limits = Limits {
+        steps: 5000,
+        ..Limits::default()
+    };
+    assert_eq!(codes(against(source).validate(&limits)), ["E0611"]);
+}
+
+#[test]
+fn the_keys_of_a_map_are_known_unless_a_statement_may_change_them() {
+    assert_eq!(errors("hosts = { a = 1, b = 2 }"), ["E0803"]);
+    let two = "host a { name = \"a\" }\nhost b { name = \"b\" }\nhost c { name = \"c\" }\n";
+    for (statement, known) in [
+        ("host a { if ui.enabled() { port = 1 } }", true),
+        ("if ui.enabled() { host a { port = 1 } }", true),
+        ("if ui.enabled() { servers.a = absent }", false),
+        ("if ui.enabled() { servers.a = force(absent) }", false),
+        ("if ui.enabled() { host d { name = \"d\" } }", false),
+        ("if ui.enabled() { servers = force({ }) }", true),
+        ("if ui.enabled() { servers = exact({ }) }", false),
+        ("host \"#{ui.host()}\" { port = 1 }", false),
+        (
+            "servers = { \"#{ui.host()}\" = Server { name = \"d\" } }",
+            false,
+        ),
+        (
+            "servers.c = absent\nif ui.enabled() { host c { port = force(1) } }",
+            false,
+        ),
+    ] {
+        let expected: &[&str] = if known { &["E0803"] } else { &[] };
+        assert_eq!(
+            errors(&format!("{two}{statement}")),
+            expected,
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn an_option_that_may_only_gain_contributions_stays_present() {
+    let wrong = "server { name = \"a\"\n port = 70000 }\n";
+    assert_eq!(
+        errors(&format!(
+            "{wrong}if ui.enabled() {{ server {{ name = force(\"b\") }} }}"
+        )),
+        ["E0803"]
+    );
+    assert_eq!(
+        errors(&format!(
+            "{wrong}if ui.enabled() {{ server = default(none) }}"
+        )),
+        ["E0803"]
+    );
+    assert!(errors(&format!("{wrong}if ui.enabled() {{ server = none }}")).is_empty());
+    assert!(
+        errors(&format!(
+            "{wrong}if ui.enabled() {{ server = force(none) }}"
+        ))
+        .is_empty()
+    );
+}
+
+#[test]
+fn an_option_that_is_none_stays_so_unless_something_may_set_it() {
+    let source = "level = if self.server == none { 1 / 0 } else { 0 }\n";
+    assert_eq!(errors(source), ["E0603"]);
+    assert_eq!(
+        errors(&format!(
+            "{source}server = none\nif ui.enabled() {{ server = default(Server {{ name = \"a\" }}) }}"
+        )),
+        ["E0603"]
+    );
+    for statement in [
+        "if ui.enabled() { server { name = \"a\" } }",
+        "server = none\nif ui.enabled() { server { name = force(\"a\") } }",
+        "server = default(none)\nif ui.enabled() { server { name = \"a\" } }",
+    ] {
+        assert!(
+            errors(&format!("{source}{statement}")).is_empty(),
+            "{statement}"
+        );
+    }
+}
+
+/// A root with a sum that blocks and attributes select.
+const LAYOUT: &str = "type Layout = tall(gap: Int where ..=9 = 0, ratio: Int = 1) | wide(gap: Int = 0)\n\
+                      struct Root { layout: Layout = wide() block tagged, n: Int = 0 }\n";
+
+#[test]
+fn a_variant_is_known_unless_a_statement_may_select_another() {
+    let wrong = "layout tall { gap = 70 }\n";
+    let found = |statement: &str| own_codes(&format!("{LAYOUT}{wrong}{statement}"));
+    assert_eq!(found(""), ["E0803"]);
+    assert_eq!(
+        found("if ui.enabled() { layout = default(wide()) }"),
+        ["E0803"]
+    );
+    assert_eq!(
+        found("layout tall { if ui.enabled() { ratio = 2 } }"),
+        ["E0803"]
+    );
+    assert!(found("layout tall { if ui.enabled() { gap = force(2) } }").is_empty());
+    assert!(found("if !ui.enabled() { layout = force(tall(gap = 1)) }").is_empty());
+    assert!(found("if !ui.enabled() { layout = force(wide()) }").is_empty());
+    assert_eq!(
+        own_codes(&format!("{LAYOUT}{wrong}layout wide {{ }}")),
+        ["E0502"]
+    );
+    assert!(
+        own_codes(&format!(
+            "{LAYOUT}{wrong}layout wide {{ }}\nif ui.enabled() {{ layout = force(wide()) }}"
+        ))
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_block_may_fill_the_payload_of_a_variant_that_an_attribute_selects() {
+    let read = "n = match self.layout { tall(ratio, ..) => if ratio == 1 { 1 / 0 } else { 1 }, wide(..) => 2 }\n";
+    let source = format!("{LAYOUT}{read}layout = force(tall(gap = 1))\n");
+    assert_eq!(own_codes(&source), ["E0603"]);
+    assert_accepted(&format!(
+        "{source}if !ui.enabled() {{ layout tall {{ ratio = 2 }} }}"
+    ));
+    assert_accepted(&format!(
+        "{source}layout = default(tall(ratio = 3))\nif !ui.enabled() {{ layout tall {{ }} }}"
+    ));
+}
+
+#[test]
+fn a_whole_value_is_not_evaluated_when_something_may_replace_it() {
+    for statement in [
+        "if ui.enabled() { site = Site { server = Server { name = \"a\" } } }",
+        "site { if ui.enabled() { server = Server { name = \"a\", port = 2 } } }",
+        "site { server { if ui.enabled() { name = \"a\"\n port = 1 } } }",
+        "if ui.enabled() { site = exact(Site { }) }",
+    ] {
+        assert!(
+            errors(&format!("{FAILING_SITE}{statement}")).is_empty(),
+            "{statement}"
+        );
+    }
+    let late = "site = if 1 / self.level > 0 { Site { } } else { Site { n = 1 } }\n";
+    assert_eq!(errors(late), ["E0603"]);
+    assert_eq!(
+        errors(&format!("{late}if ui.enabled() {{ site.n = default(1) }}")),
+        ["E0603"]
+    );
+    assert!(errors(&format!("{late}if ui.enabled() {{ site.n = force(1) }}")).is_empty());
+}
+
+#[test]
+fn a_declared_default_is_not_evaluated_when_something_may_fill_its_field() {
+    let root = "struct S { a: Int = 1 / 0 }\nstruct Root { s: S = {}, b: Int = 1 / 0 }\n";
+    assert_eq!(own_codes(root), ["E0603"]);
+    assert_accepted(&format!(
+        "{root}if !ui.enabled() {{ b = default(1)\n s.a = default(1) }}"
+    ));
+    assert_eq!(
+        own_codes(&format!("{root}if !ui.enabled() {{ b = default(1) }}")),
+        ["E0603"]
+    );
+}
+
+#[test]
+fn a_read_of_self_sees_what_a_statement_may_change() {
+    let read = "cols = if self.level == 0 { 1 / 0 } else { 1 }\n";
+    assert_eq!(errors(read), ["E0603"]);
+    assert_eq!(
+        errors(&format!("{read}if ui.enabled() {{ port = 1 }}")),
+        ["E0603"]
+    );
+    assert!(errors(&format!("{read}if ui.enabled() {{ level = 1 }}")).is_empty());
+    let whole = "level = if self.site.server.port == 80 { 1 / 0 } else { 1 }\n";
+    assert_eq!(errors(whole), ["E0603"]);
+    assert_eq!(
+        errors(&format!("{whole}site.n = ui.width(\"x\")")),
+        ["E0603"]
+    );
+    assert!(
+        errors(&format!(
+            "{whole}if ui.enabled() {{ site.server.port = 1 }}"
+        ))
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_cycle_is_reported_unless_a_statement_may_break_it() {
+    let cycle = "port = self.cols\ncols = self.port\n";
+    assert_eq!(errors(cycle), ["E0607"]);
+    assert_eq!(
+        errors(&format!("{cycle}if ui.enabled() {{ level = 1 }}")),
+        ["E0607"]
+    );
+    assert_eq!(
+        errors(&format!("{cycle}if ui.enabled() {{ port = default(1) }}")),
+        ["E0607"]
+    );
+    assert!(errors(&format!("{cycle}if ui.enabled() {{ port = force(1) }}")).is_empty());
+    assert!(errors("cols = self.level\nif ui.enabled() { level = self.cols }").is_empty());
+}
+
+#[test]
+fn a_cycle_of_declared_defaults_is_reported_unless_a_statement_may_break_it() {
+    let root = "struct Root { a: Int = self.b, b: Int = self.a }\n";
+    assert_eq!(own_codes(root), ["E0607"]);
+    assert_accepted(&format!("{root}if !ui.enabled() {{ a = 1 }}"));
+}
+
+#[test]
+fn a_cycle_through_a_whole_value_is_reported_unless_a_statement_may_break_it() {
+    let cycle = "struct S { a: Int = 0 }\nstruct Root { n: Int = 0, s: S = {} }\n\
+                 fn make(n: Int) -> S = S { a = n }\ns = make(self.n)\nn = self.s.a\n";
+    assert_eq!(own_codes(cycle), ["E0607"]);
+    assert_eq!(
+        own_codes(&format!(
+            "{cycle}if !ui.enabled() {{ s = default(S {{ a = 1 }}) }}"
+        )),
+        ["E0607"]
+    );
+    assert_accepted(&format!(
+        "{cycle}if !ui.enabled() {{ s = force(S {{ a = 1 }}) }}"
+    ));
+}
+
+#[test]
+fn a_cycle_of_fallback_defaults_is_reported_unless_a_statement_may_break_it() {
+    let cycle = "struct I { a: Int = self.b, b: Int = self.a }\nstruct S { o: Option<I> }\n\
+                 struct Root { n: Int = 0, s: S }\nfn make(n: Int) -> S = S { }\n\
+                 s = default(make(self.n))\ns.o = I { }\n";
+    assert_eq!(own_codes(cycle), ["E0607"]);
+    assert_accepted(&format!("{cycle}if !ui.enabled() {{ s.o.a = 1 }}"));
+}
+
+#[test]
+fn a_required_struct_that_a_statement_may_set_is_not_missing() {
+    let root = "struct S { a: Int, b: Int = 0 }\nstruct Root { s: S }\n";
+    assert_eq!(own_codes(root), ["E0801"]);
+    assert_accepted(&format!("{root}if !ui.enabled() {{ s {{ a = 1 }} }}"));
+    assert_eq!(
+        own_codes(&format!("{root}if !ui.enabled() {{ s {{ b = 1 }} }}")),
+        ["E0801"]
+    );
+}
+
+#[test]
+fn a_conflict_is_reported_unless_a_statement_may_settle_it() {
+    let conflict = "port = 81\nport = 82\n";
+    assert_eq!(
+        errors(&format!(
+            "{conflict}if ui.enabled() {{ port = default(1) }}"
+        )),
+        ["E0501"]
+    );
+    assert!(errors(&format!("{conflict}if ui.enabled() {{ port = force(1) }}")).is_empty());
+    let shapes = "data = { a = 1 }\ndata = [1]\n";
+    assert_eq!(
+        errors(&format!("{shapes}if ui.enabled() {{ data = default(1) }}")),
+        ["E0503"]
+    );
+    assert!(errors(&format!("{shapes}if ui.enabled() {{ data = force(1) }}")).is_empty());
+    let presence = "maybe = 1\nmaybe = none\n";
+    assert_eq!(
+        errors(&format!(
+            "{presence}if ui.enabled() {{ maybe = default(1) }}"
+        )),
+        ["E0501"]
+    );
+    assert!(errors(&format!("{presence}if ui.enabled() {{ maybe = force(1) }}")).is_empty());
+}
+
+#[test]
+fn a_rival_of_a_whole_value_is_reported_unless_a_statement_may_delete_it() {
+    let rivals = format!("{LATE_S}s.m = {{ }}\n").replace("s = default", "s = ");
+    assert_eq!(own_codes(&rivals), ["E0504"]);
+    assert_eq!(
+        own_codes(&format!("{rivals}if ui.enabled() {{ n = 1 }}")),
+        ["E0504"]
+    );
+    assert!(
+        own_codes(&format!(
+            "{rivals}if ui.enabled() {{ s = exact(S {{ m = {{ }} }}) }}"
+        ))
+        .is_empty()
+    );
+    let entry = "struct S { a: Int = 0 }\nstruct Root { n: Int = 0, m: Map<Str, S> }\n\
+                 fn make(n: Int) -> S = S { a = n }\nm.k = make(self.n)\nm.k.a = 1\nm.j.a = 1\n";
+    assert_eq!(own_codes(entry), ["E0504"]);
+    assert_accepted(&format!(
+        "{entry}if !ui.enabled() {{ m.k = force(absent) }}"
+    ));
+}
+
+#[test]
+fn a_reference_is_checked_when_the_keys_of_its_target_are_known() {
+    let root = "struct User { id: Int = 0 }\n\
+                struct Root { users: Map<Str, User> = {} block user, owner: Option<Ref<User>> }\n\
+                user a { }\nowner = \"b\"\n";
+    assert_eq!(own_codes(root), ["E0802"]);
+    assert_eq!(
+        own_codes(&format!("{root}if !ui.enabled() {{ user a {{ id = 1 }} }}")),
+        ["E0802"]
+    );
+    assert_accepted(&format!("{root}if !ui.enabled() {{ user b {{ }} }}"));
+    assert_accepted(&format!(
+        "{root}if !ui.enabled() {{ owner = force(\"a\") }}"
+    ));
+}
+
+#[test]
+fn an_unknown_whole_value_leaves_what_outranks_it_known() {
+    let made = "fn made(n: Int) -> Server = if n > 1 { Server { name = \"a\" } } else { Server { name = \"b\" } }\n";
+    let whole = format!("{made}sub = made(ui.width(\"x\"))\n");
+    assert_eq!(
+        errors(&format!("{whole}sub.port = force(70000)")),
+        ["E0803"]
+    );
+    assert!(errors(&format!("{whole}sub.port = 70000")).is_empty());
+    assert!(errors(&format!("{whole}sub.port = default(70000)")).is_empty());
+    let late = format!("{made}sub = made(ui.width(\"x\") + self.level)\n");
+    assert_eq!(errors(&format!("{late}sub.port = force(70000)")), ["E0803"]);
+    assert!(errors(&late).is_empty());
+    let option = format!("{made}server = made(ui.width(\"x\"))\n");
+    assert_eq!(
+        errors(&format!("{option}server.port = force(70000)")),
+        ["E0803"]
+    );
+    assert!(errors(&format!("{option}server.port = 70000")).is_empty());
+}
+
+#[test]
+fn a_block_with_an_unknown_field_keeps_the_presence_it_decides() {
+    let made = "fn made(n: Int) -> Range = if n > 1 { Range { } } else { Range { min = 1 } }\n\
+                struct Box { range: Range = {}, port: Int where ..9 = 0 }\n\
+                struct Root { b: Option<Box> }\n";
+    let range = "struct Range { min: Int = 0 }\n";
+    let source = format!("{range}{made}b {{ range = made(ui.width())\n port = 70 }}");
+    assert_eq!(own_codes(&source), ["E0803"]);
+}
+
+#[test]
+fn a_part_that_a_possible_body_includes_again_adds_nothing() {
+    let part = "let p: Part<Config> = part { port = 70000 }\ninclude p\n";
+    assert_eq!(
+        errors(&format!("{part}if ui.enabled() {{ include p }}")),
+        ["E0803"]
+    );
+    let first = "let p: Part<Config> = part { tags = [\"a\", \"b\", \"c\"] }\n";
+    assert!(
+        errors(&format!(
+            "{first}if ui.enabled() {{ include p }}\ninclude p"
+        ))
+        .is_empty()
+    );
+    let nested = "let q: Part<Config> = part { hosts = { a = 1, b = 2 } }\n\
+                  let p: Part<Config> = part { if ui.enabled() { include q } }\ninclude p\n";
+    assert!(errors(nested).is_empty());
+    assert_eq!(errors(&format!("{nested}port = 70000")), ["E0803"]);
+}
+
+#[test]
+fn a_part_that_a_possible_body_evaluates_first_is_no_different() {
+    let lib = "struct Item { v: Int where ..=60 = 0 }\n\
+               let q: Part<Item> = part { v = 70 }\nlet p: Part<Item> = part { include q }\n";
+    let main = "import \"./lib.stav\" as lib\nstruct Root { a: lib.Item = {}, b: lib.Item = {} }\n\
+                if ui.enabled() { a { include lib.p } }\nb { include lib.p }\n";
+    let checked = own_beside(&[("lib.stav", lib)], main);
+    assert_eq!(codes(checked.validate(&Limits::default())), ["E0803"]);
+}
+
+#[test]
+fn a_file_that_a_statement_may_include_leaves_what_it_sets_unknown() {
+    let root = "struct Root { a: Int where ..=9 = 0, b: Int where ..=9 = 0 }\n";
+    let found = |source: &str| {
+        let part = [("part.stav", "a = force(1)\n")];
+        codes(own_beside(&part, &format!("{root}{source}")).validate(&Limits::default()))
+    };
+    assert_eq!(found("a = 70\nb = 70\n"), ["E0803", "E0803"]);
+    let possible = "if ui.enabled() { include \"./part.stav\" }\n";
+    assert_eq!(found(&format!("a = 70\nb = 70\n{possible}")), ["E0803"]);
+    assert_eq!(
+        found(&format!("{possible}include \"./part.stav\"\na = 70\n")),
+        [""; 0]
+    );
+}
+
+#[test]
+fn an_unknown_option_of_any_type_may_be_none() {
+    let types = "type Mode = dark | light\ntype Pick = no | one(n: Int)\nstruct S { a: Int = 0 }\n";
+    for (ty, value) in [
+        ("Mode", "Mode.dark"),
+        ("Pick", "Pick.one(n = 1)"),
+        ("Int", "1"),
+        ("Data", "1"),
+        ("List<Int>", "[1]"),
+        ("Map<Str, Int>", "{ a = 1 }"),
+        ("S", "S { }"),
+    ] {
+        let source = format!(
+            "{types}struct Root {{ o: Option<{ty}> }}\n\
+             o = if ui.enabled() {{ {value} }} else {{ none }}\n"
+        );
+        assert_accepted(&format!("{source}o = none"));
+        assert_eq!(
+            own_codes(&format!("{source}o = force({value})\no = force(none)")),
+            ["E0501"],
+            "{ty}"
+        );
+    }
+}
+
+#[test]
+fn a_removal_creates_no_entry() {
+    let root = "struct Root { m: Map<Str, List<Int>> where ..=0 = {} }\n";
+    let possible = "if ui.enabled() { m.k = [2] }";
+    assert_accepted(&format!("{root}m.k = remove(1)\n{possible}"));
+    assert_eq!(
+        own_codes(&format!("{root}m.k = [1]\nm.k = remove(1)\n{possible}")),
+        ["E0803"]
+    );
+    let root = "struct Root { m: Map<Str, Map<Str, List<Int>>> where ..=0 = {} }\n";
+    let possible = "if ui.enabled() { m.k.j = [2] }";
+    assert_eq!(
+        own_codes(&format!("{root}m.k.j = remove(1)\n{possible}")),
+        ["E0803"]
+    );
+}
+
+#[test]
+fn an_opaque_block_may_include_what_decides_a_default_elsewhere() {
+    let types = "struct S { v: Int = 0 }\nstruct Root { a: S = {}, hidden: S = {} }\n";
+    let source = |hidden: &str| {
+        format!(
+            "let low: Part<S> = part {{ v = default(1) }}\n\
+             let high: Part<Root> = part {{\na.v = default(2)\n{hidden}\n}}\n\
+             include high\na {{ include low }}\n"
+        )
+    };
+    let opaque = [("Root", "hidden")];
+    assert_accepted_beside_opaque(types, &opaque, &source("hidden { include low }"));
+    let checked = beside_opaque(types, &opaque, &source("hidden.v = 1"));
+    assert_eq!(codes(checked.validate(&Limits::default())), ["E0501"]);
+}
+
+#[test]
+fn a_write_of_an_opaque_field_is_no_rival_of_a_late_whole_value() {
+    let types = "struct S { m: Map<Str, Int> = {}, l: List<Int> = [] }\n\
+                 struct Root { n: Int = 0, s: S }\n";
+    let source = "fn make(n: Int) -> S = S { m = {} }\ns = make(self.n)\n";
+    for write in ["s.m.k = absent", "s.l = remove(1)"] {
+        let opaque = [("S", "m"), ("S", "l")];
+        assert_accepted_beside_opaque(types, &opaque, &format!("{source}{write}\n"));
+    }
+}
+
+#[test]
+fn a_write_of_an_opaque_field_makes_what_holds_it_present() {
+    let types = "struct In { m: Map<Str, Int> = {} }\nstruct S { secret: In = {}, need: Int }\nstruct W { secret: In = {} }\n\
+                 struct Root { o: Option<S>, all: Map<Str, W> where ..=0 = {} }\n";
+    let found = |source: &str| {
+        let checked = beside_opaque(types, &[("S", "secret"), ("W", "secret")], source);
+        codes(checked.validate(&Limits::default()))
+    };
+    for write in ["secret.m.k = absent", "secret.m.k = 1"] {
+        assert_eq!(found(&format!("o.{write}")), ["E0801"], "{write}");
+        assert_eq!(
+            found(&format!("o = default(none)\no.{write}")),
+            ["E0801"],
+            "{write}"
+        );
+        assert_eq!(found(&format!("all.k.{write}")), ["E0803"], "{write}");
+    }
+}
+
+#[test]
+fn a_try_in_a_definition_that_reads_an_opaque_field_has_no_function_to_end() {
+    let head = "struct H { x: Option<Int>, y: Int = (try (H { }).x) }\n\
+                fn accepts(n: Int, x: Int) -> Bool = true\n\
+                type Pick = no | one(n: Int = try (H { }).x)\n";
+    for root in [
+        "struct Root { n: Int where accepts(try (H { }).x) = 1 }",
+        "struct Root { n: Int = try (H { }).x }",
+        "struct Root { h: H = {}, n: Int = 1 }",
+        "struct Root { n: Int = 1, p: Pick = one() }",
+        "struct Root { n: Int = 1, check (try (H { }).x) > 0 : \"no\" }",
+        "struct Root { n: Int = 1 }\nn = try (H { }).x",
+        "struct Root { n: Int = 1 }\nif (try (H { }).x) > 0 { n = 2 }",
+        "struct Root { n: Int = 1 }\nlet h = try (H { }).x\nn = h",
+    ] {
+        let source = format!("{head}{root}\n");
+        let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+        let mut spec = app();
+        spec.opaque.push(FieldName::new("H", "x"));
+        let checked = checked(&host, &spec);
+        assert_eq!(
+            codes(checked.validate(&Limits::default())),
+            [""; 0],
+            "{root}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_value_of_a_wide_type_costs_nothing() {
+    let levels = |required: bool| {
+        let mut types = "struct S0 { v: Int }\n".to_owned();
+        for level in 1..=30 {
+            let inner = level - 1;
+            let default = if required { "" } else { " = {}" };
+            types += &format!("struct S{level} {{ a: S{inner}{default}, b: S{inner}{default} }}\n");
+        }
+        format!(
+            "{types}struct Root {{ wide: S30{0}, n: Int where ..=9 = 0 }}\n",
+            if required { "" } else { " = {}" }
+        )
+    };
+    let limits = Limits {
+        steps: 1000,
+        ..Limits::default()
+    };
+    for source in [
+        "let p: Part<Root> = if ui.enabled() { part { } } else { part { } }\ninclude p\n",
+        "let p: Part<S30> = if ui.enabled() { part { } } else { part { } }\nwide { include p }\n",
+        "fn whole() -> S30 = fail(\"\")\nwide = if ui.enabled() { whole() } else { whole() }\nwide.a.b = force(S28 { })\n",
+        "let p: Part<S30> = if ui.enabled() { part { } } else { part { } }\nwide.a = S29 { }\nwide { include p }\n",
+    ] {
+        for required in [true, false] {
+            let program = own(&format!("{}{source}", levels(required)));
+            assert_eq!(codes(program.validate(&limits)), [""; 0], "{source}");
+            assert_eq!(codes(program.validate(&Limits::default())), [""; 0]);
+        }
+    }
+}
+
+#[test]
+fn a_certain_contribution_inside_an_unknown_whole_value_stays_checked() {
+    let root = "struct T { x: Int = 0 }\nstruct S { a: Int where ..=9 = 0, t: T = {} }\n\
+                struct Root { n: Int = 0, s: S = {} }\nfn make(n: Int) -> T = T { x = n }\n\
+                fn whole() -> S = S { a = ui.width() }\ns = if ui.enabled() { whole() } else { whole() }\n";
+    assert_eq!(own_codes(&format!("{root}s.a = force(70)")), ["E0803"]);
+    assert_eq!(
+        own_codes(&format!("{root}s.t = make(self.n)\ns.t.x = 1")),
+        ["E0504"]
+    );
+    assert_accepted(&format!("{root}s.t = force(make(self.n))"));
+}
+
+#[test]
+fn a_fallback_default_that_a_statement_may_fill_is_in_no_cycle() {
+    let source = "struct T { a: Int }\nstruct I { x: Int, f: T = mk(self.f.a) }\n\
+                  struct S { o: Option<I> }\nstruct Root { n: Int = 0, s: S }\n\
+                  fn mk(a: Int) -> T = T { a = a }\n\
+                  fn outer(x: Int) -> S = S { o = I { x = x, f = mk(x) } }\n\
+                  s = outer(self.n)\ns.o.x = force(1)\n";
+    assert_eq!(own_codes(source), ["E0607"]);
+    assert_eq!(
+        own_codes(&format!(
+            "{source}if ui.enabled() {{ s.o.f.a = default(2) }}"
+        )),
+        [""; 0]
+    );
+}
+
+#[test]
+fn a_part_keeps_what_its_own_statements_may_contribute() {
+    let part =
+        "let p: Part<Config> = part { if ui.enabled() { port = 1 }\n cols = 70000 }\ninclude p\n";
+    assert_eq!(errors(part), ["E0803"]);
+    let port =
+        "let p: Part<Config> = part { if ui.enabled() { port = 1 } }\ninclude p\nport = 70000";
+    assert!(errors(port).is_empty());
+}
+
 mod random {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -1164,6 +1920,24 @@ struct User {
 struct Holder {
   m: Map<Str, Int> where ..=3 = {}
 }
+type Layout = slim | tall(gap: Int where ..=60 = 0, ratio: Int = 1) | wide(gap: Int = 2)
+struct Secret {
+  x: Int = 0
+  names: List<Int> = []
+}
+struct Safe {
+  secret: Option<Secret>
+  y: Int where ..=60 = 0
+}
+struct Tray {
+  a: Int = 1
+}
+type Mode = dark | light
+struct Vault {
+  hidden: Map<Str, Int> = {}
+  queue: List<Int> = []
+  y: Int = 0
+}
 struct Root {
   n: Int where -500..=500 = 0
   s: Str = ""
@@ -1181,10 +1955,19 @@ struct Root {
   deeper: Option<Deep>
   maybe: Option<Data>
   holder: Holder = {}
+  layout: Layout = slim block tagged
+  secret: Secret = {}
+  safe: Option<Safe>
+  keyed: Map<Str, Item> where ..=2 = { "k#{1 + 1}" = Item { v = self.n } } block keyed
   users: Map<Str, User> = {} block user
   owner: Option<Ref<User>>
   late: Int where ..=300 = self.n + len(self.list)
   need: Int
+  tray: Tray
+  mode: Option<Mode>
+  lists: Map<Str, List<Int>> where ..=1 = {}
+  shown: Secret = {}
+  vault: Vault = {}
   check self.late != 13 : "thirteen"
 }
 "##;
@@ -1195,7 +1978,16 @@ struct Root {
                         fn make(n: Int) -> Item = Item { v = n }\n\
                         fn half(n: Int) -> Part<Root> = part { list = [n], opt = default(n) }\n\
                         fn inner(n: Int) -> Part<Item> = part { l = [n], v = default(n) }\n\
-                        fn hold(n: Int) -> Holder = Holder { m = {} }\n";
+                        fn hold(n: Int) -> Holder = Holder { m = {} }\n\
+                        fn no(d: Data) -> Bool = false\n\
+                        fn refused(d: Data where no) -> Int = 4\n\
+                        fn first<T>(value: T) -> Int = match value { v => 6 / 0, _ => 2 }\n\
+                        fn same<T>(value: T) -> T = value\n\
+                        let low: Part<Item> = part { v = default(1) }\n\
+                        fn three(n: Int) -> Part<Root> = part { list = [1, 2, 3] }\n\
+                        fn safe(n: Int) -> Safe = Safe { y = n }\n\
+                        let hush: Part<Secret> = part { x = default(1) }\n\
+                        fn vaulted(n: Int) -> Vault = Vault { hidden = {} }\n";
 
     /// The value of `x` in the function `tries`, which may return early.
     fn tried() -> impl Strategy<Value = &'static str> {
@@ -1230,6 +2022,14 @@ struct Root {
                 "(self.sub?.v ?? 2)",
                 "len(self.list)",
                 "len(self.holder.m)",
+                "self.secret.x",
+                "len(self.secret.names)",
+                "(self.safe?.y ?? 3)",
+                "self.shown.x",
+                "len(self.lists)",
+                "(if self.mode == none { 0 } else { 1 })",
+                "len(self.keyed)",
+                "(match self.layout { tall(gap, ..) => gap, slim => 1, wide(..) => 2 })",
                 "(if self.maybe == none { 0 } else { 1 })",
             ]);
         }
@@ -1261,6 +2061,10 @@ struct Root {
             }),
             1 => (e(), e()).prop_map(|(a, b)| format!("(let y = {a} in y - {b})")),
             1 => e().prop_map(|a| format!("make({a}).v")),
+            1 => e().prop_map(|a| format!("same({a})")),
+            1 => e().prop_map(|a| format!("safe({a}).y")),
+            1 => (select(vec!["refused", "first"]), 0..9)
+                .prop_map(|(f, a)| format!("{f}(app.pick({a}))")),
             2 => (
                 e(),
                 prop_oneof![
@@ -1353,6 +2157,50 @@ struct Root {
         prop_oneof![4 => leaf, 1 => around(field(depth - 1))].boxed()
     }
 
+    /// A statement that selects a variant or sets its payload.
+    fn layout() -> BoxedStrategy<String> {
+        let whole = prop_oneof![
+            Just("slim".to_owned()),
+            int(0, true).prop_map(|v| format!("tall(gap = {v})")),
+            int(0, false).prop_map(|v| format!("tall(ratio = {v})")),
+            int(0, false).prop_map(|v| format!("wide(gap = {v})")),
+        ];
+        let payload = (select(vec!["gap", "ratio"]), marker(), int(0, false))
+            .prop_map(|(f, p, v)| format!("{f} = {p}({v})"))
+            .boxed();
+        let payload = prop_oneof![2 => payload.clone(), 1 => around(payload)];
+        prop_oneof![
+            3 => payload.prop_map(|s| format!("layout tall {{\n{s}\n}}")),
+            1 => Just("layout wide { }".to_owned()),
+            3 => (marker(), whole).prop_map(|(p, v)| format!("layout = {p}({v})")),
+        ]
+        .boxed()
+    }
+
+    /// A statement about a field that a validation may leave opaque.
+    fn secret() -> BoxedStrategy<String> {
+        let inside = prop_oneof![
+            (marker(), int(1, false)).prop_map(|(p, v)| format!("x = {p}({v})")),
+            ints(0, false).prop_map(|l| format!("names = {l}")),
+        ]
+        .boxed();
+        let safe = prop_oneof![
+            (marker(), int(0, false)).prop_map(|(p, v)| format!("y = {p}({v})")),
+            inside.clone().prop_map(|s| format!("secret {{\n{s}\n}}")),
+            Just("secret = none".to_owned()),
+        ];
+        prop_oneof![
+            1 => inside.clone().prop_map(|s| format!("secret {{\n{s}\n}}")),
+            1 => (marker(), int(0, true)).prop_map(|(p, v)| format!("secret.x = {p}({v})")),
+            1 => (marker(), int(0, true))
+                .prop_map(|(p, v)| format!("secret = {p}(Secret {{ x = {v} }})")),
+            2 => safe.prop_map(|s| format!("safe {{\n{s}\n}}")),
+            1 => (marker(), int(0, true)).prop_map(|(p, v)| format!("safe = {p}(safe({v}))")),
+            1 => marker().prop_map(|p| format!("safe = {p}(none)")),
+        ]
+        .boxed()
+    }
+
     /// Wraps statements into one that may depend on an unknown value.
     fn around(statement: BoxedStrategy<String>) -> BoxedStrategy<String> {
         let some = prop::collection::vec(statement, 1..3).prop_map(|s| s.join("\n"));
@@ -1360,6 +2208,9 @@ struct Root {
             (boolean(0, false), some.clone()).prop_map(|(c, s)| format!("if {c} {{\n{s}\n}}")),
             (boolean(0, false), some.clone(), some.clone())
                 .prop_map(|(c, s, t)| format!("if {c} {{\n{s}\n}} else {{\n{t}\n}}")),
+            (boolean(0, false), some.clone(), 0..12, some.clone()).prop_map(|(c, s, n, t)| {
+                format!("if {c} {{\n{s}\n}} else if app.flag({n}) {{\n{t}\n}}")
+            }),
             (ints(0, false), some).prop_map(|(l, s)| format!("for top in {l} {{\n{s}\n}}")),
         ]
         .boxed()
@@ -1392,7 +2243,92 @@ struct Root {
                 .prop_map(|(k, p, v)| format!("holder.m.{k} = {p}({v})")),
             2 => select(vec!["a", "b"]).prop_map(|k| format!("holder.m.{k} = absent")),
         ];
+        let mode = prop_oneof![
+            2 => Just("none".to_owned()),
+            1 => Just("light".to_owned()),
+            2 => (0..12).prop_map(|n| format!("if app.flag({n}) {{ Mode.dark }} else {{ none }}")),
+        ];
+        let mode = (marker(), mode).prop_map(|(p, v)| format!("mode = {p}({v})"));
+        let list = prop_oneof![
+            2 => (0i64..9).prop_map(|v| format!("remove({v})")),
+            1 => (marker(), ints(0, false)).prop_map(|(p, l)| format!("{p}({l})")),
+        ];
+        let list = (select(vec!["a", "b"]), list)
+            .prop_map(|(k, l)| format!("lists.{k} = {l}"))
+            .boxed();
+        let list = prop_oneof![2 => list.clone(), 1 => around(list)];
+        let hushed = select(vec!["include hush", "x = default(3)", "names = [1]"]).prop_map(|s| {
+            let high = format!("include part {{\nshown {{ x = default(2) }}\nsecret {{ {s} }}\n}}");
+            vec![high, "shown { include hush }".to_owned()]
+        });
+        let vault = prop_oneof![
+            1 => marker().prop_map(|p| format!("vault = {p}(vaulted(self.n))")),
+            2 => select(vec![
+                "vault.hidden.a = absent",
+                "vault.hidden.a = 1",
+                "vault.hidden = force({ a = 1 })",
+                "vault { hidden.a = force(2) }",
+                "vault.queue = remove(1)",
+                "vault.queue = force([1])",
+                "vault.y = force(1)",
+            ])
+            .prop_map(str::to_owned),
+        ];
+        let failing = prop_oneof![
+            Just("one = default(make(6 / self.n))".to_owned()),
+            Just("one = make(6 / self.n)".to_owned()),
+        ];
+        let covering = prop_oneof![
+            1 => item(false).prop_map(|i| format!("one = {i}")),
+            1 => item(false).prop_map(|i| format!("one = force({i})")),
+            1 => Just("one = Item { v = 1, w = \"x\", l = [] }".to_owned()),
+            1 => Just("one {\nv = force(1)\nw = force(\"x\")\nl = force([])\n}".to_owned()),
+        ];
+        let covered = (failing, around(covering.boxed())).prop_map(|(a, b)| vec![a, b]);
+        let breaking = (
+            select(vec!["n", "late"]),
+            select(vec!["", "force"]),
+            0i64..9,
+        )
+            .prop_map(|(f, p, v)| format!("{f} = {p}({v})"));
+        let filled = around(Just("layout tall { ratio = 3 }".to_owned()).boxed()).prop_map(|b| {
+            let read = "n = match self.layout { tall(ratio, ..) => 6 / (ratio - 1), slim => 1, wide(..) => 2 }";
+            vec!["layout = force(tall(gap = 1))".to_owned(), read.to_owned(), b]
+        });
+        let overridden = around(Just("sub { include low }".to_owned()).boxed()).prop_map(|b| {
+            let high = format!("include part {{\none {{ v = default(2) }}\n{b}\n}}");
+            vec![high, "one { include low }".to_owned()]
+        });
+        let repeated = (0i64..12, 0i64..12).prop_map(|(a, b)| {
+            vec![
+                format!("include three(app.num({a}))"),
+                format!("include three(app.num({b}))"),
+            ]
+        });
+        let whole_cycle = around(
+            item(false)
+                .prop_map(|i| format!("one = force({i})"))
+                .boxed(),
+        )
+        .prop_map(|b| {
+            vec![
+                "one = make(self.n)".to_owned(),
+                "n = self.one.v".to_owned(),
+                b,
+            ]
+        });
+        let cycle = around(breaking.boxed()).prop_map(|b| vec!["n = self.late".to_owned(), b]);
         prop_oneof![
+            1 => covered,
+            1 => cycle,
+            1 => whole_cycle,
+            1 => filled,
+            1 => overridden,
+            1 => repeated,
+            1 => hushed,
+            1 => prop::collection::vec(mode, 2..4),
+            1 => prop::collection::vec(list, 2..5),
+            1 => prop::collection::vec(vault, 2..4),
             1 => prop::collection::vec(maybe, 2..4),
             2 => prop::collection::vec(holder, 2..5),
         ]
@@ -1425,6 +2361,8 @@ struct Root {
         ];
         let structures = prop_oneof![
             3 => (key(), body.clone()).prop_map(|(k, b)| format!("item {k} {{\n{b}\n}}")),
+            1 => (select(vec!["k2", "\"#{app.word(3)}\""]), body.clone())
+                .prop_map(|(k, b)| format!("keyed {k} {{\n{b}\n}}")),
             2 => (select(vec!["one", "made", "built", "sub"]), body)
                 .prop_map(|(f, b)| format!("{f} {{\n{b}\n}}")),
             2 => (select(vec!["one", "made", "built", "sub"]), marker(), item(true))
@@ -1465,18 +2403,20 @@ struct Root {
             1 => select(vec!["a", "b", "c"]).prop_map(|t| format!("owner = \"{t}\"")),
         ];
         let leaf = prop_oneof![
-            6 => numbers,
-            4 => collections,
-            8 => structures,
-            8 => nested,
-            3 => rivals(),
+            6 => numbers.boxed(),
+            4 => collections.boxed(),
+            8 => structures.boxed(),
+            8 => nested.boxed(),
+            4 => rivals(),
+            3 => layout(),
+            3 => secret(),
         ];
         if depth == 0 {
             return leaf.boxed();
         }
         prop_oneof![
-            12 => leaf,
-            1 => around(statement(depth - 1)),
+            9 => leaf,
+            2 => around(statement(depth - 1)),
             1 => statement(depth - 1).prop_map(|s| format!("include (let p: Part<Root> = part {{\n{s}\n}} in p)")),
             1 => (boolean(0, false), statement(depth - 1))
                 .prop_map(|(c, s)| format!("include (let p: Part<Root> = if {c} {{ part {{\n{s}\n}} }} else {{ part {{ }} }} in p)")),
@@ -1486,17 +2426,23 @@ struct Root {
 
     fn program() -> impl Strategy<Value = String> {
         (
-            prop::collection::vec(statement(1), 1..7),
+            prop::collection::vec(statement(2), 1..7),
             int(1, false).prop_map(|e| e.replace("top", "2")),
             tried(),
+            select(vec![
+                "tray { }",
+                "tray { }",
+                "if app.flag(1) { tray { } } else { tray { a = 2 } }",
+                "if app.flag(1) { tray { } }",
+            ]),
         )
-            .prop_map(|(statements, top, tried)| {
+            .prop_map(|(statements, top, tried, tray)| {
                 let statements = statements.join("\n");
                 let tries = format!(
                     "fn tries(b: Bool, u: Option<Int>, o: Option<Int>, n: Int) -> Option<Int> =\n  \
                      let x = {tried} in x + 6 / n\n"
                 );
-                format!("{HEAD}{tries}let top = {top}\nneed = default(1)\n{statements}\n")
+                format!("{HEAD}{tries}let top = {top}\nneed = default(1)\n{tray}\n{statements}\n")
             })
     }
 
@@ -1569,20 +2515,22 @@ struct Root {
     /// The codes of the limits, which are not errors of the program.
     const LIMITS: [&str; 3] = ["E0611", "E0612", "E0617"];
 
-    /// Returns the errors that validation reports, or `None` when a limit
-    /// stopped it.
-    fn reported(checked: &Checked) -> Option<Vec<String>> {
+    /// Returns the errors of the program that validation reports, and
+    /// whether a limit stopped it.
+    fn reported(checked: &Checked) -> (Vec<String>, bool) {
         let limits = Limits {
             steps: 200_000,
             ..Limits::default()
         };
         let Err(errors) = checked.validate(&limits) else {
-            return Some(Vec::new());
+            return (Vec::new(), false);
         };
-        let limited = errors.iter().any(|e| LIMITS.contains(&e.diagnostic.code));
+        let (limits, found): (Vec<_>, Vec<_>) = errors
+            .iter()
+            .partition(|e| LIMITS.contains(&e.diagnostic.code));
         let shown =
             |e: &crate::FileDiagnostic| format!("{} {}", e.diagnostic.code, e.diagnostic.message);
-        (!limited).then(|| errors.iter().map(shown).collect())
+        (found.into_iter().map(shown).collect(), !limits.is_empty())
     }
 
     proptest! {
@@ -1602,18 +2550,20 @@ struct Root {
             });
             prop_assume!(accepted);
             let host = host(&source, 0);
-            let found = reported(&checked(&host, &root));
-            prop_assume!(found.is_some());
-            prop_assert_eq!(found, Some(Vec::new()));
-            let text = host.interface(&root).expect("the host has an interface");
-            let loader = MemoryLoader::new().with_file("app/main.stav", source.as_str());
-            let (host, mut root) = Host::from_interface("app.stav", &text, loader)
-                .unwrap_or_else(|errors| panic!("the interface is invalid:\n{errors}"));
-            root.entries.push("app/main.stav".into());
-            root.import_roots.push(ImportRoot::new("app"));
-            let found = reported(&checked(&host, &root));
-            prop_assume!(found.is_some());
-            prop_assert_eq!(found, Some(Vec::new()));
+            let mut opaque = root.clone();
+            opaque.opaque.extend(
+                [("Root", "secret"), ("Safe", "secret"), ("Vault", "hidden"), ("Vault", "queue")]
+                    .map(|(owner, field)| FieldName::new(owner, field)),
+            );
+            for program in [
+                checked(&host, &root),
+                against_interface(&host, &root, &source),
+                against_interface(&host, &opaque, &source),
+            ] {
+                let (found, limited) = reported(&program);
+                prop_assert_eq!(found, Vec::<String>::new());
+                prop_assume!(!limited);
+            }
         }
     }
 }

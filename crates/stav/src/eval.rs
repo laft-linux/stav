@@ -26,6 +26,7 @@ mod merge;
 mod opaque;
 mod parse;
 mod pattern;
+mod possible;
 pub(crate) mod val;
 mod validate;
 
