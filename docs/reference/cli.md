@@ -706,6 +706,7 @@ It gives every open document:
 - **Hover** with the type and doc comment of a name, at its uses and where it is declared.
 - **Go to definition**, also into imported files, part files, standard modules and the files of packages.
 - **Find references** of a binding, a parameter, a function, a type, a field, a variant or an import alias, in the programs of all open documents. Two aliases of one module are told apart. In a part file that is included under several structs, a field stands for the field of each of them. A block counts as a use of the field that it adds to.
+- **Signature help** inside the parentheses of a call: the parameters with their types and defaults, the doc comment of the function, and the parameter that the argument at the cursor binds to, also in a method call and for a named argument. A function value shows its types by position. Built-in functions have no signature help.
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
 - **Formatting** as `stav fmt` formats. A document that does not parse is left as it is.
 - **The outline**: imports, declarations with their fields and variants, top-level `let` bindings and blocks.

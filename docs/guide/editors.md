@@ -6,6 +6,7 @@
 - hover with the type and doc comment of a name
 - go to definition, also into imported files and part files
 - find references, in the programs of all open files
+- signature help while a call is written
 - completion of fields, variants, module members and names in scope
 - formatting, as `stav fmt` formats
 - the outline of the file

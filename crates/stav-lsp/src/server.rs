@@ -98,6 +98,9 @@ pub struct Server {
     shutdown: bool,
     /// Whether the editor can watch files for the server.
     watch: bool,
+    /// Whether the editor reads the parameters of a signature as offsets
+    /// into its label, and not only as their text.
+    label_offsets: bool,
     /// Where host interfaces are found, if anywhere.
     store: Option<Store>,
     /// The downloads of interfaces named by URLs.
@@ -410,6 +413,7 @@ impl Server {
             initialized: false,
             shutdown: false,
             watch: false,
+            label_offsets: false,
             store: options.store.clone().or_else(Store::from_env),
             options,
             fetches: RefCell::new(Fetches::default()),
@@ -559,6 +563,7 @@ impl Server {
                 None => self.at(params, Self::definition),
             },
             "textDocument/references" => self.references(params),
+            "textDocument/signatureHelp" => self.at(params, Self::signature_help),
             "textDocument/completion" => self.at(params, Self::completion),
             "textDocument/formatting" => Ok(self.formatting(&document_uri(params)?)),
             "textDocument/documentSymbol" => Ok(self.symbols(&document_uri(params)?)),
@@ -697,6 +702,9 @@ impl Server {
             params["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
                 .as_bool()
                 .unwrap_or(false);
+        self.label_offsets = params["capabilities"]["textDocument"]["signatureHelp"]["signatureInformation"]
+            ["parameterInformation"]["labelOffsetSupport"]
+            == true;
         let utf8 = params["capabilities"]["general"]["positionEncodings"]
             .as_array()
             .is_some_and(|encodings| encodings.iter().any(|e| e == "utf-8"));
@@ -713,6 +721,7 @@ impl Server {
                 "definitionProvider": true,
                 "referencesProvider": true,
                 "completionProvider": {"triggerCharacters": ["."]},
+                "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "documentFormattingProvider": true,
                 "documentSymbolProvider": true,
                 "semanticTokensProvider": {
@@ -907,6 +916,31 @@ impl Server {
             }
         }
         Ok(found.into_values().collect())
+    }
+
+    fn signature_help(&self, analysis: &Analysis, file: FileId, offset: usize) -> Value {
+        let Some(found) = analysis.checked.signature(file, offset) else {
+            return Value::Null;
+        };
+        // The protocol counts the offsets in a label in UTF-16 code units,
+        // whatever the encoding of positions is.
+        let units = |end: usize| found.label[..end].encode_utf16().count();
+        let parameters: Vec<Value> = found
+            .parameters
+            .iter()
+            .map(|span| match self.label_offsets {
+                true => json!({"label": [units(span.start), units(span.end)]}),
+                false => json!({"label": found.label[span.range()]}),
+            })
+            .collect();
+        // A client marks no parameter for an index past the last one, and
+        // the first one for a missing index.
+        let active = found.active.unwrap_or(parameters.len());
+        let mut signature = json!({"label": found.label, "parameters": parameters});
+        if let Some(doc) = &found.doc {
+            signature["documentation"] = json!({"kind": "markdown", "value": doc});
+        }
+        json!({"signatures": [signature], "activeSignature": 0, "activeParameter": active})
     }
 
     fn completion(&self, analysis: &Analysis, file: FileId, offset: usize) -> Value {

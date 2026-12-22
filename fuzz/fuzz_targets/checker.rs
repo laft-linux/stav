@@ -108,6 +108,11 @@ fuzz_target!(|input: &str| {
         let past = [len + 1, usize::MAX];
         for offset in (0..=len).step_by((len / 64).max(1)).chain(past) {
             let _ = analyzed.complete(file, offset);
+            if let Some(found) = analyzed.signature(file, offset) {
+                assert!(found.active.is_none_or(|index| index < found.parameters.len()));
+                let label = |span: &stav::Span| found.label.get(span.range()).is_some();
+                assert!(found.parameters.iter().all(label));
+            }
         }
         let mut end = 0;
         for highlight in analyzed.highlight(file) {

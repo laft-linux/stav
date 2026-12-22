@@ -117,6 +117,10 @@ fn initialize_announces_the_features_and_negotiates_utf8() {
         capabilities["completionProvider"]["triggerCharacters"],
         json!(["."])
     );
+    assert_eq!(
+        capabilities["signatureHelpProvider"]["triggerCharacters"],
+        json!(["(", ","])
+    );
     let mut server = Server::new(Options::default());
     let result = request(
         &mut server,
@@ -637,6 +641,42 @@ fn references_in_a_part_file_cover_every_struct_it_is_included_under() {
         references(&mut server, &main_path, main, "port", true),
         ["main.stav:0:11-15", "part.stav:1:0-4"]
     );
+}
+
+#[test]
+fn signature_help_marks_the_parameter_of_the_argument() {
+    let dir = Dir::new();
+    let text = "## Adds é.\nfn add(a: Str = \"é\", b: Int = 1) -> Int = b\n\
+                struct Root { n: Int = 0 }\nn = \"x\".add(2)\n";
+    let path = dir.file("main.stav", text);
+    let offsets = json!({"textDocument": {"signatureHelp": {"signatureInformation":
+        {"parameterInformation": {"labelOffsetSupport": true}}}}});
+    for (capabilities, parameters) in [
+        (offsets, json!([{"label": [7, 19]}, {"label": [21, 31]}])),
+        (
+            json!({}),
+            json!([{"label": "a: Str = \"é\""}, {"label": "b: Int = 1"}]),
+        ),
+    ] {
+        let mut server = initialized(capabilities);
+        open(&mut server, &path, text);
+        let params = at(&path, text, "2)");
+        assert_eq!(
+            request(&mut server, "textDocument/signatureHelp", params),
+            json!({
+                "signatures": [{
+                    "label": "fn add(a: Str = \"é\", b: Int = 1) -> Int",
+                    "parameters": parameters,
+                    "documentation": {"kind": "markdown", "value": "Adds é."},
+                }],
+                "activeSignature": 0,
+                "activeParameter": 1,
+            })
+        );
+        let params = at(&path, text, "n = \"x\"");
+        let outside = request(&mut server, "textDocument/signatureHelp", params);
+        assert_eq!(outside, json!(null));
+    }
 }
 
 #[test]

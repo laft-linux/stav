@@ -26,6 +26,7 @@ mod opaque;
 mod pattern;
 mod references;
 mod schema;
+mod signature;
 pub(crate) mod suggest;
 mod summary;
 mod tool;
@@ -45,6 +46,7 @@ pub use host::{
 pub use load::{FileId, MAX_SOURCE_LEN};
 pub use references::Occurrence;
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};
+pub use signature::SignatureHelp;
 pub use tool::Description;
 
 use self::decls::{AliasDef, AliasState, FileScope, Global};
