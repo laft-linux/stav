@@ -1,5 +1,7 @@
 //! Calls functions of a prepared program through typed handles.
 
+use std::collections::BTreeMap;
+
 use stav::{
     Arg, CallOptions, Capability, Digest, Host, HostBuilder, HostError, HostFn, HostValue,
     ImportRoot, Limits, LookupError, MemoryLoader, Param, RootSpec, Signature, StavTy, StavType,
@@ -504,6 +506,50 @@ fn a_program_with_a_deep_frozen_value_drops_on_a_small_stack() {
         .expect("the thread starts")
         .join()
         .expect("dropping does not overflow the stack");
+}
+
+#[test]
+fn a_map_with_refined_keys_is_a_typed_map() {
+    let loader = MemoryLoader::new().with_file(
+        "app/names.stav",
+        "type Key = Str where nonEmpty\n\
+         type Level = low | high\n\
+         fn count(m: Map<Key, Int>) -> Int = len(m)\n\
+         fn same(m: List<Map<Key, Int>>) -> List<Map<Key, Int>> = m\n\
+         fn own(m: Map<Key, Int>) -> Map<Key, Int> = m\n\
+         fn levels(m: Map<Level, Int>) -> Int = len(m)\n",
+    );
+    let root = RootSpec::library(vec!["app/names.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&Host::new(loader), &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let named = |key: &str| BTreeMap::from([(key.to_owned(), 1)]);
+    let options = CallOptions::default();
+    let count = program
+        .function::<(BTreeMap<String, i64>,), i64>("count")
+        .expect("`count` takes a map");
+    assert_eq!(count.call(&options, (named("a"),)).unwrap(), 1);
+    let errors = count
+        .call(&options, (named(""),))
+        .expect_err("the key is empty");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0803");
+    let same = program
+        .function::<(Vec<BTreeMap<String, i64>>,), Vec<BTreeMap<String, i64>>>("same")
+        .expect("`same` takes and returns maps");
+    assert_eq!(
+        same.call(&options, (vec![named("a")],)).unwrap(),
+        [named("a")]
+    );
+    let own = program
+        .function::<(BTreeMap<String, i64>,), BTreeMap<String, i64>>("own")
+        .expect("`own` takes and returns a map");
+    assert_eq!(own.call(&options, (named("a"),)).unwrap(), named("a"));
+    assert!(
+        program
+            .function::<(BTreeMap<String, i64>,), i64>("levels")
+            .is_err()
+    );
 }
 
 #[test]

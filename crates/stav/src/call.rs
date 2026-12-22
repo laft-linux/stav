@@ -1306,7 +1306,7 @@ fn matches(checked: &Checked, declared: TypeId, stav: &StavTy) -> bool {
         (Type::Set(item), StavTy::Set(stav)) => matches(checked, *item, stav),
         (Type::Option(item), StavTy::Option(stav)) => matches(checked, *item, stav),
         (Type::Map(key, value), StavTy::Map(stav)) => {
-            *key == TypeId::STR && matches(checked, *value, stav)
+            types.peel(*key) == TypeId::STR && matches(checked, *value, stav)
         }
         (Type::Struct(s), StavTy::Nominal { id, .. }) => {
             match declared_struct(checked, Type::Struct(*s)) {
