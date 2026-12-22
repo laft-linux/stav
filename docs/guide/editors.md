@@ -5,6 +5,7 @@
 - diagnostics as you type, the ones that `stav check` reports, and the evaluation errors of a configuration. The server evaluates and validates a file with fewer steps than the command, and shows a hint when they run out
 - hover with the type and doc comment of a name
 - go to definition, also into imported files and part files
+- find references, in the programs of all open files
 - completion of fields, variants, module members and names in scope
 - formatting, as `stav fmt` formats
 - the outline of the file

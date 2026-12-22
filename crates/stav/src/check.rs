@@ -24,6 +24,7 @@ pub(crate) mod load;
 pub(crate) mod model;
 mod opaque;
 mod pattern;
+mod references;
 mod schema;
 pub(crate) mod suggest;
 mod summary;
@@ -42,6 +43,7 @@ pub use host::{
     MemoryLoader, Profile, RelPath, RootSpec, Source, SymbolType, ValueSource,
 };
 pub use load::{FileId, MAX_SOURCE_LEN};
+pub use references::Occurrence;
 pub use schema::{SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant};
 pub use tool::Description;
 

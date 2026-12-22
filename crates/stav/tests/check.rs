@@ -24,7 +24,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use stav::{Host, HostModule, ImportRoot, MemoryLoader, RootSpec, Source, SymbolType, check};
+use stav::{
+    HighlightKind, Host, HostModule, ImportRoot, MemoryLoader, RootSpec, Source, SymbolType,
+    analyze, check,
+};
 
 const ROOT_DIR: &str = "app";
 
@@ -266,6 +269,64 @@ fn fixtures_check_to_their_snapshots() {
         "unexpected results:\n{}",
         unexpected.join("\n")
     );
+}
+
+#[test]
+fn every_resolved_name_occurs_with_its_declaration() {
+    let mut missing = Vec::new();
+    for path in fixtures() {
+        let text = fs::read_to_string(&path).expect("the fixture is readable");
+        let label = path.file_stem().and_then(|stem| stem.to_str());
+        let label = label.expect("the name is UTF-8");
+        let fixture = fixture(&text);
+        let checked = analyze(&fixture.host, &fixture.root);
+        let source = |file| checked.source(file).expect("the file is loaded");
+        for (file, name) in checked.files() {
+            let occurrences = checked.occurrences(file);
+            for found in &occurrences {
+                let written = &source(file)[found.span.range()];
+                let at = found.declaration;
+                let (declared, rest) =
+                    source(at.file)[at.span.start..].split_at(at.span.range().len());
+                let clause = format!("block {written}");
+                if written != declared && !rest.contains(&clause) {
+                    missing.push(format!("{label}/{name}: `{written}` names `{declared}`"));
+                }
+            }
+            if label.starts_with("err_") {
+                continue;
+            }
+            for token in checked.highlight(file) {
+                let names = matches!(
+                    token.kind,
+                    HighlightKind::Module
+                        | HighlightKind::Struct
+                        | HighlightKind::Sum
+                        | HighlightKind::Type
+                        | HighlightKind::Variant
+                        | HighlightKind::Function
+                        | HighlightKind::Parameter
+                        | HighlightKind::Variable
+                        | HighlightKind::Field
+                );
+                let symbol = token.kind == HighlightKind::Variant && text.contains("#! symbol");
+                if names
+                    && !token.builtin
+                    && !symbol
+                    && !occurrences.iter().any(|o| o.span == token.span)
+                {
+                    let source = source(file);
+                    let line = source[..token.span.start].matches('\n').count() + 1;
+                    let written = &source[token.span.range()];
+                    missing.push(format!(
+                        "{label}/{name}:{line}: {:?} `{written}`",
+                        token.kind
+                    ));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
 #[test]

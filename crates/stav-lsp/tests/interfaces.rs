@@ -774,6 +774,100 @@ fn a_place_in_an_interface_is_in_the_document_that_gave_its_text() {
 }
 
 #[test]
+fn references_of_an_interface_field_cover_the_files_that_name_the_interface() {
+    let dir = Dir::new();
+    let text = "#! host ./app.stav\nname = \"n\"\nport = 81\n";
+    let interface = dir.file("repo/app.stav", SERVICE);
+    let first = dir.file("repo/a.stav", text);
+    let second = dir.file("repo/b.stav", text);
+    let mut server = server(dir.options(true));
+    open(&mut server, &first, text);
+    open(&mut server, &second, text);
+    let mut params = json!({
+        "textDocument": {"uri": uri(&first)},
+        "position": {"line": 2, "character": 1},
+    });
+    params["context"] = json!({"includeDeclaration": true});
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "textDocument/references",
+        "params": params,
+    });
+    let found = server.handle(&message)[0]["result"].clone();
+    let places: Vec<_> = found
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|place| (&place["uri"], &place["range"]["start"]["line"]))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (&json!(uri(&first)), &json!(2)),
+            (&json!(uri(&interface)), &json!(5)),
+            (&json!(uri(&second)), &json!(2)),
+        ]
+    );
+}
+
+#[test]
+fn names_in_an_open_interface_belong_to_the_module_that_declares_them() {
+    let dir = Dir::new();
+    let host = "#! interface 1 stav 0.6.0\n#! root Config\n\
+                struct Config { name: Str, port: Int = 80 }\n\
+                #! module app/a\nlet one: Int = 1\n\
+                #! module app/b\nlet one: Int = 2\nlet two: Int = one\nopaque Handle\n\
+                fn open(Str) -> Handle\nfn Handle.line(Int) -> Str\n";
+    let text = "#! host ./app.stav\nimport \"app/a\" as a\nimport \"app/b\" as b\n\
+                fn get(h: b.Handle) -> Str = h.line(1)\nname = \"n\"\nport = b.two + a.one\n";
+    let interface = dir.file("repo/app.stav", host);
+    let path = dir.file("repo/conf.stav", text);
+    let mut server = server(dir.options(true));
+    open(&mut server, &interface, host);
+    open(&mut server, &path, text);
+    let mut references = |path: &Path, text: &str, needle: &str| -> Vec<String> {
+        let found = request(&mut server, "textDocument/references", path, text, needle);
+        let places = found.as_array().map_or(&[][..], Vec::as_slice).iter();
+        let shown = places.map(|place| {
+            let name = place["uri"].as_str().and_then(|uri| uri.rsplit('/').next());
+            let start = &place["range"]["start"];
+            let name = name.expect("a URI");
+            format!("{name}:{}:{}", start["line"], start["character"])
+        });
+        shown.collect()
+    };
+    let second = ["app.stav:6:4", "app.stav:7:15"];
+    let first = ["app.stav:4:4", "conf.stav:5:17"];
+    let handle = [
+        "app.stav:8:7",
+        "app.stav:9:16",
+        "app.stav:10:3",
+        "conf.stav:3:12",
+    ];
+    let method = ["app.stav:10:10", "conf.stav:3:31"];
+    for needle in ["one: Int = 2", "one\nopaque"] {
+        assert_eq!(references(&interface, host, needle), second, "{needle}");
+    }
+    assert_eq!(references(&interface, host, "one: Int = 1"), first);
+    assert_eq!(references(&path, text, "one"), first);
+    assert_eq!(references(&interface, host, "Handle\nfn open"), handle);
+    assert_eq!(references(&path, text, "Handle"), handle);
+    assert_eq!(references(&interface, host, "line("), method);
+    assert_eq!(references(&path, text, "line("), method);
+    assert_eq!(references(&interface, host, "open("), ["app.stav:9:3"]);
+    let used = "one\nopaque";
+    let place = request(
+        &mut server,
+        "textDocument/definition",
+        &interface,
+        host,
+        used,
+    );
+    assert_eq!(place["range"]["start"]["line"], 6);
+}
+
+#[test]
 fn an_error_in_an_included_file_stands_at_the_include() {
     let dir = Dir::new();
     let host = format!("{SERVICE}\n#! module app/ui\n\nlet one = 1\n");

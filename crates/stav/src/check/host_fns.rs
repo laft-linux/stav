@@ -85,6 +85,11 @@ impl HostFns {
         &self.functions[id.index()]
     }
 
+    /// Returns every host function, in the order of registration.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &HostFn> {
+        self.functions.iter()
+    }
+
     /// Returns the types the host declared, with the module of each.
     pub(crate) fn declared(&self) -> &[crate::host_builder::RegisteredType] {
         &self.declared

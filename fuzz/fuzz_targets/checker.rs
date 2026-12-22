@@ -2,8 +2,9 @@
 //! fields `Root.a` and `S.x` left opaque and then with unique attributes
 //! required, and checks that checking never
 //! panics, that every diagnostic points into its file, that checking
-//! twice gives the same result, and that highlighting gives tokens of the
-//! file in order without overlap.
+//! twice gives the same result, that highlighting gives tokens of the
+//! file in order without overlap, and that every name belongs to a
+//! declaration in a file.
 //!
 //! The input is split at lines `#-` into the entry file, a file that the
 //! entry may import or include as `./lib.stav`, the module `std/lib` and
@@ -112,6 +113,12 @@ fuzz_target!(|input: &str| {
         for highlight in analyzed.highlight(file) {
             assert!(highlight.span.start >= end && highlight.span.end <= len);
             end = highlight.span.end;
+        }
+        for found in analyzed.occurrences(file) {
+            let declaration = found.declaration;
+            let declared = analyzed.source(declaration.file);
+            assert!(declared.is_some_and(|text| text.get(declaration.span.range()).is_some()));
+            assert!(tree.text().get(found.span.range()).is_some());
         }
     }
 });

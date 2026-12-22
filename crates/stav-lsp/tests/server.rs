@@ -107,6 +107,7 @@ fn initialize_announces_the_features_and_negotiates_utf8() {
     for feature in [
         "hoverProvider",
         "definitionProvider",
+        "referencesProvider",
         "documentFormattingProvider",
         "documentSymbolProvider",
     ] {
@@ -548,6 +549,94 @@ fn a_file_open_under_two_names_is_read_from_the_buffer_of_its_own_name() {
     );
     open(&mut server, &main, entry);
     assert_eq!(published(&mut server, &main), json!([]));
+}
+
+/// Returns the places of the name at the first `needle`, as
+/// `file:line:start-end`, counted from zero.
+fn references(
+    server: &mut Server,
+    path: &Path,
+    text: &str,
+    needle: &str,
+    with_declaration: bool,
+) -> Vec<String> {
+    let mut params = at(path, text, needle);
+    params["context"] = json!({"includeDeclaration": with_declaration});
+    let result = request(server, "textDocument/references", params);
+    let mut places: Vec<String> = result
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|place| {
+            let name = place["uri"].as_str().and_then(|uri| uri.rsplit('/').next());
+            let (start, end) = (&place["range"]["start"], &place["range"]["end"]);
+            assert_eq!(start["line"], end["line"]);
+            format!(
+                "{}:{}:{}-{}",
+                name.expect("a URI"),
+                start["line"],
+                start["character"],
+                end["character"]
+            )
+        })
+        .collect();
+    places.sort();
+    places
+}
+
+#[test]
+fn references_are_found_in_every_open_program() {
+    let dir = Dir::new();
+    let lib = "struct Source { url: Str }\n";
+    let main = "import \"./lib.stav\" as lib\nimport \"./lib.stav\" as again\n\
+                struct Root { a: lib.Source, b: again.Source = { url = \"é\" } }\na.url = \"a\"\n";
+    let other = "import \"./lib.stav\" as lib\nlet one = lib.Source { url = \"b\" }\n";
+    let [lib_path, main_path, other_path] = [("lib", lib), ("main", main), ("other", other)]
+        .map(|(name, text)| dir.file(&format!("{name}.stav"), text));
+    let mut server = initialized(json!({}));
+    open(&mut server, &main_path, main);
+    open(&mut server, &lib_path, lib);
+    let expected = ["lib.stav:0:16-19", "main.stav:2:49-52", "main.stav:3:2-5"];
+    for (path, text) in [(&main_path, main), (&lib_path, lib)] {
+        assert_eq!(references(&mut server, path, text, "url", true), expected);
+        assert_eq!(
+            references(&mut server, path, text, "url", false),
+            expected[1..]
+        );
+    }
+    open(&mut server, &other_path, other);
+    assert_eq!(
+        references(&mut server, &lib_path, lib, "url", false),
+        ["main.stav:2:49-52", "main.stav:3:2-5", "other.stav:1:23-26"]
+    );
+    assert_eq!(
+        references(&mut server, &main_path, main, "lib.Source", true),
+        ["main.stav:0:23-26", "main.stav:2:17-20"],
+        "the other alias of the module is another declaration"
+    );
+    assert!(references(&mut server, &lib_path, lib, "Str", true).is_empty());
+    assert!(references(&mut server, &main_path, main, "= {", true).is_empty());
+}
+
+#[test]
+fn references_in_a_part_file_cover_every_struct_it_is_included_under() {
+    let dir = Dir::new();
+    let main = "struct A { port: Int }\nstruct B { port: Int }\nstruct Root { a: A, b: B }\n\
+                a { include \"./part.stav\" }\nb { include \"./part.stav\" }\n";
+    let part = "let base = 1\nport = base\n";
+    let main_path = dir.file("main.stav", main);
+    let part_path = dir.file("part.stav", part);
+    let mut server = initialized(json!({}));
+    open(&mut server, &main_path, main);
+    open(&mut server, &part_path, part);
+    assert_eq!(
+        references(&mut server, &part_path, part, "port", true),
+        ["main.stav:0:11-15", "main.stav:1:11-15", "part.stav:1:0-4"]
+    );
+    assert_eq!(
+        references(&mut server, &main_path, main, "port", true),
+        ["main.stav:0:11-15", "part.stav:1:0-4"]
+    );
 }
 
 #[test]

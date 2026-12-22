@@ -333,6 +333,9 @@ struct Analysis {
     /// Whether the document cannot be checked, because its host interface
     /// cannot be used, so that only `extra` is published.
     blocked: bool,
+    /// Whether the document is a host interface. Its modules are then
+    /// checked as one source, so a name can resolve to another module.
+    is_interface: bool,
     /// The entry of the root.
     entry: PathBuf,
     /// The interface the document is checked against.
@@ -362,8 +365,8 @@ impl InterfaceFile {
 
     /// Returns the lines in the file before the interface: one for the
     /// cached copy of a URL, which starts with its validators.
-    fn lines_before(&self) -> u64 {
-        u64::from(matches!(self.named.reference, Reference::Url(_)))
+    fn lines_before(&self) -> u32 {
+        u32::from(matches!(self.named.reference, Reference::Url(_)))
     }
 }
 
@@ -551,7 +554,11 @@ impl Server {
                 Ok(Value::Null)
             }
             "textDocument/hover" => self.at(params, Self::hover),
-            "textDocument/definition" => self.at(params, Self::definition),
+            "textDocument/definition" => match self.at_interface(params, Self::definition)? {
+                Some(found) => Ok(found),
+                None => self.at(params, Self::definition),
+            },
+            "textDocument/references" => self.references(params),
             "textDocument/completion" => self.at(params, Self::completion),
             "textDocument/formatting" => Ok(self.formatting(&document_uri(params)?)),
             "textDocument/documentSymbol" => Ok(self.symbols(&document_uri(params)?)),
@@ -704,6 +711,7 @@ impl Server {
                 "textDocumentSync": {"openClose": true, "change": 1, "save": true},
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "referencesProvider": true,
                 "completionProvider": {"triggerCharacters": ["."]},
                 "documentFormattingProvider": true,
                 "documentSymbolProvider": true,
@@ -718,11 +726,11 @@ impl Server {
 
     /// Answers a request about a position of a document with `answer`,
     /// given the analysis, the document's file and the byte offset.
-    fn at(
+    fn at<T: Default>(
         &mut self,
         params: &Value,
-        answer: fn(&Self, &Analysis, FileId, usize) -> Value,
-    ) -> Result<Value, (i64, String)> {
+        answer: fn(&Self, &Analysis, FileId, usize) -> T,
+    ) -> Result<T, (i64, String)> {
         let uri = document_uri(params)?;
         let line = params["position"]["line"].as_u64();
         let character = params["position"]["character"].as_u64();
@@ -733,16 +741,58 @@ impl Server {
         let character = u32::try_from(character).unwrap_or(u32::MAX);
         self.analyze(&uri);
         let Some(document) = self.documents.get(&uri) else {
-            return Ok(Value::Null);
+            return Ok(T::default());
         };
         let Some(analysis) = &document.analysis else {
-            return Ok(Value::Null);
+            return Ok(T::default());
         };
         let Some(file) = analysis.file else {
-            return Ok(Value::Null);
+            return Ok(T::default());
         };
         let offset = LineIndex::new(&document.text, self.encoding).offset(line, character);
         Ok(answer(self, analysis, file, offset))
+    }
+
+    /// Answers a request about a position of an open interface with the first
+    /// open program that names the interface and has an answer. Returns
+    /// `None` when there is none, or when the document is no interface.
+    fn at_interface<T: Default + PartialEq>(
+        &mut self,
+        params: &Value,
+        answer: fn(&Self, &Analysis, FileId, usize) -> T,
+    ) -> Result<Option<T>, (i64, String)> {
+        let point = self.at(params, |server, analysis, file, offset| {
+            let shown = server
+                .shown(analysis, file)
+                .filter(|_| analysis.is_interface)?;
+            Some(shown.place(Span {
+                start: offset,
+                end: offset,
+            }))
+        })?;
+        let Some(point) = point else {
+            return Ok(None);
+        };
+        self.analyze_all();
+        Ok(self.programs().find_map(|analysis| {
+            analysis.checked.files().find_map(|(file, _)| {
+                let offset = self.shown(analysis, file)?.span(&point)?.start;
+                Some(answer(self, analysis, file, offset)).filter(|found| *found != T::default())
+            })
+        }))
+    }
+
+    fn analyze_all(&mut self) {
+        let open: Vec<String> = self.documents.keys().cloned().collect();
+        for uri in &open {
+            self.analyze(uri);
+        }
+    }
+
+    /// Returns the programs of the open documents that are no interfaces.
+    fn programs(&self) -> impl Iterator<Item = &Analysis> {
+        let analyses = self.documents.values().filter_map(|d| d.analysis.as_ref());
+        analyses.filter(|analysis| !analysis.is_interface)
     }
 
     fn hover(&self, analysis: &Analysis, file: FileId, offset: usize) -> Value {
@@ -776,6 +826,87 @@ impl Server {
             .and_then(|found| found.definition)
             .and_then(|at| self.location(analysis, at))
             .unwrap_or(Value::Null)
+    }
+
+    /// Returns the places of the declarations that the name at a position
+    /// belongs to.
+    fn declared(&self, analysis: &Analysis, file: FileId, offset: usize) -> BTreeSet<Place> {
+        let checked = &analysis.checked;
+        checked
+            .occurrences(file)
+            .iter()
+            .filter(|found| (found.span.start..=found.span.end).contains(&offset))
+            .filter_map(|found| {
+                let shown = self.shown(analysis, found.declaration.file)?;
+                Some(shown.place(found.declaration.span))
+            })
+            .collect()
+    }
+
+    /// Finds the names that belong to the same declarations as the name at a
+    /// position, in the programs of all open documents. A place that several
+    /// programs read is given once.
+    fn references(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let declared = match self.at_interface(params, Self::declared)? {
+            Some(declared) => declared,
+            None => self.at(params, |server, analysis, file, offset| {
+                if analysis.is_interface {
+                    return BTreeSet::new();
+                }
+                server.declared(analysis, file, offset)
+            })?,
+        };
+        if declared.is_empty() {
+            return Ok(Value::Null);
+        }
+        let with_declaration = params["context"]["includeDeclaration"] != false;
+        self.analyze_all();
+        let mut found: BTreeMap<Place, Value> = BTreeMap::new();
+        for analysis in self.programs() {
+            let checked = &analysis.checked;
+            let shown: Vec<(FileId, Shown<'_>)> = checked
+                .files()
+                .filter_map(|(file, _)| Some((file, self.shown(analysis, file)?)))
+                .collect();
+            let wanted: BTreeSet<SourceSpan> = shown
+                .iter()
+                .flat_map(|(file, shown)| {
+                    declared.iter().filter_map(|place| {
+                        Some(SourceSpan {
+                            file: *file,
+                            span: shown.span(place)?,
+                        })
+                    })
+                })
+                .collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            for (file, shown) in &shown {
+                let Some(uri) = &shown.uri else { continue };
+                for name in checked.occurrences(*file) {
+                    let at = SourceSpan {
+                        file: *file,
+                        span: name.span,
+                    };
+                    if !wanted.contains(&name.declaration)
+                        || (!with_declaration && name.declaration == at)
+                    {
+                        continue;
+                    }
+                    let location = json!({"uri": uri, "range": shown.range(name.span)});
+                    let place = shown.place(name.span);
+                    // The document's own analysis has the name that the editor
+                    // opened the file under.
+                    if Some(*file) == analysis.file {
+                        found.insert(place, location);
+                    } else {
+                        found.entry(place).or_insert(location);
+                    }
+                }
+            }
+        }
+        Ok(found.into_values().collect())
     }
 
     fn completion(&self, analysis: &Analysis, file: FileId, offset: usize) -> Value {
@@ -1020,7 +1151,9 @@ impl Server {
                 .map(|item| plain_diagnostic(&index, &item.diagnostic))
                 .collect(),
         };
-        self.blocked(document, errors)
+        let mut analysis = self.blocked(document, errors);
+        analysis.is_interface = true;
+        analysis
     }
 
     /// Validates the analysis of the document `uri` against its interface,
@@ -1609,6 +1742,7 @@ impl Server {
             extra,
             packages,
             blocked: false,
+            is_interface: false,
             entry: entry.to_owned(),
             interface: None,
             validated: None,
@@ -2034,42 +2168,124 @@ impl Server {
     /// file is on disk: a file of the root, a std module of `--std` or a
     /// file of a package.
     fn location(&self, analysis: &Analysis, at: SourceSpan) -> Option<Value> {
+        let shown = self.shown(analysis, at.file)?;
+        Some(json!({"uri": shown.uri.as_ref()?, "range": shown.range(at.span)}))
+    }
+
+    /// Returns how the editor sees a file of the program.
+    fn shown<'a>(&self, analysis: &'a Analysis, file: FileId) -> Option<Shown<'a>> {
         let checked = &analysis.checked;
-        if Some(at.file) == analysis.file {
-            let index = LineIndex::new(checked.source(at.file)?, self.encoding);
-            return Some(json!({"uri": analysis.document_uri, "range": range(&index, at.span)}));
+        let mut shown = Shown {
+            path: PathBuf::new(),
+            uri: None,
+            index: LineIndex::new(checked.source(file)?, self.encoding),
+            lines_before: 0,
+            key: OnceCell::new(),
+        };
+        if Some(file) == analysis.file {
+            shown.path = uri::to_path(&analysis.document_uri)?;
+            shown.uri = Some(analysis.document_uri.clone());
+            return Some(shown);
         }
-        let name = checked.files().find(|(f, _)| *f == at.file)?.1;
-        if let Some(interface) = analysis
+        let name = checked.files().find(|(f, _)| *f == file)?.1;
+        let interface = analysis
             .interface
             .as_ref()
-            .filter(|_| checked.interface_section(at.file).is_some())
-        {
-            let index = LineIndex::new(&interface.loaded.text, self.encoding);
-            let mut range = range(&index, at.span);
-            for end in ["start", "end"] {
-                let line = range[end]["line"].as_u64().unwrap_or_default();
-                range[end]["line"] = json!(line + interface.lines_before());
-            }
-            return Some(json!({"uri": interface.uri, "range": range}));
+            .filter(|_| checked.interface_section(file).is_some());
+        if let Some(interface) = interface {
+            shown.index = LineIndex::new(&interface.loaded.text, self.encoding);
+            shown.lines_before = interface.lines_before();
+            shown.path.clone_from(&interface.loaded.origin);
+            shown.uri = Some(interface.uri.clone());
+            return Some(shown);
         }
         let path = if let Some(module) = name.strip_prefix("std/") {
-            self.options
-                .std_dir
-                .as_ref()?
-                .join(format!("{module}.stav"))
-        } else if let Some(rest) = name.strip_prefix("pkg/") {
-            let (package, rel) = rest.split_once('/')?;
-            analysis.packages.as_ref()?.dir(package)?.join(rel)
+            let dir = self.options.std_dir.as_ref();
+            dir.map(|dir| dir.join(format!("{module}.stav")))
+        } else if let Some((package, rel)) = name
+            .strip_prefix("pkg/")
+            .and_then(|rest| rest.split_once('/'))
+        {
+            let dir = analysis.packages.as_ref().and_then(|p| p.dir(package));
+            dir.map(|dir| dir.join(rel))
         } else {
-            PathBuf::from(name)
+            Some(PathBuf::from(name))
         };
-        if !path.is_absolute() {
+        match path.filter(|path| path.is_absolute()) {
+            Some(path) => {
+                shown.uri = Some(uri::from_path(&path));
+                shown.path = path;
+            }
+            None => shown.path = PathBuf::from(name),
+        }
+        Some(shown)
+    }
+}
+
+/// A file of a program as the editor sees it.
+struct Shown<'a> {
+    /// The path, or the name in the program when the file is not on disk.
+    path: PathBuf,
+    /// The URI, unless the file is not on disk.
+    uri: Option<String>,
+    index: LineIndex<'a>,
+    /// The lines of the file on disk before the text of the program.
+    lines_before: u32,
+    /// What identifies the file among the files of all programs.
+    key: OnceCell<PathBuf>,
+}
+
+/// A range of a file, the same in every program that reads the file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    file: PathBuf,
+    start: (u32, u32),
+    end: (u32, u32),
+}
+
+impl Shown<'_> {
+    fn key(&self) -> &Path {
+        self.key.get_or_init(|| {
+            let key = self.uri.as_ref().and_then(|_| buffer_key(&self.path));
+            key.unwrap_or_else(|| self.path.clone())
+        })
+    }
+
+    fn position(&self, offset: usize) -> (u32, u32) {
+        let (line, character) = self.index.position(offset);
+        (line + self.lines_before, character)
+    }
+
+    fn place(&self, span: Span) -> Place {
+        Place {
+            file: self.key().to_owned(),
+            start: self.position(span.start),
+            end: self.position(span.end),
+        }
+    }
+
+    /// Returns the bytes of `place` in the text of the program, when it is a
+    /// place of this file.
+    fn span(&self, place: &Place) -> Option<Span> {
+        if place.file != self.key() {
             return None;
         }
-        let text = checked.source(at.file)?;
-        let index = LineIndex::new(text, self.encoding);
-        Some(json!({"uri": uri::from_path(&path), "range": range(&index, at.span)}))
+        let offset = |(line, character): (u32, u32)| {
+            let line = line.checked_sub(self.lines_before)?;
+            Some(self.index.offset(line, character))
+        };
+        Some(Span {
+            start: offset(place.start)?,
+            end: offset(place.end)?,
+        })
+    }
+
+    fn range(&self, span: Span) -> Value {
+        let point = |offset| {
+            let (line, character) = self.position(offset);
+            json!({"line": line, "character": character})
+        };
+        json!({"start": point(span.start), "end": point(span.end)})
     }
 }
 
