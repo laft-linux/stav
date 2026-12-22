@@ -454,7 +454,7 @@ fn main() {
 | Field | Purpose |
 | --- | --- |
 | `prelude` | Files whose declarations are in scope, unqualified, in every file of the program. A file that declares a name the prelude already declares is an error. |
-| `implicit_parts` | Part files included at the start of the root body, before every entry file. They suit defaults that every program gets. |
+| `implicit_parts` | Part files included at the start of the root body, before every entry file. They suit defaults that every program gets. `Host::push_data_part` adds one whose text comes from data, such as the settings of one machine, which a [host interface](#host-interfaces) does not hold. |
 | `symbols` | Domain types such as package names, whose values the host validates after evaluation. |
 | `host_modules` | Modules whose source the host generates for one evaluation, imported as `"<namespace>/<module>"`. |
 | `implicit_refs` | Labels that `Ref<T>` values may name although no block declares them, derived from the merged value. |
@@ -866,11 +866,35 @@ assert!(interface.contains("## The width of a text in columns.\nfn width(Str) ->
 # }
 ```
 
-The interface holds the header of the root, the prelude, and a section for every host module, with its source, the signatures of its functions and its opaque types. An interface is one file, so it has one edition: the header states the edition of the host's sources, and their own `#! edition` directives are left out. `Host::interface` fails when the sources are of different editions. A source with neither a directive nor code, such as a module made only of registered functions or a source that holds only comments, reads the same in every edition and takes the edition of the others. The header also carries the editions that the root accepts, so a tool that checks against the interface refuses the files that the application refuses. `HostFn::doc` gives a function a doc comment, and `ModuleBuilder::opaque_doc` gives one to the opaque type declared last. A loader whose standard modules are part of what the application provides lists them in `Loader::std_names`, and the interface holds them too.
+The interface holds the header of the root, the prelude, a section for every host module, with its source, the signatures of its functions and its opaque types, and a section for every implicit part. The header also names the structs that `implicit_refs` has targets for, because a tool cannot derive those labels. An interface is one file, so it has one edition: the header states the edition of the host's sources, and their own `#! edition` directives are left out. `Host::interface` fails when the sources are of different editions. A source with neither a directive nor code, such as a module made only of registered functions or a source that holds only comments, reads the same in every edition and takes the edition of the others. The header also carries the editions that the root accepts, so a tool that checks against the interface refuses the files that the application refuses. `HostFn::doc` gives a function a doc comment, and `ModuleBuilder::opaque_doc` gives one to the opaque type declared last. A loader whose standard modules are part of what the application provides lists them in `Loader::std_names`, and the interface holds them too.
 
-The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
+The host passed to `Host::interface` should come from the application's code alone, not from the data of one run, so that the interface changes exactly when the application's API does. An implicit part whose text is such data is added with `Host::push_data_part`. The interface then holds only its name, and a tool assumes that the part may set anything. The mark follows the name of the part, so `Host::interface` fails when no part has the name any more. A function whose signature names a type of a module that only this part imports is not available to a file that is checked against the interface, unless the file imports the module itself. A part that is missing from the interface is worse: a tool would report the attributes that it sets as missing, and a value that it overrides as wrong. The interface of a library root holds no parts, because a library has no root struct for them to set.
 
-`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, though not for standard modules, which come from the interface alone. It returns the `E0727` errors of an interface that cannot be used, including a root struct or an opaque field that the interface does not declare. Its host functions have no body, so evaluating a call of one fails. `Host::from_interface_at` does the same for an interface file at a known path inside an import root, and reads the files that its `#! values-from` lines name, relative to that path.
+`Host::interface` reads the text back before it returns it, so it fails instead of writing an interface that no tool can read. It names the module or the part that has the error. An implicit part that imports a package is such a case, because an interface holds no packages. Either move the import out of the part, or add the part with `Host::push_data_part`, which leaves its text out.
+
+An application installs one interface for each root, named `<app>` or `<app>/<root>`, into `stav/hosts/` of a data directory.
+
+`Host::from_interface` reads an interface back into a host and a root that check files without the application. It takes a loader for every other file, though not for standard modules, which come from the interface alone. It returns the `E0727` errors of an interface that cannot be used, including a root struct or an opaque field that the interface does not declare. Its host functions and methods have no body, so evaluating a call of one fails. `Host::from_interface_at` does the same for an interface file at a known path inside an import root, and reads the files that its `#! values-from` lines name, relative to that path.
+
+`Checked::validate` evaluates a program without calling a host function, as [Evaluation errors](./host-interfaces#evaluation-errors) shows. An error that it returns means that every evaluation by the application fails. An evaluation may fail earlier with another error, for example one that a host function returns, so the application does not always report the same one. A limit that stopped the validation is no such error, and `Diagnostic::is_limit` tells the two apart:
+
+```rust
+use stav::{Host, ImportRoot, Limits, MemoryLoader};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let interface = "#! interface 1 stav 0.6.0\n#! root Config\nstruct Config { title: Str }\n";
+let loader = MemoryLoader::new().with_file("etc/editor.stav", "");
+let (host, mut root) = Host::from_interface("host.stav", interface, loader)?;
+root.entries.push("etc/editor.stav".into());
+root.import_roots.push(ImportRoot::new("etc"));
+let found = stav::check(&host, &root)?
+    .validate(&Limits::default())
+    .expect_err("nothing sets the title");
+let mut errors = found.iter().filter(|item| !item.diagnostic.is_limit());
+assert_eq!(errors.next().map(|item| item.diagnostic.code), Some("E0801"));
+# Ok(())
+# }
+```
 
 ## The API documentation
 

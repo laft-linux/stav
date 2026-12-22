@@ -15,7 +15,7 @@ use stav::packages::{
 use stav::{
     Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
     ImportRoot, Limits, LoadError, Loader, NodeKind, PackageError, Packages, Profile, RelPath,
-    RootSpec, Severity, SourceSpan, Span, SyntaxElement, SyntaxNode, TokenKind,
+    RootSpec, Severity, SourceSpan, Span, SyntaxElement, TokenKind,
 };
 use stav_caps::DiskLoader;
 
@@ -53,6 +53,7 @@ const OUT_OF_STEPS: &str = "E0611";
 /// The steps of the evaluation that finds a configuration's evaluation
 /// errors. It runs after every change, so it gets a twenty-fifth of the
 /// default steps, and a program that needs more is evaluated by `stav eval`.
+/// The validation of a document that names a host interface gets as many.
 const EDITOR_STEPS: u64 = 2_000_000;
 
 /// How the server checks the documents.
@@ -254,23 +255,55 @@ struct Analysis {
     /// Whether the document cannot be checked, because its host interface
     /// cannot be used, so that only `extra` is published.
     blocked: bool,
+    /// The entry of the root.
+    entry: PathBuf,
     /// The interface the document is checked against.
     interface: Option<InterfaceFile>,
+    /// What the validation against the interface found, once it ran.
+    validated: Option<Option<Diagnostics>>,
 }
 
 /// A host interface that a root is checked against, for locating its
-/// declarations.
+/// declarations and for finding other entries that name it.
 struct InterfaceFile {
-    /// The file that holds it.
-    origin: PathBuf,
-    /// Its text.
-    text: String,
-    /// The lines in the file before the interface: one for the cached copy
-    /// of a URL, which starts with its validators.
-    offset: u32,
-    /// The names of the files of its sections: its own name and the paths
-    /// of its modules.
-    sections: BTreeSet<String>,
+    named: Named,
+    loaded: interface::Loaded,
+}
+
+impl InterfaceFile {
+    /// Returns the lines in the file before the interface: one for the
+    /// cached copy of a URL, which starts with its validators.
+    fn lines_before(&self) -> u64 {
+        u64::from(matches!(self.named.reference, Reference::Url(_)))
+    }
+}
+
+impl Analysis {
+    /// Validates the program against its interface under the limits of the
+    /// editor. A program without an interface, one with errors and one
+    /// whose packages cannot be used are not validated.
+    fn validate(&self) -> Option<Diagnostics> {
+        if self.interface.is_none() || !self.extra.is_empty() || self.checked.errors().is_some() {
+            return None;
+        }
+        self.checked.validate(&editor_limits()).err()
+    }
+
+    /// Returns the file of the program that was read from `path`. A section
+    /// of the interface may have the same name, but it has no path.
+    fn file_at(checked: &Checked, path: &Path) -> Option<FileId> {
+        checked
+            .files()
+            .find(|(file, name)| Path::new(name) == path && checked.path(*file).is_some())
+            .map(|(file, _)| file)
+    }
+}
+
+/// Returns the limits that the editor evaluates a file under.
+fn editor_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.steps = EDITOR_STEPS;
+    limits
 }
 
 impl Server {
@@ -865,6 +898,79 @@ impl Server {
         self.blocked(document, errors)
     }
 
+    /// Validates the analysis of the document `uri` against its interface,
+    /// unless that is done. A file that another file of the interface
+    /// includes is no entry, so errors of its own validation do not count.
+    /// It is then analyzed through the entry that [`Server::outermost`]
+    /// finds.
+    fn validate(&mut self, uri: &str) {
+        let Some(document) = self.documents.get(uri) else {
+            return;
+        };
+        let Some(analysis) = &document.analysis else {
+            return;
+        };
+        if analysis.interface.is_none() || analysis.validated.is_some() {
+            return;
+        }
+        let mut found = analysis.validate();
+        let failed = found
+            .iter()
+            .flat_map(Diagnostics::iter)
+            .any(|item| !item.diagnostic.is_limit());
+        let mut outermost = document.file_path().filter(|_| failed).and_then(|path| {
+            let document = OpenProgram {
+                stored: &reserved_spelling(path.to_owned()),
+                selected: path,
+                uri,
+                text: &document.text,
+            };
+            self.outermost(analysis, document)
+        });
+        if let Some(outermost) = &outermost {
+            found = outermost.validate();
+        }
+        let Some(document) = self.documents.get_mut(uri) else {
+            return;
+        };
+        if let Some(outermost) = &mut outermost {
+            document
+                .package_targets
+                .append(&mut outermost.package_targets);
+        }
+        document.analysis = outermost.or(document.analysis.take());
+        if let Some(analysis) = &mut document.analysis {
+            analysis.validated = Some(found);
+        }
+    }
+
+    /// Returns the analysis of `document` through the entry that no other
+    /// file with the same interface includes, starting from the entry of
+    /// `analysis`. Returns `None` when that entry is included by no file.
+    fn outermost(&self, analysis: &Analysis, document: OpenProgram<'_>) -> Option<Analysis> {
+        let interface = analysis.interface.as_ref()?;
+        let mut seen = BTreeSet::from([analysis.entry.clone()]);
+        let mut inner = analysis.entry.clone();
+        let mut outermost = None;
+        while let Some(found) = self.includer(&inner, |candidate, source| {
+            let named = interface::find(candidate, source).ok()??;
+            if seen.contains(candidate) || named.reference != interface.named.reference {
+                return None;
+            }
+            let mut found =
+                self.hosted_root(candidate, document, &interface.named, &interface.loaded);
+            if Analysis::file_at(&found.checked, &inner).is_none() {
+                found.file = None;
+            }
+            Some(found)
+        }) {
+            inner.clone_from(&found.entry);
+            seen.insert(inner.clone());
+            outermost = Some(found);
+        }
+        outermost
+    }
+
     /// Checks the open document against the interface `named`, as an
     /// entry of the interface's root, or through an entry that names the
     /// same interface and includes it, when the document has errors as an
@@ -933,27 +1039,15 @@ impl Server {
         named: &Named,
         loaded: &interface::Loaded,
     ) -> Analysis {
-        let name = loaded.origin.display().to_string();
         let dir = interface::import_root(entry);
         match interface::read_host(&loaded.origin, &loaded.text, self.overlay(document), &dir) {
             Ok((host, root)) => {
-                let mut sections: BTreeSet<String> = loaded
-                    .text
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("#! module "))
-                    .map(|path| path.trim().to_owned())
-                    .collect();
-                sections.insert(name);
-                let file = InterfaceFile {
-                    origin: loaded.origin.clone(),
-                    text: loaded.text.clone(),
-                    offset: u32::from(matches!(named.reference, Reference::Url(_))),
-                    sections,
-                };
-                let dir = interface::import_root(entry);
                 let mut analysis = self.check_root(host, root, entry, &dir, document);
                 analysis.config = false;
-                analysis.interface = Some(file);
+                analysis.interface = Some(InterfaceFile {
+                    named: named.clone(),
+                    loaded: loaded.clone(),
+                });
                 analysis
             }
             Err(errors) => {
@@ -1309,10 +1403,7 @@ impl Server {
         let packages = root.packages.clone();
         let config = root.root_struct.is_some();
         let checked = stav::analyze(&host, &root);
-        let file = checked
-            .files()
-            .find(|(_, name)| Path::new(name) == displayed)
-            .map(|(file, _)| file);
+        let file = Analysis::file_at(&checked, displayed);
         Analysis {
             document_uri: document.uri.to_owned(),
             package_targets: targets.into_inner(),
@@ -1323,7 +1414,9 @@ impl Server {
             extra,
             packages,
             blocked: false,
+            entry: entry.to_owned(),
             interface: None,
+            validated: None,
         }
     }
 
@@ -1429,6 +1522,7 @@ impl Server {
 
     fn document_diagnostics(&mut self, uri: &str) -> Vec<Value> {
         self.analyze(uri);
+        self.validate(uri);
         let Some(document) = self.documents.get(uri) else {
             return Vec::new();
         };
@@ -1496,48 +1590,80 @@ impl Server {
             );
             return found;
         };
-        let evaluated = match checked.errors() {
-            None if analysis.config => {
-                let mut limits = Limits::default();
-                limits.steps = EDITOR_STEPS;
-                checked.eval(&limits).err()
-            }
-            _ => None,
+        let hosted = analysis.interface.is_some();
+        let plain = (analysis.config && checked.errors().is_none())
+            .then(|| checked.eval(&editor_limits()).err())
+            .flatten();
+        let evaluated = match hosted {
+            true => analysis.validated.as_ref().and_then(Option::as_ref),
+            false => plain.as_ref(),
         };
         let lists: Vec<&Diagnostics> = match checked.errors() {
             Some(errors) => vec![errors],
-            None => evaluated.iter().chain([checked.warnings()]).collect(),
+            None => evaluated.into_iter().chain([checked.warnings()]).collect(),
         };
         let index = LineIndex::new(&document.text, self.encoding);
-        let mut elsewhere: BTreeMap<FileId, Vec<Value>> = BTreeMap::new();
+        let mut elsewhere: BTreeMap<FileId, (Vec<Value>, Option<Span>)> = BTreeMap::new();
         for item in lists.iter().flat_map(|list| list.iter()) {
             if analysis.orphan && item.diagnostic.code == LIBRARY_STATEMENT {
                 continue;
             }
-            if item.diagnostic.code == OUT_OF_STEPS {
+            let hint = match item.diagnostic.code {
+                OUT_OF_STEPS if hosted => Some(format!(
+                    "the editor stops evaluating after {EDITOR_STEPS} steps, so further evaluation \
+                     errors are not shown. `stav check` allows more steps."
+                )),
+                OUT_OF_STEPS => Some(format!(
+                    "the editor stops evaluating after {EDITOR_STEPS} steps, so evaluation errors \
+                     are not shown; `stav eval` evaluates in full"
+                )),
+                _ if hosted && item.diagnostic.is_limit() => Some(format!(
+                    "the editor stops evaluating at a limit, so further evaluation errors are not \
+                     shown: {}",
+                    item.diagnostic.message
+                )),
+                _ => None,
+            };
+            if let Some(message) = hint {
                 found.push(json!({
                     "range": range(&index, Span { start: 0, end: 0 }),
                     "severity": 3,
                     "source": "stav",
-                    "message": format!(
-                        "the editor stops evaluating after {EDITOR_STEPS} steps, so evaluation errors \
-                         are not shown; `stav eval` evaluates in full"
-                    ),
+                    "message": message,
                 }));
                 continue;
             }
+            let error = item.diagnostic.severity == Severity::Error;
             match item.file {
+                Some(other)
+                    if other != file
+                        && error
+                        && evaluated.is_some()
+                        && checked.interface_section(other).is_some() =>
+                {
+                    found.push(self.section_diagnostic(
+                        analysis,
+                        file,
+                        other,
+                        &index,
+                        &item.diagnostic,
+                    ));
+                }
                 Some(other) if other != file => {
-                    if item.diagnostic.severity == Severity::Error {
+                    if error {
                         let at = SourceSpan {
                             file: other,
                             span: item.diagnostic.span,
                         };
                         if let Some(location) = self.location(analysis, at) {
-                            elsewhere.entry(other).or_default().push(json!({
+                            let (related, label) = elsewhere.entry(other).or_default();
+                            related.push(json!({
                                 "location": location,
                                 "message": item.diagnostic.message,
                             }));
+                            let mut labels = item.diagnostic.labels.iter();
+                            let here = labels.find(|label| label.file == Some(file));
+                            *label = label.or(here.map(|label| label.span));
                         }
                     }
                 }
@@ -1545,8 +1671,7 @@ impl Server {
             }
         }
         let dir = document.path.as_deref().and_then(Path::parent);
-        let tree = checked.syntax(file);
-        for (other, related) in elsewhere {
+        for (other, (related, label)) in elsewhere {
             let name = checked
                 .files()
                 .find(|(f, _)| *f == other)
@@ -1554,19 +1679,27 @@ impl Server {
             let shown = dir
                 .and_then(|dir| Path::new(name).strip_prefix(dir).ok())
                 .map_or(name.into(), Path::to_string_lossy);
-            let span = match (tree, dir) {
-                (Some(tree), Some(dir)) => import_span(tree, dir, Path::new(name)),
-                _ => Span { start: 0, end: 0 },
+            let span = checked
+                .link_to(file, other)
+                .or(label)
+                .unwrap_or(Span { start: 0, end: 0 });
+            let kind = match hosted && evaluated.is_some() {
+                true => "evaluation error",
+                false => "error",
             };
             let count = match related.len() {
-                1 => "an error".to_owned(),
-                n => format!("{n} errors"),
+                1 => format!("an {kind}"),
+                n => format!("{n} {kind}s"),
+            };
+            let consequence = match hosted && evaluated.is_some() {
+                true => "",
+                false => ", so this file is not fully checked",
             };
             found.push(json!({
                 "range": range(&index, span),
                 "severity": 1,
                 "source": "stav",
-                "message": format!("`{shown}` has {count}, so this file is not fully checked"),
+                "message": format!("`{shown}` has {count}{consequence}"),
                 "relatedInformation": related,
             }));
         }
@@ -1680,6 +1813,28 @@ impl Server {
         value
     }
 
+    /// Returns the protocol form of an evaluation error of `file` whose
+    /// diagnostic is about `section`, a section of the host interface. It
+    /// stands at its first label in `file`, or at the start of `file`, and
+    /// the section is related information.
+    fn section_diagnostic(
+        &self,
+        analysis: &Analysis,
+        file: FileId,
+        section: FileId,
+        index: &LineIndex<'_>,
+        diagnostic: &stav::Diagnostic,
+    ) -> Value {
+        let mut labels = diagnostic.labels.iter();
+        let label = labels.find(|label| label.file == Some(file));
+        let shown = stav::Diagnostic {
+            span: label.map_or(Span { start: 0, end: 0 }, |label| label.span),
+            ..diagnostic.clone()
+        };
+        let shown = shown.with_label(Some(section), diagnostic.span, "in the host interface");
+        self.diagnostic(analysis, section, index, &shown)
+    }
+
     /// Returns the location of a span of a file of the program, when the
     /// file is on disk: a file of the root, a std module of `--std` or a
     /// file of a package.
@@ -1693,15 +1848,16 @@ impl Server {
         if let Some(interface) = analysis
             .interface
             .as_ref()
-            .filter(|interface| interface.sections.contains(name))
+            .filter(|_| checked.interface_section(at.file).is_some())
         {
-            let index = LineIndex::new(&interface.text, self.encoding);
+            let index = LineIndex::new(&interface.loaded.text, self.encoding);
             let mut range = range(&index, at.span);
             for end in ["start", "end"] {
                 let line = range[end]["line"].as_u64().unwrap_or_default();
-                range[end]["line"] = json!(line + u64::from(interface.offset));
+                range[end]["line"] = json!(line + interface.lines_before());
             }
-            return Some(json!({"uri": uri::from_path(&interface.origin), "range": range}));
+            let uri = uri::from_path(&interface.loaded.origin);
+            return Some(json!({"uri": uri, "range": range}));
         }
         let path = if let Some(module) = name.strip_prefix("std/") {
             self.options
@@ -1804,26 +1960,6 @@ impl Analysis {
             .errors()
             .is_some_and(|errors| errors.iter().any(|item| item.diagnostic.code == code))
     }
-}
-
-/// Returns the span of the import in `tree` that names `target`, a file
-/// of the program, resolving relative paths against `dir`. Falls back to
-/// the first import, then to the start of the file.
-fn import_span(tree: SyntaxNode<'_>, dir: &Path, target: &Path) -> Span {
-    let imports: Vec<SyntaxNode<'_>> = tree
-        .children()
-        .filter(|node| node.kind() == NodeKind::Import)
-        .collect();
-    let names = |node: &SyntaxNode<'_>| {
-        stav::ast::Import::cast(*node)
-            .and_then(|import| import.path()?.value())
-            .is_some_and(|path| normalize(&dir.join(path)) == target)
-    };
-    imports
-        .iter()
-        .find(|node| names(node))
-        .or(imports.first())
-        .map_or(Span { start: 0, end: 0 }, |node| node.span())
 }
 
 /// Removes the `.` and `..` components of `path` without reading the
@@ -1967,9 +2103,10 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 }
 
 /// Returns the request that asks the editor to report changes of the files
-/// that a check reads from disk: sources, manifests and locks.
+/// that a check reads from disk: sources, the names of interfaces,
+/// manifests and locks.
 fn watch_files() -> Value {
-    let watchers: Vec<Value> = ["**/*.stav", "**/stav.pkg", "**/stav.lock"]
+    let watchers: Vec<Value> = ["**/*.stav", "**/stav.host", "**/stav.pkg", "**/stav.lock"]
         .iter()
         .map(|glob| json!({"globPattern": glob}))
         .collect();

@@ -8,10 +8,12 @@ fn diagnostics(items: Vec<FileDiagnostic>) -> Diagnostics {
             NamedSource {
                 name: "a.stav".to_owned(),
                 text: "first\nsecond line\n".to_owned(),
+                section: None,
             },
             NamedSource {
                 name: "b.stav".to_owned(),
                 text: "äb\n".to_owned(),
+                section: None,
             },
         ],
         items,

@@ -31,6 +31,7 @@ pub(crate) fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
         .args(args)
         .current_dir(dir)
+        .env("HOME", dir.join("home"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_DATA_DIRS", dir.join("system"))

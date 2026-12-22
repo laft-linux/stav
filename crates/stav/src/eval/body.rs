@@ -19,7 +19,6 @@ use super::expr::Cx;
 use super::merge::{Frame, Seg};
 use super::possible::Possible;
 use super::val::{Holds, Nested, PartId, PartVal, Val};
-use super::validate::is_limit;
 use super::{Eval, R, Stop, grow};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
@@ -500,7 +499,18 @@ impl<'c> Eval<'c> {
     /// returns their contributions with paths from the root.
     pub(crate) fn bodies(&mut self) -> R<Vec<Pending>> {
         let mut out = Vec::new();
+        let validates = self.validation.is_some();
+        if validates && self.c.is_from_older_interface() {
+            let at = self.root_span();
+            self.unknown_part(at, &mut out);
+        }
         for &unit in &self.c.implicit_parts {
+            let file = self.unit_file(unit);
+            if validates && self.c.data_parts.contains(&self.c.program.file(file).name) {
+                let span = Span { start: 0, end: 0 };
+                self.unknown_part(SourceSpan { file, span }, &mut out);
+                continue;
+            }
             let body = self.bodies.root();
             self.part_file(unit, Vec::new(), None, Some(body), &mut out)?;
         }
@@ -536,6 +546,27 @@ impl<'c> Eval<'c> {
             pending.contrib.seq = u32::try_from(seq).unwrap_or(u32::MAX);
         }
         Ok(out)
+    }
+
+    /// Adds an implicit part of the root whose text is unknown, so that it
+    /// may contribute anything and may include any body.
+    fn unknown_part(&mut self, at: SourceSpan, out: &mut Vec<Pending>) {
+        self.include_possibly();
+        out.push(Pending {
+            path: Vec::new(),
+            contrib: Contrib {
+                prio: Prio::Exact,
+                kind: Kind::Possible(Possible::Anything),
+                file: at.file,
+                span: at.span,
+                via: None,
+                seq: 0,
+                parts: None,
+                complete: false,
+                default_owner: None,
+                body: Some(self.bodies.root()),
+            },
+        });
     }
 
     /// Evaluates the statements of a part file included at `base`, as the
@@ -1259,7 +1290,7 @@ impl<'c> Eval<'c> {
         body.env = env;
         if let Err(stop) = result {
             self.errors.truncate(errors);
-            if matches!(&stop, Stop::Stop(stop) if is_limit(stop)) {
+            if matches!(&stop, Stop::Stop(stop) if stop.diagnostic.is_limit()) {
                 return Err(stop);
             }
         }

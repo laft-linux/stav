@@ -96,7 +96,7 @@ pub use check::{
     Source, SymbolType, ValueSource, analyze, check, is_builtin_type_name,
 };
 pub use de::ConvertError;
-pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, Severity};
+pub use diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, Label, Severity};
 pub use edition::{Edition, edition};
 pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;

@@ -162,6 +162,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
         vec![NamedSource {
             name: path.to_owned(),
             text: text.to_owned(),
+            section: None,
         }]
     };
     if source.len() > crate::MAX_SOURCE_LEN {
@@ -525,6 +526,7 @@ fn internal(path: &str, source: &str, message: &str) -> Diagnostics {
         files: vec![NamedSource {
             name: path.to_owned(),
             text: source.to_owned(),
+            section: None,
         }],
         items: vec![FileDiagnostic {
             file: Some(FileId::new(0)),

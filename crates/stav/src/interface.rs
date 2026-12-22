@@ -13,12 +13,12 @@ use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::edition::Edition;
 use crate::host_builder::{RegisteredType, Registry};
 use crate::host_fn::{HostError, StavTy};
-use crate::lexer::{directive, lex};
+use crate::lexer::{directive, lex, single_token};
 use crate::span::Span;
 use crate::token::TokenKind;
 use crate::{
-    FieldName, FileId, Host, HostModule, ImportRoot, LoadError, Loader, Profile, RelPath, RootSpec,
-    Source, SymbolType, ValueSource,
+    FieldName, FileId, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, Profile,
+    RelPath, RootSpec, Source, SymbolType, ValueSource,
 };
 
 /// The version of the interface format that this crate reads and writes.
@@ -26,6 +26,11 @@ const FORMAT: &str = "1";
 
 /// The version of this crate, which an interface records.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The first version of Stav whose interfaces hold the implicit parts and
+/// the implicit reference targets of a host. A validation against an
+/// interface of an earlier version assumes that the host may have any.
+const FIRST_WITH_PARTS: [u64; 3] = [0, 6, 0];
 
 /// The most bytes that the sections of an interface may take together.
 /// Each section is the whole text with the rest blanked, so an interface
@@ -37,6 +42,10 @@ const MAX_SECTION_BYTES: usize = 32 * 1024 * 1024;
 /// that a long list stays readable and diffs well.
 const VALUES_PER_LINE: usize = 8;
 
+/// The section of an implicit part that holds nothing but blanks. A bare
+/// section stands for a part whose text comes from data.
+const EMPTY_PART: &str = "# This part is empty.\n";
+
 /// The import root of the file that checks an interface by importing every
 /// module of it. No loader serves this directory.
 const PROBE_ROOT: &str = "\u{0}interface";
@@ -45,11 +54,19 @@ impl Host {
     /// Writes the interface of the host for the root `root`: a Stav file
     /// that holds the prelude, the source of every host module with the
     /// signatures of its functions and its opaque types, the standard
-    /// modules that [`Loader::std_names`] lists, and a header with the root
-    /// struct, the profile, whether attributes must be unique per body, the
-    /// opaque fields, the symbol types with the values they offer, the
-    /// host modules that packages may import, the edition of the sources
-    /// and the editions that `root` accepts.
+    /// modules that [`Loader::std_names`] lists, the implicit parts, and a
+    /// header with the root struct, the profile, whether attributes must be
+    /// unique per body, the opaque fields, the symbol types with the values
+    /// they offer, the host modules that packages may import, the edition of
+    /// the sources, the editions that `root` accepts and the structs that
+    /// have implicit reference targets.
+    ///
+    /// Of a part that [`Host::push_data_part`] added, the interface holds
+    /// only the name, because its text is no part of what the application
+    /// provides. An [`ImplicitRefs::target`] that is neither a type name nor
+    /// one with type arguments, such as `User<Int>`, names no struct and is
+    /// left out. The interface of a library has no implicit parts, because
+    /// a library has no root struct for them to set.
     ///
     /// The interface is one file of one edition. Its header holds
     /// `#! edition` with the edition of the sources unless it is the first
@@ -61,7 +78,10 @@ impl Host {
     /// A tool that reads the interface with [`Host::from_interface`] checks
     /// files as this host checks them, without evaluating them. The output
     /// depends only on the host and the root, so writing it twice gives the
-    /// same bytes.
+    /// same bytes. The text is read back before it is returned, so
+    /// [`Host::from_interface`] accepts every interface that this method
+    /// writes. [`Host::from_interface_at`] also reads the files that
+    /// [`SymbolType::values_from`] names, which this method does not.
     ///
     /// # Errors
     ///
@@ -69,6 +89,13 @@ impl Host {
     /// module that it has no source for, [`HostError::DirectiveInSource`]
     /// when a source has a line comment that starts with `#! ` other than
     /// a readable `#! edition` directive among its leading lines,
+    /// [`HostError::InvalidPartName`] when an implicit part has a name that
+    /// an interface cannot write or that another part has,
+    /// [`HostError::StaleDataPart`] when a name that
+    /// [`Host::push_data_part`] marked is no longer the name of a part,
+    /// [`HostError::UnreadableInterface`] when the interface would have an
+    /// error, for example because `root` names no struct or a source imports
+    /// a module that the interface does not hold,
     /// [`HostError::MixedEditions`] when two sources are of different
     /// editions, where a source with neither a directive nor code is of
     /// any edition, and
@@ -88,7 +115,7 @@ impl Host {
     ///     .module("editor/ui")
     ///     .function("width", HostFn::new(|s: String| Ok(s.len() as i64)).doc("Columns of a text."));
     /// let host = builder.build().unwrap();
-    /// let text = host.interface(&RootSpec::new("Config", vec![], vec![])).unwrap();
+    /// let text = host.interface(&RootSpec::library(vec![], vec![])).unwrap();
     /// assert!(text.contains("#! module editor/ui\n"));
     /// assert!(text.contains("## Columns of a text.\nfn width(Str) -> Int\n"));
     /// ```
@@ -194,6 +221,10 @@ impl Host {
                     .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let part_texts = match root.root_struct {
+            Some(_) => self.part_texts(&mut first)?,
+            None => Vec::new(),
+        };
         let edition = first.map_or(Edition::FIRST, |(_, edition)| edition);
         if edition != Edition::FIRST {
             out.push_str(&format!("#! edition {}\n", edition.number()));
@@ -201,6 +232,12 @@ impl Host {
         let (min, max) = (*root.editions.start(), *root.editions.end());
         if (min, max) != (Edition::FIRST, Edition::FIRST) {
             out.push_str(&format!("#! editions {} {}\n", min.number(), max.number()));
+        }
+        let mut targets = BTreeSet::new();
+        for ImplicitRefs { target, .. } in &self.implicit_refs {
+            if is_struct_name(target) && targets.insert(target) {
+                out.push_str(&format!("#! implicit-refs {target}\n"));
+            }
         }
 
         let prelude: Vec<&str> = self.prelude.iter().map(|s| s.text.as_str()).collect();
@@ -324,7 +361,91 @@ impl Host {
             out.push_str(&format!("\n#! module std/{name}\n"));
             push_source(&mut out, source);
         }
+        for (part, text) in self.implicit_parts.iter().zip(&part_texts) {
+            out.push_str(&format!("\n#! part {}\n", part.name));
+            if !text.is_empty() {
+                push_source(&mut out, text);
+            }
+        }
+        self.read_back(&out)?;
         Ok(out)
+    }
+
+    /// Reads `text`, the interface of this host, as [`Host::from_interface`]
+    /// does. The values that `#! values-from` directives name stand in files
+    /// next to the interface, so they count as unknown.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the first error of the interface.
+    fn read_back(&self, text: &str) -> Result<(), HostError> {
+        let unreadable = |section: Option<String>, reason: String| {
+            Err(HostError::UnreadableInterface { section, reason })
+        };
+        let mut interface = match Interface::read(text) {
+            Ok(interface) => interface,
+            Err(errors) => {
+                let reason = errors.into_iter().next().map(|error| error.message);
+                return unreadable(None, reason.unwrap_or_default());
+            }
+        };
+        for symbol in &mut interface.symbols {
+            symbol.complete &= symbol.values_from.is_none();
+        }
+        let std = Rc::new(interface.std_sections(text));
+        let loader = Rc::new(crate::MemoryLoader::new());
+        let errors = interface.section_errors("interface", text, &std, loader);
+        let Some(error) = errors.into_iter().next() else {
+            return Ok(());
+        };
+        let holds = |s: &&Section| (s.start..s.end).contains(&error.span.start);
+        let mut reason = format!("{} ({})", error.message, error.code);
+        let part = interface.parts.iter().find(holds);
+        if part.is_some() && error.code.starts_with("E07") {
+            reason.push_str(
+                "; add the part with `Host::push_data_part` to leave its text out of the interface",
+            );
+        }
+        let section = part.or_else(|| interface.modules.iter().find(holds));
+        unreadable(section.map(|section| section.path.clone()), reason)
+    }
+
+    /// Returns the text that an interface holds for each implicit part,
+    /// which is empty for a part whose text comes from data and only for
+    /// such a part. `first` is the source that decides the edition, as in
+    /// [`without_edition`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when an interface cannot write the name of a part, when a
+    /// marked name is the name of no part, because the text of the part it
+    /// marked may stand under another name, and when [`without_edition`]
+    /// fails for a text.
+    fn part_texts(
+        &self,
+        first: &mut Option<(String, Edition)>,
+    ) -> Result<Vec<Cow<'_, str>>, HostError> {
+        let named = |mark: &&String| self.implicit_parts.iter().any(|part| part.name == **mark);
+        if let Some(name) = self.data_parts.iter().find(|mark| !named(mark)) {
+            return Err(HostError::StaleDataPart { name: name.clone() });
+        }
+        let mut names = BTreeSet::new();
+        self.implicit_parts
+            .iter()
+            .map(|Source { name, text }| {
+                if !is_part_name(name) || !names.insert(name) {
+                    return Err(HostError::InvalidPartName { name: name.clone() });
+                }
+                if self.data_parts.contains(name) {
+                    return Ok(Cow::Borrowed(""));
+                }
+                let text = without_edition(name, text, first)?;
+                Ok(match text.trim().is_empty() {
+                    true => Cow::Borrowed(EMPTY_PART),
+                    false => text,
+                })
+            })
+            .collect()
     }
 
     /// Resolves type names in the same preludes and modules that the interface exports.
@@ -374,6 +495,17 @@ impl Host {
     /// release reads stands for the newest one.
     /// The host functions of the interface have no body: a check succeeds,
     /// and an evaluation that calls one fails with `E0618`.
+    ///
+    /// The host has the implicit parts of the interface, and an entry in
+    /// [`Host::implicit_refs`] without labels for each struct that has
+    /// implicit reference targets. A part section that holds nothing is a
+    /// part whose text the interface does not know, as
+    /// [`Host::push_data_part`] marks it, and [`Checked::validate`] assumes
+    /// that it may set anything. An interface that an older Stav wrote says
+    /// nothing about either, so a validation against it assumes such a part
+    /// and checks no reference.
+    ///
+    /// [`Checked::validate`]: crate::Checked::validate
     ///
     /// # Errors
     ///
@@ -508,6 +640,7 @@ impl Host {
             files: vec![NamedSource {
                 name: name.to_owned(),
                 text: text.to_owned(),
+                section: None,
             }],
             items: items
                 .into_iter()
@@ -523,49 +656,18 @@ impl Host {
             return Err(fail(errors));
         }
         let std = Rc::new(interface.std_sections(text));
-        let mut entries = Vec::new();
-        for (index, section) in interface.modules.iter().enumerate() {
-            entries.push(format!("import \"{}\" as m{index}\n", section.path));
-        }
-        let probe_text = entries.concat();
-        let probe = interface.host(
-            name,
-            text,
-            InterfaceLoader {
-                std: Rc::clone(&std),
-                inner: Rc::clone(&inner),
-                probe: Some(probe_text),
-            },
-        );
-        let mut probe_root = interface.root();
-        probe_root.editions = Edition::FIRST..=crate::edition::newest();
-        probe_root.entries = vec![PathBuf::from(PROBE_ROOT).join("probe.stav")];
-        probe_root.import_roots = vec![ImportRoot::new(PROBE_ROOT)];
-        if let Err(errors) = crate::check(&probe, &probe_root) {
-            let mut sections: BTreeSet<String> =
-                interface.modules.iter().map(|m| m.path.clone()).collect();
-            sections.insert(name.to_owned());
+        let errors = interface.section_errors(name, text, &std, Rc::clone(&inner));
+        if !errors.is_empty() {
             let newer = newer_writer(&interface.version);
             let items = errors
-                .items
-                .iter()
-                .filter(|item| item.diagnostic.severity == crate::Severity::Error)
-                .map(|item| {
-                    let in_section = item
-                        .file
-                        .and_then(|file| errors.files.get(file.index()))
-                        .is_some_and(|file| sections.contains(&file.name));
-                    let span = match in_section {
-                        true => item.diagnostic.span,
-                        false => Span { start: 0, end: 0 },
-                    };
-                    let mut diagnostic =
-                        Diagnostic::error("E0727", span, item.diagnostic.message.clone())
-                            .with_note(format!("the error is `{}`", item.diagnostic.code));
-                    if let Some(note) = &newer {
-                        diagnostic = diagnostic.with_note(note.clone());
+                .into_iter()
+                .map(|error| {
+                    let diagnostic = Diagnostic::error("E0727", error.span, error.message)
+                        .with_note(format!("the error is `{}`", error.code));
+                    match &newer {
+                        Some(note) => diagnostic.with_note(note.clone()),
+                        None => diagnostic,
                     }
-                    diagnostic
                 })
                 .collect();
             return Err(fail(items));
@@ -820,7 +922,18 @@ fn refuse_directives(name: &str, source: &str) -> Result<(), HostError> {
 /// and tabs.
 struct Directive<'a> {
     span: Span,
+    /// The text after `#! `.
+    text: &'a str,
     words: Vec<&'a str>,
+}
+
+impl<'a> Directive<'a> {
+    /// Returns what follows the first word, without the whitespace around
+    /// it.
+    fn argument(&self) -> &'a str {
+        let text = self.text.trim();
+        text[self.words.first().map_or(0, |word| word.len())..].trim()
+    }
 }
 
 /// Returns the directives of `text`.
@@ -833,14 +946,15 @@ fn directives(text: &str) -> Vec<Directive<'_>> {
             let rest = directive(text, token.span)?;
             Some(Directive {
                 span: token.span,
+                text: rest,
                 words: rest.split_whitespace().collect(),
             })
         })
         .collect()
 }
 
-/// A module section of an interface: its path, and the bytes of the
-/// interface that hold its source.
+/// A section of an interface: the path of its module or the name of its
+/// part, and the bytes of the interface that hold its source.
 struct Section {
     path: String,
     start: usize,
@@ -877,6 +991,10 @@ struct Interface {
     /// The bytes of the prelude.
     prelude: (usize, usize),
     modules: Vec<Section>,
+    /// The implicit parts.
+    parts: Vec<Section>,
+    /// The names of the structs that have implicit reference targets.
+    implicit_refs: Vec<String>,
 }
 
 impl Interface {
@@ -925,14 +1043,27 @@ impl Interface {
             }
         };
 
-        let tokens = lex(text).tokens;
-        let header_end = tokens
+        let lexed = lex(text);
+        let on_directive = |d: &Diagnostic| {
+            directives
+                .iter()
+                .any(|line| line.span.start <= d.span.start && d.span.start < line.span.end)
+        };
+        errors.extend(
+            lexed
+                .diagnostics
+                .into_iter()
+                .filter(on_directive)
+                .map(reported),
+        );
+        let header_end = lexed
+            .tokens
             .iter()
             .find(|t| {
                 !matches!(t.kind, TokenKind::Whitespace | TokenKind::Newline)
-                    && !directives
-                        .iter()
-                        .any(|d| d.span == t.span && d.words.first() != Some(&"module"))
+                    && !directives.iter().any(|d| {
+                        d.span == t.span && !matches!(d.words.first(), Some(&("module" | "part")))
+                    })
             })
             .map_or(text.len(), |t| t.span.start);
 
@@ -948,17 +1079,43 @@ impl Interface {
             edition: None,
             prelude: (0, text.len()),
             modules: Vec::new(),
+            parts: Vec::new(),
+            implicit_refs: Vec::new(),
         };
         let header = crate::edition::header(text);
         interface.edition = header.directive;
-        errors.extend(header.diagnostics.into_iter().map(reported));
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut sections: Vec<(String, Span)> = Vec::new();
+        let mut parts: Vec<(String, Span)> = Vec::new();
         for directive in &directives[1..] {
             let span = directive.span;
             let words = directive.words.as_slice();
             let keyword = words.first().copied().unwrap_or("");
+            if keyword == "part" {
+                let name = directive.argument();
+                if name.is_empty() {
+                    errors.push(
+                        error(span, "a `#! part` directive names no part".to_owned())
+                            .with_help("write the name of the part on the rest of the line"),
+                    );
+                } else if parts.iter().any(|(other, _)| other == name) {
+                    errors.push(error(span, format!("two parts are named `{name}`")));
+                } else if interface.root.is_none() {
+                    errors.push(
+                        error(span, "a library has no implicit parts".to_owned())
+                            .with_help("name the root struct with `#! root`, or remove the part"),
+                    );
+                }
+                parts.push((name.to_owned(), span));
+                continue;
+            }
             if keyword == "module" {
+                if !parts.is_empty() {
+                    errors.push(error(
+                        span,
+                        "a `#! module` section stands before every `#! part` section".to_owned(),
+                    ));
+                }
                 match words {
                     ["module", path] if valid_section(path) => {
                         if sections.iter().any(|(p, _)| p == path) {
@@ -1083,6 +1240,16 @@ impl Interface {
                         ),
                     }
                 }
+                ["implicit-refs", ..] if is_struct_name(directive.argument()) => {
+                    let name = directive.argument();
+                    if interface.implicit_refs.iter().any(|other| other == name) {
+                        errors.push(error(
+                            span,
+                            format!("the header names the implicit references of `{name}` twice"),
+                        ));
+                    }
+                    interface.implicit_refs.push(name.to_owned());
+                }
                 ["package-module", path] => interface.package_modules.push((*path).to_owned()),
                 ["edition", ..] => {}
                 ["editions", min, max] if is_number(min) && is_number(max) => {
@@ -1100,6 +1267,8 @@ impl Interface {
         if !errors.is_empty() {
             return Err(errors);
         }
+        let modules = sections.len();
+        sections.append(&mut parts);
         if (sections.len() + 1).saturating_mul(text.len()) > MAX_SECTION_BYTES {
             return Err(vec![
                 error(
@@ -1129,7 +1298,63 @@ impl Interface {
                 end,
             });
         }
+        interface.parts = interface.modules.split_off(modules);
         Ok(interface)
+    }
+
+    /// Checks the sections of the interface `text` together, by importing
+    /// every module of it, and returns their errors with spans in `text`.
+    /// `inner` reads every file that is no section.
+    fn section_errors(
+        &self,
+        name: &str,
+        text: &str,
+        std: &Rc<BTreeMap<String, String>>,
+        inner: Rc<dyn Loader>,
+    ) -> Vec<Diagnostic> {
+        let mut entries = Vec::new();
+        for (index, section) in self.modules.iter().enumerate() {
+            entries.push(format!("import \"{}\" as m{index}\n", section.path));
+        }
+        let probe = self.host(
+            name,
+            text,
+            InterfaceLoader {
+                std: Rc::clone(std),
+                inner,
+                probe: Some(entries.concat()),
+            },
+        );
+        let mut root = self.root();
+        root.editions = Edition::FIRST..=crate::edition::newest();
+        root.entries = vec![PathBuf::from(PROBE_ROOT).join("probe.stav")];
+        root.import_roots = vec![ImportRoot::new(PROBE_ROOT)];
+        let Err(errors) = crate::check(&probe, &root) else {
+            return Vec::new();
+        };
+        let mut sections: BTreeSet<&str> = self
+            .modules
+            .iter()
+            .chain(&self.parts)
+            .map(|section| section.path.as_str())
+            .collect();
+        sections.insert(name);
+        errors
+            .items
+            .iter()
+            .filter(|item| item.diagnostic.severity == crate::Severity::Error)
+            .map(|item| {
+                let in_section = item
+                    .file
+                    .and_then(|file| errors.files.get(file.index()))
+                    .is_some_and(|file| sections.contains(file.name.as_str()));
+                let span = match in_section {
+                    true => item.diagnostic.span,
+                    false => Span { start: 0, end: 0 },
+                };
+                Diagnostic::error(item.diagnostic.code, span, item.diagnostic.message.clone())
+            })
+            .collect()
     }
 
     /// Returns the sources of the standard modules of the interface, by
@@ -1214,8 +1439,27 @@ impl Interface {
                 values_from: s.values_from.as_ref().map(|(source, _)| source.clone()),
             })
             .collect();
+        for part in &self.parts {
+            let source = Source::new(
+                &part.path,
+                blank_outside(text, part.start, part.end, self.edition),
+            );
+            match text[part.start..part.end].trim().is_empty() {
+                true => host.push_data_part(source),
+                false => host.implicit_parts.push(source),
+            }
+        }
+        host.implicit_refs = self
+            .implicit_refs
+            .iter()
+            .map(|target| ImplicitRefs {
+                target: target.clone(),
+                labels: |_| Vec::new(),
+            })
+            .collect();
         host.registry = Registry {
             interface: true,
+            older_interface: is_older(&self.version),
             package_modules: self.package_modules.clone(),
             ..Registry::default()
         }
@@ -1406,6 +1650,30 @@ fn reported(diagnostic: Diagnostic) -> Diagnostic {
     .with_note(format!("the error is `{code}`"))
 }
 
+/// Returns whether `name` may be the name of a struct: a type name, or one
+/// with type arguments as an instance of a generic struct has.
+fn is_struct_name(name: &str) -> bool {
+    let lexed = lex(name);
+    let kinds: Vec<TokenKind> = lexed.tokens.iter().map(|token| token.kind).collect();
+    lexed.diagnostics.is_empty()
+        && match kinds.as_slice() {
+            [TokenKind::TypeIdent, TokenKind::Eof] => true,
+            [TokenKind::TypeIdent, TokenKind::Lt, .., TokenKind::Eof] => {
+                name.ends_with('>') && !name.contains('\n')
+            }
+            _ => false,
+        }
+}
+
+/// Returns whether a `#! part` directive can hold `name`, so that reading
+/// the line gives the name again.
+fn is_part_name(name: &str) -> bool {
+    let line = format!("#! part {name}");
+    !name.is_empty()
+        && single_token(&line) == Some(TokenKind::Comment)
+        && directives(&line).iter().all(|d| d.argument() == name)
+}
+
 fn is_type_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1414,19 +1682,37 @@ fn is_type_name(name: &str) -> bool {
 /// Returns a note that a newer Stav wrote an interface of `version`, when
 /// it did.
 fn newer_writer(version: &str) -> Option<String> {
-    let parse = |v: &str| -> Option<Vec<u64>> {
-        v.split('-')
-            .next()?
-            .split('.')
-            .map(|part| part.parse().ok())
-            .collect()
-    };
-    let (theirs, ours) = (parse(version)?, parse(VERSION)?);
+    let (theirs, ours) = (release(version)?, release(VERSION)?);
     (theirs > ours).then(|| {
         format!(
             "stav {version} wrote the interface, and this tool is stav {VERSION}; update the tool"
         )
     })
+}
+
+/// Returns whether the Stav of `version` left the implicit parts and the
+/// implicit reference targets of a host out of its interface. A version
+/// that cannot be read counts as one that did, and so does a prerelease of
+/// the first one that writes them.
+fn is_older(version: &str) -> bool {
+    release(version).is_none_or(|release| release < (FIRST_WITH_PARTS, true))
+}
+
+/// Returns the three numbers of `version` and whether it is no prerelease
+/// of them, which orders two versions apart from two prereleases of one.
+/// The build metadata after `+` has no part in that order. Returns `None`
+/// when `version` does not start with three numbers.
+fn release(version: &str) -> Option<([u64; 3], bool)> {
+    let version = version.split('+').next()?;
+    let (numbers, prerelease) = match version.split_once('-') {
+        Some((numbers, _)) => (numbers, true),
+        None => (version, false),
+    };
+    let numbers: Vec<u64> = numbers
+        .split('.')
+        .map(|number| is_number(number).then(|| number.parse().ok()).flatten())
+        .collect::<Option<_>>()?;
+    Some((numbers.try_into().ok()?, !prerelease))
 }
 
 /// Serves the standard modules of an interface and the file that checks

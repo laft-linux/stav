@@ -919,7 +919,7 @@ fn a_change_on_disk_is_seen_after_the_editor_reports_it() {
         server.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     assert_eq!(registration[0]["method"], "client/registerCapability");
     let watchers = &registration[0]["params"]["registrations"][0]["registerOptions"]["watchers"];
-    for glob in ["**/*.stav", "**/stav.lock", "**/stav.pkg"] {
+    for glob in ["**/*.stav", "**/stav.host", "**/stav.lock", "**/stav.pkg"] {
         assert!(
             watchers
                 .as_array()

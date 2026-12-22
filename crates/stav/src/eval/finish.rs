@@ -8,7 +8,6 @@ use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Val};
-use super::validate::is_limit;
 use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::model::Fact;
@@ -364,7 +363,7 @@ impl<'c> Eval<'c> {
                 Ok(Val::Unknown) => UNKNOWN_MESSAGE.to_owned(),
                 Ok(_) => return Err(self.bug(file, e.syntax().span(), "a message is not a `Str`")),
                 Err(stop) => {
-                    if matches!(&stop, Stop::Stop(stop) if is_limit(stop)) {
+                    if matches!(&stop, Stop::Stop(stop) if stop.diagnostic.is_limit()) {
                         found.push(failure("the message reaches a limit".to_owned()));
                     }
                     return Err(stop);
@@ -576,7 +575,7 @@ impl<'c> Eval<'c> {
         public: Option<&Value>,
         target: StructId,
     ) -> Option<BTreeSet<String>> {
-        if public.is_none() && self.c.is_from_interface() {
+        if public.is_none() && self.c.is_from_older_interface() {
             return None;
         }
         let mut labels = BTreeSet::new();

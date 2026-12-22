@@ -14,7 +14,7 @@ use codespan_reporting::files::{self, Files, SimpleFile};
 use codespan_reporting::term::termcolor::{ColorChoice, StandardStream};
 use codespan_reporting::term::{self, Config};
 use serde::Serialize;
-use stav::{Contribution, Diagnostic, Diagnostics, FileId, Severity, Span};
+use stav::{Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Severity, Span};
 
 /// The form diagnostics are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -36,12 +36,25 @@ pub(crate) enum Color {
     Never,
 }
 
+/// The file of the host interface that a program is checked against. A
+/// section of it has the lines of the interface but a name of its own, so a
+/// location in one is shown in this file.
+#[derive(Debug, Clone)]
+pub(crate) struct InterfaceFile {
+    /// The path of the file.
+    pub(crate) path: String,
+    /// The lines of the file before the interface: one for the cached copy
+    /// of a URL, which starts with what is needed to revalidate it.
+    pub(crate) lines_before: usize,
+}
+
 /// Writes diagnostics to standard error in one [`MessageFormat`], and
 /// the explanation of an attribute that `why` gives to standard output.
 pub(crate) struct Emitter {
     format: MessageFormat,
     color: ColorChoice,
     stdout_color: ColorChoice,
+    interface: Option<InterfaceFile>,
 }
 
 impl Emitter {
@@ -58,6 +71,16 @@ impl Emitter {
             format,
             color: choice(io::stderr().is_terminal()),
             stdout_color: choice(io::stdout().is_terminal()),
+            interface: None,
+        }
+    }
+
+    /// Returns an emitter for a program that is checked against
+    /// `interface`.
+    pub(crate) fn with_interface(&self, interface: InterfaceFile) -> Self {
+        Self {
+            interface: Some(interface),
+            ..*self
         }
     }
 
@@ -97,15 +120,35 @@ impl Emitter {
     ///
     /// Returns an error when standard error cannot be written.
     pub(crate) fn diagnostics(&self, diagnostics: &Diagnostics) -> io::Result<()> {
-        let mut sources = Sources::default();
-        for item in diagnostics.iter() {
-            let labels = item.diagnostic.labels.iter().filter_map(|label| label.file);
-            for file in item.file.into_iter().chain(labels) {
-                sources.add(diagnostics, file);
-            }
-        }
+        let sources = Sources::of(diagnostics, self.interface.as_ref());
         for item in diagnostics.iter() {
             self.emit(&sources, item.file.map(FileId::index), &item.diagnostic)?;
+        }
+        Ok(())
+    }
+
+    /// Writes what a validation found: its errors as [`Self::diagnostics`]
+    /// does, and a limit that stopped it as a note, because the program may
+    /// still be right.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard error cannot be written.
+    pub(crate) fn validation(&self, diagnostics: &Diagnostics) -> io::Result<()> {
+        let sources = Sources::of(diagnostics, self.interface.as_ref());
+        for item in diagnostics.iter() {
+            let file = item.file.map(FileId::index);
+            if !item.diagnostic.is_limit() {
+                self.emit(&sources, file, &item.diagnostic)?;
+                continue;
+            }
+            let note = Diagnostic {
+                message: format!("validation stopped here: {}", item.diagnostic.message),
+                help: None,
+                ..item.diagnostic.clone()
+            }
+            .with_note("the application evaluates the file in full, under its own limits");
+            self.emit_as(cs::Severity::Note, &sources, file, &note)?;
         }
         Ok(())
     }
@@ -127,7 +170,7 @@ impl Emitter {
             .iter()
             .flat_map(|c| std::iter::once(c.at.file).chain(c.through.iter().map(|at| at.file)))
         {
-            sources.add(diagnostics, file);
+            sources.add(diagnostics, file, None);
         }
         let stdout = StandardStream::stdout(self.stdout_color);
         let mut out = stdout.lock();
@@ -174,7 +217,7 @@ impl Emitter {
         text: &str,
         diagnostics: &[Diagnostic],
     ) -> io::Result<()> {
-        let sources = Sources(BTreeMap::from([(0, SimpleFile::new(name, text))]));
+        let sources = Sources(BTreeMap::from([(0, Shown::new(name, text))]));
         for diagnostic in diagnostics {
             self.emit(&sources, Some(0), diagnostic)?;
         }
@@ -183,6 +226,20 @@ impl Emitter {
 
     fn emit(
         &self,
+        sources: &Sources<'_>,
+        file: Option<usize>,
+        diagnostic: &Diagnostic,
+    ) -> io::Result<()> {
+        let severity = match diagnostic.severity {
+            Severity::Error => cs::Severity::Error,
+            Severity::Warning => cs::Severity::Warning,
+        };
+        self.emit_as(severity, sources, file, diagnostic)
+    }
+
+    fn emit_as(
+        &self,
+        severity: cs::Severity,
         sources: &Sources<'_>,
         file: Option<usize>,
         diagnostic: &Diagnostic,
@@ -196,7 +253,7 @@ impl Emitter {
                     &mut out,
                     &Config::default(),
                     sources,
-                    &human(sources, file, diagnostic),
+                    &human(severity, sources, file, diagnostic),
                 )
                 .map_err(|error| match error {
                     files::Error::Io(error) => error,
@@ -204,7 +261,7 @@ impl Emitter {
                 })
             }
             MessageFormat::Json => {
-                let line = serde_json::to_string(&json(sources, file, diagnostic))
+                let line = serde_json::to_string(&json(severity, sources, file, diagnostic))
                     .map_err(io::Error::other)?;
                 writeln!(io::stderr().lock(), "{line}")
             }
@@ -212,24 +269,91 @@ impl Emitter {
     }
 }
 
+/// A file that diagnostics point into.
+struct Shown<'a> {
+    file: SimpleFile<&'a str, &'a str>,
+    /// The lines of the file on disk before the text.
+    lines_before: usize,
+    /// The name of the section of the host interface that the text is.
+    section: Option<&'a str>,
+}
+
+impl<'a> Shown<'a> {
+    fn new(name: &'a str, text: &'a str) -> Self {
+        Self {
+            file: SimpleFile::new(name, text),
+            lines_before: 0,
+            section: None,
+        }
+    }
+}
+
 /// The files that diagnostics point into, keyed by the index of their
 /// [`FileId`].
 #[derive(Default)]
-struct Sources<'a>(BTreeMap<usize, SimpleFile<&'a str, &'a str>>);
+struct Sources<'a>(BTreeMap<usize, Shown<'a>>);
 
 impl<'a> Sources<'a> {
+    /// Returns the files that `diagnostics` and their labels point into.
+    /// The sections of a host interface are shown as `interface`.
+    fn of(diagnostics: &'a Diagnostics, interface: Option<&'a InterfaceFile>) -> Self {
+        let mut sources = Self::default();
+        for item in diagnostics.iter() {
+            let labels = item.diagnostic.labels.iter().filter_map(|label| label.file);
+            for file in item.file.into_iter().chain(labels) {
+                sources.add(diagnostics, file, interface);
+            }
+        }
+        sources
+    }
+
     /// Adds `file` when the program holds its name and text.
-    fn add(&mut self, diagnostics: &'a Diagnostics, file: FileId) {
+    fn add(
+        &mut self,
+        diagnostics: &'a Diagnostics,
+        file: FileId,
+        interface: Option<&'a InterfaceFile>,
+    ) {
         if self.0.contains_key(&file.index()) {
             return;
         }
-        if let (Some(name), Some(text)) = (diagnostics.file_name(file), diagnostics.source(file)) {
-            self.0.insert(file.index(), SimpleFile::new(name, text));
+        let (Some(name), Some(text)) = (diagnostics.file_name(file), diagnostics.source(file))
+        else {
+            return;
+        };
+        let shown = match interface.zip(diagnostics.interface_section(file)) {
+            None => Shown::new(name, text),
+            Some((interface, section)) => Shown {
+                file: SimpleFile::new(&interface.path, text),
+                lines_before: interface.lines_before,
+                section: (section != InterfaceSection::Prelude).then_some(name),
+            },
+        };
+        self.0.insert(file.index(), shown);
+    }
+
+    /// Returns the message of the label at the location of a diagnostic in
+    /// `file`, which names the section of the host interface around it.
+    fn primary_message(&self, file: usize) -> String {
+        let section = self.0.get(&file).and_then(|shown| shown.section);
+        section.map_or_else(String::new, |section| format!("in `{section}`"))
+    }
+
+    /// Returns the message of `label`, which points into `file`. It names
+    /// the section of the host interface around the label unless `primary`,
+    /// the file of the diagnostic, is the same section.
+    fn label_message(&self, primary: Option<usize>, file: usize, label: &stav::Label) -> String {
+        match self.0.get(&file).and_then(|shown| shown.section) {
+            Some(section) if primary != Some(file) => {
+                format!("{} (in `{section}`)", label.message)
+            }
+            _ => label.message.clone(),
         }
     }
 
     fn get(&self, id: usize) -> Result<&SimpleFile<&str, &str>, files::Error> {
-        self.0.get(&id).ok_or(files::Error::FileMissing)
+        let shown = self.0.get(&id).ok_or(files::Error::FileMissing)?;
+        Ok(&shown.file)
     }
 
     /// Returns the one-based line and column of `offset`, counting columns
@@ -258,6 +382,11 @@ impl<'a> Files<'a> for Sources<'a> {
 
     fn line_index(&'a self, id: usize, byte_index: usize) -> Result<usize, files::Error> {
         self.get(id)?.line_index((), byte_index)
+    }
+
+    fn line_number(&'a self, id: usize, line_index: usize) -> Result<usize, files::Error> {
+        let before = self.0.get(&id).map_or(0, |shown| shown.lines_before);
+        Ok(before + line_index + 1)
     }
 
     fn line_range(&'a self, id: usize, line_index: usize) -> Result<Range<usize>, files::Error> {
@@ -295,18 +424,19 @@ fn notes<'d>(
 }
 
 fn human(
+    severity: cs::Severity,
     sources: &Sources<'_>,
     file: Option<usize>,
     diagnostic: &Diagnostic,
 ) -> cs::Diagnostic<usize> {
-    let severity = match diagnostic.severity {
-        Severity::Error => cs::Severity::Error,
-        Severity::Warning => cs::Severity::Warning,
-    };
-    let primary = file.map(|file| cs::Label::primary(file, diagnostic.span.range()));
+    let primary = file.map(|file| {
+        cs::Label::primary(file, diagnostic.span.range())
+            .with_message(sources.primary_message(file))
+    });
     let secondary = diagnostic.labels.iter().filter_map(|label| {
-        let file = label_file(sources, file, label)?;
-        Some(cs::Label::secondary(file, label.span.range()).with_message(&label.message))
+        let at = label_file(sources, file, label)?;
+        let message = sources.label_message(file, at, label);
+        Some(cs::Label::secondary(at, label.span.range()).with_message(message))
     });
     let notes = notes(sources, file, diagnostic)
         .into_iter()
@@ -331,13 +461,14 @@ struct JsonDiagnostic<'a> {
 }
 
 /// A location of a [`JsonDiagnostic`]. The primary label marks the span
-/// of the diagnostic itself and has an empty message.
+/// of the diagnostic itself. Its message is empty, or names the section of
+/// the host interface that holds the span.
 #[derive(Serialize)]
 struct JsonLabel<'a> {
     file: &'a str,
     start: Position,
     end: Position,
-    message: &'a str,
+    message: String,
     primary: bool,
 }
 
@@ -349,31 +480,30 @@ struct Position {
 }
 
 fn json<'a>(
+    severity: cs::Severity,
     sources: &'a Sources<'a>,
     file: Option<usize>,
     diagnostic: &'a Diagnostic,
 ) -> JsonDiagnostic<'a> {
-    let label = |file: usize, span: Span, message: &'a str, primary: bool| JsonLabel {
+    let label = |file: usize, span: Span, message: String, primary: bool| JsonLabel {
         file: sources.get(file).map_or("", |f| f.name()),
         start: sources.position(file, span.start),
         end: sources.position(file, span.end),
         message,
         primary,
     };
-    let primary = file.map(|file| label(file, diagnostic.span, "", true));
+    let primary =
+        file.map(|file| label(file, diagnostic.span, sources.primary_message(file), true));
     let secondary = diagnostic.labels.iter().filter_map(|l| {
-        Some(label(
-            label_file(sources, file, l)?,
-            l.span,
-            &l.message,
-            false,
-        ))
+        let at = label_file(sources, file, l)?;
+        Some(label(at, l.span, sources.label_message(file, at, l), false))
     });
     JsonDiagnostic {
         code: diagnostic.code,
-        severity: match diagnostic.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
+        severity: match severity {
+            cs::Severity::Note => "note",
+            cs::Severity::Warning => "warning",
+            _ => "error",
         },
         message: &diagnostic.message,
         labels: primary.into_iter().chain(secondary).collect(),

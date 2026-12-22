@@ -2,9 +2,9 @@
 //! files against it.
 
 use stav::{
-    Capability, Diagnostics, Host, HostBuilder, HostError, HostFn, HostValue, ImportRoot,
-    MemoryLoader, RelPath, RootSpec, Source, StavTy, StavType, SymbolType, Value, ValueSource,
-    analyze, check,
+    Capability, Diagnostics, Host, HostBuilder, HostError, HostFn, HostValue, ImplicitRefs,
+    ImportRoot, MemoryLoader, RelPath, RootSpec, Source, StavTy, StavType, SymbolType, Value,
+    ValueSource, analyze, check,
 };
 
 #[test]
@@ -585,6 +585,317 @@ fn a_misplaced_or_repeated_directive_is_refused() {
 fn a_directive_inside_a_string_is_text() {
     let text = "#! interface 1 stav 0.1.0\n#! library\nlet s: Str = \"\"\"\n#! root X\n\"\"\"\n";
     assert!(Host::from_interface("i.stav", text, MemoryLoader::new()).is_ok());
+}
+
+/// A host with an implicit part, one whose text comes from data, and
+/// implicit reference targets.
+fn team() -> Host {
+    let mut builder = HostBuilder::new(MemoryLoader::new());
+    builder.prelude.push(Source::new(
+        "prelude.stav",
+        "struct User { id: Int = 0 }\nstruct Config { name: Str, owner: Option<Ref<User>>, users: Map<Str, User> = {} block user }\n",
+    ));
+    builder
+        .implicit_parts
+        .push(Source::new("team defaults", "name = default(\"n\")\n"));
+    builder.push_data_part(Source::new("machine", "#! host x\nuser ada {}\n"));
+    for target in ["User", "User", "no type"] {
+        builder.implicit_refs.push(ImplicitRefs {
+            target: target.to_owned(),
+            labels: |_| vec!["bob".to_owned()],
+        });
+    }
+    builder.build().expect("the host is valid")
+}
+
+/// Returns what stands after the first line of an interface, which names
+/// the version of this crate.
+fn below_version(text: &str) -> &str {
+    text.split_once('\n').expect("the interface has a header").1
+}
+
+#[test]
+fn implicit_parts_and_reference_targets_are_written_and_read() {
+    let text = team().interface(&config_root()).unwrap();
+    assert_eq!(
+        below_version(&text),
+        "#! root Config\n#! profile config\n#! implicit-refs User\n\n\
+         struct User { id: Int = 0 }\n\
+         struct Config { name: Str, owner: Option<Ref<User>>, users: Map<Str, User> = {} block user }\n\n\
+         #! part team defaults\nname = default(\"n\")\n\n\
+         #! part machine\n"
+    );
+    let (host, _) = Host::from_interface("i.stav", &text, MemoryLoader::new()).unwrap();
+    let names: Vec<&str> = host
+        .implicit_parts
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["team defaults", "machine"]);
+    let targets: Vec<&str> = host
+        .implicit_refs
+        .iter()
+        .map(|r| r.target.as_str())
+        .collect();
+    assert_eq!(targets, ["User"]);
+}
+
+#[test]
+fn a_host_without_implicit_parts_and_targets_writes_neither_directive() {
+    let text = interface();
+    assert!(!text.contains("#! part"), "{text}");
+    assert!(!text.contains("#! implicit-refs"), "{text}");
+}
+
+#[test]
+fn a_part_with_a_name_that_no_line_can_hold_is_refused() {
+    for (names, bad) in [
+        (vec![""], ""),
+        (vec![" a"], " a"),
+        (vec!["a\nb"], "a\nb"),
+        (vec!["a\rb"], "a\rb"),
+        (vec!["a", "b", "a"], "a"),
+    ] {
+        let mut host = editor();
+        for name in names {
+            host.implicit_parts.push(Source::new(name, ""));
+        }
+        let name = bad.to_owned();
+        assert_eq!(
+            host.interface(&config_root()),
+            Err(HostError::InvalidPartName { name })
+        );
+    }
+}
+
+#[test]
+fn a_part_with_a_directive_is_refused_unless_its_text_is_data() {
+    let part = Source::new("defaults", "tab_width = 2\n#! part x\n");
+    let mut host = editor();
+    host.implicit_parts.push(part.clone());
+    assert_eq!(
+        host.interface(&config_root()),
+        Err(HostError::DirectiveInSource {
+            source: "defaults".to_owned()
+        })
+    );
+    let mut host = editor();
+    host.push_data_part(part);
+    assert!(host.interface(&config_root()).is_ok());
+}
+
+#[test]
+fn a_misplaced_or_repeated_part_directive_is_refused() {
+    let head = "#! interface 1 stav 0.6.0\n#! root Config\n";
+    for (rest, message) in [
+        ("#! part\n", "a `#! part` directive names no part"),
+        (
+            "#! part a b\n#! part c\n#! part a b\n",
+            "two parts are named `a b`",
+        ),
+        (
+            "#! part a\n#! module app/a\n",
+            "a `#! module` section stands before every `#! part` section",
+        ),
+        (
+            "#! part a\n#! implicit-refs Config\n",
+            "the `#! implicit-refs` directive is only allowed in the header",
+        ),
+        (
+            "#! implicit-refs Config\n#! implicit-refs Config\n",
+            "the header names the implicit references of `Config` twice",
+        ),
+        (
+            "#! implicit-refs config\n",
+            "the directive `#! implicit-refs config` is invalid",
+        ),
+        (
+            "#! implicit-refs A B\n",
+            "the directive `#! implicit-refs A B` is invalid",
+        ),
+        (
+            "#! implicit-refs A<Int\n",
+            "the directive `#! implicit-refs A<Int` is invalid",
+        ),
+        ("#! part a\r\n", "carriage return is not allowed"),
+        ("#! module app/a\r\n", "carriage return is not allowed"),
+        (
+            "#! implicit-refs Config\r\n",
+            "carriage return is not allowed",
+        ),
+    ] {
+        let text = format!("{head}{rest}");
+        let errors = interface_errors(&text);
+        assert_eq!(codes(&errors), ["E0727"], "{text}");
+        let item = errors.iter().next().unwrap();
+        assert_eq!(item.diagnostic.message, message, "{text}");
+    }
+}
+
+#[test]
+fn a_part_section_of_a_library_is_refused() {
+    let text = "#! interface 1 stav 0.6.0\n#! library\n\n#! part a\nmissing = unresolved\n";
+    let errors = interface_errors(text);
+    let item = errors.iter().next().unwrap();
+    assert_eq!(codes(&errors), ["E0727"]);
+    assert_eq!(&text[item.diagnostic.span.range()], "#! part a");
+    let library = RootSpec::library(Vec::new(), Vec::new());
+    let text = team().interface(&library).unwrap();
+    assert!(!text.contains("#! part"), "{text}");
+}
+
+#[test]
+fn only_a_part_whose_text_is_data_has_a_bare_section() {
+    for blank in ["", " \n\n", "#! edition 1\n"] {
+        let mut host = editor();
+        host.implicit_parts.push(Source::new("defaults", blank));
+        host.push_data_part(Source::new("machine", blank));
+        let text = host.interface(&config_root()).unwrap();
+        assert!(
+            text.ends_with("\n#! part defaults\n# This part is empty.\n\n#! part machine\n"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn the_name_of_a_part_may_hold_a_tab() {
+    let mut host = editor();
+    host.implicit_parts.push(Source::new("team\tdefaults", ""));
+    let text = host.interface(&config_root()).unwrap();
+    let (read, _) = Host::from_interface("i.stav", &text, MemoryLoader::new()).unwrap();
+    assert_eq!(read.implicit_parts[0].name, "team\tdefaults");
+}
+
+#[test]
+fn a_part_that_an_interface_cannot_hold_is_refused_with_the_cause() {
+    let import = "import \"pkg/helpers\" as h\ntab_width = h.n\n";
+    let mut host = editor();
+    host.implicit_parts.push(Source::new("defaults", import));
+    let error = host.interface(&config_root()).unwrap_err();
+    assert!(
+        matches!(&error, HostError::UnreadableInterface { section: Some(name), .. } if name == "defaults"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("`defaults`"), "{message}");
+    assert!(message.contains("pkg/helpers"), "{message}");
+    assert!(message.contains("`Host::push_data_part`"), "{message}");
+
+    let mut host = editor();
+    host.push_data_part(Source::new("defaults", import));
+    assert!(host.interface(&config_root()).is_ok());
+
+    let mut host = editor();
+    host.implicit_parts
+        .push(Source::new("defaults", "tab_width = \"x\"\n"));
+    let message = host.interface(&config_root()).unwrap_err().to_string();
+    assert!(!message.contains("push_data_part"), "{message}");
+}
+
+#[test]
+fn an_interface_that_no_tool_could_read_is_not_written() {
+    let mut host = editor();
+    for index in 0..2_000 {
+        let part = Source::new(format!("part {index}"), "# Nothing yet.\n");
+        host.implicit_parts.push(part);
+    }
+    let message = host.interface(&config_root()).unwrap_err().to_string();
+    assert!(
+        message.contains("the interface is too large: 2003 sections"),
+        "{message}"
+    );
+    let missing = RootSpec::new("Missing", Vec::new(), Vec::new());
+    let error = editor().interface(&missing).unwrap_err();
+    assert!(
+        matches!(&error, HostError::UnreadableInterface { section: None, .. }),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("`Missing`"), "{error}");
+}
+
+#[test]
+fn a_marked_name_that_no_part_has_is_refused() {
+    let mut host = team();
+    host.implicit_parts[1].name = "renamed".to_owned();
+    assert_eq!(
+        host.interface(&config_root()),
+        Err(HostError::StaleDataPart {
+            name: "machine".to_owned()
+        })
+    );
+}
+
+/// Declares generic structs whose instances references name.
+const GENERIC: &str = "\
+struct User<T> { id: Option<T> }
+struct Pair<A, B> { a: Option<A>, b: Option<B> }
+struct Config {
+  users: Map<Str, User<Int>> = {} block user
+  owner: Option<Ref<User<Int>>>
+  pairs: Map<Str, Pair<Int, List<Str>>> = {} block pair
+  chosen: Option<Ref<Pair<Int, List<Str>>>>
+}
+";
+
+#[test]
+fn an_instance_of_a_generic_struct_may_have_implicit_targets() {
+    let mut host = Host::new(MemoryLoader::new());
+    host.prelude.push(Source::new("prelude.stav", GENERIC));
+    let targets = ["User<Int>", "Pair<Int, List<Str>>"];
+    for target in targets {
+        host.implicit_refs.push(ImplicitRefs {
+            target: target.to_owned(),
+            labels: |_| vec!["bob".to_owned()],
+        });
+    }
+    let run = |text: &str| {
+        let result = check_against(text, "owner = \"bob\"\nchosen = \"bob\"\n")
+            .unwrap()
+            .validate(&stav::Limits::default());
+        result
+            .err()
+            .map(|errors| codes(&errors))
+            .unwrap_or_default()
+    };
+    let text = host.interface(&config_root()).unwrap();
+    let text = format!("#! interface 1 stav 0.6.0\n{}", below_version(&text));
+    let (read, _) = Host::from_interface("i.stav", &text, MemoryLoader::new()).unwrap();
+    let read: Vec<&str> = read.implicit_refs.iter().map(|r| &*r.target).collect();
+    assert_eq!(read, targets);
+    assert!(run(&text).is_empty());
+    let bare = text.replace("#! implicit-refs", "# implicit-refs");
+    assert_eq!(run(&bare), ["E0802", "E0802"]);
+}
+
+#[test]
+fn an_implicit_target_with_a_lexer_error_is_refused() {
+    let long = "A".repeat(256);
+    let text = format!(
+        "#! interface 1 stav 0.6.0\n#! root Config\n#! implicit-refs {long}\n\nstruct Config {{ n: Int = 0 }}\n"
+    );
+    let errors = interface_errors(&text);
+    assert_eq!(codes(&errors), ["E0727"]);
+    let span = errors.iter().next().unwrap().diagnostic.span;
+    assert!(text[span.range()].starts_with("#! implicit-refs A"));
+}
+
+#[test]
+fn an_error_in_a_part_section_is_reported_at_its_line_in_the_interface() {
+    let head = "#! interface 1 stav 0.6.0\n#! root Config\nstruct Config { n: Int = 0 }\n\n";
+    for (part, code, at) in [
+        ("n = \"x\"", "E0401", "\"x\""),
+        ("n = 1\nm = 2", "E0302", "m"),
+        ("fn f() -> Int = 1", "E0214", "fn"),
+        ("include \"./x.stav\"", "E0704", "\"./x.stav\""),
+    ] {
+        let text = format!("{head}#! part a\nn = default(1)\n\n#! part b\n{part}\n");
+        let errors = interface_errors(&text);
+        let item = errors.iter().next().unwrap();
+        assert_eq!(item.diagnostic.code, "E0727");
+        assert_eq!(item.diagnostic.notes[0], format!("the error is `{code}`"));
+        assert_eq!(&text[item.diagnostic.span.range()], at);
+    }
 }
 
 #[test]

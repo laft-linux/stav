@@ -8,7 +8,7 @@ use std::path::{Component, Path};
 use super::graph;
 use super::host::{Host, ImportRoot, LoadError, RelPath, RootSpec};
 use crate::ast::{Expr, FileKind, FnDecl, Item};
-use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::diagnostic::{Diagnostic, FileDiagnostic, InterfaceSection};
 use crate::edition::{self, Edition};
 use crate::packages::{Packages, legacy_advice, reserved_document};
 use crate::parser::{Parsed, parse};
@@ -100,6 +100,11 @@ pub(crate) struct Program {
     pub(crate) prelude: Vec<FileId>,
     pub(crate) implicit_parts: Vec<FileId>,
     pub(crate) entries: Vec<FileId>,
+    /// The files that every file imports or includes, with the span of the
+    /// `import` or the `include`.
+    edges: Vec<Vec<(usize, Span)>>,
+    /// Whether the sources of the host are the sections of an interface.
+    interface: bool,
     /// Host module paths registered when the files were loaded.
     pub(crate) host_modules: Vec<String>,
     /// Host modules the registry makes available to packages.
@@ -107,6 +112,42 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// Returns which section of an interface `file` is, by where it was
+    /// loaded from. Its display name could be that of any file.
+    pub(crate) fn section(&self, file: &File) -> Option<InterfaceSection> {
+        match (&file.origin, file.role) {
+            _ if !self.interface => None,
+            (Origin::Host(_), Role::Part) => Some(InterfaceSection::Part),
+            (Origin::Host(_), _) => Some(InterfaceSection::Prelude),
+            (Origin::HostModule(_) | Origin::Std(_), _) => Some(InterfaceSection::Module),
+            (Origin::Path { .. } | Origin::Package { .. }, _) => None,
+        }
+    }
+
+    /// Returns the span of the first `import` or `include` of `from` that
+    /// leads to `to`, directly or through other files.
+    pub(crate) fn link(&self, from: FileId, to: FileId) -> Option<Span> {
+        let mut links = self.edges.get(from.index())?.clone();
+        links.sort_by_key(|(_, span)| span.start);
+        let reaches = |start: usize| {
+            let mut seen = BTreeSet::from([from.index()]);
+            let mut stack = vec![start];
+            while let Some(file) = stack.pop() {
+                if file == to.index() {
+                    return true;
+                }
+                if seen.insert(file) {
+                    stack.extend(self.edges[file].iter().map(|(target, _)| *target));
+                }
+            }
+            false
+        };
+        let direct = links.iter().find(|(target, _)| *target == to.index());
+        direct
+            .or_else(|| links.iter().find(|(target, _)| reaches(*target)))
+            .map(|(_, span)| *span)
+    }
+
     pub(crate) fn file(&self, id: FileId) -> &File {
         &self.files[id.index()]
     }
@@ -291,6 +332,8 @@ fn load_entries(
         prelude,
         implicit_parts,
         entries,
+        edges: loader.edges,
+        interface: host.registry.interface,
         host_modules,
         package_modules: package_modules.clone(),
     };

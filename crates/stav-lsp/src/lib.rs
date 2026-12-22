@@ -13,6 +13,11 @@
 //! import root, its `stav.pkg.stav` enables packages, and the open documents are
 //! read from the editor while every other file is read from disk.
 //!
+//! A program that names a host interface is checked against it instead, with the
+//! root of its repository as the import root, and validated for the evaluation
+//! errors that no application can avoid. A document with errors that another
+//! file includes or imports is checked through that file.
+//!
 //! # Examples
 //!
 //! ```

@@ -2,7 +2,7 @@
 
 `stav lsp` is a language server, and any editor that speaks the Language Server Protocol can use it. It gives every open file:
 
-- diagnostics as you type, the same ones `stav check` reports
+- diagnostics as you type, the ones that `stav check` reports, and the evaluation errors of a configuration. The server evaluates and validates a file with fewer steps than the command, and shows a hint when they run out
 - hover with the type and doc comment of a name
 - go to definition, also into imported files and part files
 - completion of fields, variants, module members and names in scope
@@ -130,7 +130,7 @@ It counts positions in UTF-16 code units, the protocol's default, and in UTF-8 b
 `stav lsp` takes three options, which go after `lsp` in the command the editor runs:
 
 - `--std <DIR>` serves the module `std/<name>` from the file `<DIR>/<name>.stav`, as it does for `stav check`.
-- `--profile script` checks every file under the `script` profile, which allows recursion.
+- `--profile script` checks every file that names no host interface under the `script` profile, which allows recursion. An interface sets the profile of the files that name it.
 - `--offline` never downloads a host interface that a URL names, and uses only the copies that are cached.
 
 For example, in Neovim the command becomes `{ "stav", "lsp", "--std", "/path/to/std" }`.

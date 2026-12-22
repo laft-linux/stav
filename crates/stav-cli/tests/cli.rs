@@ -4732,6 +4732,328 @@ struct Config {
 fn width(Str) -> Int
 ";
 
+/// An interface with a refined field, written by a Stav that writes the
+/// implicit parts and the implicit reference targets of a host.
+const SERVICE: &str = "#! interface 1 stav 0.6.0
+#! root Config
+
+struct Config {
+  port: Int where 1..=65535 = 8080
+  cols: Int where 1..=500 = 80
+}
+
+#! module app/ui
+
+fn width(Str) -> Int
+";
+
+/// Returns `output` with the paths inside `dir` relative to it.
+fn relative(dir: &Path, output: &str) -> String {
+    output.replace(&format!("{}/", dir.display()), "")
+}
+
+#[test]
+fn check_reports_the_evaluation_errors_of_a_file_that_names_an_interface() {
+    let dir = fixture(
+        "check_reports_the_evaluation_errors_of_a_file_that_names_an_interface",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", SERVICE),
+            ("repo/main.stav", "#! host ./app.stav\nport = 70000\n"),
+        ],
+    );
+    let output = stav(&dir, &["--color", "never", "check", "repo/main.stav"], "");
+    assert_snapshot!(relative(&dir, &output), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0803]: value violates a refinement
+      ┌─ repo/main.stav:2:8
+      │
+    2 │ port = 70000
+      │        ^^^^^
+      │        │
+      │        70000 is not in 1..=65535
+      │
+      ┌─ repo/app.stav:5:9
+      │
+    5 │   port: Int where 1..=65535 = 8080
+      │         ------------------- constraint declared here
+    ");
+    for args in [
+        &["eval", "repo/main.stav"][..],
+        &["why", "repo/main.stav", "port"],
+        &["call", "repo/main.stav", "f"],
+    ] {
+        let refused = stav(&dir, args, "");
+        assert!(refused.starts_with("status: 2\n"), "{refused}");
+    }
+}
+
+#[test]
+fn check_accepts_what_the_application_may_still_supply() {
+    let source = "#! host ./app.stav\nimport \"app/ui\" as ui\ncols = ui.width(\"x\")\nport = ui.width(\"y\") + 70000\n";
+    let dir = fixture(
+        "check_accepts_what_the_application_may_still_supply",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", SERVICE),
+            ("repo/main.stav", source),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["check", "repo/main.stav"], ""), @"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+}
+
+#[test]
+fn check_evaluates_the_implicit_parts_of_an_interface() {
+    let interface = "#! interface 1 stav 0.6.0\n#! root Config\n\nstruct Config {\n  name: Str\n  port: Int = 80\n}\n";
+    let part = "\n#! part defaults\nname = \"service\"\n";
+    let dir = fixture(
+        "check_evaluates_the_implicit_parts_of_an_interface",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/bare.stav", interface),
+            ("repo/full.stav", &format!("{interface}{part}")),
+            ("repo/without.stav", "#! host ./bare.stav\nport = 81\n"),
+            ("repo/with.stav", "#! host ./full.stav\nport = 81\n"),
+            ("repo/rival.stav", "#! host ./full.stav\nname = \"mine\"\n"),
+        ],
+    );
+    let check = |file: &str| {
+        let output = stav(&dir, &["--color", "never", "check", file], "");
+        relative(&dir, &output)
+    };
+    assert_snapshot!(check("repo/without.stav"), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0801]: the required field `name` has no value
+      ┌─ repo/without.stav:1:1
+      │
+    1 │ #! host ./bare.stav
+      │ ^
+      │
+      = help: set it, or give the field a default
+    ");
+    assert_snapshot!(check("repo/with.stav"), @"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    assert_snapshot!(check("repo/rival.stav"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0501]: conflicting values for `name`
+       ┌─ repo/full.stav:10:8
+       │
+    10 │ name = "service"
+       │        ^^^^^^^^^
+       │        │
+       │        in `defaults`
+       │        "service" (plain)
+       │
+       ┌─ repo/rival.stav:2:8
+       │
+     2 │ name = "mine"
+       │        ------ "mine" (plain)
+       │
+       = help: keep one of them, or mark the one that should win with `force(...)`
+    "#);
+    assert_snapshot!(check("repo/full.stav"), @"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+}
+
+#[test]
+fn check_reports_a_limit_of_validation_as_a_note() {
+    let interface = "#! interface 1 stav 0.6.0\n#! root Config\n#! profile script\n\nstruct Config {\n  n: Int = 0\n  slow: Option<Slow>\n  check self.n != 5 : \"five\"\n}\n";
+    let deep = "fn deep(n: Int) -> Int = deep(n + 1)\n";
+    let slow = "\nstruct Slow {\n  n: Int = 0\n  check deep(self.n) > 0 : \"no\"\n}\n";
+    let dir = fixture(
+        "check_reports_a_limit_of_validation_as_a_note",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", &format!("{interface}{slow}{deep}")),
+            ("repo/deep.stav", "#! host ./app.stav\nn = deep(0)\n"),
+            (
+                "repo/both.stav",
+                "#! host ./app.stav\nn = 5\nslow = Slow {}\n",
+            ),
+        ],
+    );
+    let check = |format: &str, file: &str| {
+        let args = ["--message-format", format, "check", file];
+        relative(&dir, &stav(&dir, &args, ""))
+    };
+    let stopped = "validation stopped here: evaluation nests more than";
+    let human = check("human", "repo/deep.stav");
+    assert!(human.starts_with("status: 0\n"), "{human}");
+    assert!(
+        human.contains(&format!("note[E0617]: {stopped}")),
+        "{human}"
+    );
+    assert!(
+        human.contains("the application evaluates the file in full, under its own limits"),
+        "{human}"
+    );
+    let json = check("json", "repo/deep.stav");
+    let expected = format!("{{\"code\":\"E0617\",\"severity\":\"note\",\"message\":\"{stopped}");
+    assert!(json.contains(&expected), "{json}");
+    let both = check("human", "repo/both.stav");
+    assert!(both.starts_with("status: 1\n"), "{both}");
+    assert!(both.contains(stopped), "{both}");
+    assert!(both.contains("error[E0806]"), "{both}");
+}
+
+/// An interface whose module and part take part in the errors of a file.
+const SECTIONS: &str = "#! interface 1 stav 0.6.0
+#! root Config
+
+struct Config { name: Str, tags: List<Str> where ..=1 = [] }
+
+#! module app/ui
+
+type Small = Int where ..=5
+fn broken(n: Int) -> Int = 1 / n
+
+#! part defaults
+name = \"service\"
+";
+
+#[test]
+fn a_location_in_a_section_names_the_interface_file() {
+    let url = "https://example.com/app.stav";
+    let copy = format!("{{\"etag\":null,\"last_modified\":null,\"checked\":0}}\n{SECTIONS}");
+    let cached = format!(
+        "cache/stav/hosts/{}.stav",
+        blake3::hash(url.as_bytes()).to_hex()
+    );
+    let rival = format!("#! host {url}\nname = \"mine\"\n");
+    let dir = fixture(
+        "a_location_in_a_section_names_the_interface_file",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", SECTIONS),
+            (&cached, &copy),
+            ("repo/cached.stav", &rival),
+            (
+                "repo/module.stav",
+                "#! host ./app.stav\nimport \"app/ui\" as ui\nlet n = ui.broken(0)\n",
+            ),
+            (
+                "repo/label.stav",
+                "#! host ./app.stav\nimport \"app/ui\" as ui\nlet n: ui.Small = 9\n",
+            ),
+            ("repo/rival.stav", "#! host ./app.stav\nname = \"mine\"\n"),
+        ],
+    );
+    let check = |format: &str, file: &str| {
+        let args = [
+            "--color",
+            "never",
+            "--message-format",
+            format,
+            "check",
+            "--offline",
+            file,
+        ];
+        relative(&dir, &stav(&dir, &args, "")).replace(&cached, "<cached copy>")
+    };
+    assert_snapshot!(check("human", "repo/module.stav"), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0603]: division by zero
+      ┌─ repo/app.stav:9:30
+      │
+    9 │ fn broken(n: Int) -> Int = 1 / n
+      │                              ^ in `app/ui`
+      │
+      ┌─ repo/module.stav:3:9
+      │
+    3 │ let n = ui.broken(0)
+      │         ------------ in this call of `broken`
+    ");
+    assert_snapshot!(check("human", "repo/label.stav"), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0803]: value violates a refinement
+      ┌─ repo/label.stav:3:19
+      │
+    3 │ let n: ui.Small = 9
+      │                   ^
+      │                   │
+      │                   9 is not in ..=5
+      │
+      ┌─ repo/app.stav:8:14
+      │
+    8 │ type Small = Int where ..=5
+      │              -------------- constraint declared here (in `app/ui`)
+    ");
+    assert_snapshot!(check("json", "repo/rival.stav"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    {"code":"E0501","severity":"error","message":"conflicting values for `name`","labels":[{"file":"repo/app.stav","start":{"line":12,"col":8},"end":{"line":12,"col":17},"message":"in `defaults`","primary":true},{"file":"repo/app.stav","start":{"line":12,"col":8},"end":{"line":12,"col":17},"message":"\"service\" (plain)","primary":false},{"file":"repo/rival.stav","start":{"line":2,"col":8},"end":{"line":2,"col":14},"message":"\"mine\" (plain)","primary":false}],"notes":[],"help":"keep one of them, or mark the one that should win with `force(...)`"}
+    "#);
+    assert_snapshot!(check("human", "repo/cached.stav"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0501]: conflicting values for `name`
+       ┌─ <cached copy>:13:8
+       │
+    13 │ name = "service"
+       │        ^^^^^^^^^
+       │        │
+       │        in `defaults`
+       │        "service" (plain)
+       │
+       ┌─ repo/cached.stav:2:8
+       │
+     2 │ name = "mine"
+       │        ------ "mine" (plain)
+       │
+       = help: keep one of them, or mark the one that should win with `force(...)`
+    "#);
+    assert_snapshot!(check("json", "repo/cached.stav"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    {"code":"E0501","severity":"error","message":"conflicting values for `name`","labels":[{"file":"<cached copy>","start":{"line":13,"col":8},"end":{"line":13,"col":17},"message":"in `defaults`","primary":true},{"file":"<cached copy>","start":{"line":13,"col":8},"end":{"line":13,"col":17},"message":"\"service\" (plain)","primary":false},{"file":"repo/cached.stav","start":{"line":2,"col":8},"end":{"line":2,"col":14},"message":"\"mine\" (plain)","primary":false}],"notes":[],"help":"keep one of them, or mark the one that should win with `force(...)`"}
+    "#);
+}
+
+#[test]
+fn check_validates_a_library_that_names_an_interface() {
+    let dir = fixture(
+        "check_validates_a_library_that_names_an_interface",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", "#! interface 1 stav 0.6.0\n#! library\n"),
+            ("repo/main.stav", "#! host ./app.stav\nlet n = 1 / 0\n"),
+        ],
+    );
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", "repo/main.stav"], ""), @"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0603]: division by zero
+      ┌─ repo/main.stav:2:11
+      │
+    2 │ let n = 1 / 0
+      │           ^
+    ");
+}
+
 #[test]
 fn check_uses_the_installed_interface_that_a_file_names() {
     let dir = fixture(

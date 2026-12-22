@@ -2,13 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use super::{Eval, Validation};
+use crate::value::AttrPath;
 use crate::{
     Checked, FieldName, Host, HostBuilder, HostError, HostFn, HostModule, ImplicitRefs, ImportRoot,
     Limits, MemoryLoader, RootSpec, Source, SymbolType, check,
 };
 
 /// The interface of an application, with a field for most kinds of type.
-const INTERFACE: &str = r#"#! interface 1 stav 0.1.0
+const INTERFACE: &str = r#"#! interface 1 stav 0.6.0
 #! root Config
 
 type Port = Int where 1..=65535
@@ -639,14 +641,27 @@ fn a_program_that_does_not_check_returns_its_errors() {
     assert_eq!(found.to_string(), expected.to_string());
 }
 
+/// Returns the interface that `host` gives for `root`, as the Stav of
+/// `version` marks it.
+fn interface_of(host: &Host, root: &RootSpec, version: &str) -> String {
+    let text = host.interface(root).expect("the host has an interface");
+    let (_, rest) = text.split_once('\n').expect("the interface has a header");
+    format!("#! interface 1 stav {version}\n{rest}")
+}
+
 /// Checks a file against the interface that `host` gives for `root`.
 fn against_interface(host: &Host, root: &RootSpec, source: &str) -> Checked {
-    let text = host.interface(root).expect("the host has an interface");
+    let text = interface_of(host, root, "0.6.0");
     for field in &root.opaque {
         assert!(text.contains(&format!("#! opaque {field}\n")), "{text}");
     }
+    against_text(&text, source)
+}
+
+/// Checks a file against the interface `text`.
+fn against_text(text: &str, source: &str) -> Checked {
     let loader = MemoryLoader::new().with_file("app/main.stav", source);
-    let (host, mut root) = Host::from_interface("app.stav", &text, loader)
+    let (host, mut root) = Host::from_interface("app.stav", text, loader)
         .unwrap_or_else(|errors| panic!("the interface is invalid:\n{errors}"));
     root.entries.push("app/main.stav".into());
     root.import_roots.push(ImportRoot::new("app"));
@@ -784,6 +799,190 @@ fn a_reference_is_checked_only_without_implicit_targets() {
     assert!(checked(&host, &app()).validate(&Limits::default()).is_ok());
 }
 
+/// A host with a required field and a map that references name.
+fn team(source: &str) -> Host {
+    let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    host.prelude.push(Source::new(
+        "root.stav",
+        "struct User { id: Int = 0 }\nstruct Root {\n  name: Str\n  port: Int where 1..=65535 = 80\n  \
+         level: Int = 0\n  users: Map<Str, User> = {} block user\n  owner: Option<Ref<User>>\n}\n",
+    ));
+    host
+}
+
+/// Validates a file against the host that `configure` gives, and against
+/// its interface, which must report the same, and returns the codes.
+#[track_caller]
+fn team_codes(configure: fn(&mut Host), source: &str) -> Vec<&'static str> {
+    let mut host = team(source);
+    configure(&mut host);
+    let live = codes(checked(&host, &app()).validate(&Limits::default()));
+    let read = against_interface(&host, &app(), source);
+    assert_eq!(codes(read.validate(&Limits::default())), live);
+    live
+}
+
+#[test]
+fn an_implicit_part_is_evaluated_before_the_entry() {
+    let mut host = team("if 2 / 0 > 0 { level = 2 }\n");
+    host.implicit_parts
+        .push(Source::new("defaults", "if 1 / 0 > 0 { level = 1 }\n"));
+    let live = checked(&host, &app());
+    let read = against_interface(&host, &app(), "if 2 / 0 > 0 { level = 2 }\n");
+    for checked in [live, read] {
+        let errors = checked.validate(&Limits::default()).unwrap_err();
+        assert_eq!(codes(Err(errors.clone())), ["E0603"]);
+        let item = errors.iter().next().unwrap();
+        let file = &errors.files[item.file.unwrap().index()];
+        assert_eq!(file.name, "defaults");
+    }
+}
+
+#[test]
+fn an_implicit_part_is_merged_with_the_entry() {
+    let named = |host: &mut Host| {
+        host.implicit_parts
+            .push(Source::new("defaults", "name = default(\"n\")\n"));
+    };
+    assert_eq!(team_codes(|_| {}, ""), ["E0801"]);
+    assert!(team_codes(named, "").is_empty());
+    assert!(team_codes(named, "name = \"mine\"").is_empty());
+    assert_eq!(team_codes(named, "port = 70000"), ["E0803"]);
+    let forced = |host: &mut Host| {
+        host.implicit_parts.push(Source::new(
+            "defaults",
+            "name = \"n\"\nport = force(80)\nuser ada {}\n",
+        ));
+    };
+    assert!(team_codes(forced, "port = 70000\nowner = \"ada\"").is_empty());
+    assert_eq!(team_codes(forced, "owner = \"bob\""), ["E0802"]);
+}
+
+#[test]
+fn a_part_whose_text_is_data_may_set_anything() {
+    let machine = |host: &mut Host| {
+        host.push_data_part(Source::new("machine", "level = 1 / 0\n"));
+        host.implicit_parts
+            .push(Source::new("defaults", "port = default(70000)\n"));
+    };
+    assert!(team_codes(machine, "").is_empty());
+    assert!(team_codes(machine, "port = 70000\nowner = \"bob\"").is_empty());
+    assert_eq!(team_codes(machine, "level = 1 / 0"), ["E0603"]);
+}
+
+#[test]
+fn a_reference_with_implicit_targets_is_not_checked_against_an_interface() {
+    let source = "name = \"n\"\nuser ada {}\nowner = \"bob\"";
+    assert_eq!(team_codes(|_| {}, source), ["E0802"]);
+    let groups = |host: &mut Host| {
+        host.implicit_refs.push(ImplicitRefs {
+            target: "User".to_owned(),
+            labels: |_| vec!["bob".to_owned()],
+        });
+    };
+    assert!(team_codes(groups, source).is_empty());
+}
+
+/// Asserts that `source` evaluates on `host` and validates against its
+/// interface, and that validation reports `code` once the interface lacks
+/// `directive`.
+#[track_caller]
+fn assert_needs(host: &Host, source: &str, directive: &str, code: &str) {
+    assert!(checked(host, &app()).eval(&Limits::default()).is_ok());
+    let text = interface_of(host, &app(), "0.6.0");
+    let run = |text: &str| codes(against_text(text, source).validate(&Limits::default()));
+    assert!(run(&text).is_empty());
+    let without = text.replace(directive, "");
+    assert_ne!(without, text);
+    assert_eq!(run(&without), [code]);
+}
+
+#[test]
+fn a_validation_without_a_directive_of_the_interface_reports_an_error() {
+    let part = "name = \"n\"\n";
+    let mut host = team("");
+    host.implicit_parts.push(Source::new("defaults", part));
+    assert_needs(&host, "", &format!("#! part defaults\n{part}"), "E0801");
+
+    let mut host = team("");
+    host.push_data_part(Source::new("machine", part));
+    assert_needs(&host, "", "#! part machine\n", "E0801");
+
+    let source = "name = \"n\"\nowner = \"bob\"\n";
+    let mut host = team(source);
+    host.implicit_refs.push(ImplicitRefs {
+        target: "User".to_owned(),
+        labels: |_| vec!["bob".to_owned()],
+    });
+    assert_needs(&host, source, "#! implicit-refs User\n", "E0802");
+}
+
+#[test]
+fn a_reference_is_not_checked_against_an_interface_of_an_older_stav() {
+    let source = "name = \"n\"\nuser ada {}\nowner = \"bob\"\n";
+    let host = team(source);
+    let of = |version: &str| against_text(&interface_of(&host, &app(), version), source);
+    let (current, older) = (of("0.6.0"), of("0.5.0"));
+    fn start(checked: &Checked) -> Eval<'_> {
+        let root = checked.root.zip(checked.root_ty);
+        let mut eval = Eval::new(checked, Limits::default(), root, None, None);
+        eval.validation = Some(Validation::default());
+        eval.selection.paths = vec![AttrPath::root()];
+        eval
+    }
+    let mut eval = start(&current);
+    let Ok(pending) = eval.bodies() else {
+        panic!("the bodies are evaluated");
+    };
+    let Ok(found) = eval.merge_all(pending, &[Vec::new()]) else {
+        panic!("the bodies are merged");
+    };
+    let root = &found.first().expect("the root has a value").1;
+    for (checked, expected) in [(&current, 1), (&older, 0)] {
+        let mut eval = start(checked);
+        eval.check_refs(root, None);
+        assert_eq!(eval.errors.len(), expected);
+    }
+}
+
+#[test]
+fn an_interface_of_an_older_stav_may_lack_a_part_and_reference_targets() {
+    let host = team("");
+    let run = |version: &str, source: &str| {
+        let text = interface_of(&host, &app(), version);
+        codes(against_text(&text, source).validate(&Limits::default()))
+    };
+    let unknown = "name = \"n\"\nuser ada {}\nowner = \"bob\"";
+    for older in [
+        "0.1.0",
+        "0.5.0",
+        "0.5.99+build.1",
+        "0.6.0-rc.1",
+        "0.6.0-rc.1+build.1",
+        "0.6",
+        "0.6.0.0",
+        "0.06.0",
+        "+0.6.0",
+        "next",
+    ] {
+        assert!(run(older, "").is_empty(), "{older}");
+        assert!(run(older, "port = 70000").is_empty(), "{older}");
+        assert!(run(older, unknown).is_empty(), "{older}");
+        assert_eq!(run(older, "level = 1 / 0"), ["E0603"], "{older}");
+    }
+    for current in [
+        "0.6.0",
+        "0.6.0+build-1.x",
+        "0.6.1",
+        "0.10.0",
+        "1.0.0+local",
+        "1.0.0-rc.1",
+    ] {
+        assert_eq!(run(current, ""), ["E0801"], "{current}");
+        assert_eq!(run(current, unknown), ["E0802"], "{current}");
+    }
+}
+
 #[test]
 fn the_annotated_lets_of_a_host_module_are_unknown() {
     let run = |declared: &str| {
@@ -828,7 +1027,7 @@ fn a_symbol_is_parsed_except_against_an_interface() {
 
 #[test]
 fn a_document_with_a_symbol_is_unknown_against_an_interface() {
-    let interface = "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Pkg pkg strings\n\n\
+    let interface = "#! interface 1 stav 0.6.0\n#! root Config\n#! symbol Pkg pkg strings\n\n\
                      struct Config { a: Option<Pkg>, n: Int = 0 }\n";
     let run = |source: &str| {
         let loader = MemoryLoader::new().with_file("app/main.stav", source);
@@ -1973,21 +2172,23 @@ struct Root {
 "##;
     /// The declarations of the host module beside its functions.
     const MODULE: &str = "let base: Item = Item { v = 1 / 0 }\nlet count: Int = 3\nlet seven = 7\n";
-    /// The functions of the generated programs.
-    const HEAD: &str = "import \"ns/app\" as app\n\
-                        fn make(n: Int) -> Item = Item { v = n }\n\
-                        fn half(n: Int) -> Part<Root> = part { list = [n], opt = default(n) }\n\
-                        fn inner(n: Int) -> Part<Item> = part { l = [n], v = default(n) }\n\
-                        fn hold(n: Int) -> Holder = Holder { m = {} }\n\
-                        fn no(d: Data) -> Bool = false\n\
-                        fn refused(d: Data where no) -> Int = 4\n\
-                        fn first<T>(value: T) -> Int = match value { v => 6 / 0, _ => 2 }\n\
-                        fn same<T>(value: T) -> T = value\n\
-                        let low: Part<Item> = part { v = default(1) }\n\
-                        fn three(n: Int) -> Part<Root> = part { list = [1, 2, 3] }\n\
-                        fn safe(n: Int) -> Safe = Safe { y = n }\n\
-                        let hush: Part<Secret> = part { x = default(1) }\n\
-                        fn vaulted(n: Int) -> Vault = Vault { hidden = {} }\n";
+    /// The declarations that the generated files share. A part file has no
+    /// functions of its own.
+    const HELPERS: &str = "fn make(n: Int) -> Item = Item { v = n }\n\
+                           fn half(n: Int) -> Part<Root> = part { list = [n], opt = default(n) }\n\
+                           fn inner(n: Int) -> Part<Item> = part { l = [n], v = default(n) }\n\
+                           fn hold(n: Int) -> Holder = Holder { m = {} }\n\
+                           fn no(d: Data) -> Bool = false\n\
+                           fn refused(d: Data where no) -> Int = 4\n\
+                           fn first<T>(value: T) -> Int = match value { v => 6 / 0, _ => 2 }\n\
+                           fn same<T>(value: T) -> T = value\n\
+                           let low: Part<Item> = part { v = default(1) }\n\
+                           fn three(n: Int) -> Part<Root> = part { list = [1, 2, 3] }\n\
+                           fn safe(n: Int) -> Safe = Safe { y = n }\n\
+                           let hush: Part<Secret> = part { x = default(1) }\n\
+                           fn vaulted(n: Int) -> Vault = Vault { hidden = {} }\n\
+                           fn attempt(b: Bool, u: Option<Int>, o: Option<Int>, n: Int) -> Option<Int> = \
+                           if b { u } else { o ?? 6 / n }\n";
 
     /// The value of `x` in the function `tries`, which may return early.
     fn tried() -> impl Strategy<Value = &'static str> {
@@ -2442,8 +2643,16 @@ struct Root {
                     "fn tries(b: Bool, u: Option<Int>, o: Option<Int>, n: Int) -> Option<Int> =\n  \
                      let x = {tried} in x + 6 / n\n"
                 );
-                format!("{HEAD}{tries}let top = {top}\nneed = default(1)\n{tray}\n{statements}\n")
+                format!("import \"ns/app\" as app\n{tries}let top = {top}\nneed = default(1)\n{tray}\n{statements}\n")
             })
+    }
+
+    /// The text of an implicit part.
+    fn implicit_part() -> impl Strategy<Value = String> {
+        prop::collection::vec(statement(1), 1..4).prop_map(|statements| {
+            let statements = statements.join("\n").replace("tries(", "attempt(");
+            format!("import \"ns/app\" as app\nlet top = 2\n{statements}\n")
+        })
     }
 
     /// Returns an integer that the seed, the function and its argument
@@ -2454,11 +2663,38 @@ struct Root {
         i64::try_from(hasher.finish() % 12).unwrap_or(0) - 2
     }
 
-    /// Returns a host whose functions return values drawn from `seed`.
-    fn host(source: &str, seed: u64) -> Host {
+    /// What a generated host has beside its functions.
+    #[derive(Debug, Clone)]
+    struct Extra {
+        /// The implicit part, and whether its text is data.
+        part: Option<(String, bool)>,
+        /// Whether a reference may name the user `c`, whom nothing declares.
+        refs: bool,
+    }
+
+    fn extra() -> impl Strategy<Value = Extra> {
+        let part = prop::option::of((implicit_part(), any::<bool>()));
+        (part, any::<bool>()).prop_map(|(part, refs)| Extra { part, refs })
+    }
+
+    /// Returns a host with `extra` whose functions return values drawn from
+    /// `seed`.
+    fn host(source: &str, extra: &Extra, seed: u64) -> Host {
         let loader = MemoryLoader::new().with_file("app/main.stav", source);
         let mut builder = HostBuilder::new(loader);
         builder.prelude.push(Source::new("root.stav", PRELUDE));
+        builder.prelude.push(Source::new("helpers.stav", HELPERS));
+        match &extra.part {
+            Some((text, true)) => builder.push_data_part(Source::new("part", text)),
+            Some((text, false)) => builder.implicit_parts.push(Source::new("part", text)),
+            None => {}
+        }
+        if extra.refs {
+            builder.implicit_refs.push(ImplicitRefs {
+                target: "User".to_owned(),
+                labels: |_| vec!["c".to_owned()],
+            });
+        }
         let word = move |n: i64| {
             ["a", "b", "c", "n2"][drawn(seed, "word", n).unsigned_abs() as usize % 4].to_owned()
         };
@@ -2541,15 +2777,15 @@ struct Root {
         })]
 
         #[test]
-        fn validation_accepts_what_an_evaluation_accepts(source in program(), seeds in any::<[u64; 8]>()) {
+        fn validation_accepts_what_an_evaluation_accepts(source in program(), extra in extra(), seeds in any::<[u64; 8]>()) {
             let root = app();
             let accepted = seeds.iter().any(|&seed| {
-                checked(&host(&source, seed), &root)
+                checked(&host(&source, &extra, seed), &root)
                     .eval_with(&Limits::default(), &values(seed))
                     .is_ok()
             });
             prop_assume!(accepted);
-            let host = host(&source, 0);
+            let host = host(&source, &extra, 0);
             let mut opaque = root.clone();
             opaque.opaque.extend(
                 [("Root", "secret"), ("Safe", "secret"), ("Vault", "hidden"), ("Vault", "queue")]

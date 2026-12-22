@@ -739,6 +739,36 @@ fn an_interface_of_the_first_edition_is_the_text_before_editions() {
 }
 
 #[test]
+fn an_implicit_part_shares_the_edition_of_the_interface() {
+    let prelude = probe("struct Root { n: Int }\n");
+    let module = probe("let three = 3\n");
+    let mut host = interface_host(&[&prelude], &module, crate::MemoryLoader::new());
+    let bounds = interface_root(Edition::FIRST..=Edition::PROBE);
+    host.implicit_parts
+        .push(crate::Source::new("defaults", probe("n = default(1)\n")));
+    let text = host.interface(&bounds).expect("the interface is written");
+    assert!(
+        text.ends_with("\n#! part defaults\nn = default(1)\n"),
+        "{text}"
+    );
+    let (read, _) = crate::Host::from_interface("app.stav", &text, crate::MemoryLoader::new())
+        .expect("the interface reads back");
+    assert_eq!(
+        crate::edition(&read.implicit_parts[0].text),
+        Ok(Edition::PROBE)
+    );
+
+    host.implicit_parts[0].text = "n = default(1)\n".to_owned();
+    let error = host
+        .interface(&bounds)
+        .expect_err("the part disagrees with the prelude on the edition");
+    assert!(
+        matches!(&error, crate::HostError::MixedEditions { second, .. } if second == "defaults"),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn an_interface_has_one_edition() {
     let host = interface_host(
         &[

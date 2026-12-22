@@ -50,6 +50,7 @@ pub struct HostBuilder {
     pub host_modules: Vec<HostModule>,
     /// Labels that references may name although no block declares them.
     pub implicit_refs: Vec<ImplicitRefs>,
+    data_parts: BTreeSet<String>,
     modules: Vec<Module>,
     loader: Box<dyn Loader>,
 }
@@ -64,9 +65,17 @@ impl HostBuilder {
             symbols: Vec::new(),
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
+            data_parts: BTreeSet::new(),
             modules: Vec::new(),
             loader: Box::new(loader),
         }
+    }
+
+    /// Adds `part` to [`HostBuilder::implicit_parts`] and marks it as a
+    /// part whose text comes from data, as [`Host::push_data_part`] does.
+    pub fn push_data_part(&mut self, part: Source) {
+        self.data_parts.insert(part.name.clone());
+        self.implicit_parts.push(part);
     }
 
     /// Returns the host module of `path`, created if it is not registered
@@ -114,6 +123,7 @@ impl HostBuilder {
             symbols,
             mut host_modules,
             implicit_refs,
+            data_parts,
             modules,
             loader,
         } = self;
@@ -159,6 +169,7 @@ impl HostBuilder {
             host_modules,
             implicit_refs,
             loader,
+            data_parts,
             registry: registry.into(),
         })
     }
@@ -169,6 +180,7 @@ impl fmt::Debug for HostBuilder {
         f.debug_struct("HostBuilder")
             .field("prelude", &self.prelude)
             .field("implicit_parts", &self.implicit_parts)
+            .field("data_parts", &self.data_parts)
             .field("symbols", &self.symbols)
             .field("host_modules", &self.host_modules)
             .field("implicit_refs", &self.implicit_refs)
@@ -422,6 +434,9 @@ pub(crate) struct Registry {
     /// Whether the host was built from an interface, whose host modules
     /// declare their functions and opaque types in their sources.
     pub interface: bool,
+    /// Whether a Stav wrote the interface that left out the implicit parts
+    /// and the implicit reference targets of the host.
+    pub older_interface: bool,
     /// The host modules that an interface lets packages import.
     pub package_modules: Vec<String>,
 }

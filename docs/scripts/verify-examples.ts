@@ -92,7 +92,11 @@ function run(args: string, cwd: string, input?: string) {
       ...process.env,
       STAV_BIN: stav,
       NO_COLOR: '1',
+      HOME: join(cwd, 'home'),
       XDG_CACHE_HOME: join(cwd, 'cache'),
+      XDG_CONFIG_HOME: join(cwd, 'config'),
+      XDG_DATA_HOME: join(cwd, 'data'),
+      XDG_DATA_DIRS: join(cwd, 'system'),
     },
     stdin: input === undefined ? 'ignore' : new TextEncoder().encode(input),
   })

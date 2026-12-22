@@ -908,7 +908,8 @@ pub enum HostError {
     /// A source that an interface would hold has a line comment that starts
     /// with `#! `, which the interface would read as a directive.
     DirectiveInSource {
-        /// The name of the source: a prelude file or a module path.
+        /// The name of the source: a prelude file, a module path or an
+        /// implicit part.
         source: String,
     },
     /// A value of a symbol type is empty or contains whitespace, so an
@@ -922,7 +923,8 @@ pub enum HostError {
     /// Two sources that an interface would hold are of different editions,
     /// and an interface has one edition.
     MixedEditions {
-        /// The name of the first source, a prelude file or a module path.
+        /// The name of the first source, a prelude file, a module path or
+        /// an implicit part.
         first: String,
         /// The edition of the first source.
         first_edition: Edition,
@@ -930,6 +932,32 @@ pub enum HostError {
         second: String,
         /// The edition of the second source.
         second_edition: Edition,
+    },
+    /// An implicit part has a name that an interface cannot write: an empty
+    /// one, one that starts or ends with whitespace or holds the end of a
+    /// line, or the name of an earlier part.
+    InvalidPartName {
+        /// The name of the part.
+        name: String,
+    },
+    /// A name that [`Host::push_data_part`] marked is no longer the name of
+    /// an implicit part, so an interface could hold the text of the part
+    /// under another name.
+    ///
+    /// [`Host::push_data_part`]: crate::Host::push_data_part
+    StaleDataPart {
+        /// The marked name.
+        name: String,
+    },
+    /// The interface of a host has an error, so no tool could read it. A
+    /// program that the host checks can have such an error: an implicit part
+    /// may import a package, which an interface does not hold.
+    UnreadableInterface {
+        /// The path of the host module or the name of the implicit part that
+        /// has the error, or `None` for the header and the prelude.
+        section: Option<String>,
+        /// What the error is.
+        reason: String,
     },
 }
 
@@ -1017,6 +1045,22 @@ impl fmt::Display for HostError {
                 first_edition.number(),
                 second_edition.number()
             ),
+            Self::InvalidPartName { name } => write!(
+                f,
+                "an interface cannot write the implicit part {name:?}: a name is not empty, neither starts nor ends with whitespace, stands on one line and names one part"
+            ),
+            Self::StaleDataPart { name } => write!(
+                f,
+                "`{name}` is marked as a part whose text comes from data, but no implicit part has that name"
+            ),
+            Self::UnreadableInterface {
+                section: Some(section),
+                reason,
+            } => write!(f, "an interface cannot hold `{section}`: {reason}"),
+            Self::UnreadableInterface {
+                section: None,
+                reason,
+            } => write!(f, "the interface of the host has an error: {reason}"),
         }
     }
 }

@@ -56,6 +56,9 @@ enum Command {
     },
     /// Checks a program, a package manifest or a package lock.
     ///
+    /// A program that names a host interface is also validated, which finds the
+    /// evaluation errors that the application cannot avoid.
+    ///
     /// Checking a package directory validates `stav.pkg.stav` and any existing
     /// `stav.lock.stav` without fetching dependencies. Select either file to check it alone.
     Check(run::CheckArgs),

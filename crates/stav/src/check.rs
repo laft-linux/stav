@@ -51,7 +51,9 @@ use self::load::{Origin, Program, Role, file_kind};
 use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
 use self::totality::{CallGraph, Node};
 use self::types::{StructId, SumId, TypeId, Types};
-use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource, Severity};
+use crate::diagnostic::{
+    Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, NamedSource, Severity,
+};
 use crate::edition::Edition;
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
@@ -100,6 +102,8 @@ pub struct Checked {
     /// The implicit references of the host, each with the structs its
     /// target names.
     pub(crate) implicit_refs: Vec<(Vec<StructId>, ImplicitRefs)>,
+    /// The names of the implicit parts whose text comes from data.
+    pub(crate) data_parts: BTreeSet<String>,
     pub(crate) spec: RootSpec,
     /// Whether the program names a host function that is not deterministic.
     pub(crate) nondeterministic: bool,
@@ -279,6 +283,64 @@ impl Checked {
         }
     }
 
+    /// Returns which section of the host interface `file` is, or `None` for
+    /// a file that is no section and for a program that was not checked
+    /// against an interface.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Host, ImportRoot, InterfaceSection, MemoryLoader};
+    ///
+    /// let interface = "#! interface 1 stav 0.6.0\n#! root Config\n\n\
+    ///                  struct Config { n: Int }\n\n#! part app/main.stav\nn = 1\n";
+    /// let loader = MemoryLoader::new().with_file("app/main.stav", "");
+    /// let (host, mut root) = Host::from_interface("app.stav", interface, loader)?;
+    /// root.entries.push("app/main.stav".into());
+    /// root.import_roots.push(ImportRoot::new("app"));
+    /// let checked = stav::check(&host, &root)?;
+    /// let files: Vec<_> = checked
+    ///     .files()
+    ///     .map(|(file, name)| (name, checked.interface_section(file)))
+    ///     .collect();
+    /// assert_eq!(files, [
+    ///     ("app.stav", Some(InterfaceSection::Prelude)),
+    ///     ("app/main.stav", Some(InterfaceSection::Part)),
+    ///     ("app/main.stav", None),
+    /// ]);
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn interface_section(&self, file: FileId) -> Option<InterfaceSection> {
+        self.program.section(self.program.files.get(file.index())?)
+    }
+
+    /// Returns the span of the `import` or the `include` in `from` that
+    /// leads to the file `to`, directly or through other files. One that
+    /// names `to` itself comes first, and then the first in the text.
+    /// Returns `None` when none leads there.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+    ///
+    /// let entry = "import \"./b.stav\" as b\nstruct Root { n: Int }\ninclude \"./a.stav\"\n";
+    /// let loader = MemoryLoader::new()
+    ///     .with_file("app/main.stav", entry)
+    ///     .with_file("app/a.stav", "n = 1\n")
+    ///     .with_file("app/b.stav", "let n = 1\n");
+    /// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    /// let checked = stav::check(&Host::new(loader), &root)?;
+    /// let file = |name: &str| checked.files().find(|(_, n)| *n == name).unwrap().0;
+    /// let span = checked.link_to(file("app/main.stav"), file("app/a.stav")).unwrap();
+    /// assert_eq!(&entry[span.range()], "include \"./a.stav\"");
+    /// assert!(checked.link_to(file("app/a.stav"), file("app/b.stav")).is_none());
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn link_to(&self, from: FileId, to: FileId) -> Option<Span> {
+        self.program.link(from, to)
+    }
+
     /// Returns every input the program was read from, once each and ordered
     /// by path.
     ///
@@ -367,6 +429,13 @@ impl Checked {
     /// what a host has without what it does.
     pub(crate) fn is_from_interface(&self) -> bool {
         self.registry.interface
+    }
+
+    /// Returns whether the host was built from an interface that does not
+    /// say which implicit parts and which implicit reference targets the
+    /// application has.
+    pub(crate) fn is_from_older_interface(&self) -> bool {
+        self.registry.older_interface
     }
 
     /// Returns whether the application may give a top-level `let` another
@@ -677,6 +746,7 @@ fn check_loaded(
             .into_iter()
             .zip(host.implicit_refs.iter().cloned())
             .collect(),
+        data_parts: host.data_parts.clone(),
         spec: root.clone(),
         nondeterministic: parts.nondeterministic,
         host_fns: parts.host_fns,
@@ -720,6 +790,7 @@ fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
             .map(|f| NamedSource {
                 name: f.name.clone(),
                 text: f.parsed.tree.root().text().to_owned(),
+                section: program.section(f),
             })
             .collect(),
         items,

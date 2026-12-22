@@ -1,17 +1,17 @@
 //! Checking a file that names a host interface: finding and reading the
-//! interface, revalidating a copy that a URL names, and refusing to
-//! evaluate such a file.
+//! interface, revalidating a copy that a URL names, validating the file
+//! against it, and refusing to evaluate such a file.
 
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{Checked, Diagnostic, Host, ImportRoot, RootSpec, Span};
+use stav::{Diagnostic, Host, ImportRoot, Limits, RootSpec, Span};
 use stav_caps::DiskLoader;
 use stav_lsp::interface::{self, Named, NamingError, Reference, Site, Store};
 
-use crate::report::Emitter;
+use crate::report::{Emitter, InterfaceFile};
 use crate::run::{SourceArgs, check_root, enable_packages, source_of};
 use crate::{Status, read_error};
 
@@ -114,29 +114,42 @@ pub(crate) fn refuse(args: &SourceArgs, emitter: &Emitter) -> io::Result<Option<
 }
 
 /// Checks the entry file against the interface `named`, after revalidating
-/// a copy that a URL names unless `offline` is set. Reports why when the
-/// interface cannot be used or the file does not check.
+/// a copy that a URL names unless `offline` is set, and validates it once
+/// it checks. Reports why when the interface cannot be used or the file has
+/// errors. A limit that stops the validation is no error of the file.
 ///
 /// # Errors
 ///
 /// Returns an error when the entry file cannot be read or a diagnostic
 /// cannot be written.
-pub(crate) fn checked(
+pub(crate) fn check(
     args: &SourceArgs,
     named: &Named,
     offline: bool,
     emitter: &Emitter,
-) -> io::Result<Option<Checked>> {
-    match program(args, named, offline, emitter)? {
-        Some((host, root)) => check_root(&host, root, emitter),
-        None => Ok(None),
-    }
+) -> io::Result<Status> {
+    let Some((host, root, interface)) = program(args, named, offline, emitter)? else {
+        return Ok(Status::Failure);
+    };
+    let emitter = &emitter.with_interface(interface);
+    let Some(checked) = check_root(&host, root, emitter)? else {
+        return Ok(Status::Failure);
+    };
+    emitter.diagnostics(checked.warnings())?;
+    let Err(found) = checked.validate(&Limits::default()) else {
+        return Ok(Status::Success);
+    };
+    emitter.validation(&found)?;
+    Ok(match found.iter().all(|item| item.diagnostic.is_limit()) {
+        true => Status::Success,
+        false => Status::Failure,
+    })
 }
 
-/// Returns the host that the interface `named` describes and the root of
-/// the entry file under it, after revalidating a copy that a URL names
-/// unless `offline` is set. Returns `None` after reporting why the
-/// interface cannot be used.
+/// Returns the host that the interface `named` describes, the root of the
+/// entry file under it and the file of the interface, after revalidating a
+/// copy that a URL names unless `offline` is set. Returns `None` after
+/// reporting why the interface cannot be used.
 ///
 /// # Errors
 ///
@@ -147,7 +160,7 @@ pub(crate) fn program(
     named: &Named,
     offline: bool,
     emitter: &Emitter,
-) -> io::Result<Option<(Host, RootSpec)>> {
+) -> io::Result<Option<(Host, RootSpec, InterfaceFile)>> {
     let entry_text = fs::read_to_string(&args.entry).map_err(|e| read_error(&args.entry, &e))?;
     let report = |diagnostic: Diagnostic| {
         emitter.source(
@@ -219,7 +232,11 @@ pub(crate) fn program(
     if !enable_packages(&mut root, &import_root, emitter)? {
         return Ok(None);
     }
-    Ok(Some((host, root)))
+    let file = InterfaceFile {
+        path: loaded.origin.display().to_string(),
+        lines_before: usize::from(matches!(named.reference, Reference::Url(_))),
+    };
+    Ok(Some((host, root, file)))
 }
 
 /// Returns the entry and the import root of `entry`, whose import root is

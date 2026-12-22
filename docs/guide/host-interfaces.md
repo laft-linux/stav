@@ -44,7 +44,7 @@ A copy of a URL is used for an hour, and then revalidated with a conditional req
 
 ## What is checked
 
-Against an interface, `stav check` and the editor report syntax errors, type errors and the errors of totality. They do not evaluate, because the functions of the interface have no body. Errors that only evaluation finds, such as a refinement that a value fails, come from the application itself. `stav eval`, `stav why` and `stav call` refuse a file that names an interface.
+Against an interface, `stav check` and the editor report syntax errors, type errors and the errors of totality. Once a file has none of these, they **validate** it: they evaluate it as far as the files alone decide, and report the errors that no application can avoid, as [Evaluation errors](#evaluation-errors) shows. An error means that every evaluation of the file fails. The application may fail earlier with another error, for example one of its own functions. The other errors of evaluation come from the application itself. `stav eval`, `stav why` and `stav call` refuse a file that names an interface, because only the application has its value.
 
 An interface that cannot be found, read or used is [E0727](/reference/error-codes#e0727), reported at the directive. A mistake in naming one is [E0729](/reference/error-codes#e0729).
 
@@ -89,13 +89,15 @@ This is a small interface, and a configuration file that names it by a path:
 <!-- file: host.stav -->
 
 ```stav
-#! interface 1 stav 0.1.0
+#! interface 1 stav 0.6.0
 #! root Config
 
 ## The settings of the editor.
 struct Config {
+  ## The name in the title bar.
+  title: Str
   ## Columns per tab.
-  tab_width: Int = 4
+  tab_width: Int where 1..=16 = 4
 }
 
 #! module editor/ui
@@ -133,9 +135,10 @@ error[E0401]: expected `Str`, found `Int`
 
 The file has a header and sections:
 
-- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! unique-attributes` when a body may not set one attribute twice ([E0310](/reference/error-codes#e0310)), `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings] [complete]` for each symbol type, where `complete` says that its values are all there are ([E0450](/reference/error-codes#e0450)), `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, or one `#! values-from <Name> <source>` that says where the values live, `#! package-module <path>` for each host module that packages may import, `#! edition <N>` for the [edition](/reference/editions) of the interface and so of every section, and `#! editions <min> <max>` for the editions that the files checked against it may declare ([E0732](/reference/error-codes#e0732)). Without `#! edition`, the interface is of edition 1, and without `#! editions`, the files must be of edition 1, which is what an interface written before editions means. A maximum beyond the editions that a tool reads stands for the newest one it reads, and an interface of an edition that it does not read is [E0727](/reference/error-codes#e0727).
-- **Prelude.** What follows the header, up to the first `#! module`, is the prelude: declarations in scope in every file.
+- **Header.** `#! interface 1 stav <version>` is the first line. It gives the version of the format and of the Stav that wrote the file. The header may go on with `#! root <Struct>` or `#! library`, `#! profile config` or `#! profile script`, `#! unique-attributes` when a body may not set one attribute twice ([E0310](/reference/error-codes#e0310)), `#! opaque <Struct>.<field>` for each opaque field, `#! symbol <Name> <constructor> [words] [strings] [complete]` for each symbol type, where `complete` says that its values are all there are ([E0450](/reference/error-codes#e0450)), `#! values <Name> <value>...` after it for the values that completion offers for it, eight to a line, or one `#! values-from <Name> <source>` that says where the values live, `#! package-module <path>` for each host module that packages may import, `#! edition <N>` for the [edition](/reference/editions) of the interface and so of every section, `#! editions <min> <max>` for the editions that the files checked against it may declare ([E0732](/reference/error-codes#e0732)), and `#! implicit-refs <Struct>`, once for each struct whose references may name labels that the application derives and no block declares. An instance of a generic struct is named with its arguments, such as `User<Int>`. Without `#! edition`, the interface is of edition 1, and without `#! editions`, the files must be of edition 1, which is what an interface written before editions means. A maximum beyond the editions that a tool reads stands for the newest one it reads, and an interface of an edition that it does not read is [E0727](/reference/error-codes#e0727).
+- **Prelude.** What follows the header, up to the first `#! module` or `#! part`, is the prelude: declarations in scope in every file.
 - **Modules.** Each `#! module <path>` starts the source of one module, a host module such as `editor/ui` or a standard module such as `std/strings`.
+- **Parts.** After the modules, each `#! part <name>` starts one implicit part of the application, which is a part file that every program begins with. It holds statements, such as `title = default("untitled")`. The name is the rest of the line, and no two parts share one. A `#! part` line with nothing below it stands for a part whose text comes from data, such as the settings of one machine, and says only that there is such a part. A part that the application leaves empty holds a comment instead. An interface with `#! library` has no parts.
 
 A module section holds declarations, and two forms that only an interface may hold. A **host function** is a `fn` without `=` and a body, whose parameters are only types, such as `fn width(Str) -> Int`. An **opaque type** is declared with `opaque <Name>`, and its methods are host functions named by the type, a dot and the method, such as `fn Buffer.line(Int) -> Option<Str>`. Anywhere else, both forms are [E0728](/reference/error-codes#e0728). As in the application, a function whose signature names a type of a module that the file does not import cannot be called. The standard modules are those of the interface alone, so `--std` does not apply.
 
@@ -150,8 +153,60 @@ Current and legacy package manifests and locks cannot supply block labels. A too
 
 `stav check host.stav` checks an interface itself and reports its errors in full, and so does the editor.
 
+## Evaluation errors
+
+The host functions of an interface have no body, so a tool cannot evaluate a file as the application does. It can still find the errors that do not depend on what the application supplies. Validation evaluates the file with every such value unknown: the result of each host function and of each method of an opaque type, the top-level `let` bindings of its host modules, its opaque values and its symbols. What depends on an unknown value is unknown too, and an unknown value is never an error. A function that the interface holds with its body, in the prelude or in a module, runs as a function of the file does.
+
+The interface above requires a `title`, and nothing in this file or in the interface sets one:
+
+<!-- file: untitled.stav -->
+
+```stav
+#! host ./host.stav
+
+tab_width = 8
+```
+
+<!-- run: check untitled.stav -->
+
+```text
+error[E0801]: the required field `title` has no value
+  ┌─ untitled.stav:1:1
+  │
+1 │ #! host ./host.stav
+  │ ^
+  │
+  = help: set it, or give the field a default
+```
+
+A value that a file computes on its own and that fails a refinement is reported in the same way, and so is a division by zero, a conflict between two statements or a reference to a block that does not exist.
+
+The refinement of `tab_width` also rejects a width above 16. Here the application decides the width, so `stav check` accepts the file:
+
+<!-- file: measured.stav -->
+
+```stav
+#! host ./host.stav
+
+import "editor/ui" as ui
+
+title = "notes"
+tab_width = ui.width("a text that may be too wide")
+```
+
+<!-- run: check measured.stav -->
+
+When the application evaluates the file and `ui.width` returns 27, it reports [E0803](/reference/error-codes#e0803). A file without errors from `stav check` can therefore still fail in the application. These errors are also left to it:
+
+- An error in a statement that may not run, because its condition depends on the application.
+- An error in what a part from data may change. An implicit part comes before the file and may force or delete any attribute, so against an interface with a `#! part` line that has nothing below it, few errors are certain.
+- A reference to a struct that `#! implicit-refs` names.
+- An error after the point where validation reached a limit on its steps or on the size or depth of its values. `stav check` prints a note that says where it stopped, and the editor shows a hint. Neither is an error of the file.
+
+An interface that was written before interfaces held implicit parts does not say whether the application has any. Validation then assumes a part that may change anything, and checks no reference. To find more, write the interface again with an application that is built with a release of Stav that writes the `#! part` and `#! implicit-refs` lines, and install the result where the file finds it. Updating the `stav` command alone changes nothing, because the interface stays as it was written.
+
 ## Writing the interface of an application
 
-An application does not write its interface by hand. `Host::interface` writes it from the host that the application checks with, so it cannot drift from what the application provides, as [Embedding in Rust](./embedding#host-interfaces) shows. The application then offers a command that prints it and one that installs it into `$XDG_DATA_HOME/stav/hosts/`, and its package installs it into `/usr/share/stav/hosts/`.
+An application does not write its interface by hand. `Host::interface` writes it from the host that the application checks with, so it cannot drift from what the application provides, as [Embedding in Rust](./embedding#host-interfaces) shows. It writes `#! part` and `#! implicit-refs` lines only for an application that has implicit parts or implicit reference targets, and a tool of an older release refuses an interface with either as [E0727](/reference/error-codes#e0727). The application then offers a command that prints it and one that installs it into `$XDG_DATA_HOME/stav/hosts/`, and its package installs it into `/usr/share/stav/hosts/`.
 
 When a host function signature needs the built-in `Bytes` type and a declaration shadows that name, `Host::interface` uses a visible alias that preserves the type for callers. If it cannot find one, export fails with an error naming the module and function. Rename the shadowing declaration or define an alias where the built-in type is in scope and make it visible in the function's module.

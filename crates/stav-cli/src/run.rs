@@ -111,7 +111,8 @@ pub(crate) struct EvalArgs {
     pub(crate) fuel: u64,
 }
 
-/// Type checks the program and reports its diagnostics.
+/// Type checks the program and reports its diagnostics. A program that names
+/// a host interface is validated against it once it checks.
 ///
 /// # Errors
 ///
@@ -138,7 +139,9 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
         return Ok(status);
     }
     let checked = match hosted::named(&args.root.source.entry, emitter)? {
-        Some(Ok(named)) => hosted::checked(&args.root.source, &named, args.offline, emitter)?,
+        Some(Ok(named)) => {
+            return hosted::check(&args.root.source, &named, args.offline, emitter);
+        }
         Some(Err(())) => return Ok(Status::Failure),
         None => checked(&args.root, emitter)?,
     };

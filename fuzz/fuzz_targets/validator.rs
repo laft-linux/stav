@@ -3,14 +3,18 @@
 //! Validation must never panic and always terminate, every diagnostic must
 //! point into its file, and an error may be reported only when no
 //! evaluation succeeds, whatever the host functions return.
+//!
+//! The input is split at the first line `#-` into the entry file and an
+//! implicit part of the host. The part comes from data when its text starts
+//! with `#data`.
 
 #![no_main]
 #![forbid(unsafe_code)]
 
 use libfuzzer_sys::fuzz_target;
 use stav::{
-    Checked, FieldName, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits, MemoryLoader,
-    RootSpec, Source, Value,
+    Checked, FieldName, Host, HostBuilder, HostFn, HostValues, ImplicitRefs, ImportRoot, Limits,
+    MemoryLoader, RootSpec, Source, Value,
 };
 
 const PRELUDE: &str = "\
@@ -33,6 +37,9 @@ const PRELUDE: &str = "\
 
 const MODULE: &str = "let base: Item = Item { v = 1 / 0 }\nlet count: Int = 3\nlet seven = 7\n";
 
+/// A version whose interfaces hold every implicit part of their host.
+const WRITER: &str = "0.6.0";
+
 const LIMIT_CODES: [&str; 3] = ["E0611", "E0612", "E0617"];
 
 /// The answers that the host functions give, one host for each.
@@ -47,9 +54,22 @@ fn drawn(seed: i64, argument: i64) -> i64 {
         - 2
 }
 
-fn host(source: &str, seed: i64) -> Host {
+fn labels(_: &Value) -> Vec<String> {
+    vec!["c".to_owned()]
+}
+
+fn host(source: &str, part: Option<&str>, seed: i64) -> Host {
     let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
     builder.prelude.push(Source::new("root.stav", PRELUDE));
+    builder.implicit_refs.push(ImplicitRefs {
+        target: "User".to_owned(),
+        labels,
+    });
+    match part.map(|text| (text, Source::new("machine", text))) {
+        Some((text, part)) if text.starts_with("#data") => builder.push_data_part(part),
+        Some((_, part)) => builder.implicit_parts.push(part),
+        None => {}
+    }
     let length = move |n: i64| drawn(seed, n).rem_euclid(3) as usize;
     builder
         .module("ns/app")
@@ -113,12 +133,16 @@ fn reported(checked: &Checked) -> Vec<String> {
 }
 
 /// Returns the errors that validation reports for `root`, against the host
-/// and against its interface. Returns `None` when the program does not check.
-fn found(source: &str, root: &RootSpec) -> Option<Vec<String>> {
-    let host = host(source, 0);
+/// and against its interface. Returns `None` when the program does not check
+/// or its part cannot be written into an interface.
+fn found(source: &str, part: Option<&str>, root: &RootSpec) -> Option<Vec<String>> {
+    let host = host(source, part, 0);
     let checked = stav::check(&host, root).ok()?;
     let mut errors = reported(&checked);
-    let text = host.interface(root).expect("the host has an interface");
+    let text = host.interface(root).ok()?;
+    let (header, rest) = text.split_once('\n').expect("an interface has a header");
+    assert!(header.starts_with("#! interface 1 stav "));
+    let text = format!("#! interface 1 stav {WRITER}\n{rest}");
     let loader = MemoryLoader::new().with_file("app/main.stav", source);
     let (declared, mut declared_root) =
         Host::from_interface("app.stav", &text, loader).expect("the interface is valid");
@@ -130,13 +154,17 @@ fn found(source: &str, root: &RootSpec) -> Option<Vec<String>> {
 }
 
 fuzz_target!(|input: &str| {
-    let source = format!("import \"ns/app\" as app\n{input}");
+    let (entry, part) = match input.split_once("\n#-\n") {
+        Some((entry, part)) => (entry, Some(part)),
+        None => (input, None),
+    };
+    let source = format!("import \"ns/app\" as app\n{entry}");
     let root = RootSpec::new(
         "Root",
         vec!["app/main.stav".into()],
         vec![ImportRoot::new("app")],
     );
-    let Some(mut errors) = found(&source, &root) else {
+    let Some(mut errors) = found(&source, part, &root) else {
         return;
     };
     let mut selected = root.clone();
@@ -144,12 +172,12 @@ fuzz_target!(|input: &str| {
         FieldName::new("Item", "l"),
         FieldName::new("Root", "hidden"),
     ];
-    errors.extend(found(&source, &selected).unwrap_or_default());
+    errors.extend(found(&source, part, &selected).unwrap_or_default());
     if errors.is_empty() {
         return;
     }
     for seed in SEEDS {
-        let host = host(&source, seed);
+        let host = host(&source, part, seed);
         let checked = stav::check(&host, &root).expect("every host checks alike");
         assert!(
             checked.eval_with(&limits(), &values(seed)).is_err(),

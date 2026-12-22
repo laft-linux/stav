@@ -37,7 +37,7 @@ The new edition may also turn something that was an error into a value, for exam
 
 The rules of an edition are made to keep the value of every program, and the check after every step makes sure of it. A program that evaluates to another value after a step is [E0734](/reference/error-codes#e0734), which names the first attribute whose value differs. Such a difference is a mistake in a rule of Stav, and no file is changed. Report the program, and move the file by hand in the meantime.
 
-A program whose entry names a [host interface](./host-interfaces) can be checked but not evaluated, because only the application evaluates it. `stav fix` then compares no value, and says so in a note. Evaluate the moved files with the application before you keep them.
+A program whose entry names a [host interface](./host-interfaces) can be checked but has no value here, because only the application evaluates it. `stav fix` then compares no value, and says so in a note. Evaluate the moved files with the application before you keep them.
 
 ## Moving files in a host
 

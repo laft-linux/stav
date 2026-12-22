@@ -13,6 +13,11 @@ const EDITOR: &str = "#! interface 1 stav 0.1.0\n#! root Config\n\n\
 ## The settings of the editor.\nstruct Config {\n  tab_width: Int = 4\n  name: Str\n}\n\n\
 #! module editor/ui\n\n## The width of a text in columns.\nfn width(Str) -> Int\n";
 
+/// An interface with a required and a refined field, written by a Stav that
+/// writes the implicit parts of a host.
+const SERVICE: &str = "#! interface 1 stav 0.6.0\n#! root Config\n\n\
+struct Config {\n  name: Str\n  port: Int where 1..=65535 = 80\n  n: Int = 0\n}\n";
+
 const URL: &str = "https://example.com/editor.stav";
 
 /// A directory of its own for one test: a repository for the documents,
@@ -258,7 +263,7 @@ fn supplied_host_text_follows_links_through_reserved_names() {
 }
 
 #[test]
-fn a_document_is_checked_against_its_installed_interface_without_evaluating() {
+fn a_document_is_checked_against_its_installed_interface() {
     let dir = Dir::new();
     let interface = dir.file("data/stav/hosts/editor.stav", EDITOR);
     let text = "#! host editor\nimport \"editor/ui\" as ui\ntab_width = ui.width(\"ab\")\n";
@@ -268,7 +273,7 @@ fn a_document_is_checked_against_its_installed_interface_without_evaluating() {
     assert_eq!(
         published(&mut server, &path),
         json!([]),
-        "`name` has no value, which only evaluation finds"
+        "an older Stav wrote the interface, so a part may set `name`"
     );
     let hover = request(&mut server, "textDocument/hover", &path, text, "width(");
     let shown = hover["contents"]["value"].as_str().expect("a hover");
@@ -286,6 +291,247 @@ fn a_document_is_checked_against_its_installed_interface_without_evaluating() {
         .matches('\n')
         .count();
     assert_eq!(found["range"]["start"]["line"], line);
+}
+
+#[test]
+fn an_evaluation_error_against_an_interface_is_published() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    let head = "#! host ./app.stav\nname = \"n\"\n";
+    let text = format!("{head}port = 70000\n");
+    let path = dir.file("repo/main.stav", &text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, &text);
+    let items = published(&mut server, &path);
+    assert_eq!(codes(&items), ["E0803"], "{items}");
+    assert_eq!(
+        items[0]["range"]["start"],
+        json!({"line": 2, "character": 7})
+    );
+    assert_eq!(items[0]["severity"], 1);
+
+    let params = json!({
+        "textDocument": {"uri": uri(&path), "version": 2},
+        "contentChanges": [{"text": format!("{head}port = 80\n")}],
+    });
+    server.handle(&json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": params}));
+    assert_eq!(published(&mut server, &path), json!([]));
+}
+
+#[test]
+fn a_required_field_without_a_value_is_published_in_the_document() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    let text = "#! host ./app.stav\nport = 81\n";
+    let path = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    assert_eq!(codes(&items), ["E0801"], "{items}");
+}
+
+#[test]
+fn a_rival_of_an_implicit_part_leads_to_the_part_in_the_interface() {
+    let dir = Dir::new();
+    let host = format!("{SERVICE}\n#! part defaults\nname = \"service\"\n");
+    let interface = dir.file("repo/app.stav", &host);
+    let text = "#! host ./app.stav\nname = \"mine\"\n";
+    let path = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    assert_eq!(codes(&items), ["E0501"], "{items}");
+    assert_eq!(
+        items[0]["range"]["start"],
+        json!({"line": 1, "character": 7})
+    );
+    let line = host[..host.find("name = ").expect("the part sets it")]
+        .matches('\n')
+        .count();
+    assert!(
+        items[0]["relatedInformation"]
+            .as_array()
+            .is_some_and(|related| related.iter().any(|at| {
+                at["location"]["uri"] == uri(&interface)
+                    && at["location"]["range"]["start"]["line"] == line
+            })),
+        "{items}"
+    );
+}
+
+#[test]
+fn a_validation_too_long_for_the_editor_is_a_hint_not_an_error() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    let text = "#! host ./app.stav\nname = \"n\"\n\
+                n = fold(range(0, 3000), 0, fn(a: Int, i: Int) = \
+                a + fold(range(0, 1000), 0, fn(b: Int, j: Int) = b + j))\n";
+    let path = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{items}");
+    assert_eq!(items[0]["severity"], 3);
+    let message = items[0]["message"].as_str().expect("a message");
+    let (first, second) = message.split_once(". ").expect("two sentences");
+    assert!(first.contains("stops evaluating after"), "{message}");
+    assert_eq!(second, "`stav check` allows more steps.");
+}
+
+#[test]
+fn a_validation_that_nests_too_deeply_is_a_hint() {
+    let dir = Dir::new();
+    let host = SERVICE.replace("#! root Config\n", "#! root Config\n#! profile script\n");
+    dir.file("repo/app.stav", &host);
+    let text = "#! host ./app.stav\nfn deep(n: Int) -> Int = deep(n + 1)\n\
+                name = \"n\"\nn = deep(0)\n";
+    let path = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &path, text);
+    let items = published(&mut server, &path);
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{items}");
+    assert_eq!(items[0]["severity"], 3);
+    let message = items[0]["message"].as_str().expect("a message");
+    assert!(message.contains("stops evaluating at a limit"), "{message}");
+}
+
+/// Writes `files` and opens the one named `opened`, and returns what is
+/// published for it.
+fn published_for(dir: &Dir, files: &[(&str, &str)], opened: &str) -> Value {
+    for (name, text) in files {
+        dir.file(name, text);
+    }
+    let path = dir.0.join(opened);
+    let text = fs::read_to_string(&path).expect("the document exists");
+    let mut server = server(dir.options(true));
+    open(&mut server, &path, &text);
+    published(&mut server, &path)
+}
+
+#[test]
+fn an_implicit_part_named_like_a_file_does_not_stand_for_it() {
+    let dir = Dir::new();
+    let main = dir.0.join("repo/main.stav");
+    let settings = dir.0.join("repo/settings.stav");
+    let host = format!(
+        "{SERVICE}\n#! part {}\nname = \"n\"\n\n#! part {}\nn = default(1)\n",
+        main.display(),
+        settings.display()
+    );
+    let files = [
+        ("repo/app.stav", host.as_str()),
+        (
+            "repo/main.stav",
+            "#! host ./app.stav\ninclude \"./settings.stav\"\nport = 70000\n",
+        ),
+        ("repo/settings.stav", "name = 1\n"),
+    ];
+    let items = published_for(&dir, &files, "repo/main.stav");
+    let related = &items[0]["relatedInformation"][0]["location"]["uri"];
+    assert_eq!(*related, uri(&settings), "{items}");
+
+    dir.file("repo/settings.stav", "n = 2\n");
+    let text = files[1].1;
+    let mut server = server(dir.options(true));
+    open(&mut server, &main, text);
+    let items = published(&mut server, &main);
+    assert_eq!(codes(&items), ["E0803"], "{items}");
+    assert_eq!(
+        items[0]["range"]["start"],
+        json!({"line": 2, "character": 7})
+    );
+}
+
+#[test]
+fn an_error_in_an_indented_section_is_published() {
+    let dir = Dir::new();
+    let host = format!("{SERVICE}\n  #! part defaults\nname = \"n\"\nif 1 / 0 > 0 {{ n = 1 }}\n");
+    let files = [
+        ("repo/app.stav", host.as_str()),
+        ("repo/main.stav", "#! host ./app.stav\nport = 81\n"),
+    ];
+    let items = published_for(&dir, &files, "repo/main.stav");
+    assert_eq!(codes(&items), ["E0603"], "{items}");
+    let related = &items[0]["relatedInformation"][0]["location"];
+    assert_eq!(related["uri"], uri(&dir.0.join("repo/app.stav")), "{items}");
+}
+
+#[test]
+fn a_file_that_another_file_includes_is_not_an_entry() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    let files = [
+        (
+            "repo/main.stav",
+            "import \"./values.stav\" as v\ninclude \"./a.stav\"\nname = \"n\"\nn = v.n\n",
+        ),
+        ("repo/a.stav", "include \"./b.stav\"\n"),
+        ("repo/b.stav", "port = 81\n"),
+        ("repo/values.stav", "let n = 1\n"),
+    ];
+    for opened in ["repo/a.stav", "repo/b.stav", "repo/values.stav"] {
+        assert_eq!(published_for(&dir, &files, opened), json!([]), "{opened}");
+    }
+    dir.file("repo/b.stav", "port = 70000\n");
+    let mut server = server(dir.options(true));
+    let part = dir.0.join("repo/b.stav");
+    open(&mut server, &part, "port = 70000\n");
+    let items = published(&mut server, &part);
+    assert_eq!(codes(&items), ["E0803"], "{items}");
+    assert_eq!(
+        items[0]["range"]["start"],
+        json!({"line": 0, "character": 7})
+    );
+    let alone = published_for(
+        &dir,
+        &[("repo/alone.stav", "port = 81\n")],
+        "repo/alone.stav",
+    );
+    assert_eq!(codes(&alone), ["E0801"], "{alone}");
+}
+
+#[test]
+fn an_error_in_an_included_file_stands_at_the_include() {
+    let dir = Dir::new();
+    let host = format!("{SERVICE}\n#! module app/ui\n\nlet one = 1\n");
+    let files = [
+        ("repo/app.stav", host.as_str()),
+        (
+            "repo/main.stav",
+            "#! host ./app.stav\nimport \"app/ui\" as ui\nname = \"n\"\ninclude \"./settings.stav\"\n",
+        ),
+        ("repo/settings.stav", "include \"./deep.stav\"\n"),
+        ("repo/deep.stav", "port = 70000\n"),
+    ];
+    let items = published_for(&dir, &files, "repo/main.stav");
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{items}");
+    assert_eq!(
+        items[0]["range"],
+        json!({"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 25}})
+    );
+    assert_eq!(items[0]["message"], "`deep.stav` has an evaluation error");
+    let related = &items[0]["relatedInformation"][0];
+    assert_eq!(
+        related["location"]["uri"],
+        uri(&dir.0.join("repo/deep.stav"))
+    );
+}
+
+#[test]
+fn a_file_is_not_validated_after_a_package_error() {
+    let dir = Dir::new();
+    let files = [
+        ("repo/app.stav", SERVICE),
+        ("repo/stav.pkg.stav", "name = 1\n"),
+        (
+            "repo/main.stav",
+            "#! host ./app.stav\nname = \"n\"\nport = 70000\n",
+        ),
+    ];
+    let items = published_for(&dir, &files, "repo/main.stav");
+    assert!(!items.as_array().expect("a list").is_empty());
+    assert!(!codes(&items).contains(&"E0803"), "{items}");
 }
 
 #[test]

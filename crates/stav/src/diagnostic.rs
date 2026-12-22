@@ -73,6 +73,17 @@ impl Diagnostic {
         }
     }
 
+    /// Returns whether an evaluation or a validation stopped here because it
+    /// reached one of its [`Limits`], with `E0611`, `E0612` or `E0617`.
+    /// [`Checked::validate`] reports a limit in this way, although it is no
+    /// error of the program.
+    ///
+    /// [`Limits`]: crate::Limits
+    /// [`Checked::validate`]: crate::Checked::validate
+    pub fn is_limit(&self) -> bool {
+        matches!(self.code, "E0611" | "E0612" | "E0617")
+    }
+
     /// Returns the diagnostic with a suggested fix.
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
@@ -122,6 +133,28 @@ pub struct FileDiagnostic {
 pub(crate) struct NamedSource {
     pub(crate) name: String,
     pub(crate) text: String,
+    /// Which section of a host interface the file is.
+    pub(crate) section: Option<InterfaceSection>,
+}
+
+/// Which section of a host interface a file of a program is.
+///
+/// The interface is one file on disk, but a program that is checked against
+/// it has each section as a file of its own. The text of that file has the
+/// lines of the interface, with the other sections blanked, so a span in it
+/// is a span in the interface. A part can have any name, also the name of
+/// another file, so the name of a file does not tell what the file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InterfaceSection {
+    /// The header and the prelude. The file has the name that
+    /// [`Host::from_interface`](crate::Host::from_interface) received.
+    Prelude,
+    /// A host module or a standard module. The file has the import path of
+    /// the module as its name.
+    Module,
+    /// An implicit part. The file has the name of the part.
+    Part,
 }
 
 /// The diagnostics of a program, in the order they were found, with the
@@ -142,6 +175,7 @@ impl Diagnostics {
             files: vec![NamedSource {
                 name,
                 text: text.to_owned(),
+                section: None,
             }],
             items: vec![FileDiagnostic {
                 file: Some(FileId::new(0)),
@@ -236,6 +270,13 @@ impl Diagnostics {
     /// `std/desktop`.
     pub fn file_name(&self, file: FileId) -> Option<&str> {
         self.files.get(file.index()).map(|f| f.name.as_str())
+    }
+
+    /// Returns which section of a host interface a file is, as
+    /// [`Checked::interface_section`](crate::Checked::interface_section)
+    /// does.
+    pub fn interface_section(&self, file: FileId) -> Option<InterfaceSection> {
+        self.files.get(file.index())?.section
     }
 
     /// Returns the source text of a file.

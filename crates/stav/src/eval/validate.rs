@@ -92,13 +92,24 @@ impl Checked {
     /// evaluation may stop earlier, with another error than the reported
     /// one. `Ok(())` does not mean that a file is right: an error that
     /// depends on an unknown value is not reported, and [`Checked::eval`]
-    /// may still find it. An interface does not hold the implicit parts of
-    /// its host, so validation does not know what they set. A library root
-    /// has only its top-level `let`s to evaluate.
+    /// may still find it. A library root has only its top-level `let`s to
+    /// evaluate.
+    ///
+    /// The implicit parts of the host are evaluated as [`Checked::eval`]
+    /// evaluates them, also those of an interface. One that
+    /// [`Host::push_data_part`] added may set anything, so its text is not
+    /// read. A reference is checked only when the host has no implicit
+    /// reference targets for its struct. An interface that an older Stav
+    /// wrote does not say which implicit parts and targets the application
+    /// has. A validation against it assumes a part that may set anything,
+    /// and checks no reference.
     ///
     /// Reaching a limit stops validation. That is not an error of the
     /// program, because the application evaluates it under its own limits
-    /// and with other work to do.
+    /// and with other work to do. [`Diagnostic::is_limit`] tells such a
+    /// diagnostic from an error.
+    ///
+    /// [`Host::push_data_part`]: crate::Host::push_data_part
     ///
     /// # Errors
     ///
@@ -114,7 +125,7 @@ impl Checked {
     /// ```
     /// use stav::{Host, ImportRoot, Limits, MemoryLoader};
     ///
-    /// let interface = "#! interface 1 stav 0.1.0\n#! root Config\n\n\
+    /// let interface = "#! interface 1 stav 0.6.0\n#! root Config\n\n\
     ///                  struct Config {\n  port: Int where 1..=65535 = 8080\n  \
     ///                  cols: Int where 1..=65535 = 80\n}\n\n\
     ///                  #! module app/ui\n\nfn width(Str) -> Int\n";
@@ -231,7 +242,7 @@ impl Eval<'_> {
     ) -> Stop {
         if self.validation.is_some()
             && let Stop::Stop(limit) = &stop
-            && is_limit(limit)
+            && limit.diagnostic.is_limit()
         {
             self.errors.extend(found);
         }
@@ -361,11 +372,6 @@ fn holds_try(node: SyntaxNode<'_>) -> bool {
         }
     }
     false
-}
-
-/// Returns whether a diagnostic says that a limit was reached.
-pub(crate) fn is_limit(diagnostic: &FileDiagnostic) -> bool {
-    matches!(diagnostic.diagnostic.code, "E0611" | "E0612" | "E0617")
 }
 
 #[cfg(test)]

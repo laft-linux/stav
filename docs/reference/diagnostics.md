@@ -1,6 +1,6 @@
 # Diagnostics
 
-Stav reports every problem it finds as a diagnostic: an error or a warning with a stable code, a message and the places in the source it is about. The same diagnostics come from `stav check`, `stav eval` and `stav fmt`, and from the Rust library.
+Stav reports every problem it finds as a diagnostic: an error, a warning or a note with a stable code, a message and the places in the source it is about. The same diagnostics come from `stav check`, `stav eval` and `stav fmt`, and from the Rust library.
 
 The [error code index](/reference/error-codes) explains every code with an example.
 
@@ -129,7 +129,7 @@ Stav checks a program in stages, and each stage reports everything it can before
 3. **Evaluation** stops at the first runtime error, such as a division by zero or a crossed limit.
 4. **Merging and the final checks** report every conflict, every missing required field, every violated refinement and every reference to an undeclared block.
 
-`stav check` runs the first two stages, and `stav eval` runs all four.
+`stav check` runs the first two stages, and `stav eval` runs all four. For a file that names a [host interface](/guide/host-interfaces), `stav check` also validates: it runs the last two stages as far as the file and the interface decide, and reports the errors that no application can avoid. A limit that stops a validation is a note and not an error, because the application may still evaluate the file.
 
 ## Suggestions
 
@@ -170,9 +170,9 @@ Laid out for reading, the first object is:
 | Field | Meaning |
 | --- | --- |
 | `code` | The stable code, such as `E0302` or `W0302`. |
-| `severity` | `error` or `warning`. |
+| `severity` | `error`, `warning` or `note`. A note is no error of the program. It says that a limit stopped the validation against a host interface. |
 | `message` | What is wrong, in one line. |
-| `labels` | The places the diagnostic is about. The first one is the primary span and has `primary` set to `true`. The others are secondary labels with their own messages. |
+| `labels` | The places the diagnostic is about. The first one is the primary span and has `primary` set to `true`. Its message is empty, unless the span is in a module or a part of a host interface, which the message then names. The others are secondary labels with their own messages. |
 | `start`, `end` | The span of a label, as one-based lines and columns. `end` is the position just after the last character. |
 | `notes` | Further explanations, possibly empty. |
 | `help` | A suggested fix, or `null`. |

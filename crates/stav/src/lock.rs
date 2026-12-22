@@ -515,6 +515,7 @@ fn document_errors(path: &str, source: &str, errors: Vec<Diagnostic>) -> Diagnos
         files: vec![crate::diagnostic::NamedSource {
             name: path.into(),
             text: source.into(),
+            section: None,
         }],
         items: errors
             .into_iter()

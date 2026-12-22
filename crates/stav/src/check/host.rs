@@ -312,7 +312,7 @@ pub struct HostModule {
 #[derive(Debug, Clone)]
 pub struct ImplicitRefs {
     /// The name of the struct the labels are targets for, for example
-    /// `Group`.
+    /// `Group`, or `Group<Int>` for an instance of a generic struct.
     pub target: String,
     /// Returns the labels from the evaluated root. Its visible fields use
     /// their output keys, and hidden fields are absent.
@@ -334,6 +334,8 @@ pub struct Host {
     pub implicit_refs: Vec<ImplicitRefs>,
     /// Reads every other source file.
     pub loader: Box<dyn Loader>,
+    /// The names of the implicit parts whose text comes from data.
+    pub(crate) data_parts: BTreeSet<String>,
     /// The functions and types the host registered through a builder.
     pub(crate) registry: std::sync::Arc<Registry>,
 }
@@ -350,8 +352,47 @@ impl Host {
             host_modules: Vec::new(),
             implicit_refs: Vec::new(),
             loader: Box::new(loader),
+            data_parts: BTreeSet::new(),
             registry: Default::default(),
         }
+    }
+
+    /// Adds `part` to [`Host::implicit_parts`] and marks it as a part whose
+    /// text comes from data, such as the settings of one machine, rather
+    /// than from the code of the application.
+    ///
+    /// An evaluation treats it as any other implicit part. An interface
+    /// must not change with such data, so [`Host::interface`] writes only
+    /// the name of the part, and [`Checked::validate`] assumes that the
+    /// part may set anything.
+    ///
+    /// The mark belongs to the name of the part, not to its text. After a
+    /// change of the name in [`Host::implicit_parts`], or a removal of the
+    /// part, [`Host::interface`] fails, because it can no longer tell which
+    /// text to leave out.
+    ///
+    /// The interface does not hold the imports of the part either. When this
+    /// part is the only source that imports a module, a function whose
+    /// signature names a type of that module is not available to a file that
+    /// is checked against the interface, unless the file imports the module
+    /// itself.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Host, MemoryLoader, RootSpec, Source};
+    ///
+    /// let mut host = Host::new(MemoryLoader::new());
+    /// host.prelude.push(Source::new("schema.stav", "struct Config { name: Str }\n"));
+    /// host.push_data_part(Source::new("machine", "name = \"n1\"\n"));
+    /// let interface = host.interface(&RootSpec::new("Config", vec![], vec![])).unwrap();
+    /// assert!(interface.ends_with("\n#! part machine\n"));
+    /// ```
+    ///
+    /// [`Checked::validate`]: crate::Checked::validate
+    pub fn push_data_part(&mut self, part: Source) {
+        self.data_parts.insert(part.name.clone());
+        self.implicit_parts.push(part);
     }
 }
 
@@ -360,6 +401,7 @@ impl fmt::Debug for Host {
         f.debug_struct("Host")
             .field("prelude", &self.prelude)
             .field("implicit_parts", &self.implicit_parts)
+            .field("data_parts", &self.data_parts)
             .field("symbols", &self.symbols)
             .field("host_modules", &self.host_modules)
             .field("implicit_refs", &self.implicit_refs)
