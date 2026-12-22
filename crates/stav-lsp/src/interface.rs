@@ -502,6 +502,38 @@ pub fn read_host_within(
     root: &Path,
     max_source_len: usize,
 ) -> Result<(Host, RootSpec), Diagnostics> {
+    let (name, selected, path) = located(origin, text, root)?;
+    let root = ImportRoot::new(root);
+    let at = path.as_ref().map(|path| (&root, path));
+    Host::from_interface_within(&name, text, loader, &selected, at, max_source_len)
+}
+
+/// Checks the interface `text` from the file `origin` for its author, and
+/// returns the warnings about it. Takes the arguments of [`read_host_within`].
+///
+/// # Errors
+///
+/// Returns the errors of [`read_host`].
+pub fn check_host(
+    origin: &Path,
+    text: &str,
+    loader: impl Loader + 'static,
+    root: &Path,
+    max_source_len: usize,
+) -> Result<Diagnostics, Diagnostics> {
+    let (name, selected, path) = located(origin, text, root)?;
+    let root = ImportRoot::new(root);
+    let at = path.as_ref().map(|path| (&root, path));
+    Host::check_selected_interface(&name, text, loader, &selected, at, max_source_len)
+}
+
+/// Returns the name, the verified spelling and the path inside `root` of
+/// the interface file `origin`.
+fn located(
+    origin: &Path,
+    text: &str,
+    root: &Path,
+) -> Result<(String, PathBuf, Option<RelPath>), Diagnostics> {
     let name = origin.display().to_string();
     if let Err(message) = check_supplied_interface(origin) {
         let diagnostic = Diagnostic::error("E0727", Span { start: 0, end: 0 }, message);
@@ -509,15 +541,7 @@ pub fn read_host_within(
     }
     let selected = reserved_spelling(origin.to_owned());
     let path = place(&selected, root);
-    let root = ImportRoot::new(root);
-    Host::from_interface_within(
-        &name,
-        text,
-        loader,
-        &selected,
-        path.as_ref().map(|path| (&root, path)),
-        max_source_len,
-    )
+    Ok((name, selected, path))
 }
 
 /// Returns the path of `file` inside the directory `root`, or `None` when

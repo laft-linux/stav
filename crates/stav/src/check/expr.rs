@@ -14,10 +14,10 @@ use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
 use super::totality::Node;
 use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, Type, TypeId};
-use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
+use super::{Binding, BodyCx, Checker, Cx, DollarBinding, DollarName, Frame, SelfMode};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
-use crate::lexer::single_token;
+use crate::lexer::{is_ident_char, single_token};
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
 use crate::token::TokenKind;
@@ -61,6 +61,16 @@ pub(super) enum PathItem {
     Variant(SumId, usize),
     /// A path whose error has been reported.
     Error,
+}
+
+/// Returns whether a binding that reads the `self` of the body `top` can be
+/// used in `cx`.
+fn reads_allowed(cx: &Cx, top: Option<u32>) -> bool {
+    match &cx.self_mode {
+        SelfMode::Body(body) => Some(body.top) == top,
+        SelfMode::Default(_) => top.is_none(),
+        SelfMode::Forbidden(_) => false,
+    }
 }
 
 impl<'p> Checker<'p> {
@@ -626,7 +636,11 @@ impl<'p> Checker<'p> {
 
     /// Checks the interpolations of a string.
     pub(super) fn interpolations(&mut self, cx: &mut Cx, string: ast::Str<'p>) {
+        let escapes = string.kind() == Some(StrKind::Plain);
         for part in string.parts() {
+            if escapes && let StrPart::Text(text) = part {
+                self.dollar_names(cx, text);
+            }
             let StrPart::Interp(interp) = part else {
                 continue;
             };
@@ -649,6 +663,82 @@ impl<'p> Checker<'p> {
                     .with_help(help),
                 );
             }
+        }
+    }
+
+    /// Finds every `${name}` in `text` whose `name` is a binding in scope.
+    /// The warning waits until every top-level `let` is checked, because the
+    /// text is no use of the binding and must not cause its check.
+    fn dollar_names(&mut self, cx: &Cx, text: SyntaxToken<'p>) {
+        for (at, _) in text.text().match_indices("${") {
+            let rest = &text.text()[at + 2..];
+            let len = rest.bytes().take_while(|&b| is_ident_char(b)).count();
+            if rest.as_bytes().get(len) != Some(&b'}') {
+                continue;
+            }
+            let name = &rest[..len];
+            let binding = if let Some(id) = cx.lookup(name) {
+                let local = &self.units[cx.unit.index()].locals[id.index()];
+                if !local.reads.is_empty() && !reads_allowed(cx, local.top) {
+                    continue;
+                }
+                DollarBinding::Local(local.ty)
+            } else if let Some(ValueItem::Global(g)) = self.lookup_value(cx.file, name) {
+                let global = &self.globals[g.index()];
+                let GlobalKind::Let(l) = &global.kind else {
+                    continue;
+                };
+                if global.file == cx.file && cx.limit.is_some_and(|limit| l.start >= limit) {
+                    continue;
+                }
+                DollarBinding::Global {
+                    global: g,
+                    late: reads_allowed(cx, self.entry_tops.get(&global.file).copied()),
+                }
+            } else {
+                continue;
+            };
+            let start = text.span().start + at;
+            self.dollar_names.push(DollarName {
+                file: cx.file,
+                span: Span {
+                    start,
+                    end: start + len + 3,
+                },
+                name: name.to_owned(),
+                binding,
+            });
+        }
+    }
+
+    /// Reports `W0116` for each `${name}` that would insert a value if it
+    /// were an interpolation.
+    pub(super) fn report_dollar_names(&mut self) {
+        for found in std::mem::take(&mut self.dollar_names) {
+            let ty = match found.binding {
+                DollarBinding::Local(ty) => ty,
+                DollarBinding::Global { global, late } => {
+                    let GlobalKind::Let(l) = &self.globals[global.index()].kind else {
+                        continue;
+                    };
+                    match &l.state {
+                        LetState::Done { ty, reads } if late || reads.is_empty() => *ty,
+                        _ => continue,
+                    }
+                }
+            };
+            let ty = self.types.resolve(ty);
+            if self.types.has_error(ty) || !self.types.is_text(ty) {
+                continue;
+            }
+            let name = &found.name;
+            let diagnostic = Diagnostic::warning(
+                "W0116",
+                found.span,
+                format!("`${{{name}}}` is plain text and does not insert `{name}`"),
+            )
+            .with_help(format!("write `#{{{name}}}` to insert the value"));
+            self.report(Some(found.file), diagnostic);
         }
     }
 
@@ -1215,8 +1305,7 @@ impl<'p> Checker<'p> {
             return;
         }
         match &cx.self_mode {
-            SelfMode::Body(body) if Some(body.top) == top => cx.reads.extend_from_slice(reads),
-            SelfMode::Default(_) if top.is_none() => cx.reads.extend_from_slice(reads),
+            _ if reads_allowed(cx, top) => cx.reads.extend_from_slice(reads),
             SelfMode::Forbidden(place) => {
                 let place = *place;
                 let mut diagnostic = Diagnostic::error(

@@ -1079,6 +1079,27 @@ fn an_open_interface_reports_its_own_errors() {
 }
 
 #[test]
+fn a_warning_about_idle_code_of_an_interface_is_shown_in_the_interface() {
+    let dir = Dir::new();
+    let interface = "#! interface 1 stav 0.6.0\n#! root Config\n\nstruct Config { name: Str = \"\" }\nlet host = \"a\"\nlet url = \"${host}/b\"\n";
+    let path = dir.file("repo/app.stav", interface);
+    dir.file("repo/.jj/repo", "");
+    let text = "#! host ./app.stav\nname = url\n";
+    let entry = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(false));
+    open(&mut server, &entry, text);
+    assert_eq!(published(&mut server, &entry), json!([]));
+    open(&mut server, &path, interface);
+    let items = published(&mut server, &path);
+    assert_eq!(codes(&items), ["W0116"], "{items}");
+    assert_eq!(items[0]["severity"], 2);
+    assert_eq!(
+        items[0]["range"]["start"],
+        json!({"line": 5, "character": 11})
+    );
+}
+
+#[test]
 fn an_invalid_cached_url_is_reported_at_the_host_field() {
     let dir = Dir::new();
     let url = "https://example.org:no/i.stav";

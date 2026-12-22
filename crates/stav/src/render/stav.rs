@@ -8,6 +8,7 @@ use crate::check::builtins::{Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use crate::check::decls::TypeItem;
 use crate::check::load::{File, Origin, Role, locate};
 use crate::check::model::{Fact, Step};
+use crate::check::questions_value;
 use crate::check::types::{FieldDef, StructId, Type, TypeId, Types, VariantDef};
 use crate::edition::Edition;
 use crate::token::TokenKind;
@@ -479,8 +480,9 @@ impl Checked {
             return Err(checked.rendered_symbol_errors(errors.clone()));
         }
         if let Some(warning) = checked.warnings().iter().find(|w| {
-            w.file
-                .is_some_and(|id| checked.program.file(id).role == Role::Entry)
+            questions_value(&w.diagnostic)
+                && w.file
+                    .is_some_and(|id| checked.program.file(id).role == Role::Entry)
         }) {
             return Err(checked.diagnostics([FileDiagnostic {
                 file: warning.file,

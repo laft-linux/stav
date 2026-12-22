@@ -5125,6 +5125,56 @@ fn a_location_in_a_section_names_the_interface_file() {
     "#);
 }
 
+/// An interface with code that does nothing in each kind of section.
+const IDLE: &str = "#! interface 1 stav 0.6.0
+#! root Config
+
+struct Config { name: Str = \"\", url: Str = \"\" }
+let host = \"a\"
+let prelude_url = \"${host}/b\"
+
+#! module app/ui
+
+let base = \"m\"
+let path = \"${base}/c\"
+
+#! part defaults
+let owner = \"p\"
+name = owner
+url = \"${owner}/d\"
+";
+
+#[test]
+fn a_warning_about_idle_code_of_an_interface_goes_to_its_author() {
+    let user = "#! host ./app.stav\nimport \"app/ui\" as ui\nlet mine = ui.path\nname = force(\"${mine}\")\nurl = force(mine)\n";
+    let dir = fixture(
+        "a_warning_about_idle_code_of_an_interface_goes_to_its_author",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/app.stav", IDLE),
+            ("repo/main.stav", user),
+        ],
+    );
+    let check = |file: &str| {
+        let args = ["--message-format", "json", "check", file];
+        relative(&dir, &stav(&dir, &args, ""))
+    };
+    assert_snapshot!(check("repo/main.stav"), @r##"
+    status: 0
+    --- stdout
+    --- stderr
+    {"code":"W0116","severity":"warning","message":"`${mine}` is plain text and does not insert `mine`","labels":[{"file":"repo/main.stav","start":{"line":4,"col":15},"end":{"line":4,"col":22},"message":"","primary":true}],"notes":[],"help":"write `#{mine}` to insert the value"}
+    "##);
+    assert_snapshot!(check("repo/app.stav"), @r##"
+    status: 0
+    --- stdout
+    --- stderr
+    {"code":"W0116","severity":"warning","message":"`${host}` is plain text and does not insert `host`","labels":[{"file":"repo/app.stav","start":{"line":6,"col":20},"end":{"line":6,"col":27},"message":"","primary":true}],"notes":[],"help":"write `#{host}` to insert the value"}
+    {"code":"W0116","severity":"warning","message":"`${owner}` is plain text and does not insert `owner`","labels":[{"file":"repo/app.stav","start":{"line":16,"col":8},"end":{"line":16,"col":16},"message":"","primary":true}],"notes":[],"help":"write `#{owner}` to insert the value"}
+    {"code":"W0116","severity":"warning","message":"`${base}` is plain text and does not insert `base`","labels":[{"file":"repo/app.stav","start":{"line":11,"col":13},"end":{"line":11,"col":20},"message":"","primary":true}],"notes":[],"help":"write `#{base}` to insert the value"}
+    "##);
+}
+
 #[test]
 fn check_validates_a_library_that_names_an_interface() {
     let dir = fixture(

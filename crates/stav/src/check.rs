@@ -170,7 +170,10 @@ impl Checked {
                     .iter()
                     .find(|d| d.diagnostic.severity == Severity::Error)
             })
-            .or_else(|| checked.warnings().iter().find(|d| d.file == Some(file)))
+            .or_else(|| {
+                let mut warnings = checked.warnings().iter();
+                warnings.find(|d| d.file == Some(file) && questions_value(&d.diagnostic))
+            })
         {
             return Err(error.diagnostic.message.clone());
         }
@@ -817,6 +820,30 @@ enum Binding {
     Pending,
 }
 
+/// A `${name}` in the text of a string, where `name` is a binding in scope.
+struct DollarName {
+    file: FileId,
+    span: Span,
+    name: String,
+    binding: DollarBinding,
+}
+
+/// The binding that a `${name}` names.
+#[derive(Clone, Copy)]
+enum DollarBinding {
+    /// A local binding of the given type.
+    Local(TypeId),
+    /// A top-level `let`, and whether it could be used at the place when it
+    /// reads `self`.
+    Global { global: types::GlobalId, late: bool },
+}
+
+/// Returns whether a warning about generated text casts doubt on its value.
+/// `W0116` does not, because a `${name}` in a value is the text it holds.
+pub(crate) fn questions_value(warning: &Diagnostic) -> bool {
+    warning.code != "W0116"
+}
+
 /// Where `self` may be used, and what it refers to.
 #[derive(Debug, Clone)]
 enum SelfMode {
@@ -987,6 +1014,8 @@ struct Checker<'p> {
     aliases: Vec<decls::Alias<'p>>,
     pending_predicates: Vec<decls::PendingPredicate<'p>>,
     predicate_args: Vec<decls::PredicateArgs<'p>>,
+    /// Every `${name}` in a string whose name is a binding.
+    dollar_names: Vec<DollarName>,
     /// The part file units created but not checked yet, with the file and
     /// the struct they are a body of. Checking them from a queue instead of
     /// at their `include` keeps long chains of part files off the stack.
@@ -1075,6 +1104,7 @@ impl<'p> Checker<'p> {
             aliases: Vec::new(),
             pending_predicates: Vec::new(),
             predicate_args: Vec::new(),
+            dollar_names: Vec::new(),
             parts: Vec::new(),
             opaque: BTreeMap::new(),
             holders: (Vec::new(), Vec::new()),
@@ -1118,6 +1148,7 @@ impl<'p> Checker<'p> {
             self.check_predicate_args();
         }
         self.check_totality();
+        self.report_dollar_names();
     }
 
     /// Checks the argument inside the generated priority marker as a complete

@@ -1171,21 +1171,21 @@ impl Server {
     }
 
     /// Checks a host interface that the editor has open, and reports its
-    /// errors in full.
+    /// errors, or its warnings when it has none, in full.
     fn interface_analysis(&self, document: OpenProgram<'_>) -> Analysis {
         let OpenProgram {
             stored: path, text, ..
         } = document;
         let index = LineIndex::new(text, self.encoding);
         let root = interface::import_root(path);
-        let errors = match interface::read_host(path, text, self.overlay(document), &root) {
-            Ok(_) => Vec::new(),
-            Err(errors) => errors
-                .iter()
-                .map(|item| plain_diagnostic(&index, &item.diagnostic))
-                .collect(),
-        };
-        let mut analysis = self.blocked(document, errors);
+        let overlay = self.overlay(document);
+        let (Ok(found) | Err(found)) =
+            interface::check_host(path, text, overlay, &root, stav::MAX_SOURCE_LEN);
+        let found = found
+            .iter()
+            .map(|item| plain_diagnostic(&index, &item.diagnostic))
+            .collect();
+        let mut analysis = self.blocked(document, found);
         analysis.is_interface = true;
         analysis
     }

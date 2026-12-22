@@ -33,6 +33,7 @@ pub(super) struct Mark {
     parts: usize,
     predicates: usize,
     predicate_args: usize,
+    dollar_names: usize,
     /// The read of the enclosing definition, restored when this one ends.
     outer: Option<Arc<Read>>,
     /// Whether the program named a non-deterministic host function, restored
@@ -229,6 +230,7 @@ impl Checker<'_> {
             parts: self.parts.len(),
             predicates: self.pending_predicates.len(),
             predicate_args: self.predicate_args.len(),
+            dollar_names: self.dollar_names.len(),
             outer: cx.unchecked.take(),
             nondeterministic: self.nondeterministic,
         }
@@ -258,6 +260,7 @@ impl Checker<'_> {
         self.parts.truncate(mark.parts);
         self.pending_predicates.truncate(mark.predicates);
         self.predicate_args.truncate(mark.predicate_args);
+        self.dollar_names.truncate(mark.dollar_names);
         self.nondeterministic = mark.nondeterministic;
         read
     }

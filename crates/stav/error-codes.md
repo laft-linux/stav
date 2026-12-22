@@ -153,6 +153,7 @@ The first digits of a code name the area it belongs to.
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [E0825](#e0825) | a persisted continuation that no longer names a function of the expected type |
 | [W0101](#w0101) | a doc comment that documents nothing |
+| [W0116](#w0116) | a `${name}` in a string that names a binding |
 | [W0301](#w0301) | a declaration that shadows a built-in type name |
 | [W0302](#w0302) | a binding named like a variant of the expected type |
 | [W0434](#w0434) | a `match` arm that can never match |
@@ -3422,6 +3423,38 @@ warning[W0101]: this doc comment documents nothing
 ```
 
 Remove the blank line or the comment between the block and its item, or write the block with `#` when it is an ordinary comment.
+
+### W0116
+
+A string holds `${name}`, and `name` is a binding in scope whose value could be inserted. The text stays as it is written, because Stav inserts a value with `#{name}`.
+
+<!-- file: w0116.stav -->
+
+```stav
+struct Root {
+  tag:   Str
+  image: Str
+}
+
+let version = "1.4"
+
+tag   = version
+image = "server:${version}"
+```
+
+<!-- run: check w0116.stav -->
+
+```text
+warning[W0116]: `${version}` is plain text and does not insert `version`
+  ┌─ w0116.stav:9:17
+  │
+9 │ image = "server:${version}"
+  │                 ^^^^^^^^^^
+  │
+  = help: write `#{version}` to insert the value
+```
+
+Write `#{version}` to insert the value. When the text is meant to hold `${version}`, for example for a shell that expands it, write a raw string such as `r"${version}"` or a multi-line string, which never give this warning. `$version` without braces does not give it either.
 
 ### W0301
 

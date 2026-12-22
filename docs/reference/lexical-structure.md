@@ -310,7 +310,7 @@ A single-line string is delimited by `"` and must end on the line it starts on (
 | `\#` | a literal `#`, so `\#{` is a literal `#{` |
 | `\u{X}` | the Unicode scalar value with 1 to 6 hexadecimal digits `X` |
 
-Any other escape is [E0109](/reference/error-codes#e0109). A string interpolates every `#{expression}` it contains, as described under [interpolation](#interpolation). A `$` has no meaning, so `${HOME}` passes through unchanged.
+Any other escape is [E0109](/reference/error-codes#e0109). A string interpolates every `#{expression}` it contains, as described under [interpolation](#interpolation). A `$` has no meaning, so `${HOME}` passes through unchanged. When the name in the braces is a binding in scope, the text still stays as it is, and [W0116](/reference/error-codes#w0116) points at it, unless the string is a raw or a multi-line string.
 
 ### Multi-line strings
 

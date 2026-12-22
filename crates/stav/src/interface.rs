@@ -395,8 +395,11 @@ impl Host {
         }
         let std = Rc::new(interface.std_sections(text));
         let loader = Rc::new(crate::MemoryLoader::new());
-        let errors = interface.section_errors("interface", text, &std, loader);
-        let Some(error) = errors.into_iter().next() else {
+        let found = interface.section_diagnostics("interface", text, &std, loader);
+        let mut errors = found
+            .into_iter()
+            .filter(|found| found.severity == crate::Severity::Error);
+        let Some(error) = errors.next() else {
             return Ok(());
         };
         let holds = |s: &&Section| (s.start..s.end).contains(&error.span.start);
@@ -657,6 +660,56 @@ impl Host {
         at: Option<(&ImportRoot, &RelPath)>,
         max_source_len: usize,
     ) -> Result<(Host, RootSpec), Diagnostics> {
+        Self::read_interface(name, text, loader, selected, at, max_source_len)
+            .map(|(host, root, _)| (host, root))
+    }
+
+    /// Checks an interface for its author. Takes the arguments of
+    /// [`Host::from_interface_within`] and returns the warnings about the
+    /// text of the interface, with spans in `text`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Host::from_interface_within`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::Path;
+    /// use stav::{Host, MAX_SOURCE_LEN, MemoryLoader};
+    ///
+    /// let interface = "#! interface 1 stav 0.6.0\n#! library\n\n\
+    ///                  let host = \"a\"\nlet url = \"${host}/b\"\n";
+    /// let name = "app.stav";
+    /// let warnings = Host::check_selected_interface(
+    ///     name, interface, MemoryLoader::new(), Path::new(name), None, MAX_SOURCE_LEN,
+    /// )?;
+    /// let codes: Vec<&str> = warnings.iter().map(|found| found.diagnostic.code).collect();
+    /// assert_eq!(codes, ["W0116"]);
+    /// # Ok::<(), stav::Diagnostics>(())
+    /// ```
+    pub fn check_selected_interface(
+        name: &str,
+        text: &str,
+        loader: impl Loader + 'static,
+        selected: &Path,
+        at: Option<(&ImportRoot, &RelPath)>,
+        max_source_len: usize,
+    ) -> Result<Diagnostics, Diagnostics> {
+        Self::read_interface(name, text, loader, selected, at, max_source_len)
+            .map(|(_, _, warnings)| warnings)
+    }
+
+    /// Reads an interface as [`Host::from_interface_within`] does, and
+    /// returns the warnings about its sections with the host and the root.
+    fn read_interface(
+        name: &str,
+        text: &str,
+        loader: impl Loader + 'static,
+        selected: &Path,
+        at: Option<(&ImportRoot, &RelPath)>,
+        max_source_len: usize,
+    ) -> Result<(Host, RootSpec, Diagnostics), Diagnostics> {
         if let Some((kind, current)) = crate::packages::reserved_document(selected) {
             let message = format!(
                 "the package {kind} `{}` cannot serve as a host interface",
@@ -674,7 +727,7 @@ impl Host {
             ));
         }
         let inner: Rc<dyn Loader> = Rc::new(loader);
-        let fail = |items: Vec<Diagnostic>| Diagnostics {
+        let in_text = |items: Vec<Diagnostic>| Diagnostics {
             files: vec![NamedSource {
                 name: name.to_owned(),
                 text: text.to_owned(),
@@ -688,13 +741,16 @@ impl Host {
                 })
                 .collect(),
         };
-        let mut interface = Interface::read(text).map_err(fail)?;
+        let mut interface = Interface::read(text).map_err(in_text)?;
         let errors = interface.read_values(&*inner, at, source_limit(max_source_len));
         if !errors.is_empty() {
-            return Err(fail(errors));
+            return Err(in_text(errors));
         }
         let std = Rc::new(interface.std_sections(text));
-        let errors = interface.section_errors(name, text, &std, Rc::clone(&inner));
+        let (errors, warnings): (Vec<_>, Vec<_>) = interface
+            .section_diagnostics(name, text, &std, Rc::clone(&inner))
+            .into_iter()
+            .partition(|found| found.severity == crate::Severity::Error);
         if !errors.is_empty() {
             let newer = newer_writer(&interface.version);
             let items = errors
@@ -708,7 +764,7 @@ impl Host {
                     }
                 })
                 .collect();
-            return Err(fail(items));
+            return Err(in_text(items));
         }
         let mut host = interface.host(
             name,
@@ -720,7 +776,7 @@ impl Host {
             },
         );
         host.max_source_len = max_source_len;
-        Ok((host, interface.root()))
+        Ok((host, interface.root(), in_text(warnings)))
     }
 }
 
@@ -1342,9 +1398,10 @@ impl Interface {
     }
 
     /// Checks the sections of the interface `text` together, by importing
-    /// every module of it, and returns their errors with spans in `text`.
+    /// every module of it, and returns their errors, or their warnings when
+    /// there are none, with spans in `text`.
     /// `inner` reads every file that is no section.
-    fn section_errors(
+    fn section_diagnostics(
         &self,
         name: &str,
         text: &str,
@@ -1368,9 +1425,11 @@ impl Interface {
         root.editions = Edition::FIRST..=crate::edition::newest();
         root.entries = vec![PathBuf::from(PROBE_ROOT).join("probe.stav")];
         root.import_roots = vec![ImportRoot::new(PROBE_ROOT)];
-        let Err(errors) = crate::check(&probe, &root) else {
-            return Vec::new();
+        let found = match crate::check(&probe, &root) {
+            Ok(checked) => checked.warnings().clone(),
+            Err(errors) => errors,
         };
+        let failed = found.has_errors();
         let mut sections: BTreeSet<&str> = self
             .modules
             .iter()
@@ -1378,20 +1437,28 @@ impl Interface {
             .map(|section| section.path.as_str())
             .collect();
         sections.insert(name);
-        errors
+        found
             .items
             .iter()
-            .filter(|item| item.diagnostic.severity == crate::Severity::Error)
-            .map(|item| {
+            .filter(|item| (item.diagnostic.severity == crate::Severity::Error) == failed)
+            .filter_map(|item| {
                 let in_section = item
                     .file
-                    .and_then(|file| errors.files.get(file.index()))
+                    .and_then(|file| found.files.get(file.index()))
                     .is_some_and(|file| sections.contains(file.name.as_str()));
                 let span = match in_section {
                     true => item.diagnostic.span,
                     false => Span { start: 0, end: 0 },
                 };
-                Diagnostic::error(item.diagnostic.code, span, item.diagnostic.message.clone())
+                if failed {
+                    let message = item.diagnostic.message.clone();
+                    return Some(Diagnostic::error(item.diagnostic.code, span, message));
+                }
+                let mut warning = item.diagnostic.clone();
+                for label in &mut warning.labels {
+                    label.file = None;
+                }
+                in_section.then_some(warning)
             })
             .collect()
     }

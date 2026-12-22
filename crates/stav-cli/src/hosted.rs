@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{Diagnostic, Host, ImportRoot, Limits, RootSpec, Span};
+use stav::{Checked, Diagnostic, Diagnostics, Host, ImportRoot, Limits, RootSpec, Span};
 use stav_caps::DiskLoader;
 use stav_lsp::interface::{self, Named, NamingError, Reference, Site, Store};
 
@@ -60,8 +60,8 @@ fn report_naming(
 }
 
 /// Checks an entry file that is itself a host interface, which starts with
-/// `#! interface`, and reports its errors. Returns `None` for any other
-/// file.
+/// `#! interface`, and reports its errors and warnings. Returns `None` for
+/// any other file.
 ///
 /// # Errors
 ///
@@ -72,8 +72,11 @@ pub(crate) fn check_interface(entry: &Entry, emitter: &Emitter) -> io::Result<Op
     };
     let loader = DiskLoader { std_dir: None };
     let root = interface::import_root(&entry.path);
-    match interface::read_host_within(&entry.path, text, loader, &root, entry.max_len) {
-        Ok(_) => Ok(Some(Status::Success)),
+    match interface::check_host(&entry.path, text, loader, &root, entry.max_len) {
+        Ok(warnings) => {
+            emitter.diagnostics(&warnings)?;
+            Ok(Some(Status::Success))
+        }
         Err(errors) => {
             emitter.diagnostics(&errors)?;
             Ok(Some(Status::Failure))
@@ -146,7 +149,7 @@ pub(crate) fn check(
     let Some(checked) = check_root_within(host, root, entry.max_len, emitter)? else {
         return Ok(Status::Failure);
     };
-    emitter.diagnostics(checked.warnings())?;
+    emitter.diagnostics(&own_warnings(&checked))?;
     let Err(found) = checked.validate(&Limits::default()) else {
         return Ok(Status::Success);
     };
@@ -155,6 +158,18 @@ pub(crate) fn check(
         true => Status::Success,
         false => Status::Failure,
     })
+}
+
+/// Returns the warnings of a program that names a host interface, without
+/// those about code of the interface that does nothing. The author of the
+/// program cannot change that code, and a check of the interface itself
+/// reports them.
+fn own_warnings(checked: &Checked) -> Diagnostics {
+    let own = checked.warnings().iter().filter(|item| {
+        let in_interface = |file| checked.interface_section(file).is_some();
+        item.diagnostic.code != "W0116" || !item.file.is_some_and(in_interface)
+    });
+    checked.diagnostics(own.cloned())
 }
 
 /// Returns the host that the interface `named` describes, the root of the
