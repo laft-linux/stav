@@ -420,7 +420,7 @@ impl Eval<'_> {
         })
     }
 
-    /// Checks a supplied document field's refinements as the enclosing value is built.
+    /// Converts a supplied field and checks its refinements as the enclosing value is built.
     fn convert_field(
         &mut self,
         ty: TypeId,
@@ -430,9 +430,7 @@ impl Eval<'_> {
         input: Input,
     ) -> Result<Val, Failure> {
         let field = self.convert(ty, value, at, depth, input)?;
-        if matches!(input, Input::Document) {
-            self.refine(ty, &field, at).map_err(Stopped)?;
-        }
+        self.refine(ty, &field, at).map_err(Stopped)?;
         Ok(field)
     }
 
