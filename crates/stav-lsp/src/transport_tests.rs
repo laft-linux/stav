@@ -13,6 +13,7 @@ fn read_all(input: &str) -> Vec<String> {
             Incoming::Malformed => "malformed".to_owned(),
             Incoming::Framing(reason) => format!("framing: {reason}"),
             Incoming::Fetched(url, _) => format!("fetched: {url}"),
+            Incoming::Closed => "closed".to_owned(),
         });
     }
     found

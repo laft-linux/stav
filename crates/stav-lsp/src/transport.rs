@@ -21,6 +21,8 @@ pub(crate) enum Incoming {
     /// The download of a host interface ended, with whether the copy
     /// changed or why it failed.
     Fetched(String, Result<bool, String>),
+    /// The input ended or cannot be read, so no message follows.
+    Closed,
 }
 
 /// Reads framed messages, and skips to the next frame after a bad one.

@@ -4,6 +4,8 @@ mod support;
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use support::{fixture, stav};
@@ -54,6 +56,34 @@ fn lsp_fails_when_the_editor_exits_without_a_shutdown() {
     let dir = fixture("lsp_fails_when_the_editor_exits_without_a_shutdown", &[]);
     let transcript = stav(&dir, &["lsp"], &framed(&[INITIALIZE, EXIT]));
     assert!(transcript.starts_with("status: 1\n"), "{transcript}");
+}
+
+#[test]
+fn lsp_ends_when_its_input_is_closed_without_an_exit() {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_stav"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the server starts");
+    let mut input = server.stdin.take().expect("a pipe");
+    std::io::Write::write_all(&mut input, framed(&[INITIALIZE]).as_bytes())
+        .expect("the message is sent");
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.try_wait().expect("the server can be asked") {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            server.kill().expect("the server is stopped");
+            server.wait().expect("the server ends");
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let status = status.expect("the server ends by itself");
+    assert_eq!(status.code(), Some(1));
 }
 
 #[test]

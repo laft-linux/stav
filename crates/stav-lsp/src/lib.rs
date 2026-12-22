@@ -77,9 +77,12 @@ pub fn run(
         let mut reader = Reader::new(input);
         while let Ok(Some(incoming)) = reader.next() {
             if sender.send(incoming).is_err() {
-                break;
+                return;
             }
         }
+        // The server holds a sender for its downloads, so the end of this
+        // thread alone does not close the channel.
+        let _ = sender.send(Incoming::Closed);
     });
     let mut server = Server::new(options);
     let mut deadline: Option<Instant> = None;
@@ -116,7 +119,7 @@ pub fn run(
                 }
                 continue;
             }
-            None => return Ok(false),
+            Some(Incoming::Closed) | None => return Ok(false),
         };
         if message["method"] == "exit" {
             return Ok(server.is_shut_down());
