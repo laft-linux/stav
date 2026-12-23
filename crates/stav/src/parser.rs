@@ -39,9 +39,10 @@ mod items;
 use crate::ast::SourceFile;
 use crate::diagnostic::Diagnostic;
 use crate::lexer::lex_file;
+use crate::numbers::Numbers;
 use crate::span::Span;
 use crate::syntax::{Builder, NodeKind, SyntaxTree};
-use crate::token::{Token, TokenKind};
+use crate::token::{TokenKind, Tokens};
 
 /// The deepest nesting the parser accepts. Each nested expression,
 /// statement, type or pattern is a level, and so is each operator of a
@@ -95,8 +96,8 @@ impl Parsed {
 /// assert_eq!(block.kind().map(|t| t.text()), Some("service"));
 /// ```
 pub fn parse(source: &str) -> Parsed {
-    let (lexed, edition) = lex_file(source);
-    let mut parser = Parser::new(source, lexed.tokens);
+    let (tokens, mut diagnostics, edition) = lex_file(source);
+    let mut parser = Parser::new(source, tokens);
     parser.file();
     parser.drop_hints_for_bound_words();
     let Parser {
@@ -106,9 +107,8 @@ pub fn parse(source: &str) -> Parsed {
         lexical_help,
         ..
     } = parser;
-    tokens.pop();
+    tokens.drop_eof();
     let tree = builder.finish(source, tokens, edition);
-    let mut diagnostics = lexed.diagnostics;
     for diagnostic in &mut diagnostics {
         let start = diagnostic.span.start;
         if let Ok(i) = lexical_help.binary_search_by_key(&start, |(at, _)| *at) {
@@ -125,7 +125,7 @@ pub fn parse(source: &str) -> Parsed {
 pub(crate) struct Parser<'s> {
     source: &'s str,
     /// The tokens of the lexer, ending with [`TokenKind::Eof`].
-    tokens: Vec<Token>,
+    tokens: Tokens,
     layout: Layout,
     /// The index of the first token not yet in the tree. Only
     /// [`Parser::seek`] moves it, apart from [`Parser::flush`].
@@ -174,8 +174,8 @@ const OPERATOR_WORDS: [(&str, &str); 3] = [
 ];
 
 impl<'s> Parser<'s> {
-    fn new(source: &'s str, tokens: Vec<Token>) -> Self {
-        let layout = Layout::new(&tokens);
+    fn new(source: &'s str, tokens: Tokens) -> Self {
+        let layout = Layout::new(tokens.kinds());
         let limit = tokens.len() - 1;
         let mut parser = Self {
             source,
@@ -209,12 +209,12 @@ impl<'s> Parser<'s> {
         self.current = if self.next >= self.limit {
             TokenKind::Eof
         } else {
-            self.tokens[self.next].kind
+            self.tokens.kind(self.next)
         };
     }
 
     fn is_skipped(&self, index: usize) -> bool {
-        let kind = self.tokens[index].kind;
+        let kind = self.tokens.kind(index);
         kind.is_trivia() || (kind == TokenKind::Newline && self.layout.ignored[index])
     }
 
@@ -228,12 +228,12 @@ impl<'s> Parser<'s> {
         index
     }
 
-    /// Returns where the string or interpolation that starts at `pos` ends,
+    /// Returns where the string or interpolation that starts at `start` ends,
     /// capped at the limit. For a string start, that is the index one past
     /// its last token. For `#{`, it is the index of its `}`, or of the token
     /// that cut it off at the end of the line or file.
-    fn end_of_string(&self) -> usize {
-        self.layout.ends[self.pos].max(self.pos + 1).min(self.limit)
+    fn end_of_string(&self, start: usize) -> usize {
+        self.layout.ends.get(start).max(start + 1).min(self.limit)
     }
 
     fn nth_index(&self, n: usize) -> usize {
@@ -253,7 +253,7 @@ impl<'s> Parser<'s> {
         if index >= self.limit {
             TokenKind::Eof
         } else {
-            self.tokens[index].kind
+            self.tokens.kind(index)
         }
     }
 
@@ -271,44 +271,38 @@ impl<'s> Parser<'s> {
 
     fn text(&self, index: usize) -> &'s str {
         self.source
-            .get(self.tokens[index].span.range())
+            .get(self.tokens.span(index).range())
             .unwrap_or_default()
     }
 
     fn current_span(&self) -> Span {
-        self.tokens[self.next].span
+        self.tokens.span(self.next)
     }
 
     /// Adds the skipped tokens before the next visible token to the tree.
     fn flush(&mut self) {
-        for index in self.pos..self.next {
-            self.builder.token(index);
-        }
+        self.builder.tokens(self.pos..self.next);
         self.pos = self.next;
     }
 
     /// Adds the next visible token to the tree. A string start adds the
     /// whole string, so that its parts never reach the grammar.
     fn bump(&mut self) {
-        self.flush();
-        if self.pos >= self.limit {
-            return;
-        }
-        let end = if is_string_start(self.current) {
-            self.end_of_string()
+        let end = if self.next >= self.limit {
+            self.next
+        } else if is_string_start(self.current) {
+            self.end_of_string(self.next)
         } else {
-            self.pos + 1
+            self.next + 1
         };
-        for index in self.pos..end {
-            self.builder.token(index);
-        }
+        self.builder.tokens(self.pos..end);
         self.seek(end);
     }
 
     /// Adds the token at `pos` to the tree, whatever its kind.
     fn bump_raw(&mut self) {
         if self.pos < self.limit {
-            self.builder.token(self.pos);
+            self.builder.tokens(self.pos..self.pos + 1);
             self.seek(self.pos + 1);
         }
     }
@@ -336,8 +330,7 @@ impl<'s> Parser<'s> {
     }
 
     fn finish_node(&mut self) {
-        let empty_at = self.tokens[self.pos.min(self.tokens.len() - 1)].span.start;
-        self.builder.finish_node(&self.tokens, empty_at);
+        self.builder.finish_node(&self.tokens, self.pos);
     }
 
     /// Bumps the opening delimiter at the current position and returns its
@@ -353,13 +346,13 @@ impl<'s> Parser<'s> {
     /// the opener as unclosed.
     fn close(&mut self, opener: usize, closer: TokenKind) {
         if !self.eat(closer) {
-            let open = self.tokens[opener];
+            let (open, kind) = (self.tokens.span(opener), self.tokens.kind(opener));
             let close = closer_text(closer);
             if self.at(TokenKind::Eof) || self.closes_outer(self.current()) {
                 self.error(
                     "E0210",
-                    open.span,
-                    format!("unclosed `{}`", opener_text(open.kind)),
+                    open,
+                    format!("unclosed `{}`", opener_text(kind)),
                     Some(format!("add `{close}` to close it")),
                 );
             } else {
@@ -380,7 +373,7 @@ impl<'s> Parser<'s> {
         let outer = self.delims.len().saturating_sub(1);
         self.delims[..outer]
             .iter()
-            .any(|&index| self.tokens[index].kind == opener)
+            .any(|&index| self.tokens.kind(index) == opener)
     }
 
     /// Enters one level of nesting. Returns `false`, after reporting the
@@ -548,11 +541,11 @@ impl<'s> Parser<'s> {
     fn skip_newlines_before(&mut self, kinds: &[TokenKind]) {
         let mut index = self.next;
         let mut count = 0;
-        while index < self.limit && self.tokens[index].kind == TokenKind::Newline {
+        while index < self.limit && self.tokens.kind(index) == TokenKind::Newline {
             index = self.next_index(index + 1);
             count += 1;
         }
-        if count > 0 && index < self.limit && kinds.contains(&self.tokens[index].kind) {
+        if count > 0 && index < self.limit && kinds.contains(&self.tokens.kind(index)) {
             for _ in 0..count {
                 self.bump();
             }
@@ -664,7 +657,7 @@ impl<'s> Parser<'s> {
             )
         };
         let whole = end - start == 1
-            && matches!(self.tokens[start].kind, T::Ident | T::TrueKw | T::FalseKw)
+            && matches!(self.tokens.kind(start), T::Ident | T::TrueKw | T::FalseKw)
             && single(first)
             && self.nth(2) == T::Colon
             && single(self.nth(3))
@@ -694,19 +687,19 @@ impl<'s> Parser<'s> {
         help: Option<String>,
     ) {
         let index = self.real_next();
-        let token = self.tokens[index];
-        if token.kind == TokenKind::Error {
+        let span = self.tokens.span(index);
+        if self.tokens.kind(index) == TokenKind::Error {
             if !self.recovering
                 && self.text(index) == "?"
                 && let Some(help) = self.conditional_hint()
             {
-                self.lexical_help.push((token.span.start, help));
+                self.lexical_help.push((span.start, help));
             }
             self.recovering = true;
             return;
         }
         let found = self.describe(index);
-        self.error(code, token.span, message(found), help);
+        self.error(code, span, message(found), help);
     }
 
     /// Bumps a name, or reports that `what` was expected.
@@ -731,8 +724,7 @@ impl<'s> Parser<'s> {
 
     fn describe(&self, index: usize) -> String {
         use TokenKind as T;
-        let token = self.tokens[index];
-        match token.kind {
+        match self.tokens.kind(index) {
             T::Newline => "a line break".to_owned(),
             T::Eof => "the end of the file".to_owned(),
             T::StrStart | T::MStrStart | T::RawStrStart | T::RawMStrStart => "a string".to_owned(),
@@ -750,7 +742,7 @@ struct Layout {
     /// For the start of a string, the index one past its last token. For
     /// `#{`, the index of its `}`, or of the token before which it was cut
     /// off by the end of the line or file.
-    ends: Vec<usize>,
+    ends: Numbers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -774,11 +766,11 @@ impl Open {
 }
 
 impl Layout {
-    fn new(tokens: &[Token]) -> Self {
+    fn new(kinds: &[TokenKind]) -> Self {
         use TokenKind as T;
         let mut layout = Self {
-            ignored: vec![false; tokens.len()],
-            ends: vec![0; tokens.len()],
+            ignored: vec![false; kinds.len()],
+            ends: Numbers::zeros(kinds.len()),
         };
         // Each entry counts the open brackets of each kind from the nearest
         // string or interpolation up to and including it, so that a closer
@@ -788,8 +780,7 @@ impl Layout {
         let mut previous: Option<TokenKind> = None;
         let mut pending: Vec<usize> = Vec::new();
 
-        for (index, token) in tokens.iter().enumerate() {
-            let kind = token.kind;
+        for (index, &kind) in kinds.iter().enumerate() {
             if kind.is_trivia() {
                 continue;
             }
@@ -906,9 +897,9 @@ impl Layout {
     ) -> Option<Open> {
         let (open, _) = stack.pop()?;
         match open {
-            Open::Interp(start) => self.ends[start] = end,
+            Open::Interp(start) => self.ends.set(start, end),
             Open::Str { start, single_line } => {
-                self.ends[start] = end;
+                self.ends.set(start, end);
                 if single_line {
                     *single_line_strings -= 1;
                 }

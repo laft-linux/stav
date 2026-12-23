@@ -1,6 +1,7 @@
 //! Tokens produced by the lexer.
 
 use crate::edition::Edition;
+use crate::numbers::Numbers;
 use crate::span::Span;
 
 /// One token of source text: its kind and the exact bytes it covers.
@@ -21,6 +22,78 @@ impl Token {
     /// span is out of bounds or splits a character there.
     pub fn text(self, source: &str) -> &str {
         &source[self.span.range()]
+    }
+}
+
+/// The tokens of one text in source order. Each one ends where the next one
+/// starts, so only the starts are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tokens {
+    kinds: Vec<TokenKind>,
+    /// The start of every token and, once the list is ended, the end of the
+    /// last one.
+    starts: Numbers,
+}
+
+impl Tokens {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            kinds: Vec::with_capacity(capacity),
+            starts: Numbers::with_capacity(capacity),
+        }
+    }
+
+    pub(crate) fn push(&mut self, kind: TokenKind, start: usize) {
+        self.kinds.push(kind);
+        self.starts.push(start);
+    }
+
+    /// Adds the [`TokenKind::Eof`] of a text of `len` bytes, after which the
+    /// spans can be read.
+    pub(crate) fn end(&mut self, len: usize) {
+        self.push(TokenKind::Eof, len);
+        self.starts.push(len);
+    }
+
+    /// Removes the [`TokenKind::Eof`] that [`Tokens::end`] added.
+    pub(crate) fn drop_eof(&mut self) {
+        self.kinds.pop();
+        self.starts.pop();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    pub(crate) fn kinds(&self) -> &[TokenKind] {
+        &self.kinds
+    }
+
+    pub(crate) fn kind(&self, index: usize) -> TokenKind {
+        self.kinds[index]
+    }
+
+    pub(crate) fn start(&self, index: usize) -> usize {
+        self.starts.get(index)
+    }
+
+    pub(crate) fn span(&self, index: usize) -> Span {
+        Span {
+            start: self.starts.get(index),
+            end: self.starts.get(index + 1),
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = Token> {
+        let mut end = 0;
+        self.kinds.iter().enumerate().map(move |(index, &kind)| {
+            let start = end;
+            end = self.starts.get(index + 1);
+            Token {
+                kind,
+                span: Span { start, end },
+            }
+        })
     }
 }
 

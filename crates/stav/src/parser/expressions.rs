@@ -114,7 +114,7 @@ impl Parser<'_> {
         let operand = self.next;
         self.unary(no_struct);
         if minus && self.pos == operand + 1 && self.text(operand) == "9223372036854775808" {
-            let start = self.tokens[operand].span.start;
+            let start = self.tokens.start(operand);
             self.lexical_help.push((start, MINIMUM_INT_HELP.to_owned()));
         }
         self.finish_node();
@@ -181,14 +181,11 @@ impl Parser<'_> {
     /// lexer reads `with{...}` as one symbol word, so a space is required.
     fn with_brace(&self) -> bool {
         let next = self.nth_index(1);
-        let Some(token) = self.tokens.get(next) else {
-            return false;
-        };
-        if token.kind != T::LBrace {
+        if self.tokens.kind(next) != T::LBrace {
             return false;
         }
         let start = self.current_span().end;
-        let end = token.span.start;
+        let end = self.tokens.start(next);
         !self.source.get(start..end).unwrap_or("\n").contains('\n')
     }
 
@@ -280,11 +277,11 @@ impl Parser<'_> {
     /// it has one.
     pub(super) fn string(&mut self) -> Option<Span> {
         self.start_node(NodeKind::Str);
-        let end = self.end_of_string();
+        let end = self.end_of_string(self.pos);
         self.bump_raw();
         let mut interpolation = None;
         while self.pos < end {
-            if self.tokens[self.pos].kind == T::InterpStart {
+            if self.tokens.kind(self.pos) == T::InterpStart {
                 let span = self.interpolation();
                 interpolation.get_or_insert(span);
             } else {
@@ -298,9 +295,9 @@ impl Parser<'_> {
     /// Parses `#{ expression }` and returns its span.
     fn interpolation(&mut self) -> Span {
         self.start_node(NodeKind::Interp);
-        let start = self.tokens[self.pos].span.start;
-        let end = self.end_of_string();
-        let terminated = self.tokens[end].kind == T::InterpEnd;
+        let start = self.tokens.start(self.pos);
+        let end = self.end_of_string(self.pos);
+        let terminated = self.tokens.kind(end) == T::InterpEnd;
         self.bump_raw();
         // An interpolation cut off by the end of its line belongs to an
         // unterminated string, which the lexer reports.
@@ -330,7 +327,7 @@ impl Parser<'_> {
         self.finish_node();
         Span {
             start,
-            end: self.tokens[end].span.end,
+            end: self.tokens.span(end).end,
         }
     }
 

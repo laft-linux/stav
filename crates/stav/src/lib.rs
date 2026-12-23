@@ -80,6 +80,7 @@ mod interface;
 mod lexer;
 pub mod lock;
 pub mod manifest;
+mod numbers;
 pub mod packages;
 mod parser;
 mod record;

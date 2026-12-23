@@ -11,9 +11,9 @@ use std::cmp::Ordering;
 use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
-use crate::lexer::directive;
+use crate::lexer::{directive, lex_as};
 use crate::span::Span;
-use crate::token::{Token, TokenKind};
+use crate::token::{TokenKind, Tokens};
 
 /// An edition of the language that this release of Stav reads.
 ///
@@ -120,7 +120,7 @@ pub(crate) fn newest() -> Edition {
 )]
 pub fn edition(text: &str) -> Result<Edition, Diagnostic> {
     let header = header(text);
-    let tokens = crate::lex(text).tokens;
+    let tokens = lex_as(text, header.edition.unwrap_or(Edition::FIRST));
     let first = header
         .diagnostics
         .into_iter()
@@ -199,7 +199,7 @@ pub(crate) fn header(text: &str) -> Header {
 /// stands at or after `end`, the end of the leading lines.
 pub(crate) fn misplaced<'t>(
     text: &'t str,
-    tokens: &'t [Token],
+    tokens: &'t Tokens,
     end: usize,
 ) -> impl Iterator<Item = Diagnostic> + 't {
     tokens

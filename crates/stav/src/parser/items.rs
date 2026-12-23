@@ -90,10 +90,10 @@ impl Parser<'_> {
     /// Returns a hint when two slashes stand where a statement starts.
     fn comment_hint(&self) -> Option<String> {
         let slash = self.next;
-        self.tokens[slash..]
+        self.tokens.kinds()[slash..]
             .iter()
             .take(2)
-            .all(|token| token.kind == T::Slash)
+            .all(|&kind| kind == T::Slash)
             .then(|| "comments start with `#`".to_owned())
     }
 
@@ -108,11 +108,11 @@ impl Parser<'_> {
         let colon = self.next;
         let first = self.nth_index(1);
         let last = self.tokens.len() - 1;
-        let end = self.layout.ends[first].max(first + 1).min(last);
+        let end = self.layout.ends.get(first).max(first + 1).min(last);
         let next = self.next_index(end);
-        let key = &self.source[self.tokens[key].span.start..self.tokens[colon].span.start];
-        let value = &self.source[self.tokens[colon].span.end..self.tokens[end - 1].span.end];
-        let ends_line = matches!(self.tokens[next].kind, T::Newline | T::Eof);
+        let key = &self.source[self.tokens.start(key)..self.tokens.start(colon)];
+        let value = &self.source[self.tokens.span(colon).end..self.tokens.span(end - 1).end];
+        let ends_line = matches!(self.tokens.kind(next), T::Newline | T::Eof);
         if plain && ends_line && !value.contains('\n') && is_literal(value.trim_start()) {
             let (key, value) = (key.trim_end(), value.trim_start());
             Some(format!("write `{key} = {value}`"))
@@ -331,13 +331,13 @@ impl Parser<'_> {
         let mut index = self.nth_index(1);
         let mut depth = 0usize;
         while index < self.limit {
-            match self.tokens[index].kind {
+            match self.tokens.kind(index) {
                 T::LParen => depth += 1,
                 T::RParen => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
                         let next = self.next_index(index + 1);
-                        return next < self.limit && self.tokens[next].kind == T::Arrow;
+                        return next < self.limit && self.tokens.kind(next) == T::Arrow;
                     }
                 }
                 T::Eof => return false,
@@ -508,15 +508,14 @@ impl Parser<'_> {
             return;
         }
         let colon = self.next;
-        let before = self.tokens[colon.saturating_sub(1)];
-        let after = self.tokens[colon + 1];
-        if colon > 0 && is_name(before.kind) && is_name(after.kind) {
+        if colon > 0 && is_name(self.tokens.kind(colon - 1)) && is_name(self.tokens.kind(colon + 1))
+        {
             let (name, ty) = (self.text(colon - 1), self.text(colon + 1));
             self.soft_error(
                 "E0206",
                 Span {
-                    start: before.span.start,
-                    end: after.span.end,
+                    start: self.tokens.start(colon - 1),
+                    end: self.tokens.span(colon + 1).end,
                 },
                 format!("expected `name: Type`, found `{name}:{ty}` without a space"),
                 Some(format!("write `{name}: {ty}` with a space after `:`")),
@@ -635,7 +634,7 @@ impl Parser<'_> {
                 if context != Keyed::Statement {
                     self.soft_error(
                         "E0202",
-                        self.tokens[first].span,
+                        self.tokens.span(first),
                         "a block cannot appear inside a literal".to_owned(),
                         Some("write `key = { ... }` to set a nested value".to_owned()),
                     );
@@ -687,13 +686,13 @@ impl Parser<'_> {
     /// Returns whether a `{` follows the label at the current position.
     fn brace_after_label(&self) -> bool {
         let label = self.next;
-        let after = if is_string_start(self.tokens[label].kind) {
-            self.layout.ends[label]
+        let after = if is_string_start(self.tokens.kind(label)) {
+            self.layout.ends.get(label)
         } else {
             label + 1
         };
         let next = self.next_index(after);
-        next < self.limit && self.tokens[next].kind == T::LBrace
+        next < self.limit && self.tokens.kind(next) == T::LBrace
     }
 
     fn attr_key_interpolation(&mut self, span: Span) {

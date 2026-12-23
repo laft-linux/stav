@@ -38,7 +38,7 @@ use std::borrow::Cow;
 use crate::diagnostic::Diagnostic;
 use crate::edition::{self, Edition};
 use crate::span::Span;
-use crate::token::{Token, TokenKind};
+use crate::token::{Token, TokenKind, Tokens};
 
 pub(crate) const MAX_IDENT_LEN: usize = 255;
 
@@ -130,7 +130,11 @@ pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
 /// assert_eq!(text, source);
 /// ```
 pub fn lex(source: &str) -> Lexed {
-    lex_file(source).0
+    let (tokens, diagnostics, _) = lex_file(source);
+    Lexed {
+        tokens: tokens.iter().collect(),
+        diagnostics,
+    }
 }
 
 /// Lexes `source` under the edition that its `#! edition` directive
@@ -138,7 +142,7 @@ pub fn lex(source: &str) -> Lexed {
 /// the directive is repeated or cannot be read. The diagnostics of such a file are those
 /// of its directives alone, because the rest of its text may be written for
 /// an edition that this release does not read.
-pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
+pub(crate) fn lex_file(source: &str) -> (Tokens, Vec<Diagnostic>, Option<Edition>) {
     let header = edition::header(source);
     let lexer = finished(source, header.edition.unwrap_or(Edition::FIRST));
     let mut diagnostics = match header.edition {
@@ -148,16 +152,12 @@ pub(crate) fn lex_file(source: &str) -> (Lexed, Option<Edition>) {
     diagnostics.extend(header.diagnostics);
     diagnostics.extend(edition::misplaced(source, &lexer.tokens, header.end));
     diagnostics.sort_by_key(|d| d.span.start);
-    let lexed = Lexed {
-        tokens: lexer.tokens,
-        diagnostics,
-    };
-    (lexed, header.edition)
+    (lexer.tokens, diagnostics, header.edition)
 }
 
 /// Splits `source` into tokens as a file of `edition` reads it, whatever
 /// its own directive says.
-pub(crate) fn lex_as(source: &str, edition: Edition) -> Vec<Token> {
+pub(crate) fn lex_as(source: &str, edition: Edition) -> Tokens {
     finished(source, edition).tokens
 }
 
@@ -168,7 +168,7 @@ fn finished(source: &str, edition: Edition) -> Lexer<'_> {
         edition,
         bytes: source.as_bytes(),
         pos: 0,
-        tokens: Vec::new(),
+        tokens: Tokens::with_capacity(0),
         diagnostics: Vec::new(),
         modes: Vec::new(),
         single_line_from: None,
@@ -192,7 +192,7 @@ struct Lexer<'a> {
     edition: Edition,
     bytes: &'a [u8],
     pos: usize,
-    tokens: Vec<Token>,
+    tokens: Tokens,
     diagnostics: Vec<Diagnostic>,
     /// The strings and interpolations the lexer is inside of, innermost
     /// last. Nesting is tracked here rather than by recursion so that deeply
@@ -227,14 +227,14 @@ struct BlockLabels {
 }
 
 impl BlockLabels {
-    fn at_statement_boundary(&mut self, tokens: &[Token]) -> bool {
+    fn at_statement_boundary(&mut self, kinds: &[TokenKind]) -> bool {
         use TokenKind as T;
-        for token in &tokens[self.scanned..] {
-            if !token.kind.is_trivia() {
-                self.observe(token.kind);
+        for &kind in &kinds[self.scanned..] {
+            if !kind.is_trivia() {
+                self.observe(kind);
             }
         }
-        self.scanned = tokens.len();
+        self.scanned = kinds.len();
         self.scope.statements
             && self.scope.accepts_separator()
             && (self.newline || matches!(self.previous, None | Some(T::LBrace | T::Comma)))
@@ -470,11 +470,7 @@ impl<'a> Lexer<'a> {
             }
         }
         self.apply_layout_splits();
-        let end = self.bytes.len();
-        self.tokens.push(Token {
-            kind: TokenKind::Eof,
-            span: Span { start: end, end },
-        });
+        self.tokens.end(self.bytes.len());
     }
 
     fn lex_code(&mut self) {
@@ -495,7 +491,7 @@ impl<'a> Lexer<'a> {
             b'b' if self.at("b\"") || self.at("b64\"") => {
                 let base64 = next == Some(b'6');
                 let quote = start + if base64 { 3 } else { 1 };
-                if self.block_labels.at_statement_boundary(&self.tokens)
+                if self.block_labels.at_statement_boundary(self.tokens.kinds())
                     && self.block_label_at(quote)
                 {
                     return self.lex_word();
@@ -1310,29 +1306,19 @@ impl<'a> Lexer<'a> {
         }
         self.layout_splits.sort_unstable();
         let mut splits = self.layout_splits.iter().peekable();
-        let old = std::mem::take(&mut self.tokens);
-        self.tokens.reserve(old.len() + self.layout_splits.len());
-        for token in old {
-            let Span { start, end } = token.span;
-            let keep = match splits.peek() {
-                Some(&&(at, keep)) if at == start && token.kind == TokenKind::StrLayout => keep,
-                _ => {
-                    self.tokens.push(token);
-                    continue;
+        let len = self.tokens.len() + self.layout_splits.len();
+        let old = std::mem::replace(&mut self.tokens, Tokens::with_capacity(len + 2));
+        for (index, &kind) in old.kinds().iter().enumerate() {
+            let start = old.start(index);
+            match splits.next_if(|(at, _)| *at == start && kind == TokenKind::StrLayout) {
+                Some((_, keep)) => {
+                    if *keep > 0 {
+                        self.tokens.push(TokenKind::StrLayout, start);
+                    }
+                    self.tokens.push(TokenKind::StrText, start + keep);
                 }
-            };
-            splits.next();
-            let mid = start + keep;
-            if keep > 0 {
-                self.tokens.push(Token {
-                    kind: TokenKind::StrLayout,
-                    span: Span { start, end: mid },
-                });
+                None => self.tokens.push(kind, start),
             }
-            self.tokens.push(Token {
-                kind: TokenKind::StrText,
-                span: Span { start: mid, end },
-            });
         }
         debug_assert!(
             splits.next().is_none(),
@@ -1407,14 +1393,9 @@ impl<'a> Lexer<'a> {
         self.src.get(start..end).unwrap_or_default()
     }
 
+    /// Adds the token from `start`, where the last one ended, to `pos`.
     fn push(&mut self, kind: TokenKind, start: usize) {
-        self.tokens.push(Token {
-            kind,
-            span: Span {
-                start,
-                end: self.pos,
-            },
-        });
+        self.tokens.push(kind, start);
     }
 
     fn error(

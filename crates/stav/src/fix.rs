@@ -128,7 +128,7 @@ impl Moving {
                 self.edits.push((token.span(), string_literal(word)));
                 continue;
             }
-            let keyword = now.first().map_or(word, |t| t.text(word));
+            let keyword = now.iter().next().map_or(word, |t| t.text(word));
             let help = match token.kind() {
                 TokenKind::SymWord => format!(
                     "write the symbol with the constructor of its type, or as a string where its type takes one, so that edition {} reads it as edition {} does",

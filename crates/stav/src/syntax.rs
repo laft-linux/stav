@@ -11,10 +11,12 @@
 //! in the node they occur in.
 
 use std::fmt;
+use std::ops::Range;
 
 use crate::edition::Edition;
+use crate::numbers::Numbers;
 use crate::span::Span;
-use crate::token::{Token, TokenKind};
+use crate::token::{TokenKind, Tokens};
 
 /// The kind of a [`SyntaxNode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -168,26 +170,65 @@ pub struct SyntaxTree {
     /// The edition of the source, or `None` when its directive cannot be
     /// read.
     edition: Option<Edition>,
-    tokens: Vec<Token>,
-    token_parents: Vec<usize>,
-    nodes: Vec<NodeData>,
-    elements: Vec<Element>,
+    tokens: Tokens,
+    token_parents: Numbers,
+    nodes: Nodes,
+    /// The children of all nodes as [`Element`]s, those of one node next to
+    /// each other.
+    elements: Numbers,
     root: usize,
 }
 
+/// The nodes in the order in which they were finished, one list for each
+/// property.
 #[derive(Debug, Clone)]
-struct NodeData {
-    kind: NodeKind,
-    span: Span,
-    parent: Option<usize>,
-    first_child: usize,
-    child_count: usize,
+struct Nodes {
+    kinds: Vec<NodeKind>,
+    starts: Numbers,
+    ends: Numbers,
+    /// The parent of each node. The root, which has none, has its own index.
+    parents: Numbers,
+    /// Where the children of each node start among the elements. They end
+    /// where those of the next node start.
+    first_children: Numbers,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Element {
-    Node(usize),
-    Token(usize),
+impl Nodes {
+    fn start(&self, element: Element, tokens: &Tokens) -> usize {
+        match element.is_node() {
+            true => self.starts.get(element.index()),
+            false => tokens.start(element.index()),
+        }
+    }
+
+    fn end(&self, element: Element, tokens: &Tokens) -> usize {
+        match element.is_node() {
+            true => self.ends.get(element.index()),
+            false => tokens.start(element.index() + 1),
+        }
+    }
+}
+
+/// A child of a node as one number: twice its index, plus one for a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Element(usize);
+
+impl Element {
+    fn node(index: usize) -> Self {
+        Self(2 * index + 1)
+    }
+
+    fn token(index: usize) -> Self {
+        Self(2 * index)
+    }
+
+    fn is_node(self) -> bool {
+        self.0 % 2 == 1
+    }
+
+    fn index(self) -> usize {
+        self.0 / 2
+    }
 }
 
 impl SyntaxTree {
@@ -215,19 +256,31 @@ impl SyntaxTree {
     /// Returns the number of nodes in the tree. Node indexes run from zero
     /// up to this number, and the root has the largest index.
     pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.nodes.kinds.len()
     }
 
     /// Returns the node with the given index, as returned by
     /// [`SyntaxNode::index`].
     pub(crate) fn node(&self, index: usize) -> Option<SyntaxNode<'_>> {
-        (index < self.nodes.len()).then_some(SyntaxNode { tree: self, index })
+        (index < self.node_count()).then_some(SyntaxNode { tree: self, index })
     }
 
-    fn element(&self, element: Element) -> SyntaxElement<'_> {
-        match element {
-            Element::Node(index) => SyntaxElement::Node(SyntaxNode { tree: self, index }),
-            Element::Token(index) => SyntaxElement::Token(SyntaxToken { tree: self, index }),
+    /// Returns where the children of the node at `index` are among the
+    /// elements.
+    fn child_range(&self, index: usize) -> Range<usize> {
+        let end = match index == self.root {
+            true => self.elements.len(),
+            false => self.nodes.first_children.get(index + 1),
+        };
+        self.nodes.first_children.get(index)..end
+    }
+
+    fn element(&self, index: usize) -> SyntaxElement<'_> {
+        let element = Element(self.elements.get(index));
+        let index = element.index();
+        match element.is_node() {
+            true => SyntaxElement::Node(SyntaxNode { tree: self, index }),
+            false => SyntaxElement::Token(SyntaxToken { tree: self, index }),
         }
     }
 }
@@ -251,7 +304,7 @@ impl<'a> SyntaxNode<'a> {
 
     /// Returns what construct the node is.
     pub fn kind(self) -> NodeKind {
-        self.data().kind
+        self.tree.nodes.kinds[self.index]
     }
 
     /// Returns the deepest node whose span contains the byte `offset`,
@@ -288,7 +341,11 @@ impl<'a> SyntaxNode<'a> {
     /// to the end of its last token. A node without tokens has an empty span
     /// where it would have started.
     pub fn span(self) -> Span {
-        self.data().span
+        let nodes = &self.tree.nodes;
+        Span {
+            start: nodes.starts.get(self.index),
+            end: nodes.ends.get(self.index),
+        }
     }
 
     /// Returns the source text the node covers.
@@ -299,7 +356,10 @@ impl<'a> SyntaxNode<'a> {
     /// Returns the node that contains this one, or `None` for the root.
     pub fn parent(self) -> Option<SyntaxNode<'a>> {
         let tree = self.tree;
-        self.data().parent.map(|index| SyntaxNode { tree, index })
+        (self.index != tree.root).then(|| SyntaxNode {
+            tree,
+            index: tree.nodes.parents.get(self.index),
+        })
     }
 
     /// Returns the child nodes in source order, without tokens.
@@ -314,30 +374,32 @@ impl<'a> SyntaxNode<'a> {
     /// Returns the child nodes and tokens in source order.
     pub fn children_with_tokens(self) -> impl Iterator<Item = SyntaxElement<'a>> {
         let tree = self.tree;
-        let data = self.data();
-        tree.elements[data.first_child..data.first_child + data.child_count]
-            .iter()
-            .map(move |&element| tree.element(element))
+        tree.child_range(self.index)
+            .map(move |index| tree.element(index))
     }
 
     /// Returns the siblings before the node, the nearest first. Finding the
     /// node among its siblings takes time logarithmic in their number.
     pub(crate) fn preceding(self) -> impl Iterator<Item = SyntaxElement<'a>> {
         let tree = self.tree;
-        let siblings: &[Element] = match self.data().parent {
-            Some(parent) => {
-                let data = &tree.nodes[parent];
-                &tree.elements[data.first_child..data.first_child + data.child_count]
-            }
-            None => &[],
+        let siblings = match self.parent() {
+            Some(parent) => tree.child_range(parent.index),
+            None => 0..0,
         };
         let start = self.span().start;
-        let from = siblings.partition_point(|&e| tree.element(e).span().start < start);
-        let at = siblings[from..]
-            .iter()
-            .position(|&e| matches!(e, Element::Node(i) if i == self.index))
-            .map_or(0, |i| from + i);
-        siblings[..at].iter().rev().map(move |&e| tree.element(e))
+        let (mut from, mut to) = (siblings.start, siblings.end);
+        while from < to {
+            let middle = from.midpoint(to);
+            if tree.element(middle).span().start < start {
+                from = middle + 1;
+            } else {
+                to = middle;
+            }
+        }
+        let at = (from..siblings.end)
+            .find(|&i| tree.elements.get(i) == Element::node(self.index).0)
+            .unwrap_or(siblings.start);
+        (siblings.start..at).rev().map(move |i| tree.element(i))
     }
 
     /// Returns the index of the node in its tree. Every node of a tree has
@@ -345,10 +407,6 @@ impl<'a> SyntaxNode<'a> {
     /// produced them.
     pub fn index(self) -> usize {
         self.index
-    }
-
-    fn data(self) -> &'a NodeData {
-        &self.tree.nodes[self.index]
     }
 }
 
@@ -377,12 +435,12 @@ pub struct SyntaxToken<'a> {
 impl<'a> SyntaxToken<'a> {
     /// Returns what the token is.
     pub fn kind(self) -> TokenKind {
-        self.tree.tokens[self.index].kind
+        self.tree.tokens.kind(self.index)
     }
 
     /// Returns the bytes the token covers.
     pub fn span(self) -> Span {
-        self.tree.tokens[self.index].span
+        self.tree.tokens.span(self.index)
     }
 
     /// Returns the source text of the token.
@@ -394,7 +452,7 @@ impl<'a> SyntaxToken<'a> {
     pub fn parent(self) -> SyntaxNode<'a> {
         SyntaxNode {
             tree: self.tree,
-            index: self.tree.token_parents[self.index],
+            index: self.tree.token_parents.get(self.index),
         }
     }
 }
@@ -451,9 +509,9 @@ impl<'a> SyntaxElement<'a> {
 /// Children wait on a stack until the node that contains them is finished,
 /// then move into one contiguous run of `elements`.
 pub(crate) struct Builder {
-    nodes: Vec<NodeData>,
-    elements: Vec<Element>,
-    token_parents: Vec<usize>,
+    nodes: Nodes,
+    elements: Numbers,
+    token_parents: Numbers,
     pending: Vec<Element>,
     open: Vec<(NodeKind, usize)>,
 }
@@ -461,9 +519,15 @@ pub(crate) struct Builder {
 impl Builder {
     pub(crate) fn new(token_count: usize) -> Self {
         Self {
-            nodes: Vec::new(),
-            elements: Vec::with_capacity(token_count),
-            token_parents: vec![0; token_count],
+            nodes: Nodes {
+                kinds: Vec::new(),
+                starts: Numbers::with_capacity(0),
+                ends: Numbers::with_capacity(0),
+                parents: Numbers::with_capacity(0),
+                first_children: Numbers::with_capacity(0),
+            },
+            elements: Numbers::with_capacity(token_count + token_count / 2),
+            token_parents: Numbers::zeros(token_count),
             pending: Vec::new(),
             open: Vec::new(),
         }
@@ -483,50 +547,41 @@ impl Builder {
         self.open.push((kind, checkpoint.min(self.pending.len())));
     }
 
-    pub(crate) fn token(&mut self, index: usize) {
-        self.pending.push(Element::Token(index));
+    pub(crate) fn tokens(&mut self, indexes: Range<usize>) {
+        self.pending.extend(indexes.map(Element::token));
     }
 
     /// Finishes the innermost open node. `tokens` gives the spans of the
-    /// children, and `empty_at` is the offset of a node without tokens.
-    pub(crate) fn finish_node(&mut self, tokens: &[Token], empty_at: usize) {
+    /// children, and a node without any is empty at the start of the token
+    /// `next`.
+    pub(crate) fn finish_node(&mut self, tokens: &Tokens, next: usize) {
         let Some((kind, first)) = self.open.pop() else {
             return;
         };
-        let index = self.nodes.len();
-        let first_child = self.elements.len();
-        let mut span: Option<Span> = None;
-        for element in self.pending.drain(first..) {
-            let child_span = match element {
-                Element::Node(child) => {
-                    self.nodes[child].parent = Some(index);
-                    self.nodes[child].span
-                }
-                Element::Token(token) => {
-                    self.token_parents[token] = index;
-                    tokens[token].span
-                }
+        let nodes = &mut self.nodes;
+        let index = nodes.kinds.len();
+        let children = &self.pending[first..];
+        let start = children
+            .first()
+            .map_or_else(|| tokens.start(next), |&child| nodes.start(child, tokens));
+        let end = children
+            .last()
+            .map_or(start, |&child| nodes.end(child, tokens));
+        nodes.kinds.push(kind);
+        nodes.starts.push(start);
+        nodes.ends.push(end);
+        nodes.parents.push(index);
+        nodes.first_children.push(self.elements.len());
+        for child in children {
+            let parents = match child.is_node() {
+                true => &mut nodes.parents,
+                false => &mut self.token_parents,
             };
-            span = Some(match span {
-                Some(span) => Span {
-                    start: span.start,
-                    end: child_span.end,
-                },
-                None => child_span,
-            });
-            self.elements.push(element);
+            parents.set(child.index(), index);
+            self.elements.push(child.0);
         }
-        self.nodes.push(NodeData {
-            kind,
-            span: span.unwrap_or(Span {
-                start: empty_at,
-                end: empty_at,
-            }),
-            parent: None,
-            first_child,
-            child_count: self.elements.len() - first_child,
-        });
-        self.pending.push(Element::Node(index));
+        self.pending.truncate(first);
+        self.pending.push(Element::node(index));
     }
 
     /// Returns the tree. The last finished node becomes the root, and it
@@ -538,18 +593,17 @@ impl Builder {
     pub(crate) fn finish(
         mut self,
         source: &str,
-        tokens: Vec<Token>,
+        tokens: Tokens,
         edition: Option<Edition>,
     ) -> SyntaxTree {
         let root = self
             .nodes
+            .kinds
             .len()
             .checked_sub(1)
             .expect("the root node is finished before the tree");
-        self.nodes[root].span = Span {
-            start: 0,
-            end: source.len(),
-        };
+        self.nodes.starts.set(root, 0);
+        self.nodes.ends.set(root, source.len());
         SyntaxTree {
             root,
             source: source.into(),
