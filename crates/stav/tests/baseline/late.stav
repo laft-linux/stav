@@ -1,0 +1,47 @@
+#! select total
+#! select main.url main.port
+#! select servers
+#! select main.name total
+struct Server {
+  name: Str = "s#{self.port}"
+  port: Int where 1..=60000 = 80
+  url: Str = "http://#{self.name}:#{self.port}"
+  tags: List<Str> = []
+  check self.port != 81 : "not #{self.url}"
+}
+struct Root {
+  count: Int = 2
+  zero: Int = 0
+  main: Server = {}
+  servers: Map<Str, Server> = {} block server
+  total: Int = self.count * 10 + len(self.servers)
+  lost: Int = 0
+  words: List<Str> = []
+}
+
+let prefix = "p#{self.count}"
+let doubled: Int where ..=100 = self.count * 2 + 1
+fn port(n: Int) -> Int = 8000 + n
+
+count = default(3)
+count = 4
+lost = default(1 / self.zero)
+lost = 7
+main.name = "#{prefix}-#{self.total}"
+main.port = port(doubled)
+server web {
+  let stem: Str where nonEmpty = "#{self.name}/#{prefix}"
+  name = "web"
+  port = doubled + port(1)
+  tags = [stem, "#{stem}#{stem}", self.url]
+}
+for i in range(0, self_free(2)) {
+  let label = "n#{i}"
+  server "#{label}" {
+    port = 90 + i
+    tags = if i == 0 { [self.name, label] } else { [for t in ["a", "b"] -> t ++ label] }
+  }
+}
+words = [prefix, "#{doubled}"]
+words = let x = self.count, y = x + 1 in ["#{x * y}"]
+fn self_free(n: Int) -> Int = n

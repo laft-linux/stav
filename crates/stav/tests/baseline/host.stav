@@ -1,0 +1,27 @@
+#! host
+#! library
+#! call plain [2]
+#! call lists [3]
+#! call unsteady ["a"]
+#! call refused [0]
+#! call refused [1]
+#! call panicked [1]
+#! call priced [5]
+#! call priced [100000000]
+#! call tripped [1]
+#! call tripped_by_cost [1]
+#! call mapped [3]
+#! call bindings []
+#! call folded [3]
+import "host/app" as app
+fn plain(n: Int) -> Int = app.add(n, app.add(n * 2, 1)) + len(app.word(n))
+fn lists(n: Int) -> List<Str> = app.words(n) ++ [app.word(app.total([n, n])), toStr(app.pick(n) ?? 0)]
+fn unsteady(name: Str) -> Int = app.now() + app.read(name) + app.now() + app.read("#{name}#{app.now()}")
+fn refused(n: Int) -> Int = app.now() + app.refuse(n) + 1
+fn panicked(n: Int) -> Int = app.read("before") + app.panics(n)
+fn priced(n: Int) -> Int = app.priced(n) + 1
+fn tripped(n: Int) -> Int = app.now() + app.trips(n) + 1
+fn tripped_by_cost(n: Int) -> Int = 1 + app.trips_and_costs(n) + 1
+fn mapped(n: Int) -> List<Int> = map(range(0, n), app.priced) ++ [fold([1, 2], 0, app.add)]
+fn folded(n: Int) -> Int = fold(range(0, n), 0, fn(a, i) = a + (if app.flag(i) { app.now() } else { i }))
+fn bindings() -> List<Int> = [app.base, app.plain]

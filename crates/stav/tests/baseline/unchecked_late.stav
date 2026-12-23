@@ -1,0 +1,7 @@
+#! opaque Root.hidden
+#! select k
+#! select n
+struct Root { hidden: Int = 1, n: Int = 0, k: Int = 1 }
+fn reads(n: Int) -> Int = (Root {}).hidden + n
+n = reads(self.k)
+k = 2 + 3

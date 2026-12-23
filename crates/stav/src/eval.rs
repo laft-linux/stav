@@ -27,6 +27,8 @@ mod opaque;
 mod parse;
 mod pattern;
 mod possible;
+#[cfg(test)]
+mod recorder;
 pub(crate) mod val;
 mod validate;
 
@@ -1971,7 +1973,15 @@ impl<'c> Eval<'c> {
     /// Returns the calls and reads this evaluation made, and leaves an empty
     /// record behind.
     pub(crate) fn take_record(&mut self) -> Record {
+        #[cfg(test)]
+        self.note_spent();
         self.record.take_all()
+    }
+
+    /// Tells the counters for tests what this evaluation was charged.
+    #[cfg(test)]
+    pub(crate) fn note_spent(&self) {
+        crate::work::note_spent(self.steps, self.bytes);
     }
 
     /// Returns the value of every top-level `let` that was evaluated, for a
@@ -2079,3 +2089,7 @@ impl<'c> Eval<'c> {
 #[cfg(test)]
 #[path = "eval_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "eval/baseline_tests.rs"]
+mod baseline_tests;

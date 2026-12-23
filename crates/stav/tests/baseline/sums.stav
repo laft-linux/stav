@@ -1,0 +1,50 @@
+#! library
+#! call described []
+#! call sized ["abc"]
+#! call sized [""]
+#! call sized ["zz"]
+#! call total [["1", "2", "3"]]
+#! call total [["1", "x", "3"]]
+#! call inner [3]
+#! call literal ["two"]
+#! call literal ["other"]
+#! call optional [null]
+#! call optional [80]
+#! call optional [5]
+#! call nested [1]
+#! call nested [5]
+#! call guarded [3]
+#! call guarded [0]
+#! call reports [5]
+#! call decoded []
+#! call parsed ["{\"n\": 3, \"kind\": \"idle\"}"]
+#! call parsed ["{\"n\": 300}"]
+#! call parsed ["{"]
+type Kind = idle | busy(jobs: Int where 0..=9, note: Str = "n") | list(of: List<Kind2>, last: Option<Kind2>)
+type Kind2 = one | two(n: Int)
+struct Doc { n: Int where ..=60 = 1, kind: Kind = idle, extra: Map<Str, Data> = {} }
+fn describe(k: Kind) -> Str = match k {
+  idle => "idle"
+  busy(jobs = 0 | 1, ..) => "nearly"
+  busy(jobs, note = "n") if jobs > 5 => "very #{jobs}"
+  busy(jobs, note) => "#{note}#{jobs}"
+  list(of, last = two(n)) => "#{len(of)} then #{n}"
+  list(of, last = none) => "#{len(of)}"
+  list(..) => "one"
+}
+fn described() -> List<Str> =
+  let kinds: List<Kind> = [idle, busy(1), busy(jobs = 7), busy(3, note = "m"), list(of = [one, two(2)], last = two(3)), list([]), list([], one)] in map(kinds, describe)
+fn size(s: Str) -> Result<Int where ..=2, Str> = if s == "" { err("empty") } else { ok(len(s)) }
+fn sized(s: Str) -> Result<Int, Str> = ok((try size(s)) + (try size("z")) * 10)
+fn number(s: Str) -> Result<Int, Str> = match parseInt(s) { none => err("no number: #{s}"), n => ok(n) }
+fn total(xs: List<Str>) -> Result<Int, Str> =
+  fold(xs, ok(0), fn(acc: Result<Int, Str>, x: Str) -> Result<Int, Str> = ok((try acc) + (try number(x))))
+fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
+fn inner(n: Int) -> Option<List<Int>> = [(try half(n * 2)) + 1, (fn(m: Int) -> Option<Int> = (try half(m)) + 1)(n) ?? 9, try half(n + 1)]
+fn literal(s: Str) -> Int = match s { "one" => 1, "two" | "zwei" => 2, _ => len(s) }
+fn optional(n: Option<Int>) -> Str = match n { none => "no", 80 | 443 => "web", other => "port #{other}" }
+fn nested(n: Int) -> Int = match (match n { 1 => Kind2.two(n), _ => Kind2.one }) { two(n) => n + 1, one => match n { -1 => 0, m if m > 9 => 1, m => m } }
+fn guarded(n: Int) -> Int = match n { m if 6 / m == 2 => 1, m if 6 / m == 1 => 2, _ => 3 }
+fn reports(n: Int) -> List<Kind> = [busy(n), busy(n + n)]
+fn decoded() -> List<Result<Str, Str>> = [decodeUtf8(b"ab"), decodeUtf8(b"a\xff")]
+fn parsed(s: Str) -> Result<Doc, Str> = let d: Result<Doc, Str> = parseJson(s) in ok((try d) with { kind = busy(2) })

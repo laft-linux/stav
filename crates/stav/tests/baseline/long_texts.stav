@@ -1,0 +1,24 @@
+#! library
+#! call keyed ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+#! call compared ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefz"]
+#! call sorted ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+#! call searched ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+#! call matched ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+#! call converted ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+#! call selected ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+struct Named { name: Str = "none", length: Int = len(self.name) }
+type Kind = short | long(text: Str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef012345")
+fn keyed(s: Str) -> List<Int> =
+  let m = { "#{s}" = 1, a = 2 }, n = { for i in range(0, 2) -> "#{i}#{s}" = i }
+  in [m[s], m["#{s}"], n["1" ++ s], get(m, s) ?? 0, if hasKey(m, s) { 1 } else { 0 }, len(union(m, n))]
+fn compared(s: Str, t: Str) -> List<Bool> =
+  [s < t, s <= t, s > t, s >= t, s == t, s != s ++ "", [s] == [t]]
+fn sorted(s: Str) -> List<Str> =
+  sort([s ++ "b", s ++ "a"]) ++ sortBy(["2", "1"], fn(x) = s ++ x) ++ toList(toSet([s, s, "a"])) ++ unique([s, s])
+fn searched(s: Str) -> List<Bool> =
+  [contains(s, "f0"), startsWith(s, s), endsWith(s, "f"), contains([s, "a"], s), matches(s, "[0-9a-f]+")]
+fn matched(s: Str) -> Int = (match s { "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" => 1, "a" => 2, _ => 3 }) + (match Kind.long() { long(text) if text == s => 1, _ => 2 })
+fn converted(s: Str) -> List<Str> =
+  split(s, "f") ++ [replace(s, "f", "--"), upper(s), indent(s, 1), s[3..100], toJson([s]), join([s, s], s)]
+  ++ (captures(s, "(.*)f(.*)") ?? []) ++ [match decodeUtf8(encodeUtf8(s) ++ encodeUtf8(s)) { ok(value) => value, err(error) => error }]
+fn selected(s: Str) -> Named = (Named { name = s }) with { name = s ++ s }

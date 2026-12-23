@@ -1,0 +1,30 @@
+struct Service { exec: List<Str> = [], after: List<Str> = [], port: Int = 0 }
+struct Root {
+  packages: List<Str> = []
+  services: Map<Str, Service> = {} block service
+  ports: List<Int> = []
+  data: Data = none
+}
+fn unit(name: Str, port: Int = 1 + 1) -> Part<Service> = part {
+  let own = port * 2
+  after = [name]
+  exec = ["#{self.port}:#{own}"]
+  if own > 9 { port = own } else { port = default(port) }
+}
+fn many(n: Int) -> Part<Root> = part {
+  for i in range(0, n) {
+    service "s#{i}" { include unit("u#{i}", i) }
+    ports = [i]
+  }
+  include common
+  packages = [for i in range(0, n) -> "p#{i}"]
+}
+let common: Part<Root> = part { packages = ["common"] }
+include many(3)
+include many(3)
+include many(2)
+service s0 { include unit("u0", 0)
+  include unit("extra", port = 9) }
+services.s1.exec = force(["last"])
+data = { a = [1, 2.5, "x"], b = { c = none } }
+data = { b = { d = true } }

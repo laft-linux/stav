@@ -1,0 +1,9 @@
+#! host
+import "host/app" as app
+struct Root { n: Int = 1, m: Int = 0, xs: List<Int> = [] }
+if app.flag(1) {
+  m = (1 / 0) + 7
+}
+n = 1 + 2 * 3
+xs = [1, 2, 3, n_of(4)]
+fn n_of(n: Int) -> Int = n * 2

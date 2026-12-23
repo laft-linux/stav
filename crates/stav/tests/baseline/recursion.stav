@@ -1,0 +1,16 @@
+#! library
+#! script
+#! call fib [7]
+#! call down [30]
+#! call even [9]
+#! call depth [5]
+#! call bad [3]
+type Tree = leaf | node(left: Tree, value: Int, right: Tree)
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+fn down(n: Int) -> Int = if n == 0 { 0 } else { 1 + down(n - 1) }
+fn even(n: Int) -> Bool = if n == 0 { true } else { odd(n - 1) }
+fn odd(n: Int) -> Bool = n != 0 && even(n - 1)
+fn grow(n: Int) -> Tree = if n == 0 { leaf } else { node(leaf, n, grow(n - 1)) }
+fn sum(t: Tree) -> Int = match t { leaf => 0, node(left, value, right) => sum(left) + value + sum(right) }
+fn depth(n: Int) -> Int = sum(grow(n))
+fn bad(n: Int) -> Int = if n == 0 { 1 / n } else { bad(n - 1) + 1 }

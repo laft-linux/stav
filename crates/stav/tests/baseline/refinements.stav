@@ -1,0 +1,21 @@
+type Key = Str where nonEmpty && short
+type Port = Int where 1..=65535
+type Two = List<Port> where ..=2
+struct Item { ports: Two = [80], names: Map<Key, Port> = {}, check len(self.ports) != 1 || self.ports[0] != 99 : "port #{self.ports[0]}" }
+struct Root {
+  a: Item = {}
+  b: Map<Key, Item> = {} block item
+  c: Result<List<Key>, Str> = ok(["x"])
+  d: List<Above> = []
+  e: Float where 0.0..=1.0 = 0.25 * 2.0
+}
+type Above = Int where above(1 + 1)
+fn short(s: Str) -> Bool = len(s) < 6 && !matches(s, r"z+")
+fn above(n: Int, low: Int where 0..) -> Bool = n > low
+let wide: List<Int> = [1, 2]
+let narrow: List<Port> = wide
+let pair: Two = narrow
+a.ports = pair
+a.names = { "k#{len(wide)}" = 7, k = pair[0] }
+item one { ports = [for p in wide -> p + 3] }
+d = [3, 4]

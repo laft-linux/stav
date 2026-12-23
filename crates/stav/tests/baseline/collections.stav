@@ -1,0 +1,36 @@
+#! library
+#! call lists [[3, 1, 2, 3]]
+#! call sets [[3, 1, 2, 3]]
+#! call maps [{"b": 2, "a": 1}]
+#! call loops [[3, 1, 2, 3]]
+#! call indexed [[3, 1, 2], 1]
+#! call indexed [[3, 1, 2], 3]
+#! call keyed [{"b": 2, "a": 1}, "a"]
+#! call keyed [{"b": 2, "a": 1}, "c"]
+#! call twice ["k"]
+#! call named_twice [[1, 1]]
+#! call levels []
+#! call no_level ["none"]
+#! call many [3, 9]
+#! call many [9, 3]
+#! call nested [3]
+#! call appended [6]
+#! call joined [[1], [2, 3]]
+type Level = low | mid | high
+fn lists(xs: List<Int>) -> List<List<Int>> =
+  [xs, [], sort(xs), unique(xs), reverse(xs), xs[1..3], xs ++ [9], flatten([xs, [], xs]), [first(xs) ?? 0, last(xs) ?? 0, get(xs, 9) ?? 7, len(xs)]]
+fn sets(xs: List<Int>) -> List<Set<Int>> = [toSet(xs), [1, 1, 2], toSet([for x in toSet(xs) -> x / 2])]
+fn maps(m: Map<Str, Int>) -> List<Map<Str, Int>> =
+  [m, {}, { a = 1, "b c" = 2, "k#{len(m)}" = 3 }, union(m, { "a" = 7, "z" = 8 }), { for k, v in m if v > 1 -> "#{k}#{k}" = v + 1 }]
+fn loops(xs: List<Int>) -> List<Int> =
+  [for x in xs if x > 1 -> x * x] ++ [for i, x in xs -> i * x] ++ [for x in [for y in xs -> y + 1] -> x]
+fn indexed(xs: List<Int>, i: Int) -> Int = xs[i] + [10, 20, 30][i]
+fn keyed(m: Map<Str, Int>, k: Str) -> List<Int> = [get(m, k) ?? 0, if hasKey(m, k) { 1 } else { 0 }, len(keys(m)), m[k], values(m)[0]]
+fn twice(k: Str) -> Map<Str, Int> = { "#{k}" = 1, k = 1 / 1 }
+fn named_twice(xs: List<Int>) -> Map<Str, Int> = { for x in xs -> "k#{x}" = x }
+fn levels() -> Map<Level, Set<Level>> = { high = [low, high, low], low = [], "mid" = [mid] }
+fn no_level(k: Str) -> Map<Level, Int> = { "#{k}" = 1 + 1 }
+fn many(a: Int, b: Int) -> List<Int> = range(a, b)
+fn nested(n: Int) -> List<List<List<Int>>> = [for i in range(0, n) -> [for j in range(0, i) -> [for k in range(j, i) -> i * j + k]]]
+fn appended(n: Int) -> List<Int> = fold(range(0, n), [], fn(xs: List<Int>, i: Int) = xs ++ [i])
+fn joined(a: List<Int>, b: List<Int>) -> Bool = contains(a ++ b, 3) && contains(toSet(b), 2) && !contains("abc", "d")

@@ -1,0 +1,35 @@
+#! library
+#! call built [4]
+#! call built [13]
+#! call built [70]
+#! call updated [4]
+#! call updated [70]
+#! call read [{"n": 2}]
+#! call read [{"n": 2, "tags": ["a", ""]}]
+#! call punned [1, "x"]
+#! call optional [null]
+#! call optional [{"n": 5}]
+#! call paired [2]
+#! call same [2]
+#! call narrowed [3]
+#! call deep [9]
+struct Item {
+  n: Int where ..=60 = 1
+  name: Str = "item #{self.n}"
+  tags: List<Str where nonEmpty> = [self.name]
+  hidden secret: Int = self.n * 2
+  check self.n != 13 : "thirteen is #{self.name}"
+}
+struct Pair<A, B> { a: A, b: B }
+struct Tree { left: Option<Item>, right: Item = Item { n = 2 }, all: Map<Str, Item> = {} }
+fn built(n: Int) -> List<Item> = [Item {}, Item { n = n }, { n = n + 1, name = "x" }, Item { tags = [], n = n - 1 }]
+fn updated(n: Int) -> Item = Item { n = 2 } with { n = n, tags = ["t"] } with { name = "#{n}" }
+fn read(item: Item) -> List<Str> = [item.name, "#{item.n}"] ++ item.tags
+fn punned(n: Int, name: Str) -> Item = Item { n, name, tags = [name] }
+fn optional(item: Option<Item>) -> List<Int> = [item?.n ?? 7, (item ?? Item {}).n]
+fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> = Pair { a = p.b, b = p.a }
+fn pair<A, B>(a: A, b: B) -> Pair<A, B> = Pair { a, b }
+fn paired(n: Int) -> Pair<List<Str>, Pair<Int, Str>> = swap(pair(swap(pair("s", n)), ["t"]))
+fn same(n: Int) -> Bool = Item { n = n } == Item { n = n } && pair(n, [n]) != pair(n, [n, n])
+fn narrowed(n: Int) -> Pair<Int where 1..=2, Str> = let p: Pair<Int where 1..=2, Str> = pair(n, "p") in p with { b = "q" }
+fn deep(n: Int) -> Tree = Tree { left = { n = n }, all = { a = {}, "b#{n}" = Item { n = n } } }

@@ -1,0 +1,2 @@
+struct Root { zero: Int = 0, n: Int = 1, m: Int = 0 }
+n = let x = 1 / self.zero in 7

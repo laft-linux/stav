@@ -1,0 +1,26 @@
+#- file main.stav
+struct Item { name: Str = "?", first: Int = 0, second: Int = 0, words: List<Str> = [] }
+struct Other { second: Int = 0, words: List<Str> = [], first: Int = 0, name: Str = "!" }
+struct Root {
+  items: Map<Str, Item> = {} block item
+  other: Other = {}
+  base: Int = 4
+}
+let base: Int where ..=9 = self.base
+item a { include "./shared.stav" }
+item b {
+  include "./shared.stav"
+  name = "b#{base}"
+}
+other { include "./shared.stav" }
+#- file shared.stav
+import "./lib.stav" as lib
+let twice: Int where ..=90 = self.first * 2
+let word = "w#{twice}"
+first = lib.step(3)
+second = twice + 1
+words = [word, "#{word}#{twice}"]
+if lib.on { words = ["on"] }
+#- file lib.stav
+let on = 1 < 2
+fn step(n: Int) -> Int = n + 1

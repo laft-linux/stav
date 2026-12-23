@@ -1,0 +1,8 @@
+type Key = Str where nonEmpty && short
+type Port = Int where 1..=65535
+struct Item { ports: List<Port> = [80], names: Map<Key, Port> = {} }
+struct Root { a: Item = {}, b: Map<Key, Item> = {} block item, c: Int = 0 }
+fn short(s: Str) -> Bool = len(s) < 6
+a.ports = [for p in range(0, 3) -> p]
+item toolong { names = { "" = 1, "ok" = 0 } }
+c = 1 + 1

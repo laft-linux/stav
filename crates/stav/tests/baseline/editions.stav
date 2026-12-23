@@ -1,0 +1,14 @@
+#! library
+#! call here [-7, 2]
+#! call there [-7, 2]
+#! call both [-7, 2]
+#- file main.stav
+#! edition 2
+import "./first.stav" as first
+fn here(a: Int, b: Int) -> Int = a / b
+fn there(a: Int, b: Int) -> Int = first.divided(a, b)
+fn both(a: Int, b: Int) -> List<Int> = [a / b, first.divided(a, b), first.applied(fn(x: Int) = x / b, a)]
+#- file first.stav
+#! edition 1
+fn divided(a: Int, b: Int) -> Int = a / b
+fn applied(f: Fn(Int) -> Int, a: Int) -> Int = f(a) + a / 2

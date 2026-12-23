@@ -1,0 +1,7 @@
+struct Root { zs: List<Int> = [] }
+fn listed(xs: List<Int>) -> Part<Root> = part { zs = xs }
+let a = [for i in range(0, 40) -> i]
+let b = [for i in range(0, 40) -> i]
+include listed(a)
+include listed(b)
+zs = [len(a), len(b)]

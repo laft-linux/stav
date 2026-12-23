@@ -1,0 +1,34 @@
+#! library
+#! call greet ["ada", 3]
+#! call long ["0123456789012345678901234567890123456789012345678901234567890123", 3]
+#! call plain []
+#! call sliced ["a😀bcd", 1, 3]
+#! call sliced ["abc", 2, 1]
+#! call bytes ["héllo"]
+#! call shown [2.5]
+#! call same []
+#! call edited ["a.b..c", "."]
+#! call edited ["a.b", ""]
+#! call words ["Alpha beta\n\n gamma \n"]
+#! call found ["2026-11-30"]
+#! call found ["x"]
+#! call number ["42"]
+#! call number ["4x"]
+#! call by_pattern ["ab", "a("]
+type Level = low | high
+fn greet(name: Str, n: Int) -> Str = "#{name} has #{n} of #{n * 2}#{if n > 2 { "!" } else { "" }} \"\u{e9}\" \#{name}"
+fn long(s: Str, n: Int) -> Str = "#{s}#{s}" ++ join([for i in range(0, n) -> "#{i}:#{s}"], s)
+fn plain() -> List<Str> = ["", "a", r"\d#{x}", """
+  two
+    lines #{1 + 1}
+  """]
+fn sliced(s: Str, a: Int, b: Int) -> List<Str> = [s[a..b], s[..a], s[b..], s[..]]
+fn blob() -> Bytes = b"\x00\xffabc"
+fn bytes(s: Str) -> List<Bytes> = [blob(), blob() ++ b"", encodeUtf8(s), encodeUtf8(s)[1..3], blob()[2..]]
+fn shown(f: Float) -> Str = "#{f} #{true} #{Level.high} #{1.0 / 3.0} #{toInt(f)}"
+fn same() -> Bool = blob() == blob()
+fn edited(s: Str, sep: Str) -> List<Str> = split(s, sep) ++ [replace(s, sep, "::"), upper(s), lower(s), trim(s), trimEnd(s)]
+fn words(s: Str) -> List<Str> = lines(s) ++ [indent(s, 2), trim(s)] ++ [for w in split(s, " ") if nonEmpty(w) && startsWith(w, "A") || endsWith(w, "a") -> w]
+fn found(s: Str) -> Option<List<Str>> = captures(s, r"(\d+)-(\d+)-(\d+)")
+fn number(s: Str) -> Int = (parseInt(s) ?? -1) + len(s)
+fn by_pattern(s: Str, p: Str) -> Bool = matches(s, "ab?") && matches(s, "ab?") && matches(s, p)

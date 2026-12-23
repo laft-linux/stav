@@ -1,0 +1,6 @@
+#! opaque Root.hidden
+#! select k
+struct Root { hidden: Int = 1, n: Int = 0, k: Int = 1 }
+fn reads(n: Int) -> Int = (Root {}).hidden + n
+let f = reads
+n = f(1 / 0)

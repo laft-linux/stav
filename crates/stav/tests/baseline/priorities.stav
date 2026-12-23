@@ -1,0 +1,47 @@
+#! host
+#! symbol Pkg pkg words strings
+#! select weak
+#! select tags words
+struct User { groups: List<Ref<User>> = [], home: Path = ./home }
+struct Item { a: Int = 1, b: List<Int> = [], c: Str = "c#{self.a}" }
+type Kind = plain | rich(n: Int = 2, item: Item = { a = 4 })
+struct Root {
+  weak: Int = 0
+  strong: Int = 0
+  tags: Set<Str> = ["d"]
+  words: List<Str> = ["d"]
+  users: Map<Str, User> = {} block user
+  main: Item = {}
+  items: Map<Str, Item> = {} block item
+  kind: Kind = plain
+  hook: FnName<Fn(Int) -> Int> = twice
+  pkgs: List<Pkg> = [Bash]
+  nested: Map<Str, List<Int>> = {}
+  late: Int = self.weak + self.strong
+}
+fn twice(n: Int) -> Int = n * 2
+fn thrice(n: Int) -> Int = n * 3
+fn base(n: Int) -> Part<Root> = part {
+  weak = default(n)
+  strong = force(n * 2)
+  tags = ["b#{n}", "x"]
+  main = { b = [n] }
+  main.a = default(n)
+  kind = default(rich(item = Item { a = n }))
+  nested = { k = [n], "k#{n}" = [n + 1, n + 2] }
+}
+include base(3)
+weak = default(1 + 2)
+tags = remove("x")
+tags = ["y"]
+words = exact(["only", "words#{1 + 1}"])
+main.b = [2, 1 + 2]
+main.c = "set"
+items = { one = { a = 1 + 1, b = [1] }, "t#{1 + 1}" = { b = [2] } }
+item one { b = [self.a + 5] }
+kind = rich(n = twice(2))
+hook = thrice
+pkgs = [editor, pkg("Shell")]
+nested.k = [9]
+user root { groups = [root, "wheel"], home = ./a/b }
+user wheel { groups = remove("none") }

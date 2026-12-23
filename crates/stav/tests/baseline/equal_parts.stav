@@ -1,0 +1,20 @@
+struct Root { xs: List<Int> = [], ys: List<Int> = [], zs: List<Int> = [] }
+
+fn constant(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 5
+fn nothing() -> List<Int> = []
+fn folded(n: Int) -> Fn(Int) -> Int = fold(nothing(), fn(x: Int) = 5, fn(f: Fn(Int) -> Int, x: Int) = f)
+fn called(f: Fn(Int) -> Int) -> Part<Root> = part { xs = [f(1)] }
+fn again(f: Fn(Int) -> Int) -> Part<Root> = part { ys = [f(1)] }
+fn listed(xs: List<Int>, ys: List<Str>) -> Part<Root> = part { zs = xs }
+
+let shared = [for i in range(0, 40) -> i]
+let words = [for i in range(0, 9) -> "word #{i}"]
+
+include called(constant(1))
+include called(constant(2))
+include called(constant(2))
+include again(folded(1))
+include again(folded(2))
+include listed(shared, words)
+include listed(shared, words)
+include listed([for i in range(0, 40) -> i], [for i in range(0, 9) -> "word #{i}"])

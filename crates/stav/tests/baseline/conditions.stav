@@ -1,0 +1,19 @@
+#! library
+#! call pick [1]
+#! call pick [12]
+#! call pick [2000]
+#! call bound [4]
+#! call shadowed [4]
+#! call annotated [4]
+#! call annotated [0]
+#! call failing [1]
+#! call failing [0]
+#! call coalesced [3]
+#! call coalesced [null]
+fn pick(n: Int) -> Str = if n > 1000 { "large" } else if n > 10 { "medium" } else { "small" }
+fn bound(n: Int) -> Int = let a = n + 1, b = a * a, c = let a = b in a - 1 in if c > n { a + b + c } else { 0 }
+fn shadowed(n: Int) -> Int = let n = n + 1 in let n = n * 2 in (let n = n - 3 in n) + n
+fn annotated(n: Int) -> Int = let a: Int where 1..=9 = n, b: List<Int where 1..=9> = [a, n] in a + len(b)
+fn failing(n: Int) -> Int = let unused = if n == 0 { 1 / n } else { 2 } in (if n == 1 { 1 + 1 } else { 0 }) + 7 / (n - 1)
+fn missing() -> Option<Int> = none
+fn coalesced(n: Option<Int>) -> Int = (n ?? 1 + 1) + (n ?? (missing() ?? 5))

@@ -1,0 +1,25 @@
+#! library
+#! call ranges [[3, 1, 2], 2]
+#! call floats [3, 1.5]
+#! call floats [0, -0.5]
+#! call absolute [-9223372036854775808]
+#! call absolute [-4]
+#! call too_large [1e300]
+#! call required [2]
+#! call required [0]
+#! call documents ["{\"a\": 1, \"b\": [1, 2.5, null]}", "[t]\na = 1"]
+#! call documents ["{", "="]
+#! call typed_document ["{\"a\": 1, \"b\": [\"x\", \"x\"]}"]
+#! call typed_document ["{\"a\": 90}"]
+#! call typed_document ["{\"a\": \"x\"}"]
+struct Doc { a: Int where ..=60, b: Set<Str> = ["d"] }
+fn ranges(xs: List<Int>, n: Int) -> List<Int> =
+  [min(n, 3), max(n, 3), abs(-n)] ++ toList(toSet(xs)) ++ range(n, n + 2) ++ unique(xs ++ xs) ++ sort(xs)
+fn floats(n: Int, f: Float) -> List<Float> = [toFloat(n) / f, min(f, 0.0), max(f, 2.0), toFloat(abs(-n)), -f, 1.5 * f - f]
+fn absolute(n: Int) -> Int = abs(n)
+fn too_large(f: Float) -> Int = toInt(f)
+fn required(n: Int) -> Int = 1 + (if n > 1 { n } else { fail("needs more than #{n}") })
+fn documents(json: Str, toml: Str) -> List<Str> =
+  let a: Result<Data, Str> = parseJson(json), b: Result<Data, Str> = parseToml(toml) in [read(a), read(b)]
+fn read(r: Result<Data, Str>) -> Str = match r { ok(value) => toJson(value), err(error) => "failed: #{error}" }
+fn typed_document(json: Str) -> Result<Doc, Str> = let doc: Doc = try parseJson(json) in ok(doc with { b = ["n"] })

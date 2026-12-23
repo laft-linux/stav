@@ -563,6 +563,8 @@ impl Checked {
             } else {
                 (BTreeMap::new(), BTreeMap::new())
             };
+            #[cfg(test)]
+            eval.note_spent();
             (result, eval.errors, frozen, records)
         };
         match result {

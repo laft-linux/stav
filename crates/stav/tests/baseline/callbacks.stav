@@ -1,0 +1,34 @@
+#! library
+#! call folds [[3, 1, 2]]
+#! call each [[3, 1, 2]]
+#! call each [[]]
+#! call entries [{"b": 2, "a": 1}]
+#! call sorted [["bb", "a", "ccc"]]
+#! call early [[1, 0, 2]]
+#! call refined [[1, 2, 3]]
+#! call refined [[1, 20, 3]]
+#! call grown [4]
+#! call long_range [5]
+#! call chain [7]
+#! call captured [3]
+#! call kept [3]
+#! call returns [["1", "x"]]
+#! call records [4]
+fn step(a: Int, i: Int) -> Int = (a + i * 3) % 1000003
+fn folds(xs: List<Int>) -> List<Int> =
+  [fold(xs, 0, fn(a: Int, x: Int) = a * 10 + x), fold(xs, 1, step), fold(xs, 0, fn(a: Int, x: Int) = step(a, fold([x, a], 0, step)))]
+fn each(xs: List<Int>) -> List<List<Int>> =
+  [map(xs, fn(x) = x - 1), filter(xs, fn(x) = x != 1), if any(xs, fn(x) = x == 1) { [1] } else { [] }, if all(xs, fn(x) = x > 1) { [2] } else { [] }]
+fn entries(m: Map<Str, Int>) -> List<Map<Str, Int>> =
+  [mapValues(m, fn(k, v) = v + len(k)), filterMap(m, fn(k, v) = v > 1 && k != "z")]
+fn sorted(xs: List<Str>) -> List<List<Str>> = [sortBy(xs, fn(x) = len(x)), sortBy(xs, fn(x) = 0), sortBy(xs, fn(x) = x)]
+fn early(xs: List<Int>) -> List<Bool> = [any(xs, fn(x) = x == 1), all(xs, fn(x) = 6 / x == 6)]
+fn refined(xs: List<Int>) -> List<Int> = map(xs, fn(x: Int where ..=9) -> Int where 2.. = x + 1)
+fn grown(n: Int) -> Str = fold(range(0, n), "x", fn(s: Str, i: Int) = s ++ s ++ "#{i}")
+fn long_range(n: Int) -> Int = fold(range(0, n), 0, fn(a: Int, i: Int) = a + 1 / 0)
+fn chain(n: Int) -> Int = len(filter(map(range(0, n), fn(x) = x * 2), fn(x) = x % 3 == 0))
+fn captured(n: Int) -> List<Int> = let m = n * 2 in map(range(0, n), fn(x) = let k = x + m in fold([k, m], n, fn(a, b) = a + b * k))
+fn kept(n: Int) -> List<Int> = map(map(range(0, n), fn(x) = fn(y: Int) = x * 10 + y), fn(f: Fn(Int) -> Int) = f(n))
+fn returns(xs: List<Str>) -> List<Option<Int>> = map(xs, fn(x) -> Option<Int> = (try parseInt(x)) + 1)
+struct State { a: Int, b: List<Int> = [] }
+fn records(n: Int) -> State = fold(range(0, n), State { a = 0 }, fn(s, i) = s with { a = s.a + i, b = if i % 2 == 0 { s.b ++ [i] } else { s.b } })

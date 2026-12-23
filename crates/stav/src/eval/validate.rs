@@ -157,6 +157,8 @@ impl Checked {
             Ok(()) => None,
             Err(stop) => Some(eval.stop_diagnostic(stop)),
         };
+        #[cfg(test)]
+        eval.note_spent();
         let mut items = eval.errors;
         items.extend(stopped);
         if items.is_empty() {
