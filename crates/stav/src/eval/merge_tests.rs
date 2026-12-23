@@ -129,7 +129,8 @@ fn the_string_limit_bounds_the_json_text_of_a_shared_value() {
             string_bytes,
             ..Limits::default()
         };
-        measured(|| program.eval(&limits).map_err(|e| e.to_string()))
+        let (result, work) = measured(|| program.eval(&limits));
+        (result.map_err(|e| e.to_string()), work)
     };
     let (Ok(evaluated), _) = run(1 << 24) else {
         panic!("the text is short enough");

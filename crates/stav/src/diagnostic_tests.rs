@@ -68,3 +68,30 @@ fn offsets_past_the_end_render_at_the_last_position() {
     .to_string();
     assert!(rendered.contains("b.stav:2:1"), "{rendered}");
 }
+
+#[test]
+fn the_columns_of_errors_on_one_line_cost_no_more_than_its_length() {
+    let rendered = |count: usize| {
+        let mut errors = diagnostics(Vec::new());
+        errors.files[0].text = format!("ä\n{}", "é, ".repeat(count));
+        for i in 0..count {
+            let at = |i: usize| Span {
+                start: 3 + 4 * i,
+                end: 5 + 4 * i,
+            };
+            errors.items.push(FileDiagnostic {
+                file: Some(FileId::new(0)),
+                diagnostic: Diagnostic::error("E0302", at(i), "x").with_label(None, at(0), "y"),
+            });
+        }
+        crate::work::measured(|| errors.to_string())
+    };
+    let (_, short) = rendered(1000);
+    let (text, long) = rendered(4000);
+    assert!(long <= 5 * short, "{short} then {long}");
+    let lines = text.lines().filter(|line| line.starts_with("  --> "));
+    for (i, line) in lines.enumerate() {
+        assert_eq!(line, format!("  --> a.stav:2:{}", 3 * i + 1));
+    }
+    assert_eq!(text.matches("  label: a.stav:2:1: y").count(), 4000);
+}

@@ -285,10 +285,10 @@ impl Diagnostics {
     }
 
     /// Returns where `span` of `file` is, as `name:line:column`, with the
-    /// line starts of each file computed once into `starts`.
-    fn location(
-        &self,
-        starts: &mut BTreeMap<usize, Vec<usize>>,
+    /// marks of each file made once into `marks`.
+    fn location<'a>(
+        &'a self,
+        marks: &mut BTreeMap<usize, Marks<'a>>,
         file: Option<FileId>,
         span: Span,
     ) -> String {
@@ -297,37 +297,79 @@ impl Diagnostics {
         else {
             return format!("{}..{}", span.start, span.end);
         };
-        let starts = starts
+        let marks = marks
             .entry(index)
-            .or_insert_with(|| line_starts(&source.text));
-        let (line, column) = line_column(&source.text, starts, span.start);
+            .or_insert_with(|| Marks::new(&source.text));
+        let (line, column) = marks.line_column(span.start);
         format!("{}:{line}:{column}", source.name)
     }
 }
 
-/// Returns the byte offset at which each line of `text` starts.
-fn line_starts(text: &str) -> Vec<usize> {
-    std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect()
+/// The bytes between two marks of the number of characters before them.
+const MARKED: usize = 256;
+
+/// A text with what finds a line and a column in it without counting from
+/// the start of a line, which can hold thousands of errors.
+struct Marks<'a> {
+    text: &'a str,
+    /// The byte offset at which each line starts.
+    lines: Vec<usize>,
+    /// The number of characters that start before every [`MARKED`]th byte.
+    chars: Vec<usize>,
 }
 
-/// Returns the one-based line and column of `offset`, counting columns in
-/// characters, given the line starts of `text`.
-fn line_column(text: &str, starts: &[usize], offset: usize) -> (usize, usize) {
-    let offset = match text.is_char_boundary(offset.min(text.len())) {
-        true => offset.min(text.len()),
-        false => text.len(),
+impl<'a> Marks<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut chars = vec![0];
+        let mut before = 0;
+        for chunk in text.as_bytes().as_chunks::<MARKED>().0 {
+            before += char_starts(chunk);
+            chars.push(before);
+        }
+        let lines = text.match_indices('\n').map(|(i, _)| i + 1);
+        Self {
+            text,
+            lines: std::iter::once(0).chain(lines).collect(),
+            chars,
+        }
+    }
+
+    /// Returns the one-based line and column of `offset`, counting columns
+    /// in characters.
+    fn line_column(&self, offset: usize) -> (usize, usize) {
+        let offset = match self.text.is_char_boundary(offset) {
+            true => offset,
+            false => self.text.len(),
+        };
+        let line = self.lines.partition_point(|&start| start <= offset);
+        let start = self.lines[line - 1];
+        (
+            line,
+            self.chars_before(offset) - self.chars_before(start) + 1,
+        )
+    }
+
+    /// Returns the number of characters that start before `offset`.
+    fn chars_before(&self, offset: usize) -> usize {
+        let mark = offset / MARKED;
+        self.chars[mark] + char_starts(&self.text.as_bytes()[mark * MARKED..offset])
+    }
+}
+
+/// Returns how many characters of a text start in `bytes`, a part of it that
+/// may begin or end inside a character.
+fn char_starts(bytes: &[u8]) -> usize {
+    let starts = |byte: &&u8| {
+        #[cfg(test)]
+        crate::work::count();
+        **byte & 0xC0 != 0x80
     };
-    let line = starts.partition_point(|&start| start <= offset);
-    let start = starts[line - 1];
-    let column = text[start..offset].chars().count() + 1;
-    (line, column)
+    bytes.iter().filter(starts).count()
 }
 
 impl fmt::Display for Diagnostics {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut starts = BTreeMap::new();
+        let mut marks = BTreeMap::new();
         for item in &self.items {
             let d = &item.diagnostic;
             let kind = match d.severity {
@@ -336,14 +378,14 @@ impl fmt::Display for Diagnostics {
             };
             writeln!(f, "{kind}[{}]: {}", d.code, d.message)?;
             if item.file.is_some() {
-                writeln!(f, "  --> {}", self.location(&mut starts, item.file, d.span))?;
+                writeln!(f, "  --> {}", self.location(&mut marks, item.file, d.span))?;
             }
             for label in &d.labels {
                 let file = label.file.or(item.file);
                 writeln!(
                     f,
                     "  label: {}: {}",
-                    self.location(&mut starts, file, label.span),
+                    self.location(&mut marks, file, label.span),
                     label.message
                 )?;
             }
