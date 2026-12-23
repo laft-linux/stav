@@ -13,7 +13,7 @@ const NAME_LEN: usize = 64;
 
 /// The start of a binding without its name, which stands before an
 /// expression that is parsed alone.
-const BINDING: &str = "let x = ";
+pub(super) const BINDING: &str = "let x = ";
 
 /// A text that the user typed or loaded.
 pub(super) struct Text {

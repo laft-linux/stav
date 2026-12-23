@@ -5,7 +5,7 @@ mod support;
 
 use insta::assert_snapshot;
 
-use support::{fixture, stav};
+use support::{fixture, stav, stav_bytes};
 
 /// Runs `stav repl` with `args` and `script` in a directory named after
 /// the test.
@@ -234,19 +234,20 @@ fn repl_lists_its_commands() {
             &[],
             ":help\n:quit\n1 + 1\n",
         ),
-        @r#"
+        @"
     status: 0
     --- stdout
       <declaration>  struct, type, fn, import or let, kept for later lines
       <expression>   checked and evaluated, and its value printed
       # comment      a line whose first character is `#` is skipped
+      <blank line>   ends a construct that is not finished
       :help          this list
       :load <path>   adds the text of a file to the session, under the root directory
       :quit          ends the session, as the end of the input does
       :reset         forgets every declaration
       :show          prints the session
     --- stderr
-    "#
+    "
     );
 }
 
@@ -574,5 +575,89 @@ fn repl_reads_a_file_with_any_name() {
             "import \"./repl.stav\" as r\nr.n\n",
         ),
         "status: 0\n--- stdout\n4\n--- stderr\n"
+    );
+}
+
+#[test]
+fn repl_reads_a_construct_over_several_lines() {
+    assert_eq!(
+        run(
+            "repl_reads_a_construct_over_several_lines",
+            &[],
+            &[],
+            "fn sum(a: Int,\n  # The second one.\n  b: Int) -> Int =\n  a + b\nsum(1,\n2)\n\
+             1 +\n2\nif false { 1 }\nelse { 4 }\nlet list = [\n5,\n]\n",
+        ),
+        "status: 0\n--- stdout\n3\n3\n4\n[\n  5\n]\n--- stderr\n"
+    );
+}
+
+#[test]
+fn repl_keeps_every_line_of_a_multi_line_string() {
+    assert_eq!(
+        run(
+            "repl_keeps_every_line_of_a_multi_line_string",
+            &[],
+            &[],
+            "let s = \"\"\"\n  (\n\n  # two  \n  :quit #{[\n1][0]}\n  \"\"\"\n:show\n",
+        ),
+        "status: 0\n--- stdout\n\"(\\n\\n# two  \\n:quit 1\\n\"\n\
+         let s = \"\"\"\n  (\n\n  # two  \n  :quit #{[\n1][0]}\n  \"\"\"\n--- stderr\n"
+    );
+}
+
+#[test]
+fn repl_answers_before_it_reads_the_next_line() {
+    assert_snapshot!(run(
+        "repl_answers_before_it_reads_the_next_line",
+        &[],
+        &[],
+        "true\n&& false\n2\n",
+    ));
+}
+
+#[test]
+fn repl_ends_an_unfinished_construct_once() {
+    assert_snapshot!(run(
+        "repl_ends_an_unfinished_construct_once",
+        &[],
+        &[],
+        "1 +\n\n2\n(3 4\n5\n\"(\n6\nstruct P {\n  x: Int\n",
+    ));
+}
+
+#[test]
+fn repl_shows_the_line_of_an_error_in_a_construct() {
+    assert_snapshot!(run(
+        "repl_shows_the_line_of_an_error_in_a_construct",
+        &[],
+        &[],
+        "[1,\n  \"x\"]\nfn f(n: Int) -> Int =\n  n + m\n",
+    ));
+}
+
+#[test]
+fn repl_reads_lines_that_end_in_crlf() {
+    assert_eq!(
+        run(
+            "repl_reads_lines_that_end_in_crlf",
+            &[],
+            &[],
+            "let s = \"\"\"\r\n  a\r\n\r\n  b\r\n  \"\"\"\r\n\r\n1 +\r\n1\r\n:quit\r\n",
+        ),
+        "status: 0\n--- stdout\n\"a\\n\\nb\\n\"\n2\n--- stderr\n"
+    );
+}
+
+#[test]
+fn repl_goes_on_after_text_that_is_not_utf_8() {
+    let dir = fixture("repl_goes_on_after_text_that_is_not_utf_8", &[]);
+    let script = b"\"caf\xe9\"\n1\n\"\"\"\n  \xc3\xa9\xff\n  \"\"\"\n2\n# \xff\n3";
+    assert_eq!(
+        stav_bytes(&dir, &["repl"], script),
+        "status: 1\n--- stdout\n1\n2\n3\n--- stderr\n\
+         error: the input is not UTF-8 at 1:5\n\
+         error: the input is not UTF-8 at 2:4\n\
+         error: the input is not UTF-8 at 1:3\n"
     );
 }

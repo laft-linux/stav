@@ -548,18 +548,21 @@ A result that the format cannot express, such as a list printed as TOML, is repo
 
 ## `stav repl`
 
-`stav repl` reads one construct per line and keeps a session of the declarations it accepted. A line that starts with `struct`, `type`, `fn`, `import` or `let` is a declaration, and it joins the session when it checks. Every other line is an expression, which is checked and evaluated with the session in scope, and its value is printed. A line whose first character is `#` is a comment and is skipped. A line that does not check is reported and changes nothing, and neither does a declaration whose evaluation fails, such as `let n = 1 / 0`.
+`stav repl` reads one construct after another and keeps a session of the declarations it accepted. A construct that starts with `struct`, `type`, `fn`, `import` or `let` is a declaration, and it joins the session when it checks. Every other construct is an expression, which is checked and evaluated with the session in scope, and its value is printed. Between constructs, a line whose first character is `#` is a comment and is skipped. A construct that does not check is reported and changes nothing, and neither does a declaration whose evaluation fails, such as `let n = 1 / 0`.
 
 ```text
 $ stav repl
-stav repl, one construct per line, :help lists the commands
+stav repl, one construct at a time, :help lists the commands
 stav> struct Point { x: Int, y: Int }
 stav> let origin = Point { x = 0, y = 0 }
 {
   "x": 0,
   "y": 0
 }
-stav> fn scale(p: Point, n: Int) -> Point = p with { x = p.x * n, y = p.y * n }
+stav> fn scale(p: Point, n: Int) -> Point = p with {
+  ...   x = p.x * n
+  ...   y = p.y * n
+  ... }
 stav> scale(origin, 3)
 {
   "x": 0,
@@ -567,6 +570,10 @@ stav> scale(origin, 3)
 }
 stav> :quit
 ```
+
+A construct may take several lines. After each line, the parser decides whether the text is complete, and a complete construct runs at once. More lines are read while a delimiter or a multi-line string is open, after an operator, and while an `if` expression has no `else`. All lines are kept as they are typed. A blank line ends an unfinished construct outside a multi-line string, and so does the end of the input, and its errors are reported then. An error that no further line can repair is reported at once, and the next line starts a new construct.
+
+A complete line never waits for the next one. A file joins `true` and a next line `&& false`, but a session prints `true` and reports the second line. End the first line with the operator, or write parentheses around the expression.
 
 The session is a file in the root directory that exists only in memory, and every other file is read from disk, so `import` works as it does for `stav check`, standard modules come from `--std`, and the `stav.pkg.stav` of the root directory enables its packages. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
 
@@ -593,19 +600,19 @@ error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
 |---|---|
 | `-o json`, `--output json` | Prints pretty JSON. This is the default. |
 | `-o toml`, `-o yaml` | Prints the other formats, as `stav eval` does. |
-| `--fuel <STEPS>` | Sets the number of evaluation steps each line gets. |
-| `--memory <BYTES>` | Sets the total size in bytes of the values each line builds. |
+| `--fuel <STEPS>` | Sets the number of evaluation steps each construct gets. |
+| `--memory <BYTES>` | Sets the total size in bytes of the values each construct builds. |
 | `--profile <NAME>` | The profile the session is checked under. The default is `script`, which allows recursion between named functions. |
 | `--root-dir <DIR>` | The directory that imports and includes cannot leave. The default is the current directory. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
 
-An expression is checked as a top-level binding of the session, so its type is inferred as it is in a file. Its value is printed as a `Data` value, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later line uses it. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
+An expression is checked as a top-level binding of the session, so its type is inferred as it is in a file. Its value is printed as a `Data` value, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later construct uses it. Each construct evaluates the bindings of the session again, so they count towards its limits. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
 
-The session is a library, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or declare it again. One line holds one construct, so a definition that spans lines needs a file and `:load`.
+The session is a library, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or bind the new value to another name.
 
-With a terminal on standard input the command writes a banner and a `stav> ` prompt. With standard input from a pipe or a file it writes neither, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error.
+When standard input and standard output are a terminal, the command writes a banner, a `stav> ` prompt, and `  ... ` before each further line of a construct. Otherwise it writes none of them, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error. Lines may end in CRLF. Input that is not UTF-8 is reported, and the session goes on.
 
-The exit status is 0 when every line succeeded and 1 when any line was reported, including a `:load` of a file that cannot be read. It is 3 when the root directory cannot be read, which ends the command. `stav repl` has no host, so it has no host function and no capability, and a program that needs one uses the request model instead: see [requests as data](/guide/effects).
+The exit status is 0 when every construct succeeded and 1 when any was reported, including a `:load` of a file that cannot be read. It is 3 when the root directory cannot be read, which ends the command. `stav repl` has no host, so it has no host function and no capability, and a program that needs one uses the request model instead: see [requests as data](/guide/effects).
 
 ## `stav why`
 

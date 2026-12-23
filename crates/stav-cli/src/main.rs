@@ -103,7 +103,7 @@ enum Command {
     ///
     /// Converts a legacy `stav.lock` from JSON and preserves its pins.
     Fetch(fetch::FetchArgs),
-    /// Reads declarations and expressions one line at a time and prints
+    /// Reads declarations and expressions one at a time and prints
     /// the value of each expression.
     Repl(repl::ReplArgs),
     /// Runs the language server on standard input and output, for an

@@ -1,0 +1,20 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_shows_the_line_of_an_error_in_a_construct\", &[], &[],\n\"[1,\\n  \\\"x\\\"]\\nfn f(n: Int) -> Int =\\n  n + m\\n\",)"
+---
+status: 1
+--- stdout
+--- stderr
+error[E0401]: expected `Int`, found `Str`
+  ┌─ <repl>:2:3
+  │
+2 │   "x"]
+  │   ^^^
+
+error[E0302]: unknown name `m`
+  ┌─ <repl>:2:7
+  │
+2 │   n + m
+  │       ^
+  │
+  = help: did you mean `f` or `n`?

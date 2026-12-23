@@ -177,6 +177,93 @@ impl From<String> for Hint {
     }
 }
 
+/// What can follow the last line of a text, as [`ending`] finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// The text is complete, or it has an error that no further line can
+    /// repair.
+    Complete,
+    /// The text has an error at its end, and further lines can make it one
+    /// without a syntax error: a delimiter is open, an operator has no right
+    /// side, or an `if` expression has no `else`.
+    Open,
+    /// The text ends inside a multi-line string, where a blank line is a
+    /// part of the value.
+    InString,
+}
+
+/// Tokens that continue an expression or another construct on the next line,
+/// where the line feed before them is ignored.
+const CONTINUATIONS: [&str; 16] = [
+    "}", "]", ">", ",", "else", "in", "if", "->", "=>", "|", ".", "?.", "??", "&&", "||", "++",
+];
+
+/// Returns whether `source`, a text of whole lines, is unfinished, for a tool
+/// that reads a program line by line.
+///
+/// A complete text may still go on: after `true`, a next line `&& false` would
+/// belong to it in a file.
+///
+/// # Examples
+///
+/// ```
+/// use stav::{Ending, ending};
+///
+/// assert_eq!(ending("let n = 1 +"), Ending::Open);
+/// assert_eq!(ending("let n = 1 +\n  2"), Ending::Complete);
+/// assert_eq!(ending("let n = 1 + )"), Ending::Complete);
+/// assert_eq!(ending("let text = \"\"\"\n  # a line"), Ending::InString);
+/// ```
+pub fn ending(source: &str) -> Ending {
+    let text = format!("{source}\n");
+    let Some(parser) = unrefuted(&text) else {
+        return Ending::Complete;
+    };
+    let Some(Failure::At(index)) = parser.failure else {
+        return match parser.layout.open_strings {
+            0 => Ending::Complete,
+            _ => parser.open_ending(),
+        };
+    };
+    let continues = |token: &&str| {
+        let text = format!("{text}{token}");
+        unrefuted(&text).is_some_and(|parser| match parser.failure {
+            Some(Failure::At(index)) => parser.tokens.kind(index) == TokenKind::Eof,
+            _ => true,
+        })
+    };
+    match parser.tokens.kind(index) {
+        TokenKind::Eof => parser.open_ending(),
+        TokenKind::Newline if CONTINUATIONS.iter().any(continues) => Ending::Open,
+        _ => Ending::Complete,
+    }
+}
+
+/// Parses `source` and returns the parser, unless it found an error that no
+/// further text can repair.
+fn unrefuted(source: &str) -> Option<Parser<'_>> {
+    let (tokens, diagnostics, edition) = lex_file(source);
+    let mut parser = Parser::new(source, tokens);
+    // An open string is an error of the lexer, but the end of it can follow.
+    if edition.is_none() || diagnostics.len() != parser.layout.open_strings {
+        return None;
+    }
+    parser.file();
+    match parser.failure {
+        Some(Failure::Final) => None,
+        _ => Some(parser),
+    }
+}
+
+/// The first syntax error of a text.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+    /// The token at this index does not fit, and another one could.
+    At(usize),
+    /// Tokens that are read already are wrong.
+    Final,
+}
+
 pub(crate) struct Parser<'s> {
     source: &'s str,
     /// The tokens of the lexer, ending with [`TokenKind::Eof`].
@@ -196,6 +283,8 @@ pub(crate) struct Parser<'s> {
     diagnostics: Vec<Diagnostic>,
     /// The edits proposed for the diagnostics.
     proposals: Vec<Proposal>,
+    /// The first error, whether it was reported or not.
+    failure: Option<Failure>,
     /// Whether an error was reported since the last separator.
     recovering: bool,
     depth: usize,
@@ -245,6 +334,7 @@ impl<'s> Parser<'s> {
             limit,
             diagnostics: Vec::new(),
             proposals: Vec::new(),
+            failure: None,
             recovering: false,
             depth: 0,
             delims: Vec::new(),
@@ -450,6 +540,7 @@ impl<'s> Parser<'s> {
     }
 
     fn too_deep(&mut self) {
+        self.failure.get_or_insert(Failure::Final);
         self.error(
             "E0211",
             self.current_span(),
@@ -613,6 +704,8 @@ impl<'s> Parser<'s> {
     /// Reports an error that leaves the parser unsure of the structure.
     /// Errors are suppressed until the next separator.
     fn error(&mut self, code: &'static str, span: Span, message: String, help: Option<String>) {
+        let found = self.real_next();
+        self.failure.get_or_insert(Failure::At(found));
         if !self.recovering {
             self.diagnostics
                 .push(Diagnostic::error(code, span, message).with_optional_help(help));
@@ -629,6 +722,7 @@ impl<'s> Parser<'s> {
         message: String,
         help: Option<String>,
     ) {
+        self.failure.get_or_insert(Failure::Final);
         if !self.recovering {
             self.diagnostics
                 .push(Diagnostic::error(code, span, message).with_optional_help(help));
@@ -806,6 +900,14 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Returns how the text ends when more of it is missing.
+    fn open_ending(&self) -> Ending {
+        match self.layout.in_string {
+            true => Ending::InString,
+            false => Ending::Open,
+        }
+    }
+
     /// Returns the index of the next token the grammar would see without
     /// the limit, for describing what was found.
     fn real_next(&self) -> usize {
@@ -838,6 +940,11 @@ struct Layout {
     /// `#{`, the index of its `}`, or of the token before which it was cut
     /// off by the end of the line or file.
     ends: Numbers,
+    /// The number of strings that are open at the end of the text.
+    open_strings: usize,
+    /// Whether the end of the text is a part of the innermost of them, and
+    /// not of an interpolation.
+    in_string: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -866,6 +973,8 @@ impl Layout {
         let mut layout = Self {
             ignored: vec![false; kinds.len()],
             ends: Numbers::zeros(kinds.len()),
+            open_strings: 0,
+            in_string: false,
         };
         // Each entry counts the open brackets of each kind from the nearest
         // string or interpolation up to and including it, so that a closer
@@ -970,6 +1079,9 @@ impl Layout {
                     }
                 }
                 T::Eof => {
+                    let is_string = |(open, _): &_| matches!(open, Open::Str { .. });
+                    layout.open_strings = stack.iter().filter(|open| is_string(open)).count();
+                    layout.in_string = stack.last().is_some_and(is_string);
                     while layout
                         .pop(&mut stack, &mut single_line_strings, index)
                         .is_some()

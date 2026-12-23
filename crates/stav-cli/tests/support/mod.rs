@@ -28,6 +28,11 @@ pub(crate) fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
 /// Runs `stav` with `args` in `dir`, feeding `stdin`, and returns its exit
 /// status, standard output and standard error.
 pub(crate) fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
+    stav_bytes(dir, args, stdin.as_bytes())
+}
+
+/// Runs `stav` as [`stav`] does, with a standard input that may be no text.
+pub(crate) fn stav_bytes(dir: &Path, args: &[&str], stdin: &[u8]) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
         .args(args)
         .current_dir(dir)
@@ -43,7 +48,7 @@ pub(crate) fn stav(dir: &Path, args: &[&str], stdin: &str) -> String {
         .expect("the stav binary starts");
     if let Some(mut input) = child.stdin.take() {
         // A command that refuses its input stops reading it.
-        match input.write_all(stdin.as_bytes()) {
+        match input.write_all(stdin) {
             Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
             written => written.expect("the standard input of stav can be written"),
         }

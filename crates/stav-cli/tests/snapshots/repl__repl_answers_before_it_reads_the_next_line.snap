@@ -1,0 +1,14 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_answers_before_it_reads_the_next_line\", &[], &[],\n\"true\\n&& false\\n2\\n\",)"
+---
+status: 1
+--- stdout
+true
+2
+--- stderr
+error[E0210]: expected an expression, found `&&`
+  ┌─ <repl>:1:1
+  │
+1 │ && false
+  │ ^^

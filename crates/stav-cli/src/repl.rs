@@ -1,4 +1,4 @@
-//! `stav repl`: a session over a program typed a line at a time.
+//! `stav repl`: a session over a program typed a construct at a time.
 //!
 //! The session is a library that the command owns. Its text is the texts
 //! that checked, in the order they were typed or loaded, and it is read from
@@ -7,10 +7,11 @@
 //! the binding as `Data` gives its value. [`Program`] composes the text and
 //! moves every diagnostic back to the text that the user knows.
 
+mod input;
 mod program;
 
 use std::borrow::Cow;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use stav::{
@@ -18,6 +19,7 @@ use stav::{
     RootSpec, Signature, Value,
 };
 
+use self::input::{Input, Reader};
 use self::program::{Program, Text};
 use crate::Status;
 use crate::report::Emitter;
@@ -29,11 +31,8 @@ use crate::watch::Asked;
 /// session is a file of this name in its root directory.
 const SESSION: &str = "<repl>";
 
-/// The words a line may start with and be a declaration.
-const DECLARATIONS: [&str; 5] = ["struct", "type", "fn", "import", "let"];
-
-/// The commands a line may start with a colon and be.
-const HELP: &str = "  <declaration>  struct, type, fn, import or let, kept for later lines\n  <expression>   checked and evaluated, and its value printed\n  # comment      a line whose first character is `#` is skipped\n  :help          this list\n  :load <path>   adds the text of a file to the session, under the root directory\n  :quit          ends the session, as the end of the input does\n  :reset         forgets every declaration\n  :show          prints the session";
+/// What `:help` prints.
+const HELP: &str = "  <declaration>  struct, type, fn, import or let, kept for later lines\n  <expression>   checked and evaluated, and its value printed\n  # comment      a line whose first character is `#` is skipped\n  <blank line>   ends a construct that is not finished\n  :help          this list\n  :load <path>   adds the text of a file to the session, under the root directory\n  :quit          ends the session, as the end of the input does\n  :reset         forgets every declaration\n  :show          prints the session";
 
 /// The arguments of `repl`.
 #[derive(Debug, clap::Args)]
@@ -52,15 +51,15 @@ pub(crate) struct ReplArgs {
     /// The format the printed values are written in.
     #[arg(short, long, value_enum, default_value_t = Output::Json)]
     pub(crate) output: Output,
-    /// The number of evaluation steps each line gets.
+    /// The number of evaluation steps each construct gets.
     #[arg(long, value_name = "STEPS", default_value_t = Limits::default().steps)]
     pub(crate) fuel: u64,
-    /// The total size in bytes of the values each line builds.
+    /// The total size in bytes of the values each construct builds.
     #[arg(long, value_name = "BYTES", default_value_t = Limits::default().value_bytes)]
     pub(crate) memory: u64,
 }
 
-/// Runs the session, reading one construct per line from standard input.
+/// Runs the session, reading one construct after another from standard input.
 ///
 /// # Errors
 ///
@@ -96,25 +95,20 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
     if interactive {
         writeln!(
             io::stdout().lock(),
-            "stav repl, one construct per line, :help lists the commands"
+            "stav repl, one construct at a time, :help lists the commands"
         )?;
     }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    loop {
-        if interactive {
-            io::stdout().lock().write_all(b"stav> ")?;
-            io::stdout().lock().flush()?;
+    let mut reader = Reader::new(io::stdin().lock());
+    let prompt = |further| {
+        if !interactive {
+            return Ok(());
         }
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            break;
-        }
-        let line = line.trim_end();
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let flow = session.line(line, emitter)?;
+        let mut out = io::stdout().lock();
+        out.write_all(if further { b"  ... " } else { b"stav> " })?;
+        out.flush()
+    };
+    while let Some(input) = reader.next(prompt)? {
+        let flow = session.run(input, emitter)?;
         emitter.finish()?;
         if flow == Flow::Quit {
             break;
@@ -132,7 +126,7 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
 
 /// Why a program has no result.
 enum Failure {
-    /// Something the line cannot change has been reported.
+    /// Something the input cannot change has been reported.
     Reported,
     /// The program is wrong, and the caller reports why.
     Wrong(Diagnostics),
@@ -148,16 +142,16 @@ impl Failure {
     }
 }
 
-/// What a line asked the session to do.
+/// What an input asked the session to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
-    /// Read the next line.
+    /// Read the next input.
     Continue,
     /// End the session.
     Quit,
 }
 
-/// A session: the declarations it keeps and how it reads a line.
+/// A session: the declarations it keeps and how it runs an input.
 struct Session {
     /// The texts that checked, in the order they were typed or loaded.
     texts: Vec<Text>,
@@ -167,33 +161,31 @@ struct Session {
     explicit_root: Option<PathBuf>,
     /// The profile the session is checked under.
     profile: ProfileArg,
-    /// The limits of each line.
+    /// The limits of each input.
     limits: Limits,
     /// The directory that serves standard modules.
     std_dir: Option<PathBuf>,
     /// The format the values are printed in.
     output: Output,
-    /// Whether a line was reported.
+    /// Whether an input was reported.
     failed: bool,
 }
 
 impl Session {
-    /// Reads one line, which was trimmed of its trailing whitespace.
-    fn line(&mut self, line: &str, emitter: &Emitter) -> io::Result<Flow> {
-        if let Some(command) = line.strip_prefix(':') {
-            return self.command(command, emitter);
-        }
-        if line.split_whitespace().next() == Some("include") {
-            self.report(
-                "an `include` adds attributes to a root, and a session has no root; declare the value instead",
-            )?;
-            return Ok(Flow::Continue);
-        }
-        let text = Text::new(SESSION, line);
-        if is_declaration(line) {
-            self.declare(text, true, emitter)?;
-        } else {
-            self.value(&text, emitter)?;
+    /// Runs one input.
+    fn run(&mut self, input: Input, emitter: &Emitter) -> io::Result<Flow> {
+        match input {
+            Input::Command(line) => return self.command(line[1..].trim_end(), emitter),
+            Input::Declaration(text) if text.split_whitespace().next() == Some("include") => {
+                self.report(
+                    "an `include` adds attributes to a root, and a session has no root; declare the value instead",
+                )?;
+            }
+            Input::Declaration(text) => self.declare(Text::new(SESSION, text), true, emitter)?,
+            Input::Expression(text) => self.value(&Text::new(SESSION, text), emitter)?,
+            Input::Invalid(line, column) => {
+                self.report(&format!("the input is not UTF-8 at {line}:{column}"))?;
+            }
         }
         Ok(Flow::Continue)
     }
@@ -418,12 +410,6 @@ fn read_source(path: &Path, root: Option<&Path>, emitter: &Emitter) -> io::Resul
             SourceError::InvalidUtf8 => crate::read_error(path, &io::ErrorKind::InvalidData.into()),
             SourceError::Io(error) => crate::read_error(path, &error),
         })
-}
-
-/// Returns whether `line` is a declaration rather than an expression.
-fn is_declaration(line: &str) -> bool {
-    let first = line.split_whitespace().next().unwrap_or("");
-    DECLARATIONS.contains(&first)
 }
 
 /// The loader of a session: the file [`SESSION`] under the session's

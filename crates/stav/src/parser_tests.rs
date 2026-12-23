@@ -4,7 +4,7 @@ use insta::assert_snapshot;
 use proptest::prelude::*;
 
 use crate::ast::FileKind;
-use crate::{MAX_DEPTH, SyntaxElement, SyntaxNode, TokenKind, parse};
+use crate::{Ending, MAX_DEPTH, SyntaxElement, SyntaxNode, TokenKind, ending, parse};
 
 fn render(source: &str) -> String {
     let parsed = parse(source);
@@ -2456,6 +2456,116 @@ proptest! {
     ) {
         assert_valid_tree(&parts.concat());
     }
+
+    #[test]
+    fn more_text_repairs_no_text_that_ends_for_good(
+        parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..24),
+    ) {
+        assert_lines_end_as_they_can(&parts.concat());
+    }
+}
+
+/// Checks that no start of `source` ends for good with an error, when all of
+/// `source` has none.
+fn assert_lines_end_as_they_can(source: &str) {
+    if !parse(source).diagnostics.is_empty() {
+        return;
+    }
+    for (end, _) in source.match_indices('\n') {
+        let lines = &source[..end];
+        assert!(
+            ending(lines) != Ending::Complete || parse(lines).diagnostics.is_empty(),
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn the_lines_of_a_program_are_open_until_they_parse() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut dirs = vec![fixtures];
+    let mut programs = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|name| name == "stav")
+                && let Ok(source) = std::fs::read_to_string(&path)
+                && source.len() < 20_000
+            {
+                programs += 1;
+                assert_lines_end_as_they_can(&source);
+            }
+        }
+    }
+    assert!(programs > 100);
+}
+
+#[test]
+fn a_text_is_open_when_more_lines_can_complete_it() {
+    for source in [
+        "let x = 1 +",
+        "let x =",
+        "let x = [1, # one ]",
+        "struct P {",
+        "struct P {\n  x: Int\n",
+        "type T =",
+        "let x = f(1,\n\n",
+        "let x = if a { 1 }",
+        "let x = if a { 1 } # else",
+        "let x = if a {\n  1",
+        "let x = if a",
+        "let x = let a = 1",
+        "let x = [for i in xs",
+        "let x = xs[0",
+        "let x: Map<Str",
+        "let x = match a {\n  b",
+        "let x = \"\"\"\n  #{",
+        "let x = \"\"\"\n  #{f(\"}\",",
+        "let x = r#\"\"\"\n  \"\"\"\n  \"\"\"# ++",
+    ] {
+        assert_eq!(ending(source), Ending::Open, "{source}");
+    }
+    for source in [
+        "let x = \"\"\"",
+        "let x = \"\"\"\n  # a\n\n",
+        "let x = \"\"\"\n  #{a} b",
+        "let x = r#\"\"\"\n  \"\"\"",
+        "let x = f(\"\"\"\n  )",
+    ] {
+        assert_eq!(ending(source), Ending::InString, "{source}");
+    }
+}
+
+#[test]
+fn a_text_that_no_line_can_repair_is_complete() {
+    for source in [
+        "",
+        "let x = true",
+        "let x = \"(\"",
+        "let x = r\"\\\"",
+        "let x = 1 # {",
+        "let x = \"(",
+        "let x = \"#{f(",
+        "let x = )",
+        "let x = (1 2",
+        "let x = { a = 1 b",
+        "let x",
+        "struct P",
+        "struct p {",
+        "import \"./a.stav\"",
+        "fn f(x: Int)",
+        "let x = (1 @",
+        "let x = \"\"\"text",
+        "let x = (\"\"\"\n  #{a b",
+        "let x = { a\n",
+        "let x = f(a = 1, 2,",
+    ] {
+        assert_eq!(ending(source), Ending::Complete, "{source}");
+    }
+    let deep = format!("let x = {}", "(".repeat(MAX_DEPTH + 1));
+    assert_eq!(ending(&deep), Ending::Complete);
 }
 
 #[test]
