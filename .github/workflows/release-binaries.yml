@@ -39,6 +39,8 @@ jobs:
       TAG: ${{ inputs.tag }}
       TARGET: ${{ matrix.target }}
       ASSET: stav-${{ matrix.arch }}-linux.tar.xz
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+      CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
       - name: Checkout the release tag
