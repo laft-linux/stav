@@ -488,6 +488,54 @@ fn a_comparison_stops_at_the_step_limit() {
     }
 }
 
+/// The ways in which a program reads a string `s`, with how often it does.
+const READS: [(&str, u64); 11] = [
+    ("s == t", 1),
+    ("[s] == [t]", 1),
+    ("{ \"#{s}\" = 1 } == { \"#{t}\" = 1 }", 5),
+    ("s < t", 2),
+    ("contains([s], t)", 2),
+    ("contains(toSet([s]), t)", 2),
+    ("sort([s, t]) == []", 2),
+    ("unique([s, t]) == []", 2),
+    ("startsWith(s, \"b\")", 1),
+    ("matches(s, \"b\")", 1),
+    ("len(s) == 1", 1),
+];
+
+#[test]
+fn reading_a_string_costs_a_step_for_each_64_bytes() {
+    for (read, times) in READS {
+        let cost = |blocks: usize| {
+            let text = "x".repeat(64 * blocks);
+            let program = |rest: &str| {
+                fewest(&checked(&format!(
+                    "let s = \"{text}\"\nlet t = \"{text}\"\n{rest}"
+                )))
+            };
+            program(&format!("struct Root {{ r: Bool = {read} }}\n"))
+                - program("struct Root { r: Bool = true }\n")
+        };
+        assert_eq!(cost(9) - cost(1), 8 * times, "{read}");
+    }
+}
+
+#[test]
+fn a_refinement_costs_a_step_for_each_64_bytes_of_a_string() {
+    for refinement in ["matches(r\"x*\")", "1..", "nonEmpty"] {
+        let cost = |blocks: usize| {
+            let text = "x".repeat(64 * blocks);
+            let program = |ty: &str| {
+                fewest(&checked(&format!(
+                    "type Text = Str where {refinement}\nstruct Root {{ n: Int = 1 }}\nlet s: {ty} = \"{text}\"\n"
+                )))
+            };
+            program("Text") - program("Str")
+        };
+        assert_eq!(cost(9) - cost(1), 8, "{refinement}");
+    }
+}
+
 #[test]
 fn a_comparison_ends_at_the_first_difference() {
     let program = |first: i64| {

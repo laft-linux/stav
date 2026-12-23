@@ -761,6 +761,7 @@ impl<'c> Eval<'c> {
         declared_in: crate::check::FileId,
         at: SourceSpan,
     ) -> R<Option<String>> {
+        self.charge_texts([value], at)?;
         match predicate {
             Predicate::Range { .. } | Predicate::NonEmpty if matches!(value, Val::Unknown) => {
                 Ok(None)

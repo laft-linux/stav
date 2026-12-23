@@ -505,7 +505,7 @@ impl Val {
 
     /// Compares as [`Val::equals`] does, and calls `charge` with the steps of
     /// each piece of work before doing it: one for a pair of parts, and one
-    /// for each 64 bytes of two byte sequences of one length.
+    /// for each 64 bytes of two strings, keys or byte sequences of one length.
     pub(crate) fn try_equals<E>(
         &self,
         other: &Val,
@@ -519,7 +519,7 @@ impl Val {
                 (Val::Int(a), Val::Int(b)) => a == b,
                 #[allow(clippy::float_cmp, reason = "equality of values is exact")]
                 (Val::Float(a), Val::Float(b)) => a == b,
-                (Val::Str(a), Val::Str(b)) => a == b,
+                (Val::Str(a), Val::Str(b)) => same_text(a, b, charge)?,
                 (Val::Bytes(a), Val::Bytes(b)) => {
                     if a.len() != b.len() {
                         return Ok(false);
@@ -532,10 +532,16 @@ impl Val {
                     }
                     true
                 }
-                (Val::FnName(a), Val::FnName(b)) => a == b,
-                (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
-                (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
-                (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
+                (Val::FnName(a), Val::FnName(b)) => same_text(a, b, charge)?,
+                (Val::Path(a), Val::Path(b)) => {
+                    a.root == b.root && same_text(&a.rel, &b.rel, charge)?
+                }
+                (Val::Symbol(a), Val::Symbol(b)) => {
+                    a.ty == b.ty && same_text(&a.text, &b.text, charge)?
+                }
+                (Val::Ref(a), Val::Ref(b)) => {
+                    a.target == b.target && same_text(&a.label, &b.label, charge)?
+                }
                 (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
                     all_equal(&a.items, &b.items, charge)?
                 }
@@ -544,7 +550,11 @@ impl Val {
                         return Ok(false);
                     }
                     for ((k1, v1), (k2, v2)) in a.entries.iter().zip(&b.entries) {
-                        if !k1.equals(k2) || !v1.try_equals(v2, charge)? {
+                        let same = match (k1, k2) {
+                            (Val::Str(a), Val::Str(b)) => same_text(a, b, charge)?,
+                            _ => k1.equals(k2),
+                        };
+                        if !same || !v1.try_equals(v2, charge)? {
                             return Ok(false);
                         }
                     }
@@ -793,6 +803,18 @@ impl Val {
             }
         })
     }
+}
+
+fn same_text<E>(
+    a: &str,
+    b: &str,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    charge(a.len() as u64 / 64)?;
+    Ok(a == b)
 }
 
 fn all_equal<E>(

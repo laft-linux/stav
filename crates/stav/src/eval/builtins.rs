@@ -156,6 +156,7 @@ impl<'c> Eval<'c> {
                     }
                     keyed.push((key, item.clone()));
                 }
+                self.charge_texts(keyed.iter().map(|(key, _)| key), at)?;
                 self.sort_by(&mut keyed, at, |(a, _), (b, _)| a.order(b))?;
                 self.new_list(keyed.into_iter().map(|(_, item)| item).collect(), at)
             }
@@ -194,6 +195,7 @@ impl<'c> Eval<'c> {
         spans: &[SourceSpan],
         at: SourceSpan,
     ) -> R<Val> {
+        self.charge_texts(&values, at)?;
         let arg = |i: usize| values.get(i).cloned().unwrap_or(Val::None);
         let span = |i: usize| spans.get(i).copied().unwrap_or(at);
         let (a, b0, c0) = (arg(0), arg(1), arg(2));
@@ -349,7 +351,6 @@ impl<'c> Eval<'c> {
                         format!("`{pattern}` is not a valid regular expression"),
                     ));
                 };
-                self.charge(u64::try_from(s.len() / 64).unwrap_or(u64::MAX), at)?;
                 Ok(Val::Bool(regex.is_match(s)))
             }
             Builtin::Captures => {
@@ -363,7 +364,6 @@ impl<'c> Eval<'c> {
                         format!("`{pattern}` is not a valid regular expression"),
                     ));
                 };
-                self.charge(u64::try_from(s.len() / 64).unwrap_or(u64::MAX), at)?;
                 let Some(found) = regex.captures(s) else {
                     return Ok(Val::None);
                 };
@@ -433,11 +433,13 @@ impl<'c> Eval<'c> {
             }
             Builtin::Sort => {
                 let mut items = a.items().to_vec();
+                self.charge_texts(&items, at)?;
                 self.sort_by(&mut items, at, |a, b| a.order(b))?;
                 self.new_list(items, at)
             }
             Builtin::Unique => {
                 let items = a.items();
+                self.charge_texts(items, at)?;
                 let mut order: Vec<usize> = (0..items.len()).collect();
                 self.sort_by(&mut order, at, |x, y| {
                     items[*x].order(&items[*y]).then(x.cmp(y))

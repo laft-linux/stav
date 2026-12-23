@@ -79,8 +79,10 @@ pub struct Limits {
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
-    /// matched against one. Comparing two values costs a step per pair
-    /// of parts and one per 64 bytes of a byte sequence. A part that a value
+    /// that it gives to a built-in function, checks against a refinement,
+    /// sorts, orders or looks up in a map. Comparing two values costs a step
+    /// per pair of parts and one per 64 bytes of two strings, keys or byte
+    /// sequences of one length. A part that a value
     /// repeats counts at each place.
     /// Crossing the limit is `E0611`.
     pub steps: u64,
@@ -1636,8 +1638,28 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Charges for reading the strings among `values`, a step for each 64
+    /// bytes of each of them.
+    pub(crate) fn charge_texts<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Val>,
+        at: SourceSpan,
+    ) -> R<()> {
+        let steps = values
+            .into_iter()
+            .map(|value| match value {
+                Val::Str(text) | Val::FnName(text) => text.len(),
+                Val::Path(path) => path.rel.len(),
+                Val::Symbol(symbol) => symbol.text.len(),
+                Val::Ref(target) => target.label.len(),
+                _ => 0,
+            })
+            .fold(0u64, |steps, len| steps.saturating_add(len as u64 / 64));
+        self.charge(steps, at)
+    }
+
     /// Returns whether two values are equal. It charges a step for each pair
-    /// of parts it compares.
+    /// of parts it compares, and for their texts.
     pub(crate) fn equals(&mut self, lhs: &Val, rhs: &Val, at: SourceSpan) -> R<bool> {
         lhs.try_equals(rhs, &mut |steps| {
             self.check_cancelled(at)?;
@@ -1767,6 +1789,7 @@ impl<'c> Eval<'c> {
         if holds == Holds::Unknown {
             return Ok(Val::Unknown);
         }
+        self.charge_texts(&items, at)?;
         self.sort_by(&mut items, at, |a, b| a.order(b))?;
         self.dedup_sorted(&mut items, at)?;
         let (depth, size) = self.extent(&items, 0, at)?;
@@ -1781,6 +1804,7 @@ impl<'c> Eval<'c> {
 
     /// Builds a map from entries whose keys are distinct.
     pub(crate) fn new_map(&mut self, mut entries: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
+        self.charge_texts(entries.iter().map(|(key, _)| key), at)?;
         self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
         let (depth, size) = self.map_extent(&entries, at)?;
         self.collection(entries.len(), depth, at)?;

@@ -308,9 +308,10 @@ Evaluation counts one step for:
 - every part of a value that it splits into contributions to separate attributes, also when those contributions lose,
 - every part of a value that it checks against a type with a refinement, at each place that gives the value such a type,
 - every part of a value that it turns into another form, which happens to the output, to the arguments of a host function, to the result of a call from the host, to a top level value that calls from the host use and to the argument of `toJson`,
-- every pair of parts that it compares for equality, and every 64 bytes of two byte sequences of one length,
+- every pair of parts that it compares for equality, and every 64 bytes of two strings, keys or byte sequences of one length,
 - every `include` from one body to another that it follows to find the `default(...)` winners that an including body overrides, once from each body however many attributes have such winners, and every body it then tests at an attribute against the bodies that another winner's body includes ([merging](/reference/merging#defaults-through-include)),
-- every byte of every regular expression it compiles, and every 64 bytes of every string matched against one.
+- every byte of every regular expression it compiles,
+- every 64 bytes of every string that it gives to a built-in function, checks against a refinement, sorts, orders with `<` and its like, or looks up in a map.
 
 A part of a value is a field, an element, an entry or a scalar. A part that occurs at several places of a value counts at each of them. A small program can bind a value to a name and use it twice, then bind the result and use that twice, so a value can have far more parts than the program has expressions.
 

@@ -701,6 +701,7 @@ impl<'c> Eval<'c> {
             return Err(self.bug(cx.file, at.span, "an index is incomplete"));
         };
         let key = self.expr(cx, key)?;
+        self.charge_texts([&key], at)?;
         match (&base, &key) {
             (Val::Unknown, _) | (_, Val::Unknown) => Ok(Val::Unknown),
             (Val::List(list), Val::Int(i)) => usize::try_from(*i)
@@ -971,6 +972,12 @@ impl<'c> Eval<'c> {
             op == BinaryOp::Concat && matches!((&a, &b), (Val::List(_), Val::List(_)));
         if !concatenates && (a.holds_unknown() || b.holds_unknown()) {
             return Ok(Val::Unknown);
+        }
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
+        ) {
+            self.charge_texts([&a, &b], op_at)?;
         }
         match op {
             BinaryOp::Eq => Ok(Val::Bool(self.equals(&a, &b, op_at)?)),
