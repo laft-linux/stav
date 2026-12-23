@@ -1085,6 +1085,7 @@ impl<'c> Eval<'c> {
                 }
                 continue;
             };
+            self.allocate(name.len() as u64, cx.at(key.span()))?;
             if !keys.insert(name.clone()) {
                 return Err(self.fail(
                     cx.at(key.span()),
@@ -1437,6 +1438,13 @@ impl<'c> Eval<'c> {
             },
             _ => None,
         };
+        if let Some(Seg::Key(text)) = &label {
+            let at = SourceSpan {
+                file: body.file,
+                span: node.span(),
+            };
+            self.allocate(text.len() as u64, at)?;
+        }
         self.block_body(body, block, fact, label, out)
     }
 

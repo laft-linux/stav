@@ -941,7 +941,7 @@ fn a_reference_is_not_checked_against_an_interface_of_an_older_stav() {
     let root = &found.first().expect("the root has a value").1;
     for (checked, expected) in [(&current, 1), (&older, 0)] {
         let mut eval = start(checked);
-        eval.check_refs(root, None);
+        assert!(eval.check_refs(root, None).is_ok());
         assert_eq!(eval.errors.len(), expected);
     }
 }

@@ -711,3 +711,83 @@ fn a_type_name_that_the_output_does_not_hold_is_not_spelled_out() {
     let hidden = evaluated.value_at(&AttrPath::new(["k", "b"])).unwrap_err();
     assert!(hidden.to_string().contains("hidden field"), "{hidden}");
 }
+
+/// Returns the bytes that one more copy of `statement` counts.
+fn bytes_of_one_more(start: &str, statement: &str) -> u64 {
+    let cost = |times| {
+        fewest_bytes(&checked(&format!(
+            "{start}for i in range(0, {times}) {{\n{statement}\n}}\n"
+        )))
+    };
+    cost(4) - cost(3)
+}
+
+#[test]
+fn a_merge_of_data_counts_each_collection_it_reads() {
+    for (kind, value) in [
+        ("list", "range(0, 1000)"),
+        ("set", "toSet(range(0, 1000))"),
+        ("map", "{ for i in range(0, 1000) -> \"#{i}\" = i }"),
+    ] {
+        let start = format!("struct Root {{ x: Data }}\nlet v = {value}\n");
+        let bytes = bytes_of_one_more(&start, "x = v");
+        assert!(bytes >= 16 * 1000, "{bytes} bytes for a {kind}");
+        let mut limits = Limits::default();
+        limits.value_bytes = 1 << 20;
+        let program = |times| {
+            checked(&format!(
+                "{start}for i in range(0, {times}) {{\nx = v\n}}\n"
+            ))
+        };
+        assert!(program(1).eval(&limits).is_ok(), "{kind}");
+        let errors = program(100).eval(&limits).unwrap_err();
+        assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0612");
+    }
+}
+
+#[test]
+fn a_computed_key_counts_its_bytes_each_time() {
+    let items =
+        "struct Item { n: Int = 0 }\nstruct Root { items: Map<Str, Item> = {} block item }\n";
+    for statement in ["item \"#{k}\" {}", "items = { \"#{k}\" = {} }"] {
+        let cost = |len: usize| {
+            let start = format!("{items}let k = \"{}\"\n", "k".repeat(len));
+            bytes_of_one_more(&start, statement)
+        };
+        assert!(cost(1010) - cost(10) >= 1000, "{statement}");
+    }
+}
+
+#[test]
+fn a_parsed_variant_counts_the_name_of_its_type_first() {
+    let mut source = "type T0 = Int\n".to_owned();
+    for i in 1..=40 {
+        source.push_str(&format!("type T{i} = Result<T{0}, T{0}>\n", i - 1));
+    }
+    source.push_str("struct Root { r: Bool = true }\n");
+    source.push_str(
+        "let p: Result<T40, Str> = parseJson(\"{\\\"err\\\":{\\\"error\\\":\\\"\\\"}}\")\n",
+    );
+    let found = eval(&checked(&source), Limits::default().steps);
+    assert_eq!(found, Err(vec!["E0612"]));
+}
+
+#[test]
+fn only_a_reference_that_names_nothing_counts_its_path() {
+    let program = |label: &str| {
+        checked(&format!(
+            "struct Item {{ refs: List<Ref<Item>> = [] }}\n\
+             struct Root {{ items: Map<Str, Item> = {{}} block item }}\n\
+             item db {{}}\nitem \"{}\" {{\n refs = [for i in range(0, 100) -> {label}]\n}}\n",
+            "k".repeat(1000)
+        ))
+    };
+    let mut limits = Limits::default();
+    limits.value_bytes = fewest_bytes(&program("db")) + 10_000;
+    let errors = program("no").eval(&limits).unwrap_err();
+    let codes: Vec<_> = errors.iter().map(|e| e.diagnostic.code).collect();
+    assert_eq!(codes.last(), Some(&"E0612"), "{codes:?}");
+    assert!((2..12).contains(&codes.len()), "{codes:?}");
+    let errors = program("no").eval(&Limits::default()).unwrap_err();
+    assert_eq!(errors.iter().count(), 100);
+}

@@ -183,7 +183,7 @@ impl Eval<'_> {
         self.final_refinements(NodeId::ROOT)?;
         if let Some((_, root)) = found.first() {
             self.charge(self.size(root).parts, self.node_at(NodeId::ROOT))?;
-            self.check_refs(root, None);
+            self.check_refs(root, None)?;
         }
         Ok(())
     }

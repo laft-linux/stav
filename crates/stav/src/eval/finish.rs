@@ -49,7 +49,7 @@ impl<'c> Eval<'c> {
             self.charge_copy(root, self.node_at(NodeId::ROOT))?;
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
-            self.check_refs(root, Some(&value));
+            self.check_refs(root, Some(&value))?;
             self.collect_symbols(root, &mut Vec::new(), &mut symbols);
             return Ok((value, self.walk_spans(&[NodeId::ROOT]), symbols));
         }
@@ -129,6 +129,11 @@ impl<'c> Eval<'c> {
                 .iter()
                 .filter(|(path, _)| path.first() == Some(&seg))
                 .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let names = field.name.len() + field.key.as_ref().map_or(0, String::len);
+            self.hold(names as u64, self.root_span())?;
             let at_field = |want: fn(&End<'_>) -> bool| {
                 here.iter()
                     .find(|(path, end)| path.len() == 1 && want(end))
@@ -811,44 +816,101 @@ impl<'c> Eval<'c> {
     /// map of its struct nor an implicit target of the host. Without the
     /// public form of the root, as in a validation, it skips the references
     /// whose targets only the application knows.
-    pub(super) fn check_refs(&mut self, root: &Val, public: Option<&Value>) {
-        let mut targets: BTreeMap<StructId, Option<BTreeSet<String>>> = BTreeMap::new();
-        let mut refs = Vec::new();
-        self.collect_refs(root, &mut Vec::new(), &mut refs);
-        for (field, r) in refs {
-            let labels = targets
-                .entry(r.target)
-                .or_insert_with(|| self.target_labels(root, public, r.target));
-            let Some(labels) = labels else { continue };
-            if labels.contains(&r.label) {
-                continue;
+    pub(super) fn check_refs(&mut self, root: &Val, public: Option<&Value>) -> R<()> {
+        self.refs_inside(root, &mut Vec::new(), root, public, &mut BTreeMap::new())
+    }
+
+    /// Checks the references inside `value`, where `path` is its path inside
+    /// `root`. `targets` keeps the labels that a reference to each struct may
+    /// name.
+    fn refs_inside(
+        &mut self,
+        value: &Val,
+        path: &mut Vec<String>,
+        root: &Val,
+        public: Option<&Value>,
+        targets: &mut BTreeMap<StructId, Option<BTreeSet<String>>>,
+    ) -> R<()> {
+        let types = &self.c.types;
+        let mut nested = |key: Option<String>, item: &Val| {
+            let depth = path.len();
+            path.extend(key);
+            let checked = grow(|| self.refs_inside(item, path, root, public, targets));
+            path.truncate(depth);
+            checked
+        };
+        match value {
+            Val::Ref(r) => {
+                let labels = targets
+                    .entry(r.target)
+                    .or_insert_with(|| self.target_labels(root, public, r.target));
+                match labels {
+                    Some(labels) if !labels.contains(&r.label) => self.dangling(r, path, labels)?,
+                    _ => {}
+                }
             }
-            let (kind, name) = self.target_kind(r.target);
-            let help = did_you_mean(&r.label, labels.iter().map(String::as_str));
-            let subject = if field.is_empty() {
-                "a reference".to_owned()
-            } else {
-                format!("`{field}`")
-            };
-            let mut diagnostic = Diagnostic::error(
-                "E0802",
-                r.span,
-                format!(
-                    "{subject} refers to `{}`, which is not a declared `{kind}`",
-                    r.label
-                ),
-            )
-            .with_optional_help(help);
-            if kind != name {
-                diagnostic = diagnostic.with_note(format!(
-                    "references to `{name}` name the blocks of `{kind}`"
-                ));
+            Val::List(s) | Val::Set(s) => {
+                for item in &s.items {
+                    nested(None, item)?;
+                }
             }
-            self.errors.push(FileDiagnostic {
-                file: Some(r.file),
-                diagnostic,
-            });
+            Val::Map(m) => {
+                for (key, item) in &m.entries {
+                    nested(Some(key.text(types)), item)?;
+                }
+            }
+            Val::Struct(s) => {
+                for (f, item) in types.structure(s.id).fields.iter().zip(&s.fields) {
+                    nested(Some(f.name.clone()), item)?;
+                }
+            }
+            Val::Variant(v) => {
+                let variant = types.sum(v.sum).variants.get(v.index as usize);
+                let params = variant.and_then(|v| v.fields.as_ref());
+                for (p, item) in params.into_iter().flatten().zip(&v.fields) {
+                    nested(Some(p.name.clone()), item)?;
+                }
+            }
+            _ => {}
         }
+        Ok(())
+    }
+
+    /// Reports the reference `r` at `path`, which names none of `labels`. The
+    /// report counts as a copied part with the text of its path and label.
+    fn dangling(&mut self, r: &RefVal, path: &[String], labels: &BTreeSet<String>) -> R<()> {
+        let text = path.iter().map(String::len).sum::<usize>() + r.label.len();
+        let at = SourceSpan {
+            file: r.file,
+            span: r.span,
+        };
+        self.hold(Size::scalar(text as u64).bytes(), at)?;
+        let (kind, name) = self.target_kind(r.target);
+        let help = did_you_mean(&r.label, labels.iter().map(String::as_str));
+        let subject = if path.is_empty() {
+            "a reference".to_owned()
+        } else {
+            format!("`{}`", AttrPath::new(path.iter().cloned()))
+        };
+        let mut diagnostic = Diagnostic::error(
+            "E0802",
+            r.span,
+            format!(
+                "{subject} refers to `{}`, which is not a declared `{kind}`",
+                r.label
+            ),
+        )
+        .with_optional_help(help);
+        if kind != name {
+            diagnostic = diagnostic.with_note(format!(
+                "references to `{name}` name the blocks of `{kind}`"
+            ));
+        }
+        self.errors.push(FileDiagnostic {
+            file: Some(r.file),
+            diagnostic,
+        });
+        Ok(())
     }
 
     /// Returns the labels a reference to struct `target` may name, or `None`
@@ -913,60 +975,6 @@ impl<'c> Eval<'c> {
             }
         }
         (kind, name)
-    }
-
-    /// Collects the references inside `value` with the attribute path of
-    /// each, where `path` is the path of `value`.
-    fn collect_refs<'v>(
-        &self,
-        value: &'v Val,
-        path: &mut Vec<String>,
-        out: &mut Vec<(String, &'v RefVal)>,
-    ) {
-        let mut nested = |key: String, item: &'v Val, path: &mut Vec<String>| {
-            path.push(key);
-            grow(|| self.collect_refs(item, path, out));
-            path.pop();
-        };
-        match value {
-            Val::Ref(r) => {
-                let shown = if path.is_empty() {
-                    String::new()
-                } else {
-                    AttrPath::new(path.iter().cloned()).to_string()
-                };
-                out.push((shown, r));
-            }
-            Val::List(s) | Val::Set(s) => {
-                for item in &s.items {
-                    grow(|| self.collect_refs(item, path, out));
-                }
-            }
-            Val::Map(m) => {
-                for (key, item) in &m.entries {
-                    nested(key.text(&self.c.types), item, path);
-                }
-            }
-            Val::Struct(s) => {
-                let def = self.c.types.structure(s.id);
-                for (f, item) in def.fields.iter().zip(&s.fields) {
-                    nested(f.name.clone(), item, path);
-                }
-            }
-            Val::Variant(v) => {
-                let params = self
-                    .c
-                    .types
-                    .sum(v.sum)
-                    .variants
-                    .get(v.index as usize)
-                    .and_then(|v| v.fields.as_ref());
-                for (p, item) in params.into_iter().flatten().zip(&v.fields) {
-                    nested(p.name.clone(), item, path);
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Collects the symbols inside `value` with the path of the value

@@ -62,7 +62,7 @@ impl Eval<'_> {
         self.allocate(spent.bytes, at)?;
         self.charge(spent.values, at)?;
         let fits = self
-            .conform(parsed, document)
+            .conform(parsed, document, at)
             .map_err(Failure::Stopped)
             .and_then(|()| self.fits(parsed, document, at, Input::Document));
         if self.met_unknown_symbol() && !matches!(fits, Err(Failure::Stopped(_))) {
@@ -86,12 +86,12 @@ impl Eval<'_> {
     /// Prepares a decoded document for `fits` and `convert`: a variant
     /// with payload is written as an object with one entry, the way JSON
     /// output writes it, and becomes a variant again.
-    fn conform(&mut self, ty: TypeId, value: &mut Value) -> R<()> {
+    fn conform(&mut self, ty: TypeId, value: &mut Value, at: SourceSpan) -> R<()> {
         super::grow(|| {
             let types = &self.c.types;
             match (types.get(types.peel(ty)).clone(), &mut *value) {
                 (Type::Option(_), Value::None) => Ok(()),
-                (Type::Option(inner), _) => self.conform(inner, value),
+                (Type::Option(inner), _) => self.conform(inner, value, at),
                 #[allow(
                     clippy::cast_precision_loss,
                     reason = "document integers round to the nearest Float"
@@ -116,7 +116,7 @@ impl Eval<'_> {
                     };
                     for (key, item) in entries.iter_mut() {
                         if let Some(field) = fields.iter().find(|f| f.name == *key) {
-                            self.conform(field.ty, item)?;
+                            self.conform(field.ty, item, at)?;
                         }
                     }
                     let fields = match std::mem::replace(payload, Value::None) {
@@ -126,8 +126,10 @@ impl Eval<'_> {
                         } => entries,
                         _ => Vec::new(),
                     };
+                    let ty = &types.sum(s).name;
+                    self.hold(ty.len() as u64, at)?;
                     *value = Value::Variant {
-                        ty: types.sum(s).name.to_string(),
+                        ty: ty.to_string(),
                         name,
                         fields: Some(fields),
                     };
@@ -140,7 +142,7 @@ impl Eval<'_> {
                             if let Some(field) =
                                 def.fields.iter().find(|f| f.output_key() == Some(name))
                             {
-                                self.conform(field.ty, item)?;
+                                self.conform(field.ty, item, at)?;
                             }
                         }
                     }
@@ -148,13 +150,13 @@ impl Eval<'_> {
                 }
                 (Type::List(inner) | Type::Set(inner), Value::List(items) | Value::Set(items)) => {
                     for item in items {
-                        self.conform(inner, item)?;
+                        self.conform(inner, item, at)?;
                     }
                     Ok(())
                 }
                 (Type::Map(_, inner), Value::Map(entries)) => {
                     for (_, item) in entries.iter_mut() {
-                        self.conform(inner, item)?;
+                        self.conform(inner, item, at)?;
                     }
                     Ok(())
                 }

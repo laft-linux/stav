@@ -295,9 +295,11 @@ Terminating is not the same as finishing quickly. Nested folds can build a strin
 
 The size limit bounds the memory that an evaluation can take. It counts:
 
-- the bytes of every string and byte sequence that evaluation builds, and for every collection 128 bytes and 16 for each element, intermediate values included,
+- the bytes of every string and byte sequence that evaluation builds, and for every collection 128 bytes and 16 for each element, intermediate values and the maps, lists and sets that a merge of `Data` reads included,
 - 256 bytes for every part of a value that evaluation turns into another form, hidden fields included, and the bytes of the strings, byte sequences and keys in it and of the names of its types, fields and variants, where a type such as `Pair<Pair<Int>>` has its whole name,
-- 768 bytes for every contribution that a value splits into, also when it loses, 24 bytes for every step of its path and the bytes of its key.
+- 768 bytes for every contribution that a value splits into, also when it loses, 24 bytes for every step of its path and the bytes of its key,
+- the bytes of the label of a block and of the key of an entry each time a statement with it runs,
+- 256 bytes for every reference that names no declared block, and the bytes of its path and label.
 
 Evaluation counts one step for:
 

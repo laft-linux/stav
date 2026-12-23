@@ -2790,7 +2790,7 @@ impl<'c> Eval<'c> {
                     for (index, (value, id)) in values.iter().enumerate() {
                         self.loop_check(index, at)?;
                         let entries = self.entries(value);
-                        self.charge(u64::try_from(entries.len()).unwrap_or(u64::MAX), at)?;
+                        self.merged_items(entries.len(), at)?;
                         for (key, item) in entries {
                             grouped.entry(Key(key)).or_default().push((item, *id));
                         }
@@ -2804,23 +2804,28 @@ impl<'c> Eval<'c> {
                     }
                     self.new_map(entries, at)
                 }
-                1 => {
-                    let items = values
-                        .iter()
-                        .flat_map(|(v, _)| v.items().iter().cloned())
-                        .collect();
-                    self.new_list(items, at)
-                }
-                2 => {
-                    let items = values
-                        .iter()
-                        .flat_map(|(v, _)| v.items().iter().cloned())
-                        .collect();
-                    self.new_set(items, at)
+                1 | 2 => {
+                    let len = values.iter().map(|(v, _)| v.items().len()).sum();
+                    self.merged_items(len, at)?;
+                    let mut items = Vec::with_capacity(len);
+                    for (value, _) in &values {
+                        items.extend_from_slice(value.items());
+                    }
+                    match first {
+                        1 => self.new_list(items, at),
+                        _ => self.new_set(items, at),
+                    }
                 }
                 _ => self.scalar(n, keys, values, at),
             }
         })
+    }
+
+    /// Counts `len` elements or entries that a merge copies.
+    fn merged_items(&mut self, len: usize, at: SourceSpan) -> R<()> {
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
+        self.charge(len, at)?;
+        self.hold(super::collection_bytes(len), at)
     }
 
     /// Returns the entries of a map, or the fields of a struct keyed by

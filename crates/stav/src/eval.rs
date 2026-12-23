@@ -102,6 +102,11 @@ pub struct Limits {
     /// for its fields and map entries. Each counts 768 bytes, 24 for each step
     /// of its path and the bytes of its key, also when it loses.
     ///
+    /// The maps, lists and sets that a merge of `Data` reads count as
+    /// collections, and the label of a block and the key of an entry count
+    /// each time their statement runs. A reference that names no declared block
+    /// counts 256 bytes and the bytes of its path and label.
+    ///
     /// This bounds the memory that an evaluation can take. Crossing it is
     /// `E0612`.
     pub value_bytes: u64,
