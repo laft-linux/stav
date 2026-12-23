@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::check::FileId;
 use crate::span::Span;
@@ -132,7 +133,8 @@ pub struct FileDiagnostic {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NamedSource {
     pub(crate) name: String,
-    pub(crate) text: String,
+    /// The text, which a checked program shares with its syntax tree.
+    pub(crate) text: Arc<str>,
     /// Which section of a host interface the file is.
     pub(crate) section: Option<InterfaceSection>,
 }
@@ -174,7 +176,7 @@ impl Diagnostics {
         Self {
             files: vec![NamedSource {
                 name,
-                text: text.to_owned(),
+                text: text.into(),
                 section: None,
             }],
             items: vec![FileDiagnostic {
@@ -281,7 +283,7 @@ impl Diagnostics {
 
     /// Returns the source text of a file.
     pub fn source(&self, file: FileId) -> Option<&str> {
-        self.files.get(file.index()).map(|f| f.text.as_str())
+        self.files.get(file.index()).map(|f| &*f.text)
     }
 
     /// Returns where `span` of `file` is, as `name:line:column`, with the

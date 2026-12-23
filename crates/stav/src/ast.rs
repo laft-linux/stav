@@ -90,7 +90,6 @@ fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut block: Option<Span> = None;
     let mut line_feeds = 0;
-    let mut stack = vec![SyntaxElement::Node(file.0)];
     let end_block = |block: &mut Option<Span>, diagnostics: &mut Vec<Diagnostic>| {
         if let Some(span) = block.take() {
             diagnostics.push(
@@ -100,15 +99,7 @@ fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
             );
         }
     };
-    while let Some(element) = stack.pop() {
-        let token = match element {
-            SyntaxElement::Node(node) => {
-                let children: Vec<_> = node.children_with_tokens().collect();
-                stack.extend(children.into_iter().rev());
-                continue;
-            }
-            SyntaxElement::Token(token) => token,
-        };
+    for token in file.0.tree().tokens() {
         match token.kind() {
             TokenKind::DocComment if !attached.contains(&token.span().start) => {
                 if line_feeds > 1 {

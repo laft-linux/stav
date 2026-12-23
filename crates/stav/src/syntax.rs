@@ -12,6 +12,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::edition::Edition;
 use crate::numbers::Numbers;
@@ -166,7 +167,7 @@ pub enum NodeKind {
 /// [`NodeKind::File`] node that spans the whole text.
 #[derive(Debug, Clone)]
 pub struct SyntaxTree {
-    source: Box<str>,
+    source: Arc<str>,
     /// The edition of the source, or `None` when its directive cannot be
     /// read.
     edition: Option<Edition>,
@@ -232,6 +233,11 @@ impl Element {
 }
 
 impl SyntaxTree {
+    /// Returns the source text, shared with the tree.
+    pub(crate) fn source(&self) -> Arc<str> {
+        self.source.clone()
+    }
+
     /// Returns every token in source order, including trivia.
     pub(crate) fn tokens(&self) -> impl Iterator<Item = SyntaxToken<'_>> {
         (0..self.tokens.len()).map(|index| SyntaxToken { tree: self, index })
@@ -295,6 +301,11 @@ pub struct SyntaxNode<'a> {
 }
 
 impl<'a> SyntaxNode<'a> {
+    /// Returns the tree that holds the node.
+    pub(crate) fn tree(self) -> &'a SyntaxTree {
+        self.tree
+    }
+
     /// Returns the edition of the file that holds the node, which decides
     /// what its text means. A file whose directive cannot be read was
     /// parsed under the first edition.

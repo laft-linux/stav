@@ -809,7 +809,7 @@ fn diagnostics(program: &Program, items: Vec<FileDiagnostic>) -> Diagnostics {
             .iter()
             .map(|f| NamedSource {
                 name: f.name.clone(),
-                text: f.parsed.tree.root().text().to_owned(),
+                text: f.parsed.tree.source(),
                 section: program.section(f),
             })
             .collect(),

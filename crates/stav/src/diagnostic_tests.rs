@@ -7,12 +7,12 @@ fn diagnostics(items: Vec<FileDiagnostic>) -> Diagnostics {
         files: vec![
             NamedSource {
                 name: "a.stav".to_owned(),
-                text: "first\nsecond line\n".to_owned(),
+                text: "first\nsecond line\n".into(),
                 section: None,
             },
             NamedSource {
                 name: "b.stav".to_owned(),
-                text: "äb\n".to_owned(),
+                text: "äb\n".into(),
                 section: None,
             },
         ],
@@ -73,7 +73,7 @@ fn offsets_past_the_end_render_at_the_last_position() {
 fn the_columns_of_errors_on_one_line_cost_no_more_than_its_length() {
     let rendered = |count: usize| {
         let mut errors = diagnostics(Vec::new());
-        errors.files[0].text = format!("ä\n{}", "é, ".repeat(count));
+        errors.files[0].text = format!("ä\n{}", "é, ".repeat(count)).into();
         for i in 0..count {
             let at = |i: usize| Span {
                 start: 3 + 4 * i,

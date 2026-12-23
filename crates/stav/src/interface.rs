@@ -730,7 +730,7 @@ impl Host {
         let in_text = |items: Vec<Diagnostic>| Diagnostics {
             files: vec![NamedSource {
                 name: name.to_owned(),
-                text: text.to_owned(),
+                text: text.into(),
                 section: None,
             }],
             items: items

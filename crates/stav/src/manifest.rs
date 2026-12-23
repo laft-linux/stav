@@ -161,7 +161,7 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
     let files = |text: &str| {
         vec![NamedSource {
             name: path.to_owned(),
-            text: text.to_owned(),
+            text: text.into(),
             section: None,
         }]
     };
@@ -525,7 +525,7 @@ fn internal(path: &str, source: &str, message: &str) -> Diagnostics {
     Diagnostics {
         files: vec![NamedSource {
             name: path.to_owned(),
-            text: source.to_owned(),
+            text: source.into(),
             section: None,
         }],
         items: vec![FileDiagnostic {
