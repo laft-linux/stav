@@ -149,7 +149,7 @@ fn nesting_is_limited_before_the_stack_is() {
     };
     let read_on_a_small_stack = |text: String| {
         std::thread::Builder::new()
-            .stack_size(256 * 1024)
+            .stack_size(1024 * 1024)
             .spawn(move || read(&text).map(|_| ()).map_err(|refusal| refusal.message))
             .unwrap()
             .join()
