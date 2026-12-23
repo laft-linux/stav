@@ -1,0 +1,32 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_speaks_of_the_input_that_ends\", &[(\"cut.stav\", \"let n =\\n\")], &[],\n\"let x = 1, import \\\"./a.stav\\\"\\n:load cut.stav\\n1 +\\n\",)"
+---
+status: 1
+--- stdout
+--- stderr
+error[E0213]: `import` must come before every other item
+  ┌─ <repl>:1:12
+  │
+1 │ let x = 1, import "./a.stav"
+  │            ^^^^^^
+  │
+  = help: move the import to the start of the input
+
+error[E0210]: expected `as`, found the end of the input
+  ┌─ <repl>:1:29
+  │
+1 │ let x = 1, import "./a.stav"
+  │                             ^
+
+error[E0210]: expected an expression, found the end of the file
+  ┌─ cut.stav:2:1
+  │
+2 │ 
+  │ ^
+
+error[E0210]: expected an expression, found the end of the input
+  ┌─ <repl>:1:4
+  │
+1 │ 1 +
+  │    ^

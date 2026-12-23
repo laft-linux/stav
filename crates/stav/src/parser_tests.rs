@@ -4,7 +4,9 @@ use insta::assert_snapshot;
 use proptest::prelude::*;
 
 use crate::ast::FileKind;
-use crate::{Ending, MAX_DEPTH, SyntaxElement, SyntaxNode, TokenKind, ending, parse};
+use crate::{
+    Ending, MAX_DEPTH, SyntaxElement, SyntaxNode, TokenKind, ending, parse, unfinished_since,
+};
 
 fn render(source: &str) -> String {
     let parsed = parse(source);
@@ -2463,6 +2465,14 @@ proptest! {
     ) {
         assert_lines_end_as_they_can(&parts.concat());
     }
+
+    #[test]
+    fn lines_asked_for_together_end_as_each_of_them(
+        parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..16),
+        opener in prop::sample::select(vec!["let x = [\n", "let x = \"\"\"\n", "let x = f(\n"]),
+    ) {
+        assert_lines_can_be_asked_for_together(&format!("{opener}{}\n", parts.concat()));
+    }
 }
 
 /// Checks that no start of `source` ends for good with an error, when all of
@@ -2477,6 +2487,54 @@ fn assert_lines_end_as_they_can(source: &str) {
             ending(lines) != Ending::Complete || parse(lines).diagnostics.is_empty(),
             "{lines}"
         );
+    }
+}
+
+/// Checks that asking for many lines of `source` at once gives what asking
+/// for each of them gives, from every line on that stands inside a bracket
+/// or a string.
+fn assert_lines_can_be_asked_for_together(source: &str) {
+    let ends: Vec<usize> = source.match_indices('\n').map(|(end, _)| end).collect();
+    let answers: Vec<Ending> = ends.iter().map(|&end| ending(&source[..end])).collect();
+    let blank = |index: usize| source[ends[index - 1]..ends[index]].trim().is_empty();
+    for first in 1..ends.len() {
+        for last in first..ends.len() {
+            let Some(together) = unfinished_since(&source[..ends[last]], ends[first - 1] + 1)
+            else {
+                continue;
+            };
+            assert_eq!(together, answers[last], "{}", &source[..ends[last]]);
+            for index in first..=last {
+                let ends_here = match blank(index) {
+                    true => answers[index] != Ending::InString,
+                    false => answers[index] == Ending::Complete,
+                };
+                assert!(!ends_here, "{}", &source[..ends[index]]);
+            }
+        }
+    }
+}
+
+#[test]
+fn many_lines_inside_one_delimiter_are_unfinished_together() {
+    let list = "let xs = [\n  1,\n  f(2,\n    3),\n  4,";
+    let string = "let s = \"\"\"\n  a \"b\" \\n\n\n  #{f(1)} c\n\n  \"\"\n";
+    for (source, first, ending) in [(list, 11, Ending::Open), (string, 12, Ending::InString)] {
+        assert_eq!(unfinished_since(source, first), Some(ending), "{source}");
+        assert_lines_can_be_asked_for_together(source);
+    }
+    for (source, from) in [
+        ("let xs = [\n  1,\n]", 11),
+        ("let xs = [\n  1,\n]\nlet ys = [\n  2,", 11),
+        ("let xs = [\n  1,\n  2 3,\n  4,", 11),
+        ("let xs = [\n  1,\n\n  2,", 11),
+        ("let xs = \n  [", 10),
+        ("let s = \"\"\"\n  a\n  \"\"\"", 12),
+        ("let s = \"\"\"\n  #{f(\n\n  1", 12),
+        ("let s = \"\"\"\n  #{a b}", 12),
+        ("let x = [", 40),
+    ] {
+        assert_eq!(unfinished_since(source, from), None, "{source}");
     }
 }
 
@@ -2496,6 +2554,9 @@ fn the_lines_of_a_program_are_open_until_they_parse() {
             {
                 programs += 1;
                 assert_lines_end_as_they_can(&source);
+                if source.lines().count() < 30 {
+                    assert_lines_can_be_asked_for_together(&source);
+                }
             }
         }
     }

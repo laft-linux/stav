@@ -24,22 +24,37 @@ pub(super) struct Text {
     text: String,
     /// Where the declarations or the expression start, after a command.
     from: usize,
+    /// Where the leading lines with directives end, which only count at the
+    /// start of a program.
+    directives: usize,
+    /// Where the imports after them end, which a program holds before every
+    /// other item.
+    imports: usize,
 }
 
 impl Text {
     /// Returns a text with the name that diagnostics give it.
     pub(super) fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let directives = directives_end(&text);
         Self {
             name: name.into(),
-            text: text.into(),
             from: 0,
+            directives,
+            imports: imports_end(&text).unwrap_or(directives),
+            text,
         }
     }
 
     /// Returns the text with its first `from` bytes, a command, left out of
     /// every program.
     pub(super) fn after_command(self, from: usize) -> Self {
-        Self { from, ..self }
+        Self {
+            from,
+            directives: from,
+            imports: from,
+            ..self
+        }
     }
 
     /// Returns the part that belongs to a program.
@@ -108,9 +123,21 @@ impl Text {
         }
     }
 
-    fn found(&self, errors: Vec<Diagnostic>) -> Result<(), Diagnostics> {
+    fn found(&self, mut errors: Vec<Diagnostic>) -> Result<(), Diagnostics> {
         if errors.is_empty() {
             return Ok(());
+        }
+        if self.name == SESSION {
+            for error in &mut errors {
+                for text in std::iter::once(&mut error.message).chain(&mut error.help) {
+                    for place in ["start", "end"] {
+                        *text = text.replace(
+                            &format!("{place} of the file"),
+                            &format!("{place} of the input"),
+                        );
+                    }
+                }
+            }
         }
         let mut files = Diagnostics::default();
         let file = Some(files.add_file(&self.name, &self.text));
@@ -123,13 +150,25 @@ impl Text {
 /// one.
 pub(super) struct Program<'a> {
     source: String,
-    /// The texts with the offset in `source` of each, in order. The last one
-    /// is the text that was typed or loaded now.
-    texts: Vec<(usize, &'a Text)>,
+    /// The texts in order. The last one was typed or loaded now.
+    texts: Vec<&'a Text>,
+    /// The parts of the texts in the order of `source`. The last one ends
+    /// the last text.
+    parts: Vec<Part>,
     /// The binding of the expression, when the last text is one.
     binding: Option<String>,
     /// The function that returns the value that the program asks for.
     result: Option<String>,
+}
+
+/// A part of a text in a program.
+struct Part {
+    /// Where the part starts in the program.
+    at: usize,
+    /// The index of the text.
+    text: usize,
+    /// The part in the text.
+    span: Span,
 }
 
 impl<'a> Program<'a> {
@@ -167,25 +206,50 @@ impl<'a> Program<'a> {
     }
 
     /// Returns the program of `session` and `text`, with `before` directly
-    /// before `text`.
+    /// before the end of `text` that follows its imports. The imports of
+    /// every text come first, where the language wants them.
     fn new(session: &'a [Text], text: &'a Text, before: &str) -> Self {
-        let mut source = String::new();
-        let mut texts = Vec::with_capacity(session.len() + 1);
-        for text in session {
-            texts.push((source.len(), text));
-            source.push_str(text.code());
-            source.push('\n');
-        }
-        source.push_str(before);
-        texts.push((source.len(), text));
-        source.push_str(text.code());
-        source.push('\n');
-        Self {
-            source,
+        let texts: Vec<&Text> = session.iter().chain([text]).collect();
+        let last = texts.len() - 1;
+        let mut program = Self {
+            source: String::new(),
             texts,
+            parts: Vec::new(),
             binding: None,
             result: None,
+        };
+        program.add(0, program.texts[0].from, program.texts[0].directives);
+        for index in 0..=last {
+            let text = program.texts[index];
+            program.add(index, text.directives, text.imports);
         }
+        for index in 0..=last {
+            let text = program.texts[index];
+            if index > 0 {
+                program.add(index, text.from, text.directives);
+            }
+            if index == last {
+                program.source.push_str(before);
+            }
+            program.add(index, text.imports, text.text.len());
+        }
+        program
+    }
+
+    /// Adds the part of the text at `index` from `start` to `end`. Only the
+    /// last part of a text may be empty.
+    fn add(&mut self, index: usize, start: usize, end: usize) {
+        let text = self.texts[index];
+        if start == end && end < text.text.len() {
+            return;
+        }
+        self.parts.push(Part {
+            at: self.source.len(),
+            text: index,
+            span: Span { start, end },
+        });
+        self.source.push_str(&text.text[start..end]);
+        self.source.push('\n');
     }
 
     fn ask(&mut self, result: String, binding: &str) {
@@ -209,8 +273,7 @@ impl<'a> Program<'a> {
     pub(super) fn type_of(&self, checked: &Checked) -> Option<String> {
         let binding = self.binding.as_deref()?;
         let (file, _) = checked.files().find(|(_, name)| *name == SESSION)?;
-        let (at, _) = self.texts.last()?;
-        let equals = at.checked_sub("= ".len())?;
+        let equals = self.parts.last()?.at.checked_sub("= ".len())?;
         let node = checked.syntax(file)?.cover(equals)?;
         let declaration = checked.describe(node)?.detail;
         let ty = declaration.strip_prefix(&format!("let {binding}: "))?;
@@ -220,9 +283,9 @@ impl<'a> Program<'a> {
     /// Returns whether the only errors are that the value has no data form.
     pub(super) fn lacks_data_form(&self, diagnostics: &Diagnostics) -> bool {
         let end = self
-            .texts
+            .parts
             .last()
-            .map_or(0, |(at, text)| at + text.code().len());
+            .map_or(0, |part| part.at + part.span.end - part.span.start);
         let mut errors = diagnostics
             .iter()
             .filter(|found| found.diagnostic.severity == Severity::Error);
@@ -247,7 +310,7 @@ impl<'a> Program<'a> {
                 return (file, span);
             }
             let (index, span) = self.locate(span);
-            let text = self.texts[index].1;
+            let text = self.texts[index];
             let file = *added
                 .entry(index)
                 .or_insert_with(|| files.add_file(&text.name, &text.text));
@@ -281,22 +344,55 @@ impl<'a> Program<'a> {
     /// Returns the index of the text that `span` of the program lies in, and
     /// where in that text.
     fn locate(&self, span: Span) -> (usize, Span) {
-        let last = self.texts.len() - 1;
-        let index = self.texts.partition_point(|(at, _)| *at <= span.start);
+        let index = self.parts.partition_point(|part| part.at <= span.start);
         if let Some(index) = index.checked_sub(1) {
-            let (at, text) = self.texts[index];
-            let (start, len) = (span.start - at, text.code().len());
-            if start <= len {
-                let end = (span.end - at).min(len);
-                let (start, end) = (start + text.from, end + text.from);
-                return (index, Span { start, end });
+            let part = &self.parts[index];
+            let place = |offset: usize| part.span.start + (offset - part.at);
+            if place(span.start) <= part.span.end {
+                let (start, end) = (place(span.start), place(span.end).min(part.span.end));
+                return (part.text, Span { start, end });
             }
         }
-        let text = self.texts[last].1;
+        let last = self.texts.len() - 1;
+        let text = self.texts[last];
         let start = text.text.len() - text.code().trim_start().len();
         let end = text.text.trim_end().len().max(start);
         (last, Span { start, end })
     }
+}
+
+/// Returns where the last directive among the leading comments and blank
+/// lines of `text` ends, or 0 when there is none.
+fn directives_end(text: &str) -> usize {
+    let mut end = 0;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_start();
+        if !content.is_empty() && !content.starts_with('#') {
+            break;
+        }
+        at += line.len();
+        if content.starts_with("#! ") {
+            end = at;
+        }
+    }
+    end
+}
+
+/// Returns where the imports that `text` starts with end, with the comma
+/// that separates them from the next item.
+fn imports_end(text: &str) -> Option<usize> {
+    let parsed = stav::parse(text);
+    let imports = parsed.file().items();
+    let last = imports
+        .take_while(|item| matches!(item, Item::Import(_)))
+        .last()?;
+    let end = last.syntax().span().end;
+    let rest = text[end..].trim_start();
+    Some(match rest.strip_prefix(',') {
+        Some(rest) => text.len() - rest.len(),
+        None => end,
+    })
 }
 
 /// Returns the file of `diagnostics` that is the session.

@@ -1,0 +1,54 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_takes_an_import_after_another_declaration\",\n&[(\"lib.stav\", \"fn twice(n: Int) -> Int = n * 2\\n\"),\n(\"more.stav\",\n\"#! edition 1\\n# Before the import.\\nimport \\\"./lib.stav\\\" as more, let four = more.twice(2)\\n\",),],\n&[],\n\":load more.stav\\nlet n = 3\\nimport \\\"./lib.stav\\\" as lib # late\\nlib.twice(n) + four\\n\\\n         :type lib.twice\\nimport \\\"./none.stav\\\" as gone\\n  import \\\"./lib.stav\\\" as n\\nm\\nlib.twice(\\\"x\\\")\\n\\\n         let bad = n +\\n  \\\"x\\\"\\n:show\\n\",)"
+---
+status: 1
+--- stdout
+3
+10
+Fn(Int) -> Int
+#! edition 1
+# Before the import.
+import "./lib.stav" as more, let four = more.twice(2)
+
+let n = 3
+import "./lib.stav" as lib # late
+--- stderr
+error[E0701]: `./none.stav` does not exist
+  ┌─ <repl>:1:8
+  │
+1 │ import "./none.stav" as gone
+  │        ^^^^^^^^^^^^^
+
+error[E0306]: `n` is declared more than once
+  ┌─ <repl>:1:5
+  │
+1 │ let n = 3
+  │     ^
+  │
+  ┌─ <repl>:1:26
+  │
+1 │   import "./lib.stav" as n
+  │                          - first declared here
+  │
+  = help: rename or remove one of the declarations
+
+error[E0302]: unknown name `m`
+  ┌─ <repl>:1:1
+  │
+1 │ m
+  │ ^
+  │
+  = help: did you mean `n`?
+
+error[E0401]: expected `Int`, found `Str`
+  ┌─ <repl>:1:11
+  │
+1 │ lib.twice("x")
+  │           ^^^
+
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+  ┌─ <repl>:1:13
+  │
+1 │ let bad = n +
+  │             ^

@@ -8,7 +8,7 @@ status: 1
 5
 6
 --- stderr
-error[E0210]: expected an expression, found the end of the file
+error[E0210]: expected an expression, found the end of the input
   ┌─ <repl>:1:4
   │
 1 │ 1 +

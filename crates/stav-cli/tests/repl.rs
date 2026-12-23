@@ -684,3 +684,76 @@ fn repl_reports_an_expression_without_a_type() {
         ":type\n:type none\n:type 1 +\n  \"x\"\n:type (1 2\n:type 1, 2\n:types 1\n:type 1 # one\n",
     ));
 }
+
+#[test]
+fn repl_takes_an_import_after_another_declaration() {
+    assert_snapshot!(run(
+        "repl_takes_an_import_after_another_declaration",
+        &[
+            ("lib.stav", "fn twice(n: Int) -> Int = n * 2\n"),
+            (
+                "more.stav",
+                "#! edition 1\n# Before the import.\nimport \"./lib.stav\" as more, let four = more.twice(2)\n",
+            ),
+        ],
+        &[],
+        ":load more.stav\nlet n = 3\nimport \"./lib.stav\" as lib # late\nlib.twice(n) + four\n\
+         :type lib.twice\nimport \"./none.stav\" as gone\n  import \"./lib.stav\" as n\nm\nlib.twice(\"x\")\n\
+         let bad = n +\n  \"x\"\n:show\n",
+    ));
+}
+
+#[test]
+fn repl_leaves_out_a_byte_order_mark() {
+    assert_eq!(
+        run(
+            "repl_leaves_out_a_byte_order_mark",
+            &[],
+            &[],
+            "\u{feff}let n = 1\nn\n",
+        ),
+        "status: 0\n--- stdout\n1\n1\n--- stderr\n"
+    );
+    let dir = fixture("repl_leaves_out_a_byte_order_mark", &[]);
+    assert_eq!(
+        stav_bytes(&dir, &["repl"], b"\xef\xbb\xbf1 \xff\n2\n"),
+        "status: 1\n--- stdout\n2\n--- stderr\nerror: the input is not UTF-8 at 1:3\n"
+    );
+    let later = run(
+        "repl_leaves_out_a_byte_order_mark",
+        &[],
+        &[],
+        "1\n\u{feff}2\n",
+    );
+    assert!(later.starts_with("status: 1"), "{later}");
+}
+
+#[test]
+fn repl_reads_a_long_unfinished_construct_in_time() {
+    let text = "  a \"b\" of a script\n\n".repeat(40_000);
+    let list = "  12345,\n".repeat(40_000);
+    let script = format!(
+        "fn s() -> Str = \"\"\"\n{text}  \"\"\"\nfn xs() -> List<Int> = [\n{list}]\nlen(xs())\n[\n{list}"
+    );
+    let dir = fixture("repl_reads_a_long_unfinished_construct_in_time", &[]);
+    let (send, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(stav(&dir, &["repl"], &script)));
+    let output = output
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the session ends in time");
+    assert!(
+        output
+            .starts_with("status: 1\n--- stdout\n40000\n--- stderr\nerror[E0210]: unclosed `[`\n"),
+        "{output}"
+    );
+}
+
+#[test]
+fn repl_speaks_of_the_input_that_ends() {
+    assert_snapshot!(run(
+        "repl_speaks_of_the_input_that_ends",
+        &[("cut.stav", "let n =\n")],
+        &[],
+        "let x = 1, import \"./a.stav\"\n:load cut.stav\n1 +\n",
+    ));
+}

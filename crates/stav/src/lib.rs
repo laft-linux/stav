@@ -122,7 +122,7 @@ pub use lexer::{Lexed, lex};
 pub use lock::{Lock, LockEntry, LockError};
 pub use manifest::Manifest;
 pub use packages::{PackageError, Packages};
-pub use parser::{Ending, MAX_DEPTH, Parsed, ending, parse};
+pub use parser::{Ending, MAX_DEPTH, Parsed, ending, parse, unfinished_since};
 pub use record::{Call, Digest, Input, Record};
 pub use render::{Format, RenderError};
 pub use span::{SourceSpan, Span};

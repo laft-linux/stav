@@ -216,27 +216,57 @@ const CONTINUATIONS: [&str; 16] = [
 /// ```
 pub fn ending(source: &str) -> Ending {
     let text = format!("{source}\n");
-    let Some(parser) = unrefuted(&text) else {
-        return Ending::Complete;
-    };
-    let Some(Failure::At(index)) = parser.failure else {
-        return match parser.layout.open_strings {
-            0 => Ending::Complete,
-            _ => parser.open_ending(),
-        };
-    };
-    let continues = |token: &&str| {
-        let text = format!("{text}{token}");
-        unrefuted(&text).is_some_and(|parser| match parser.failure {
-            Some(Failure::At(index)) => parser.tokens.kind(index) == TokenKind::Eof,
-            _ => true,
-        })
-    };
-    match parser.tokens.kind(index) {
-        TokenKind::Eof => parser.open_ending(),
-        TokenKind::Newline if CONTINUATIONS.iter().any(continues) => Ending::Open,
-        _ => Ending::Complete,
+    unrefuted(&text).map_or(Ending::Complete, |parser| parser.ending(&text))
+}
+
+/// Returns how `source` ends when none of its lines that start at `from` or
+/// later finishes it, and `None` when one may. [`ending`] of `source` up to
+/// the end of such a line is then never [`Ending::Complete`], and it is
+/// [`Ending::InString`] wherever the line is blank.
+///
+/// A tool that reads a long unfinished program asks once for many lines this
+/// way. The last line of `source` stands without its line feed, because the
+/// text after a line feed is a line as well. `from` is the start of a line.
+///
+/// # Examples
+///
+/// ```
+/// use stav::{Ending, unfinished_since};
+///
+/// assert_eq!(unfinished_since("let xs = [\n  1,\n  2,", 11), Some(Ending::Open));
+/// assert_eq!(unfinished_since("let xs = [\n  1,\n]", 11), None);
+/// assert_eq!(unfinished_since("let xs = [\n  1,\n\n  2,", 11), None);
+/// ```
+pub fn unfinished_since(source: &str, from: usize) -> Option<Ending> {
+    let text = format!("{source}\n");
+    let parser = unrefuted(&text)?;
+    let ending = parser.ending(&text);
+    let opened = parser.tokens.start(parser.layout.outermost?);
+    if ending == Ending::Complete || opened >= from {
+        return None;
     }
+    let mut start = from;
+    let mut tokens = parser.tokens.iter();
+    let mut token = tokens.next()?;
+    for line in text.get(from..)?.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            while token.span.end <= start {
+                token = tokens.next()?;
+            }
+            if !is_string_content(token.kind) {
+                return None;
+            }
+        }
+        start += line.len();
+    }
+    Some(ending)
+}
+
+/// Returns whether `kind` is a part of the text of a string, which the parts
+/// of an interpolation are not.
+fn is_string_content(kind: TokenKind) -> bool {
+    use TokenKind as T;
+    matches!(kind, T::StrText | T::StrEscape | T::StrLayout)
 }
 
 /// Parses `source` and returns the parser, unless it found an error that no
@@ -900,6 +930,28 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Returns how `text`, which this parser read, ends.
+    fn ending(&self, text: &str) -> Ending {
+        let Some(Failure::At(index)) = self.failure else {
+            return match self.layout.open_strings {
+                0 => Ending::Complete,
+                _ => self.open_ending(),
+            };
+        };
+        let continues = |token: &&str| {
+            let text = format!("{text}{token}");
+            unrefuted(&text).is_some_and(|parser| match parser.failure {
+                Some(Failure::At(index)) => parser.tokens.kind(index) == TokenKind::Eof,
+                _ => true,
+            })
+        };
+        match self.tokens.kind(index) {
+            TokenKind::Eof => self.open_ending(),
+            TokenKind::Newline if CONTINUATIONS.iter().any(continues) => Ending::Open,
+            _ => Ending::Complete,
+        }
+    }
+
     /// Returns how the text ends when more of it is missing.
     fn open_ending(&self) -> Ending {
         match self.layout.in_string {
@@ -945,6 +997,9 @@ struct Layout {
     /// Whether the end of the text is a part of the innermost of them, and
     /// not of an interpolation.
     in_string: bool,
+    /// The index of the token that opened the outermost bracket, string or
+    /// interpolation that is open at the end of the text.
+    outermost: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -975,6 +1030,7 @@ impl Layout {
             ends: Numbers::zeros(kinds.len()),
             open_strings: 0,
             in_string: false,
+            outermost: None,
         };
         // Each entry counts the open brackets of each kind from the nearest
         // string or interpolation up to and including it, so that a closer
@@ -983,6 +1039,7 @@ impl Layout {
         let mut single_line_strings = 0usize;
         let mut previous: Option<TokenKind> = None;
         let mut pending: Vec<usize> = Vec::new();
+        let mut outermost = 0;
 
         for (index, &kind) in kinds.iter().enumerate() {
             if kind.is_trivia() {
@@ -1003,6 +1060,9 @@ impl Layout {
             let continues = continues_before(kind);
             for newline in pending.drain(..) {
                 layout.ignored[newline] = continues;
+            }
+            if stack.is_empty() {
+                outermost = index;
             }
             let push = |stack: &mut Vec<(Open, [usize; 3])>, open: Open| {
                 let mut counts = match (open, stack.last()) {
@@ -1082,6 +1142,7 @@ impl Layout {
                     let is_string = |(open, _): &_| matches!(open, Open::Str { .. });
                     layout.open_strings = stack.iter().filter(|open| is_string(open)).count();
                     layout.in_string = stack.last().is_some_and(is_string);
+                    layout.outermost = (!stack.is_empty()).then_some(outermost);
                     while layout
                         .pop(&mut stack, &mut single_line_strings, index)
                         .is_some()
