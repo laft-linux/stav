@@ -323,3 +323,45 @@ fn a_function_field_does_not_make_a_recursive_type() {
         "the function field is not a recursive type: {errors}"
     );
 }
+
+#[test]
+fn a_script_root_checks_the_refinements_inside_recursive_types() {
+    for (source, expected) in [
+        ("let t: Tree = Tree { v = 1, next = Tree { v = 1 } }", None),
+        (
+            "let p: Plain = Plain { v = 0, next = Plain { v = 0 } }",
+            None,
+        ),
+        (
+            "let t: Tree = Tree { v = 1, next = Tree { v = 0 } }",
+            Some("E0803"),
+        ),
+        (
+            "fn a(n: Int where a) -> Bool = true\nlet x: Int where a = 1",
+            Some("E0617"),
+        ),
+        (
+            "fn a(n: Int where b) -> Bool = true\nfn b(n: Int where a) -> Bool = true\n\
+             fn f(n: List<Int where b>) -> List<Int where a> = n\nlet x = f([1])",
+            Some("E0617"),
+        ),
+    ] {
+        let program = format!(
+            "struct Tree {{ v: Int where 1.., next: Option<Tree> }}\n\
+             struct Plain {{ v: Int, next: Option<Plain> }}\nstruct Root {{ n: Int = 0 }}\n{source}\n"
+        );
+        let host = Host::new(MemoryLoader::new().with_file("app/main.stav", program));
+        let mut root = RootSpec::new(
+            "Root",
+            vec!["app/main.stav".into()],
+            vec![ImportRoot::new("app")],
+        );
+        root.profile = Profile::Script;
+        let checked = check(&host, &root).unwrap_or_else(|errors| panic!("{source}\n{errors}"));
+        let found = checked
+            .eval(&Limits::default())
+            .err()
+            .map(|errors| errors.iter().next().expect("an error").diagnostic.code);
+        assert_eq!(found, expected, "{source}");
+    }
+}

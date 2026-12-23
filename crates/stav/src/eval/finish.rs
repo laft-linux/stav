@@ -1,7 +1,7 @@
 //! Checks on the final value: refinements, references, and the symbols the
 //! host validates.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::builtins::length;
 use super::env::Env;
@@ -177,15 +177,18 @@ impl<'c> Eval<'c> {
     }
 
     /// Checks, as [`Eval::refine`] does, only the refinements that `ty` adds
-    /// to `known`, a type that `value` was checked for.
+    /// to `known`, the types that `value` was checked for.
     pub(crate) fn refine_beyond(
         &mut self,
         ty: TypeId,
-        known: TypeId,
+        known: impl IntoIterator<Item = TypeId>,
         value: &Val,
         at: SourceSpan,
     ) -> R<()> {
-        let known = self.known([known]);
+        if !self.is_refined(ty) {
+            return Ok(());
+        }
+        let known = self.known(known);
         self.refine_to(ty, &known, value, at, Depth::Values)
     }
 
@@ -199,6 +202,9 @@ impl<'c> Eval<'c> {
         value: &Val,
         at: SourceSpan,
     ) -> R<()> {
+        if !self.is_refined(ty) {
+            return Ok(());
+        }
         let known = self.known([known]);
         self.refine_to(ty, &known, value, at, Depth::Nominals)
     }
@@ -218,12 +224,15 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
         depth: Depth,
     ) -> R<()> {
-        let mut found = Vec::new();
-        let known = &mut known.clone();
-        if let Err(stop) = self.refinements(ty, known, value, at, depth, &mut found) {
-            return Err(self.keep_found(stop, found.into_iter().take(1)));
+        if !self.is_refined(ty) {
+            return Ok(());
         }
-        match found.into_iter().next() {
+        let mut walk = Walk::default();
+        let known = &mut known.clone();
+        if let Err(stop) = self.refinements(ty, known, value, at, depth, &mut walk) {
+            return Err(self.keep_found(stop, walk.found.into_iter().take(1)));
+        }
+        match walk.found.into_iter().next() {
             Some(first) => Err(Stop::Stop(Box::new(first))),
             None => Ok(()),
         }
@@ -239,7 +248,7 @@ impl<'c> Eval<'c> {
             };
             let ty = self.node_type(n);
             let at = self.node_at(n);
-            let mut found = Vec::new();
+            let mut walk = Walk::default();
             let inside = self.inside_nodes(n);
             let depth = if inside.is_empty() {
                 Depth::Fields
@@ -252,16 +261,16 @@ impl<'c> Eval<'c> {
                 .unwrap_option(ty)
                 .unwrap_or_else(|| self.c.types.peel(ty));
             let mut checked =
-                self.refinements(ty, &mut Known::default(), &value, at, depth, &mut found);
+                self.refinements(ty, &mut Known::default(), &value, at, depth, &mut walk);
             if let (Ok(()), Depth::Top, Type::Map(key, _), Val::Map(map)) =
                 (&checked, depth, self.c.types.get(inner), &value)
             {
-                checked = self.entry_keys(n, *key, map, &mut found);
+                checked = self.entry_keys(n, *key, map, &mut walk);
             }
             if let Err(stop) = checked {
-                return Err(self.keep_found(stop, found));
+                return Err(self.keep_found(stop, walk.found));
             }
-            self.errors.extend(found);
+            self.errors.extend(walk.found);
             if let Type::Struct(id) = self.c.types.get(inner)
                 && !matches!(value, Val::None | Val::Unknown)
             {
@@ -286,19 +295,13 @@ impl<'c> Eval<'c> {
 
     /// Checks the refinements of the key type `ty` on the keys of the merged
     /// map `n`, each at the place that `entry_at` returns.
-    fn entry_keys(
-        &mut self,
-        n: NodeId,
-        ty: TypeId,
-        map: &MapVal,
-        found: &mut Vec<FileDiagnostic>,
-    ) -> R<()> {
+    fn entry_keys(&mut self, n: NodeId, ty: TypeId, map: &MapVal, walk: &mut Walk) -> R<()> {
         if !matches!(self.c.types.get(ty), Type::Refined(..)) {
             return Ok(());
         }
         for (key, _) in &map.entries {
             let at = self.entry_at(n, &key.text(&self.c.types));
-            self.refinements(ty, &mut Known::default(), key, at, Depth::Top, found)?;
+            self.refinements(ty, &mut Known::default(), key, at, Depth::Top, walk)?;
         }
         Ok(())
     }
@@ -307,6 +310,10 @@ impl<'c> Eval<'c> {
     /// from those that `known` holds, and adds to `known` what the predicates
     /// at the top of `ty` establish. An unknown value is checked unless it
     /// may be `none`.
+    ///
+    /// Within one `walk`, the inside of a value that others share is checked
+    /// once for each type. A value may be reached on exponentially many
+    /// paths, and no step is charged for a visit.
     fn refinements(
         &mut self,
         ty: TypeId,
@@ -314,7 +321,7 @@ impl<'c> Eval<'c> {
         value: &Val,
         at: SourceSpan,
         depth: Depth,
-        found: &mut Vec<FileDiagnostic>,
+        walk: &mut Walk,
     ) -> R<()> {
         if value.is_none() || matches!(value, Val::Unknown) && !self.c.types.excludes_none(ty) {
             return Ok(());
@@ -324,9 +331,10 @@ impl<'c> Eval<'c> {
             match self.c.types.get(current).clone() {
                 Type::Refined(base, refinement) => {
                     if depth != Depth::Nominals
-                        && let Some(diagnostic) = self.violation(refinement, known, value, at)?
+                        && let Some(diagnostic) =
+                            self.violation(refinement, known, value, at, walk)?
                     {
-                        found.push(diagnostic);
+                        walk.found.push(diagnostic);
                         return Ok(());
                     }
                     current = base;
@@ -343,6 +351,13 @@ impl<'c> Eval<'c> {
         if depth == Depth::Collections && matches!(value, Val::Struct(_) | Val::Variant(_)) {
             return Ok(());
         }
+        if !self.is_refined(current)
+            || value
+                .shared_address()
+                .is_some_and(|address| !walk.seen.insert((address, current, depth)))
+        {
+            return Ok(());
+        }
         match (self.c.types.get(current).clone(), value) {
             (Type::List(t) | Type::Set(t), Val::List(s) | Val::Set(s)) => {
                 let known = self.known_inside(known, |ty| match ty {
@@ -350,7 +365,7 @@ impl<'c> Eval<'c> {
                     _ => None,
                 });
                 for item in &s.items {
-                    grow(|| self.refinements(t, &mut known.clone(), item, at, depth, found))?;
+                    grow(|| self.refinements(t, &mut known.clone(), item, at, depth, walk))?;
                 }
             }
             (Type::Map(k, v), Val::Map(m)) => {
@@ -363,8 +378,8 @@ impl<'c> Eval<'c> {
                     _ => None,
                 });
                 for (key, item) in &m.entries {
-                    self.refinements(k, &mut known_keys.clone(), key, at, depth, found)?;
-                    grow(|| self.refinements(v, &mut known.clone(), item, at, depth, found))?;
+                    self.refinements(k, &mut known_keys.clone(), key, at, depth, walk)?;
+                    grow(|| self.refinements(v, &mut known.clone(), item, at, depth, walk))?;
                 }
             }
             (Type::Struct(s), Val::Struct(v))
@@ -387,7 +402,7 @@ impl<'c> Eval<'c> {
                                 .map(|f| f.ty),
                         )
                     };
-                    grow(|| self.refinements(field, &mut known, item, at, depth, found))?;
+                    grow(|| self.refinements(field, &mut known, item, at, depth, walk))?;
                 }
             }
             (Type::Sum(s), Val::Variant(v)) if deep || s != v.sum && self.sum_decl(s) == v.decl => {
@@ -408,7 +423,7 @@ impl<'c> Eval<'c> {
                         let ids = ids.filter(|&id| self.sum_decl(id) == v.decl);
                         self.known(ids.chain([v.sum]).filter_map(payload))
                     };
-                    grow(|| self.refinements(param, &mut known, item, at, depth, found))?;
+                    grow(|| self.refinements(param, &mut known, item, at, depth, walk))?;
                 }
             }
             _ => {}
@@ -430,21 +445,97 @@ impl<'c> Eval<'c> {
     fn known(&self, types: impl IntoIterator<Item = TypeId>) -> Known {
         let mut known = Known::default();
         for ty in types {
-            let mut current = self.c.types.resolve(ty);
-            loop {
-                match self.c.types.get(current) {
-                    Type::Refined(base, refinement) => {
-                        known.refinements.push((*refinement, usize::MAX));
-                        current = *base;
-                    }
-                    Type::Option(inner) => current = *inner,
-                    _ => break,
-                }
-                current = self.c.types.resolve(current);
-            }
-            known.shapes.push(current);
+            self.learn(&mut known, ty);
         }
         known
+    }
+
+    /// Adds to `known` what a value satisfies that was checked for `ty`,
+    /// with the parameter types of its predicates, which it was checked for
+    /// as well.
+    fn learn(&self, known: &mut Known, ty: TypeId) {
+        let mut current = self.c.types.resolve(ty);
+        loop {
+            match self.c.types.get(current) {
+                Type::Refined(base, refinement) => {
+                    let all = (*refinement, usize::MAX);
+                    if !known.refinements.contains(&all) {
+                        known.refinements.push(all);
+                        let def = &self.c.types.refinements[refinement.index()];
+                        for predicate in &def.predicates {
+                            if let Predicate::Call { function, .. } = predicate
+                                && let Some(param) = self.parameters(*function).first()
+                            {
+                                grow(|| self.learn(known, param.ty));
+                            }
+                        }
+                    }
+                    current = *base;
+                }
+                Type::Option(inner) => current = *inner,
+                _ => break,
+            }
+            current = self.c.types.resolve(current);
+        }
+        if !known.shapes.contains(&current) {
+            known.shapes.push(current);
+        }
+    }
+
+    /// Returns whether a refinement is anywhere inside `ty`, which may be
+    /// recursive.
+    pub(crate) fn is_refined(&mut self, ty: TypeId) -> bool {
+        if let Some(Some(refined)) = self.caches.refined.get(ty.index()) {
+            return *refined;
+        }
+        let types = &self.c.types;
+        let cache = &mut self.caches.refined;
+        cache.resize(cache.len().max(ty.index() + 1), None);
+        let mut reached = BTreeSet::from([ty]);
+        let mut pending = vec![ty];
+        let mut refined = false;
+        while let Some(next) = pending.pop() {
+            let known = cache.get(next.index()).copied().flatten();
+            if known == Some(true) || matches!(types.get(next), Type::Refined(..)) {
+                refined = true;
+                break;
+            }
+            if known == Some(false) {
+                continue;
+            }
+            let mut add = |ty: TypeId| {
+                if reached.insert(ty) {
+                    pending.push(ty);
+                }
+            };
+            match types.get(next) {
+                Type::Var(_) => add(types.resolve(next)),
+                Type::List(t) | Type::Set(t) | Type::Option(t) => add(*t),
+                Type::Map(k, v) => {
+                    add(*k);
+                    add(*v);
+                }
+                Type::Struct(s) => {
+                    let fields = &types.structure(*s).fields;
+                    fields.iter().for_each(|field| add(field.ty));
+                }
+                Type::Sum(s) => {
+                    let variants = types.sum(*s).variants.iter();
+                    let fields = variants.flat_map(|v| v.fields.iter().flatten());
+                    fields.for_each(|field| add(field.ty));
+                }
+                _ => {}
+            }
+        }
+        if refined {
+            cache[ty.index()] = Some(true);
+            return true;
+        }
+        for ty in reached {
+            cache.resize(cache.len().max(ty.index() + 1), None);
+            cache[ty.index()] = Some(false);
+        }
+        false
     }
 
     /// Returns what is known of the parts of a value that `part` picks from
@@ -464,6 +555,7 @@ impl<'c> Eval<'c> {
         known: &mut Known,
         value: &Val,
         at: SourceSpan,
+        walk: &mut Walk,
     ) -> R<Option<FileDiagnostic>> {
         let refinements = &self.c.types.refinements;
         let def = &refinements[refinement.index()];
@@ -485,19 +577,19 @@ impl<'c> Eval<'c> {
                 && let Some(param) = self.parameters(*function).first()
             {
                 calls = true;
-                let mut found = Vec::new();
-                let checked = grow(|| {
-                    self.refinements(param.ty, known, value, at, Depth::Values, &mut found)
-                });
+                let outer = std::mem::take(&mut walk.found);
+                self.enter(at)?;
+                let checked =
+                    grow(|| self.refinements(param.ty, known, value, at, Depth::Values, walk));
+                self.leave();
+                let found = std::mem::replace(&mut walk.found, outer);
                 if let Err(stop) = checked {
                     return Err(self.keep_found(stop, found.into_iter().take(1)));
                 }
                 if let Some(first) = found.into_iter().next() {
                     return Ok(Some(first));
                 }
-                let checked = self.known([param.ty]);
-                known.refinements.extend(checked.refinements);
-                known.shapes.extend(checked.shapes);
+                self.learn(known, param.ty);
             }
             let Some(detail) = self.predicate(predicate, value, file, at)? else {
                 if calls {
@@ -954,8 +1046,17 @@ struct Known {
     shapes: Vec<TypeId>,
 }
 
+/// One check of a value: what it found and what it has been through.
+#[derive(Debug, Default)]
+struct Walk {
+    found: Vec<FileDiagnostic>,
+    /// The address of each shared value whose inside was checked, with the
+    /// type and the depth it was checked for.
+    seen: HashSet<(usize, TypeId, Depth)>,
+}
+
 /// How far into a value refinements are checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Depth {
     /// Only the refinements of the type itself.
     Top,

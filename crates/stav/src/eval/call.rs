@@ -1,11 +1,12 @@
 //! Calls of functions, variants, constructors and function values, and
 //! complete struct values with their defaults.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::Stop;
 use super::body::Written;
-use super::env::{Env, Slot, bind};
+use super::env::{Env, Slot, bind, lookup};
 use super::expr::Cx;
 use super::merge::Frame;
 use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
@@ -77,9 +78,9 @@ impl<'c> Eval<'c> {
                 let value = if fact.body_ret == TypeId::ERROR || fact.body_ret == fact.ret {
                     value
                 } else {
-                    self.retype(value, fact.body_ret)
+                    self.retype(&value, fact.body_ret, &mut HashMap::new())
                 };
-                Ok(self.retype(value, fact.ret))
+                Ok(self.retype(&value, fact.ret, &mut HashMap::new()))
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -483,11 +484,11 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Calls a top-level function with its arguments in parameter order.
     /// Returns `value` with the struct and sum instantiations of `ty`, so
     /// that a value a generic function built has the caller's concrete
-    /// type.
-    fn retype(&mut self, value: Val, ty: TypeId) -> Val {
+    /// type. `seen` holds what a shared value became for each type, so that
+    /// the result shares what `value` does.
+    fn retype(&mut self, value: &Val, ty: TypeId, seen: &mut HashMap<(usize, TypeId), Val>) -> Val {
         grow(|| {
             let ty = self.c.types.resolve(ty);
             let inner = self
@@ -495,11 +496,15 @@ impl<'c> Eval<'c> {
                 .types
                 .unwrap_option(ty)
                 .unwrap_or_else(|| self.c.types.peel(ty));
-            match (value, self.c.types.get(inner).clone()) {
+            let shared = value.shared_address().map(|address| (address, inner));
+            if let Some(done) = shared.and_then(|key| seen.get(&key)) {
+                return done.clone();
+            }
+            let retyped = match (value, self.c.types.get(inner).clone()) {
                 (Val::Struct(v), Type::Struct(s)) => {
                     let decl = self.c.types.structs[s.index()].decl.unwrap_or(s);
                     if v.decl != decl {
-                        return Val::Struct(v);
+                        return value.clone();
                     }
                     let fields: Vec<Val> = self
                         .c
@@ -508,7 +513,7 @@ impl<'c> Eval<'c> {
                         .fields
                         .iter()
                         .zip(&v.fields)
-                        .map(|(field, item)| self.retype(item.clone(), field.ty))
+                        .map(|(field, item)| self.retype(item, field.ty, seen))
                         .collect();
                     Val::Struct(Rc::new(StructVal {
                         id: s,
@@ -522,7 +527,7 @@ impl<'c> Eval<'c> {
                 (Val::Variant(v), Type::Sum(s)) => {
                     let decl = self.c.types.sums[s.index()].decl.unwrap_or(s);
                     if v.decl != decl {
-                        return Val::Variant(v);
+                        return value.clone();
                     }
                     let fields: Vec<Val> = self
                         .c
@@ -534,7 +539,7 @@ impl<'c> Eval<'c> {
                         .map(|defs| {
                             defs.iter()
                                 .zip(&v.fields)
-                                .map(|(field, item)| self.retype(item.clone(), field.ty))
+                                .map(|(field, item)| self.retype(item, field.ty, seen))
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -548,7 +553,7 @@ impl<'c> Eval<'c> {
                         holds: v.holds,
                     }))
                 }
-                (Val::Tag(sum, decl, index), Type::Sum(s)) => {
+                (&Val::Tag(sum, decl, index), Type::Sum(s)) => {
                     let target = self.c.types.sums[s.index()].decl.unwrap_or(s);
                     if decl != target {
                         Val::Tag(sum, decl, index)
@@ -560,7 +565,7 @@ impl<'c> Eval<'c> {
                     let items = seq
                         .items
                         .iter()
-                        .map(|value| self.retype(value.clone(), item))
+                        .map(|value| self.retype(value, item, seen))
                         .collect();
                     Val::List(Rc::new(Seq {
                         items,
@@ -572,7 +577,7 @@ impl<'c> Eval<'c> {
                     let items = seq
                         .items
                         .iter()
-                        .map(|value| self.retype(value.clone(), item))
+                        .map(|value| self.retype(value, item, seen))
                         .collect();
                     Val::Set(Rc::new(Seq {
                         items,
@@ -584,7 +589,7 @@ impl<'c> Eval<'c> {
                     let entries = map
                         .entries
                         .iter()
-                        .map(|(k, v)| (self.retype(k.clone(), key), self.retype(v.clone(), item)))
+                        .map(|(k, v)| (self.retype(k, key, seen), self.retype(v, item, seen)))
                         .collect();
                     Val::Map(Rc::new(MapVal {
                         entries,
@@ -592,11 +597,17 @@ impl<'c> Eval<'c> {
                         holds: map.holds,
                     }))
                 }
-                (value, _) => value,
+                (value, _) => value.clone(),
+            };
+            if let Some(key) = shared {
+                seen.insert(key, retyped.clone());
             }
+            retyped
         })
     }
 
+    /// Calls a top-level function with its arguments in parameter order,
+    /// each checked against its parameter.
     pub(crate) fn call_global(&mut self, g: GlobalId, args: Vec<Val>, at: SourceSpan) -> R<Val> {
         let global = &self.c.globals[g.index()];
         let GlobalKind::Fn(sig) = &global.kind else {
@@ -632,8 +643,18 @@ impl<'c> Eval<'c> {
             Err(Stop::Return(value)) => value,
             Err(stop) => return Err(stop),
         };
-        self.refine(sig.ret, &value, cx.at(body.syntax().span()))
-            .map_err(|stop| in_call(stop, at))?;
+        if self.is_refined(sig.ret) {
+            // A result that is an argument satisfies the type of its parameter.
+            let address = value.address();
+            let params = sig.binds.iter().zip(&sig.params);
+            let known = params.filter(|(id, _)| {
+                matches!(lookup(&cx.env, **id), Some(Slot::Ready(v))
+                    if address.is_some() && v.address() == address)
+            });
+            let known: Vec<TypeId> = known.map(|(_, param)| param.ty).collect();
+            self.refine_beyond(sig.ret, known, &value, cx.at(body.syntax().span()))
+                .map_err(|stop| in_call(stop, at))?;
+        }
         Ok(value)
     }
 
@@ -822,7 +843,7 @@ impl<'c> Eval<'c> {
         } else {
             for (i, (new, old)) in new.iter().zip(old).enumerate() {
                 if !replaced[i] && set[i] {
-                    self.refine_beyond(new.ty, old.ty, &values[i], at)?;
+                    self.refine_beyond(new.ty, [old.ty], &values[i], at)?;
                 }
             }
             id

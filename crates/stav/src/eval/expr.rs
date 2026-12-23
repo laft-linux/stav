@@ -194,7 +194,7 @@ impl<'c> Eval<'c> {
                         .unwrap_or(1);
                     let known = self.payload_type(v.sum, error_index);
                     if let (Some(ty), Some(known)) = (self.payload_type(s, index), known) {
-                        self.refine_beyond(ty, known, &error, at)?;
+                        self.refine_beyond(ty, [known], &error, at)?;
                     }
                     let value = self.new_variant(s, index, Some(vec![error]), at)?;
                     Err(Stop::Return(value))

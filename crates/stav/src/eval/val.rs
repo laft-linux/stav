@@ -350,6 +350,30 @@ impl Ord for Key {
 }
 
 impl Val {
+    /// Returns the address of a value that holds others. Two values with
+    /// the same address are the same as long as either lives.
+    pub(crate) fn address(&self) -> Option<usize> {
+        match self {
+            Val::List(rc) | Val::Set(rc) => Some(Rc::as_ptr(rc).addr()),
+            Val::Map(rc) => Some(Rc::as_ptr(rc).addr()),
+            Val::Struct(rc) => Some(Rc::as_ptr(rc).addr()),
+            Val::Variant(rc) => Some(Rc::as_ptr(rc).addr()),
+            _ => None,
+        }
+    }
+
+    /// Returns the address of a value that several others may hold.
+    pub(crate) fn shared_address(&self) -> Option<usize> {
+        let count = match self {
+            Val::List(rc) | Val::Set(rc) => Rc::strong_count(rc),
+            Val::Map(rc) => Rc::strong_count(rc),
+            Val::Struct(rc) => Rc::strong_count(rc),
+            Val::Variant(rc) => Rc::strong_count(rc),
+            _ => return None,
+        };
+        if count > 1 { self.address() } else { None }
+    }
+
     /// Returns how deeply collections nest inside the value.
     pub(crate) fn depth(&self) -> u32 {
         match self {

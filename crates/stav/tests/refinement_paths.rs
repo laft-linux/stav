@@ -530,3 +530,110 @@ fn a_record_update_is_checked_for_the_type_of_the_value_it_updates() {
                 let q: Two<Int, Pos> = p\nlet r = q with { a = 5 }\n";
     assert!(errors(&format!("{pair}let s: Two<Pos, Pos> = r")).is_empty());
 }
+
+/// Returns the errors of evaluating a program with the declarations of
+/// `TYPES`, and fails when it takes far longer than a walk that visits each
+/// value once.
+#[track_caller]
+fn quick_errors(source: String) -> Vec<&'static str> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let shown = source.lines().rev().take(3).collect::<Vec<_>>().join("\n");
+    std::thread::spawn(move || {
+        let checked = checked(&format!("{TYPES}{source}\n"));
+        let _ = send.send(codes(checked.eval(&Limits::default())));
+    });
+    receive
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap_or_else(|_| panic!("the evaluation does not end in time:\n{shown}"))
+}
+
+#[test]
+fn a_value_shared_many_times_is_checked_once() {
+    let levels = 40;
+    for (ty, value) in [
+        ("Pair<X>", "Pair { a = v, b = v }"),
+        ("List<X>", "[v, v]"),
+        ("Map<Str, X>", "{ a = v, b = v }"),
+        (
+            "Tree<X>",
+            "pair(left = Box { v = v }, right = Box { v = v })",
+        ),
+        ("Pair<Option<X>>", "Pair { a = v, b = v }"),
+        ("Pair<X> where any", "Pair { a = v, b = v }"),
+    ] {
+        let mut shared =
+            "struct Pair<T> { a: T, b: T }\ntype O0 = Int\ntype N0 = Pos\nlet v0: O0 = LEAF\n"
+                .to_owned();
+        for i in 1..=levels {
+            let below = i - 1;
+            let plain = ty.replace(" where any", "");
+            shared.push_str(&format!(
+                "type O{i} = {}\ntype N{i} = {}\nlet v{i}: O{i} = {}\n",
+                plain.replace('X', &format!("O{below}")),
+                ty.replace('X', &format!("N{below}"))
+                    .replace("any", &format!("any{i}")),
+                value
+                    .replace("= v", &format!("= v{below}"))
+                    .replace("[v, v]", &format!("[v{below}, v{below}]")),
+            ));
+            shared.push_str(&format!("fn any{i}(x: O{i}) -> Bool = true\n"));
+        }
+        for path in [
+            "let w: NEW = v",
+            "fn f(x: NEW) -> Int = 1\nlet w = f(v)",
+            "fn f(x: OLD) -> NEW = x\nlet w = f(v)",
+            "struct S { x: NEW = v }\nlet w = S {}",
+            "fn f<T>(x: Pair<T>, y: NEW) -> Pair<T> = x\nlet w = f(Pair { a = 1, b = 1 }, v)",
+            "let u: Box<OLD> = Box { v = v }\nlet w: Box<NEW> = u with { v = v }",
+        ] {
+            let path = path
+                .replace("= v\n", &format!("= v{levels}\n"))
+                .replace("v)", &format!("v{levels})"))
+                .replace("{ v = v }", &format!("{{ v = v{levels} }}"))
+                .replace("= v }", &format!("= v{levels} }}"))
+                .replace("OLD", &format!("O{levels}"))
+                .replace("NEW", &format!("N{levels}"));
+            let path = match path.strip_suffix("= v") {
+                Some(start) => format!("{start}= v{levels}"),
+                None => path,
+            };
+            for (leaf, expected) in [("1", &[][..]), ("0", &["E0803"])] {
+                let source = format!("{shared}{path}").replace("LEAF", leaf);
+                let expected = if path.contains('N') { expected } else { &[] };
+                assert_eq!(quick_errors(source), expected, "{ty}: {path}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_argument_that_a_call_returns_is_not_checked_again() {
+    let old = "type Slow = Int where slow\nlet a: Two<Int, Int> = Two { a = 1, b = 1 }\n";
+    let once = steps(&format!("{old}let b: Two<Int, Slow> = a")) - steps(old);
+    for (parameters, ty) in [("", "Two<Int, Slow>"), ("<T>", "Two<T, Slow>")] {
+        let call = |result: &str| {
+            steps(&format!(
+                "{old}fn h{parameters}(x: {ty}) -> {result}\nlet b = h(a)"
+            ))
+        };
+        let taken = call(&format!("{ty} = x")).saturating_sub(call("Int = 1"));
+        assert!(taken < once / 2, "{ty}: {taken} and {once}");
+    }
+    let wider = "fn h(x: Two<Int, Int>, y: Two<Int, Pos>) -> Two<Int, Pos> = x\n\
+                 let a: Two<Int, Int> = Two { a = 1, b = 0 }\n\
+                 let b = h(a, Two { a = 1, b = 1 })";
+    assert_eq!(errors(wider), ["E0803"]);
+}
+
+#[test]
+fn what_a_predicate_checks_inside_a_value_is_not_checked_again() {
+    let plain = steps("");
+    let once = steps("let x: Int where slow = 1") - plain;
+    let taken = steps(
+        "type P = Int where slow\nfn p(n: P) -> Bool = true\n\
+         fn f(xs: List<Int where p>) -> Bool = true\ntype B = List<P> where f\n\
+         fn q(xs: B) -> Bool = true\n\
+         fn g(xs: List<List<Int> where q>) -> Bool = true\nlet x: List<B> where g = [[1]]",
+    ) - plain;
+    assert!(taken < once + once / 2, "{taken} and {once}");
+}

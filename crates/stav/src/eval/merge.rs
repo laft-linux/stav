@@ -76,6 +76,8 @@ pub(crate) struct Caches {
     pub(crate) reads: BTreeMap<(StructId, usize), Rc<Vec<SelfRead>>>,
     /// Read-free default fragments, independent of instance frames and paths.
     pub(crate) defaults: BTreeMap<(UnitId, usize), DefaultFragment>,
+    /// By type, whether a refinement is anywhere inside it, once asked.
+    pub(crate) refined: Vec<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
