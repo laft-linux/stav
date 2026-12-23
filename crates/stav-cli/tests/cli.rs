@@ -6482,6 +6482,81 @@ fn import_prints_a_program_that_holds_the_data() {
 }
 
 #[test]
+fn import_reads_toml_with_its_dates_as_strings() {
+    let document = "\u{feff}title = 'app'\r\nstart = 07:32:00.1200\r\n\r\n\
+        [servers.web]\r\nport = 0x50\r\nsince = 1979-05-27 07:32:00Z\r\n\
+        [limits]\r\nburst = 1.5\r\n[servers.db]\r\nport = 5_432\r\n";
+    let files = [
+        ("app.toml", document),
+        ("empty.toml", ""),
+        ("inf.toml", "a = 1\nb = [1.0, -inf]\n"),
+        ("twice.toml", "[a]\nb = 1\n\n[a]\nc = 2\n"),
+    ];
+    let dir = fixture("import_reads_toml_with_its_dates_as_strings", &files);
+    let outputs: Vec<String> = files
+        .iter()
+        .map(|(name, _)| stav(&dir, &["import", name], ""))
+        .collect();
+    let piped = stav(&dir, &["import", "-", "--from", "toml"], document);
+    assert_eq!(piped, outputs[0]);
+    assert_snapshot!(outputs.join("\n"), @r#"
+    status: 0
+    --- stdout
+    struct Root {
+      title:   Str
+      start:   Str
+      servers: Map<Str, Server> block server
+      limits:  Limits
+    }
+
+    struct Server {
+      port:  Int
+      since: Option<Str>
+    }
+
+    struct Limits {
+      burst: Float
+    }
+
+    title = "app"
+    start = "07:32:00.1200"
+
+    server web { port = 80, since = "1979-05-27T07:32:00Z" }
+    server db { port = 5432 }
+
+    limits { burst = 1.5 }
+    --- stderr
+
+    status: 0
+    --- stdout
+    struct Root {}
+    --- stderr
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the number is not finite
+      ┌─ inf.toml:2:11
+      │
+    2 │ b = [1.0, -inf]
+      │           ^^^^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the document defines this key twice
+      ┌─ twice.toml:4:2
+      │
+    1 │ [a]
+      │  - first given here
+      ·
+    4 │ [a]
+      │  ^
+    "#);
+}
+
+#[test]
 fn import_refuses_a_document_without_printing_a_program() {
     let long = format!("{{\"a\": \"{}\"}}", "x".repeat(4 << 20));
     let files = [

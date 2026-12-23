@@ -5,6 +5,7 @@ mod agree;
 mod document;
 mod infer;
 mod json;
+mod toml;
 mod write;
 
 use std::io::{self, Write};
@@ -30,7 +31,7 @@ pub(crate) struct ImportArgs {
     #[arg(value_name = "FILE")]
     file: PathBuf,
     /// The format of the document. Defaults to the one that the extension of
-    /// the file names, which is `.json` for JSON.
+    /// the file names, which is `.json` or `.toml`.
     #[arg(long, value_enum, value_name = "FORMAT")]
     from: Option<Format>,
     /// The name of the root struct.
@@ -42,6 +43,7 @@ pub(crate) struct ImportArgs {
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum Format {
     Json,
+    Toml,
 }
 
 impl Format {
@@ -49,6 +51,7 @@ impl Format {
     fn of(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()? {
             "json" => Some(Self::Json),
+            "toml" => Some(Self::Toml),
             _ => None,
         }
     }
@@ -99,6 +102,7 @@ pub(crate) fn run(args: &ImportArgs, emitter: &Emitter) -> io::Result<Status> {
     };
     let document = match format {
         Format::Json => json::read(&text),
+        Format::Toml => toml::read(&text),
     };
     let document = match document {
         Ok(document) => document,

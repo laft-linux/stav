@@ -31,6 +31,8 @@ stav-caps.workspace = true
 stav-lsp.workspace = true
 stav.workspace = true
 tar.workspace = true
+toml.workspace = true
+toml_parser.workspace = true
 unicode-width.workspace = true
 ureq.workspace = true
 

@@ -54,7 +54,7 @@ enum Command {
     /// evaluates it.
     Init(init::InitArgs),
     /// Prints a program with inferred types that holds the data of a JSON
-    /// document.
+    /// or TOML document.
     ///
     /// The program is a starting point to correct and to refine. It is printed
     /// only when it evaluates to the data of the document. Comments of a

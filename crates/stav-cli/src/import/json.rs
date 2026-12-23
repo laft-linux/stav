@@ -205,7 +205,7 @@ impl Reader<'_> {
         let span = self.since(start);
         let text = &self.text[span.range()];
         match whole {
-            true => integer(text, span),
+            true => integer(text, 10, span),
             false => float(text, span),
         }
     }

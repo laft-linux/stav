@@ -304,6 +304,140 @@ fn json_of(value: &document::Value) -> String {
     }
 }
 
+/// Returns `object` without anything that holds a `null`, which TOML lacks.
+fn without_nulls(object: Object) -> Object {
+    use document::Value;
+    fn kept(value: Value) -> Option<Value> {
+        match value {
+            Value::Null => None,
+            Value::List(items) => Some(Value::List(items.into_iter().filter_map(kept).collect())),
+            Value::Object(object) => Some(Value::Object(without_nulls(object))),
+            value => Some(value),
+        }
+    }
+    let entries = object.into_iter();
+    entries
+        .filter_map(|(key, value)| Some((key, kept(value)?)))
+        .collect()
+}
+
+/// Writes documents as TOML, in the forms that `styles` picks in turn.
+struct TomlWriter<'a> {
+    out: String,
+    styles: std::iter::Cycle<std::slice::Iter<'a, bool>>,
+}
+
+impl TomlWriter<'_> {
+    fn style(&mut self) -> bool {
+        *self.styles.next().unwrap()
+    }
+
+    fn key(&mut self, key: &str) -> String {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        match !key.is_empty() && key.bytes().all(plain) && self.style() {
+            true => key.to_owned(),
+            false => self.string(key),
+        }
+    }
+
+    fn string(&mut self, text: &str) -> String {
+        if !text.contains(|c: char| c == '\'' || c.is_control()) && self.style() {
+            return format!("'{text}'");
+        }
+        let mut out = "\"".to_owned();
+        for c in text.chars() {
+            match c {
+                '"' | '\\' => out.extend(['\\', c]),
+                c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+                c => out.push(c),
+            }
+        }
+        out + "\""
+    }
+
+    fn value(&mut self, value: &document::Value) -> String {
+        use document::Value;
+        match value {
+            Value::Null => unreachable!("TOML has no `null`"),
+            Value::Bool(value) => value.to_string(),
+            Value::Int(value) if *value >= 0 && self.style() => format!("{value:#x}"),
+            Value::Int(value) => value.to_string(),
+            Value::Float(value) => format!("{value:?}"),
+            Value::Str(text) => self.string(text),
+            Value::List(items) => {
+                let items: Vec<_> = items.iter().map(|item| self.value(item)).collect();
+                format!("[{}]", items.join(",\n"))
+            }
+            Value::Object(entries) => {
+                let mut fields = Vec::new();
+                for (key, value) in entries {
+                    let key = self.key(key);
+                    self.field(key, value, &mut fields);
+                }
+                format!("{{{}}}", fields.join(", "))
+            }
+        }
+    }
+
+    /// Adds what gives `path` its value: one entry, or the ones of dotted keys.
+    fn field(&mut self, path: String, value: &document::Value, fields: &mut Vec<String>) {
+        match value {
+            document::Value::Object(entries) if !entries.is_empty() && self.style() => {
+                for (key, value) in entries {
+                    let path = format!("{path}.{}", self.key(key));
+                    self.field(path, value, fields);
+                }
+            }
+            value => {
+                let value = self.value(value);
+                fields.push(format!("{path} = {value}"));
+            }
+        }
+    }
+
+    /// Writes the entries of the table that the last header opened. Tables at
+    /// the end can have headers of their own.
+    fn table(&mut self, path: &str, object: &Object) {
+        use document::Value;
+        let headed = |value: &Value| match value {
+            Value::Object(_) => true,
+            Value::List(items) => {
+                !items.is_empty() && items.iter().all(|item| matches!(item, Value::Object(_)))
+            }
+            _ => false,
+        };
+        let tail = object.iter().rev();
+        let tail = tail.take_while(|(_, value)| headed(value)).count();
+        let (body, tail) = object.split_at(object.len() - if self.style() { tail } else { 0 });
+        let mut fields = Vec::new();
+        for (key, value) in body {
+            let key = self.key(key);
+            self.field(key, value, &mut fields);
+        }
+        for field in fields {
+            self.out.push_str(&field);
+            self.out.push('\n');
+        }
+        for (key, value) in tail {
+            let path = match path {
+                "" => self.key(key),
+                path => format!("{path}.{}", self.key(key)),
+            };
+            let (tables, open, close) = match value {
+                Value::List(tables) => (&tables[..], "[[", "]]"),
+                table => (std::slice::from_ref(table), "[", "]"),
+            };
+            for table in tables {
+                let Value::Object(object) = table else {
+                    unreachable!("only tables have headers");
+                };
+                self.out.push_str(&format!("{open}{path}{close}\n"));
+                self.table(&path, object);
+            }
+        }
+    }
+}
+
 /// Keys that share stems, that are keywords or that need quotes. There are
 /// few, so that generated objects often look alike.
 fn a_key() -> impl Strategy<Value = String> {
@@ -369,6 +503,36 @@ proptest! {
         let schema = infer::infer(&entries, "Root");
         let (_, least) = write::write(&entries, &schema).unwrap();
         prop_assert!(least <= first.len() + 1, "{} {}\n{}", least, first.len(), first);
+    }
+
+    #[test]
+    fn a_program_holds_the_data_of_its_toml_document(
+        entries in a_document(),
+        styles in prop::collection::vec(any::<bool>(), 1..40),
+    ) {
+        let entries = without_nulls(entries);
+        let mut writer = TomlWriter { out: String::new(), styles: styles.iter().cycle() };
+        writer.table("", &entries);
+        let text = writer.out;
+        let read = toml::read(&text);
+        prop_assert_eq!(read.as_ref(), Ok(&entries), "{}", text);
+        let first = program(&entries, "Root");
+        prop_assert!(first.is_ok(), "{}\n{:?}", text, first);
+        prop_assert_eq!(stav::format(first.as_ref().unwrap()), first.clone().map_err(|_| vec![]));
+        prop_assert_eq!(program(&read.unwrap(), "Root"), first);
+    }
+
+    #[test]
+    fn any_toml_text_is_read_or_refused_inside_it(
+        text in "([ab.]{1,3} ?= ?|[\\[\\]{},.=\"'\\\\ _:+\\-0-9abefinortuxzT#\n\r\t\u{e9}\u{1}]|\n\\[{1,2}[ab.]{1,3}\\]{1,2}\n){0,40}",
+    ) {
+        match toml::read(&text) {
+            Ok(entries) => {
+                let parsed: ::toml::Table = ::toml::from_str(&text).unwrap();
+                prop_assert_eq!(parsed.len(), entries.len());
+            }
+            Err(refusal) => prop_assert!(text.get(refusal.span.range()).is_some()),
+        }
     }
 
     #[test]

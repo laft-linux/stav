@@ -38,9 +38,10 @@ pub(crate) fn refusal(span: Span, message: impl Into<String>) -> Refusal {
     Box::new(Diagnostic::error("", span, message))
 }
 
-/// Reads the text of a number that the format reads as an integer in decimal.
-pub(crate) fn integer(text: &str, span: Span) -> Result<Value, Refusal> {
-    text.parse()
+/// Reads the digits of a number that the format reads as an integer in the
+/// base `radix`, with an optional sign before them.
+pub(crate) fn integer(digits: &str, radix: u32, span: Span) -> Result<Value, Refusal> {
+    i64::from_str_radix(digits, radix)
         .map(Value::Int)
         .map_err(|_| refusal(span, "the integer is outside the range of `Int`"))
 }

@@ -927,6 +927,8 @@ dependencies = [
  "stav-caps",
  "stav-lsp",
  "tar",
+ "toml",
+ "toml_parser",
  "unicode-width",
  "ureq",
 ]
