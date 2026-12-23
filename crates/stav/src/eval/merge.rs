@@ -10,6 +10,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::rc::Rc;
 
 use super::body::{
@@ -555,6 +556,7 @@ impl<'c> Eval<'c> {
         paths: &[Vec<Seg>],
     ) -> R<Vec<(Selected, Val)>> {
         self.merge.nodes.push(Node::new(None, None, 0));
+        let pending = self.divide(pending, paths)?;
         for p in pending {
             if p.path.len() > self.depth as usize {
                 let at = p.contrib.at();
@@ -772,7 +774,7 @@ impl<'c> Eval<'c> {
                 if self.merge.may_be_replaced(n, contrib.prio) {
                     self.merge.set_kind(id, Kind::Unknown);
                 } else {
-                    let out = self.run_deferred(deferred, &contrib)?;
+                    let out = self.run_deferred(n, id, deferred, &contrib)?;
                     self.merge.set_kind(id, Kind::Spent);
                     for p in out {
                         self.merge.insert(n, &p.path, p.contrib);
@@ -2029,7 +2031,14 @@ impl<'c> Eval<'c> {
         for (i, ((name, ty), value)) in params.into_iter().zip(fields).enumerate() {
             if complete || set.get(i).copied().unwrap_or(true) {
                 let template = template.part(&name);
-                self.decompose(vec![field_seg(i)], ty, value, &template, &mut out);
+                self.decompose(
+                    vec![field_seg(i)],
+                    ty,
+                    value,
+                    &template,
+                    &mut out,
+                    usize::MAX,
+                );
             }
         }
         for p in out {
@@ -2380,7 +2389,7 @@ impl<'c> Eval<'c> {
                     {
                         self.replace_lower(c, contrib.prio);
                     }
-                    let out = self.run_deferred(deferred, &contrib)?;
+                    let out = self.run_deferred(c, id, deferred, &contrib)?;
                     self.merge.set_kind(id, Kind::Spent);
                     for p in out {
                         if p.path.is_empty()
@@ -2412,7 +2421,14 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn run_deferred(&mut self, deferred: &Deferred, template: &Contrib) -> R<Vec<Pending>> {
+    /// Evaluates the suspended contribution `id` at `n`.
+    fn run_deferred(
+        &mut self,
+        n: NodeId,
+        id: u32,
+        deferred: &Deferred,
+        template: &Contrib,
+    ) -> R<Vec<Pending>> {
         let mut frames = Vec::with_capacity(deferred.frames.len());
         for path in &deferred.frames {
             match self.merge.resolve(path) {
@@ -2426,7 +2442,86 @@ impl<'c> Eval<'c> {
                 }
             }
         }
-        self.evaluate_deferred(deferred, &frames, template)
+        let out = self.evaluate_deferred(deferred, &frames, template)?;
+        if !out.iter().any(Pending::is_undivided) {
+            return Ok(out);
+        }
+        let sure = self.is_alone(n, id) && {
+            let path = self.attr_path(n);
+            let paths = &self.selection.paths;
+            paths.iter().any(|p| path.keys().starts_with(p.keys()))
+        };
+        self.divide_each(out, |_| sure)
+    }
+
+    /// Returns whether nothing at, around or inside `n` can replace the
+    /// contribution `id` or conflict with it.
+    fn is_alone(&self, n: NodeId, id: u32) -> bool {
+        let marks = |other: u32| {
+            let contrib = self.merge.contrib(other);
+            other == id || contrib.is_mark() || matches!(contrib.kind, Kind::Spent)
+        };
+        let mut current = Some(n);
+        while let Some(c) = current {
+            let node = self.merge.node(c);
+            if !node.contribs.iter().copied().all(marks) {
+                return false;
+            }
+            current = node.parent;
+        }
+        self.merge.reach(n).top().is_none()
+            && self.merge.below_where(n, |other| !marks(other)).is_empty()
+    }
+
+    /// Splits the undivided values that may lose to another contribution or
+    /// that no selected path needs. Any other one crosses the step limit, so
+    /// the evaluation stops there instead of merging part after part first.
+    fn divide(&mut self, pending: Vec<Pending>, paths: &[Vec<Seg>]) -> R<Vec<Pending>> {
+        if !pending.iter().any(Pending::is_undivided) {
+            return Ok(pending);
+        }
+        let possible = pending
+            .iter()
+            .any(|p| matches!(p.contrib.kind, Kind::Possible(_)));
+        let mut others: BTreeMap<Vec<Seg>, usize> = BTreeMap::new();
+        for p in &pending {
+            if !p.contrib.is_mark() {
+                *others.entry(p.path.clone()).or_default() += 1;
+            }
+        }
+        self.divide_each(pending, |p| {
+            let path = p.path.as_slice();
+            let after = (Bound::Excluded(path), Bound::Unbounded);
+            !possible
+                && paths.iter().any(|selected| path.starts_with(selected))
+                && others.get(path) == Some(&1)
+                && (0..path.len()).all(|end| !others.contains_key(&path[..end]))
+                && others
+                    .range::<[Seg], _>(after)
+                    .next()
+                    .is_none_or(|(next, _)| !next.starts_with(path))
+        })
+    }
+
+    fn divide_each(
+        &mut self,
+        pending: Vec<Pending>,
+        sure: impl Fn(&Pending) -> bool,
+    ) -> R<Vec<Pending>> {
+        let mut out = Vec::with_capacity(pending.len());
+        for p in pending {
+            if !p.is_undivided() {
+                out.push(p);
+                continue;
+            }
+            if sure(&p) {
+                self.charge(u64::MAX, p.contrib.at())?;
+            }
+            if let Kind::Undivided(ty, value) = p.contrib.kind.clone() {
+                self.decompose(p.path, ty, value, &p.contrib, &mut out, usize::MAX);
+            }
+        }
+        Ok(out)
     }
 
     /// Merges the winning contributions of an attribute that is neither a
@@ -2444,7 +2539,7 @@ impl<'c> Eval<'c> {
             let Kind::Deferred(deferred) = &contrib.kind else {
                 continue;
             };
-            let out = self.run_deferred(deferred, &contrib)?;
+            let out = self.run_deferred(n, id, deferred, &contrib)?;
             let (value, parts) = out
                 .into_iter()
                 .find(|p| p.path.is_empty())
@@ -2492,7 +2587,7 @@ impl<'c> Eval<'c> {
                 Removal::Value(value) => value,
                 Removal::Deferred(deferred) => {
                     let contrib = self.merge.contrib(id).clone();
-                    let out = self.run_deferred(&deferred, &contrib)?;
+                    let out = self.run_deferred(n, id, &deferred, &contrib)?;
                     let value = out
                         .into_iter()
                         .find(|p| p.path.is_empty())
@@ -2900,7 +2995,7 @@ impl<'c> Eval<'c> {
                 continue;
             }
             let what = match (values.and_then(|v| v.get(i)), &kind) {
-                (Some(value), _) | (None, Kind::Value(value)) => {
+                (Some(value), _) | (None, Kind::Value(value) | Kind::Undivided(_, value)) => {
                     match self.describe(value, code, contrib.at()) {
                         Ok(text) => text,
                         Err(stop) if self.validation.is_some() => {
@@ -3967,3 +4062,7 @@ impl SpanTree {
             .max()
     }
 }
+
+#[cfg(test)]
+#[path = "merge_tests.rs"]
+mod tests;

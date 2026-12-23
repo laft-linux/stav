@@ -89,6 +89,8 @@ mod syntax;
 mod token;
 mod tree;
 mod value;
+#[cfg(test)]
+mod work;
 
 pub use call::{
     Arg, Arguments, CallError, CallOptions, CancelToken, Function, FunctionDyn, LookupError, Param,

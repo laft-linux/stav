@@ -1,0 +1,91 @@
+//! Tests for merging values that share their parts.
+
+use std::fmt::Write as _;
+
+use crate::work::measured;
+use crate::{Checked, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Value};
+
+/// Returns a program with the value `v{levels}`, which has two parts that
+/// are the same value of the level below, then the statements of `rest`.
+/// `{T}` in `rest` stands for the type of the value and `{v}` for its name.
+fn doubled(levels: usize, rest: &str) -> Checked {
+    let mut ty = "Int".to_owned();
+    let mut source = "struct Pair<T> { a: T, b: T }\nlet v0 = 1\n".to_owned();
+    for i in 1..=levels {
+        ty = format!("Pair<{ty}>");
+        writeln!(
+            source,
+            "let v{i}: {ty} = Pair {{ a = v{0}, b = v{0} }}",
+            i - 1
+        )
+        .unwrap();
+    }
+    source.push_str(
+        &rest
+            .replace("{T}", &ty)
+            .replace("{v}", &format!("v{levels}")),
+    );
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    crate::check(&host, &root).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn eval(program: &Checked, steps: u64) -> Result<Value, String> {
+    let limits = Limits {
+        steps,
+        ..Limits::default()
+    };
+    match program.eval(&limits) {
+        Ok(evaluated) => Ok(evaluated.value().clone()),
+        Err(errors) => Err(errors.iter().map(|e| e.diagnostic.code).collect()),
+    }
+}
+
+/// The ways in which a program gives a root field a value.
+const PLACES: [&str; 5] = [
+    "struct Root { r: {T} }\nr = {v}\n",
+    "struct Root { r: {T} = {v} }\n",
+    "struct Root { r: Map<Str, {T}> }\nr { x = {v} }\n",
+    "struct Root { r: Option<{T}> }\nlet p: Part<Root> = part { r = {v} }\ninclude p\n",
+    "struct In { x: {T} = {v} }\nstruct Root { r: In }\nr { }\n",
+];
+
+#[test]
+fn the_step_limit_bounds_the_merge_of_a_shared_value() {
+    for place in PLACES {
+        let program = doubled(16, place);
+        let (result, work) = measured(|| eval(&program, 1000));
+        assert_eq!(result, Err("E0611".to_owned()), "{place}");
+        assert!(work < 5000, "{work} contributions for {place}");
+    }
+}
+
+#[test]
+fn a_shared_value_is_merged_with_exactly_the_steps_it_needs() {
+    for (place, steps) in PLACES.into_iter().zip([91, 90, 93, 157, 92]) {
+        let program = doubled(5, place);
+        let whole = eval(&program, 100_000).unwrap();
+        assert_eq!(eval(&program, steps), Ok(whole), "{place}");
+        assert_eq!(
+            eval(&program, steps - 1),
+            Err("E0611".to_owned()),
+            "{place}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_value_that_loses_does_not_cross_the_step_limit() {
+    for rest in [
+        "struct Root { r: Option<{T}>, n: Int = 1 }\nr = {v}\nr = force(none)\n",
+        "struct Root { r: Option<{T}> = {v}, n: Int = 1 }\nr = none\n",
+        "struct Root { r: Map<Str, {T}>, n: Int = 1 }\nr.x = {v}\nr.x = force(absent)\n",
+    ] {
+        let program = doubled(8, rest);
+        assert!(eval(&program, 100).is_ok(), "{rest}");
+    }
+}
