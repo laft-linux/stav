@@ -89,3 +89,34 @@ fn a_shared_value_that_loses_does_not_cross_the_step_limit() {
         assert!(eval(&program, 100).is_ok(), "{rest}");
     }
 }
+
+#[test]
+fn a_part_that_two_values_repeat_is_compared_once() {
+    let rest = "struct Root { r: Bool, s: Bool, t: Bool }
+r = {v} == {other}
+s = [{v}] == [{other}]
+t = [{v}, {other}] == [{other}, {v}]
+";
+    let source = |levels: usize| {
+        let mut other = "let o0 = 1\n".to_owned();
+        let mut ty = "Int".to_owned();
+        for i in 1..=levels {
+            ty = format!("Pair<{ty}>");
+            writeln!(
+                other,
+                "let o{i}: {ty} = Pair {{ a = o{0}, b = o{0} }}",
+                i - 1
+            )
+            .unwrap();
+        }
+        other + &rest.replace("{other}", &format!("o{levels}"))
+    };
+    let (short, long) = (doubled(4, &source(4)), doubled(16, &source(16)));
+    let (_, short) = measured(|| eval(&short, 100_000).unwrap());
+    let (value, long) = measured(|| eval(&long, 100_000).unwrap());
+    let Value::Struct { fields, .. } = value else {
+        panic!("the root is a struct");
+    };
+    assert!(fields.iter().all(|(_, value)| *value == Value::Bool(true)));
+    assert!(long <= 5 * short, "{short} then {long}");
+}

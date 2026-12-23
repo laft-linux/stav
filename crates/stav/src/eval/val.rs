@@ -7,6 +7,7 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -449,7 +450,29 @@ impl Val {
         other: &Val,
         bytes_equal: &mut impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
     ) -> Result<bool, E> {
-        grow(|| {
+        self.equals_in(
+            other,
+            &mut Comparison {
+                bytes_equal,
+                compared_bytes: 0,
+                equal: BTreeSet::new(),
+            },
+        )
+    }
+
+    fn equals_in<E, F>(&self, other: &Val, run: &mut Comparison<'_, F>) -> Result<bool, E>
+    where
+        F: FnMut(&[u8], &[u8]) -> Result<bool, E>,
+    {
+        let shared = self.shared_address().or(other.shared_address()).is_some();
+        let pair = self.address().zip(other.address()).filter(|_| shared);
+        if pair.is_some_and(|pair| run.equal.contains(&pair)) {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        crate::work::count();
+        let compared_bytes = run.compared_bytes;
+        let equal = grow(|| {
             Ok(match (self, other) {
                 (Val::None, Val::None) => true,
                 (Val::Bool(a), Val::Bool(b)) => a == b,
@@ -457,37 +480,45 @@ impl Val {
                 #[allow(clippy::float_cmp, reason = "equality of values is exact")]
                 (Val::Float(a), Val::Float(b)) => a == b,
                 (Val::Str(a), Val::Str(b)) => a == b,
-                (Val::Bytes(a), Val::Bytes(b)) => bytes_equal(a, b)?,
+                (Val::Bytes(a), Val::Bytes(b)) => {
+                    run.compared_bytes += 1;
+                    (run.bytes_equal)(a, b)?
+                }
                 (Val::FnName(a), Val::FnName(b)) => a == b,
                 (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
                 (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
                 (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
                 (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
-                    all_equal(&a.items, &b.items, bytes_equal)?
+                    all_equal(&a.items, &b.items, run)?
                 }
                 (Val::Map(a), Val::Map(b)) => {
                     if a.entries.len() != b.entries.len() {
                         return Ok(false);
                     }
                     for ((k1, v1), (k2, v2)) in a.entries.iter().zip(&b.entries) {
-                        if !k1.try_equals(k2, bytes_equal)? || !v1.try_equals(v2, bytes_equal)? {
+                        if !k1.equals_in(k2, run)? || !v1.equals_in(v2, run)? {
                             return Ok(false);
                         }
                     }
                     true
                 }
                 (Val::Struct(a), Val::Struct(b)) => {
-                    a.decl == b.decl && all_equal(&a.fields, &b.fields, bytes_equal)?
+                    a.decl == b.decl && all_equal(&a.fields, &b.fields, run)?
                 }
                 (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => d1 == d2 && i1 == i2,
                 (Val::Variant(a), Val::Variant(b)) => {
-                    a.decl == b.decl
-                        && a.index == b.index
-                        && all_equal(&a.fields, &b.fields, bytes_equal)?
+                    a.decl == b.decl && a.index == b.index && all_equal(&a.fields, &b.fields, run)?
                 }
                 _ => false,
             })
-        })
+        })?;
+        if let Some(pair) = pair
+            && equal
+            && run.compared_bytes == compared_bytes
+        {
+            run.equal.insert(pair);
+        }
+        Ok(equal)
     }
 
     fn rank(&self) -> u8 {
@@ -685,16 +716,27 @@ impl Val {
     }
 }
 
-fn all_equal<E>(
-    a: &[Val],
-    b: &[Val],
-    bytes_equal: &mut impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
-) -> Result<bool, E> {
+/// The state of one comparison for equality.
+struct Comparison<'f, F> {
+    bytes_equal: &'f mut F,
+    /// How many pairs of byte sequences were compared. Each costs steps, so
+    /// a pair of collections that holds one is compared at every place.
+    compared_bytes: u64,
+    /// The pairs of collections found equal of which one or both are shared.
+    /// Without them, values that share their parts take twice the work for
+    /// each level.
+    equal: BTreeSet<(usize, usize)>,
+}
+
+fn all_equal<E, F>(a: &[Val], b: &[Val], run: &mut Comparison<'_, F>) -> Result<bool, E>
+where
+    F: FnMut(&[u8], &[u8]) -> Result<bool, E>,
+{
     if a.len() != b.len() {
         return Ok(false);
     }
     for (x, y) in a.iter().zip(b) {
-        if !x.try_equals(y, bytes_equal)? {
+        if !x.equals_in(y, run)? {
             return Ok(false);
         }
     }
