@@ -646,3 +646,42 @@ struct Root { record: Record }",
     assert!(matches!(&record.fields[..], [super::Val::Int(1)]));
     assert_eq!(eval.steps, 1);
 }
+
+#[test]
+fn a_set_releases_the_storage_of_repeated_elements() {
+    let checked = bytes_program("struct Root {}").unwrap();
+    let mut eval = super::Eval::new(&checked, Limits::default(), None, None, None);
+    let at = eval.root_span();
+    let Ok(super::Val::Set(set)) = eval.new_set(vec![super::Val::Int(1); 1000], at) else {
+        panic!("the set is built")
+    };
+    assert_eq!(set.items.len(), 1);
+    assert!(set.items.capacity() < 10, "{}", set.items.capacity());
+}
+
+#[test]
+fn a_frozen_copy_is_refused_beforehand_exactly_when_it_would_stop() {
+    use super::frozen::Frozen;
+
+    let checked = bytes_program("struct Root {}").unwrap();
+    let text = Frozen::Str("k".repeat(640));
+    for value in [
+        Frozen::Set(vec![text.clone()]),
+        Frozen::Map(vec![(text.clone(), Frozen::Int(1))]),
+        Frozen::List(vec![text]),
+    ] {
+        let copies = |steps| {
+            let limits = Limits {
+                steps,
+                ..Limits::default()
+            };
+            let mut eval = super::Eval::new(&checked, limits, None, None, None);
+            let at = eval.root_span();
+            let accepted = value.check(&eval, at).is_ok();
+            assert_eq!(accepted, value.to_val(&mut eval, at).is_ok(), "{steps}");
+            accepted
+        };
+        let accepted = (0..40).filter(|steps| copies(*steps)).count();
+        assert!((1..40).contains(&accepted));
+    }
+}

@@ -284,6 +284,9 @@ impl Frozen {
                 | Frozen::Struct { fields: items, .. }
                 | Frozen::Variant { fields: items, .. } => {
                     cost.slots(eval, items.len(), at)?;
+                    if matches!(self, Frozen::Set(_)) {
+                        cost.texts(eval, items, at)?;
+                    }
                     let mut depth = 0u32;
                     for (i, item) in items.iter().enumerate() {
                         eval.loop_check(i, at)?;
@@ -293,6 +296,7 @@ impl Frozen {
                 }
                 Frozen::Map(entries) => {
                     cost.slots(eval, entries.len(), at)?;
+                    cost.texts(eval, entries.iter().map(|(key, _)| key), at)?;
                     let mut depth = 0u32;
                     for (i, (key, item)) in entries.iter().enumerate() {
                         eval.loop_check(i, at)?;
@@ -338,6 +342,27 @@ impl Cost {
             super::collection_bytes(len),
             at,
         )
+    }
+
+    /// Adds the steps of reading the elements of a set or the keys of a map,
+    /// as [`Eval::charge_texts`] counts them.
+    fn texts<'f>(
+        &mut self,
+        eval: &Eval<'_>,
+        items: impl IntoIterator<Item = &'f Frozen>,
+        at: SourceSpan,
+    ) -> R<()> {
+        let steps = items
+            .into_iter()
+            .map(|item| match item {
+                Frozen::Str(text) | Frozen::FnName(text) => text.len(),
+                Frozen::Path { rel, .. } => rel.len(),
+                Frozen::Symbol { text, .. } => text.len(),
+                Frozen::Ref { label, .. } => label.len(),
+                _ => 0,
+            })
+            .fold(0u64, |steps, len| steps.saturating_add(len as u64 / 64));
+        self.add(eval, steps, 0, at)
     }
 }
 

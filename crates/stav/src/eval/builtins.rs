@@ -453,7 +453,7 @@ impl<'c> Eval<'c> {
                     }
                     previous = Some(position);
                 }
-                let mut unique = Vec::with_capacity(items.len());
+                let mut unique = Vec::with_capacity(keep.iter().filter(|kept| **kept).count());
                 for (i, (value, kept)) in items.iter().zip(keep).enumerate() {
                     self.loop_check(i, at)?;
                     if kept {

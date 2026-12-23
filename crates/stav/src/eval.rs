@@ -1798,8 +1798,8 @@ impl<'c> Eval<'c> {
         items.into_iter().map(Val::holds).max().unwrap_or_default()
     }
 
-    /// Removes adjacent equal values, checking the cancellation flag as it
-    /// scans.
+    /// Removes adjacent equal values and releases their storage, checking the
+    /// cancellation flag as it scans.
     fn dedup_sorted(&self, items: &mut Vec<Val>, at: SourceSpan) -> R<()> {
         let mut write = 0;
         for read in 0..items.len() {
@@ -1810,6 +1810,7 @@ impl<'c> Eval<'c> {
             }
         }
         items.truncate(write);
+        items.shrink_to_fit();
         Ok(())
     }
 
