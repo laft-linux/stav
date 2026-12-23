@@ -16,6 +16,7 @@ mod fetch;
 mod fix;
 mod fmt;
 mod hosted;
+mod import;
 mod init;
 mod repl;
 mod report;
