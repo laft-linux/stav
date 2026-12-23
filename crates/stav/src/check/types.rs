@@ -364,6 +364,13 @@ pub(crate) struct Refinement {
 #[derive(Debug, Clone)]
 pub(crate) struct Types {
     list: Vec<Type>,
+    /// For each type, whether it names a type parameter or an inference
+    /// variable, itself or in its arguments. All other types stay as they
+    /// are when parameters and variables are replaced.
+    open: Vec<bool>,
+    /// For each type, whether it contains the error type outside the
+    /// arguments of an instantiation.
+    erroneous: Vec<bool>,
     index: HashMap<Type, TypeId>,
     pub(crate) structs: Vec<StructDef>,
     pub(crate) sums: Vec<SumDef>,
@@ -570,6 +577,8 @@ impl Types {
     pub(crate) fn new() -> Self {
         let mut types = Self {
             list: Vec::new(),
+            open: Vec::new(),
+            erroneous: Vec::new(),
             index: HashMap::new(),
             structs: Vec::new(),
             sums: Vec::new(),
@@ -648,6 +657,26 @@ impl Types {
             return id;
         }
         let id = TypeId::new(self.list.len());
+        let any = |flags: &[bool], ids: &[TypeId]| ids.iter().any(|id| flags[id.index()]);
+        let parts = match &ty {
+            Type::List(t)
+            | Type::Set(t)
+            | Type::Option(t)
+            | Type::Refined(t, _)
+            | Type::FnName(t) => vec![*t],
+            Type::Map(k, v) => vec![*k, *v],
+            Type::Fn(params, ret) => params.iter().chain([ret]).copied().collect(),
+            _ => Vec::new(),
+        };
+        self.open.push(match &ty {
+            Type::Param(_) | Type::Var(_) => true,
+            Type::Struct(s) => any(&self.open, &self.structs[s.index()].args),
+            Type::Sum(s) => any(&self.open, &self.sums[s.index()].args),
+            _ => any(&self.open, &parts),
+        });
+        self.erroneous.push(
+            ty == Type::Error || !matches!(ty, Type::FnName(_)) && any(&self.erroneous, &parts),
+        );
         self.list.push(ty.clone());
         self.index.insert(ty, id);
         id
@@ -730,48 +759,66 @@ impl Types {
 
     /// Returns whether the type contains [`Type::Error`] anywhere.
     pub(crate) fn has_error(&self, id: TypeId) -> bool {
-        match self.get(id) {
-            Type::Error => true,
-            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                self.has_error(*t)
-            }
-            Type::Map(k, v) => self.has_error(*k) || self.has_error(*v),
-            Type::Fn(params, ret) => {
-                params.iter().any(|p| self.has_error(*p)) || self.has_error(*ret)
-            }
-            _ => false,
-        }
+        self.erroneous.get(id.index()).copied().unwrap_or(true)
+    }
+
+    /// Returns whether replacing type parameters or inference variables can
+    /// change the type.
+    pub(crate) fn is_open(&self, id: TypeId) -> bool {
+        self.open.get(id.index()).copied().unwrap_or(false)
     }
 
     /// Returns whether the two types are equal once refinements are left
     /// out at every depth and inference variables are resolved.
     pub(crate) fn same(&self, a: TypeId, b: TypeId) -> bool {
+        self.same_in(a, b, &mut BTreeSet::new())
+    }
+
+    /// Compares two types whose parts `done` holds the pairs that are the
+    /// same, so that a part which occurs often is compared once.
+    fn same_in(&self, a: TypeId, b: TypeId, done: &mut BTreeSet<(TypeId, TypeId)>) -> bool {
         let (a, b) = (self.resolve(a), self.resolve(b));
         let (a, b) = (self.peel(a), self.peel(b));
-        if a == b {
+        if a == b || done.contains(&(a, b)) {
             return true;
         }
-        match (self.get(a), self.get(b)) {
+        #[cfg(test)]
+        crate::work::count();
+        let same = match (self.get(a), self.get(b)) {
             (Type::List(x), Type::List(y))
             | (Type::Set(x), Type::Set(y))
-            | (Type::Option(x), Type::Option(y)) => self.same(*x, *y),
-            (Type::Map(k1, v1), Type::Map(k2, v2)) => self.same(*k1, *k2) && self.same(*v1, *v2),
+            | (Type::Option(x), Type::Option(y)) => self.same_in(*x, *y, done),
+            (Type::Map(k1, v1), Type::Map(k2, v2)) => {
+                self.same_in(*k1, *k2, done) && self.same_in(*v1, *v2, done)
+            }
             (Type::Fn(p1, r1), Type::Fn(p2, r2)) => {
                 p1.len() == p2.len()
-                    && p1.iter().zip(p2).all(|(x, y)| self.same(*x, *y))
-                    && self.same(*r1, *r2)
+                    && p1.iter().zip(p2).all(|(x, y)| self.same_in(*x, *y, done))
+                    && self.same_in(*r1, *r2, done)
             }
-            (Type::FnName(x), Type::FnName(y)) => self.same(*x, *y),
+            (Type::FnName(x), Type::FnName(y)) => self.same_in(*x, *y, done),
             (Type::Param(x), Type::Param(y)) => x == y,
-            (Type::Struct(x), Type::Struct(y)) => self.same_nominal(true, x.index(), y.index()),
-            (Type::Sum(x), Type::Sum(y)) => self.same_nominal(false, x.index(), y.index()),
+            (Type::Struct(x), Type::Struct(y)) => {
+                self.same_nominal(true, x.index(), y.index(), done)
+            }
+            (Type::Sum(x), Type::Sum(y)) => self.same_nominal(false, x.index(), y.index(), done),
             _ => false,
+        };
+        if same {
+            done.insert((a, b));
         }
+        same
     }
 
     /// Returns whether two nominal instantiations are the same declaration
     /// with the same arguments.
-    fn same_nominal(&self, is_struct: bool, x: usize, y: usize) -> bool {
+    fn same_nominal(
+        &self,
+        is_struct: bool,
+        x: usize,
+        y: usize,
+        done: &mut BTreeSet<(TypeId, TypeId)>,
+    ) -> bool {
         if x == y {
             return true;
         }
@@ -788,7 +835,7 @@ impl Types {
                 .args
                 .iter()
                 .zip(&second.args)
-                .all(|(a, b)| self.same(*a, *b));
+                .all(|(a, b)| self.same_in(*a, *b, done));
         }
         let first = &self.sums[x];
         let second = &self.sums[y];
@@ -802,7 +849,7 @@ impl Types {
             .args
             .iter()
             .zip(&second.args)
-            .all(|(a, b)| self.same(*a, *b))
+            .all(|(a, b)| self.same_in(*a, *b, done))
     }
 
     /// Returns the type with every inference variable at its top resolved.
@@ -903,74 +950,39 @@ impl Types {
 
     /// Returns whether the type contains an inference variable.
     pub(crate) fn contains_var(&self, id: TypeId) -> bool {
-        let mut work = vec![id];
-        let mut seen = BTreeSet::new();
-        while let Some(id) = work.pop() {
-            let id = self.resolve(id);
-            match self.get(self.peel(id)) {
-                Type::Var(_) => return true,
-                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                    work.push(*t);
-                }
-                Type::Map(k, v) => {
-                    work.push(*k);
-                    work.push(*v);
-                }
-                Type::Fn(params, ret) => {
-                    work.extend(params);
-                    work.push(*ret);
-                }
-                Type::FnName(f) => work.push(*f),
-                Type::Struct(s) if seen.insert((true, s.index())) => {
-                    work.extend(&self.structs[s.index()].args);
-                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
-                }
-                Type::Sum(s) if seen.insert((false, s.index())) => {
-                    work.extend(&self.sums[s.index()].args);
-                    for variant in &self.sums[s.index()].variants {
-                        if let Some(fields) = &variant.fields {
-                            work.extend(fields.iter().map(|field| field.ty));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+        self.contains(id, |ty| matches!(ty, Type::Var(_)))
     }
 
     /// Returns whether the type holds a type parameter, directly or in a
     /// generic type's arguments.
     pub(crate) fn has_param(&self, id: TypeId) -> bool {
+        self.contains(id, |ty| matches!(ty, Type::Param(_)))
+    }
+
+    /// Returns whether `found` accepts the type or one of its parts. It is
+    /// asked only of parts that can hold a type parameter or an inference
+    /// variable. The fields of a declaration add nothing to its arguments.
+    fn contains(&self, id: TypeId, found: impl Fn(&Type) -> bool) -> bool {
         let mut work = vec![id];
         let mut seen = BTreeSet::new();
         while let Some(id) = work.pop() {
-            match self.get(self.peel(self.resolve(id))) {
-                Type::Param(_) => return true,
-                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                    work.push(*t);
-                }
-                Type::Map(k, v) => {
-                    work.push(*k);
-                    work.push(*v);
-                }
-                Type::Fn(params, ret) => {
-                    work.extend(params);
-                    work.push(*ret);
-                }
-                Type::FnName(f) => work.push(*f),
-                Type::Struct(s) if seen.insert((true, s.index())) => {
-                    work.extend(&self.structs[s.index()].args);
-                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
-                }
-                Type::Sum(s) if seen.insert((false, s.index())) => {
-                    work.extend(&self.sums[s.index()].args);
-                    for variant in &self.sums[s.index()].variants {
-                        if let Some(fields) = &variant.fields {
-                            work.extend(fields.iter().map(|field| field.ty));
-                        }
-                    }
-                }
+            let id = self.peel(self.resolve(id));
+            if !self.is_open(id) || !seen.insert(id) {
+                continue;
+            }
+            #[cfg(test)]
+            crate::work::count();
+            match self.get(id) {
+                ty if found(ty) => return true,
+                Type::List(t)
+                | Type::Set(t)
+                | Type::Option(t)
+                | Type::Refined(t, _)
+                | Type::FnName(t) => work.push(*t),
+                Type::Map(k, v) => work.extend([*k, *v]),
+                Type::Fn(params, ret) => work.extend(params.iter().chain([ret])),
+                Type::Struct(s) => work.extend(&self.structs[s.index()].args),
+                Type::Sum(s) => work.extend(&self.sums[s.index()].args),
                 _ => {}
             }
         }

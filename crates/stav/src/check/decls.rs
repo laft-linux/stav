@@ -1,7 +1,7 @@
 //! Declarations: collecting the names of every file, resolving the types of
 //! fields, variants and signatures, and the checks on the shape of types.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
@@ -46,6 +46,16 @@ pub(crate) const UNRESERVED_TYPE_NAMES: [&str; 3] = ["FnName", "Result", "Bytes"
 /// ```
 pub fn is_builtin_type_name(name: &str) -> bool {
     BUILTIN_TYPE_NAMES.contains(&name)
+}
+
+/// What unifying two types has done so far.
+#[derive(Default)]
+struct Trail {
+    /// The variables bound, each with its former binding.
+    bound: Vec<(VarId, Option<TypeId>)>,
+    /// The pairs that unified, so that a part which occurs often is unified
+    /// once.
+    unified: BTreeSet<(TypeId, TypeId)>,
 }
 
 /// A name in the value namespace of a file.
@@ -1505,36 +1515,41 @@ impl<'p> Checker<'p> {
     /// Unifies two types, binding inference variables, and undoes every
     /// binding if they do not unify.
     pub(super) fn unify(&mut self, a: TypeId, b: TypeId) -> bool {
-        let mut trail = Vec::new();
+        if a == b {
+            return true;
+        }
+        let mut trail = Trail::default();
         let ok = self.unify_in(a, b, &mut trail);
         if !ok {
-            for (var, old) in trail.into_iter().rev() {
+            for (var, old) in trail.bound.into_iter().rev() {
                 self.types.vars[var.index()] = old;
             }
         }
         ok
     }
 
-    fn unify_in(&mut self, a: TypeId, b: TypeId, trail: &mut Vec<(VarId, Option<TypeId>)>) -> bool {
+    fn unify_in(&mut self, a: TypeId, b: TypeId, trail: &mut Trail) -> bool {
         let (a, b) = (self.types.resolve(a), self.types.resolve(b));
         let (a, b) = (self.types.peel(a), self.types.peel(b));
-        if a == b {
+        if a == b || trail.unified.contains(&(a, b)) {
             return true;
         }
+        #[cfg(test)]
+        crate::work::count();
         if self.types.has_error(a) || self.types.has_error(b) {
             return true;
         }
-        match (self.types.get(a).clone(), self.types.get(b).clone()) {
+        let ok = match (self.types.get(a).clone(), self.types.get(b).clone()) {
             (Type::Var(var), _) => {
                 let old = self.types.vars[var.index()];
                 self.types.vars[var.index()] = Some(b);
-                trail.push((var, old));
+                trail.bound.push((var, old));
                 true
             }
             (_, Type::Var(var)) => {
                 let old = self.types.vars[var.index()];
                 self.types.vars[var.index()] = Some(a);
-                trail.push((var, old));
+                trail.bound.push((var, old));
                 true
             }
             (Type::List(x), Type::List(y))
@@ -1558,18 +1573,16 @@ impl<'p> Checker<'p> {
             (Type::Sum(x), Type::Sum(y)) => self.unify_nominal(false, x.index(), y.index(), trail),
             (Type::Param(x), Type::Param(y)) => x == y,
             _ => false,
+        };
+        if ok {
+            trail.unified.insert((a, b));
         }
+        ok
     }
 
     /// Unifies two struct or sum types, which must instantiate the same
     /// declaration with arguments that unify.
-    fn unify_nominal(
-        &mut self,
-        is_struct: bool,
-        x: usize,
-        y: usize,
-        trail: &mut Vec<(VarId, Option<TypeId>)>,
-    ) -> bool {
+    fn unify_nominal(&mut self, is_struct: bool, x: usize, y: usize, trail: &mut Trail) -> bool {
         if x == y {
             return true;
         }
@@ -1619,8 +1632,29 @@ impl<'p> Checker<'p> {
         args: &[TypeId],
         span: Span,
     ) -> TypeId {
+        self.substitute_in(ty, params, args, span, &mut BTreeMap::new())
+    }
+
+    /// Replaces the parameters in `ty`, whose parts `done` holds with their
+    /// replacements, so that a part which occurs often is rebuilt once.
+    fn substitute_in(
+        &mut self,
+        ty: TypeId,
+        params: &[ParamId],
+        args: &[TypeId],
+        span: Span,
+        done: &mut BTreeMap<TypeId, TypeId>,
+    ) -> TypeId {
         let ty = self.types.resolve(ty);
-        match self.types.get(ty).clone() {
+        if !self.types.is_open(ty) {
+            return ty;
+        }
+        if let Some(&replaced) = done.get(&ty) {
+            return replaced;
+        }
+        #[cfg(test)]
+        crate::work::count();
+        let replaced = match self.types.get(ty).clone() {
             Type::Param(p) => params
                 .iter()
                 .position(|param| *param == p)
@@ -1628,36 +1662,36 @@ impl<'p> Checker<'p> {
                 .map(|arg| self.types.resolve(arg))
                 .unwrap_or(ty),
             Type::List(t) => {
-                let t = self.substitute(t, params, args, span);
+                let t = self.substitute_in(t, params, args, span, done);
                 self.types.list(t)
             }
             Type::Set(t) => {
-                let t = self.substitute(t, params, args, span);
+                let t = self.substitute_in(t, params, args, span, done);
                 self.types.set(t)
             }
             Type::Option(t) => {
-                let t = self.substitute(t, params, args, span);
+                let t = self.substitute_in(t, params, args, span, done);
                 self.types.intern(Type::Option(t))
             }
             Type::Map(k, v) => {
-                let k = self.substitute(k, params, args, span);
-                let v = self.substitute(v, params, args, span);
+                let k = self.substitute_in(k, params, args, span, done);
+                let v = self.substitute_in(v, params, args, span, done);
                 self.types.map(k, v)
             }
             Type::Fn(ps, ret) => {
                 let ps: Vec<TypeId> = ps
                     .iter()
-                    .map(|p| self.substitute(*p, params, args, span))
+                    .map(|p| self.substitute_in(*p, params, args, span, done))
                     .collect();
-                let ret = self.substitute(ret, params, args, span);
+                let ret = self.substitute_in(ret, params, args, span, done);
                 self.types.intern(Type::Fn(ps, ret))
             }
             Type::FnName(f) => {
-                let f = self.substitute(f, params, args, span);
+                let f = self.substitute_in(f, params, args, span, done);
                 self.types.intern(Type::FnName(f))
             }
             Type::Refined(base, refinement) => {
-                let base = self.substitute(base, params, args, span);
+                let base = self.substitute_in(base, params, args, span, done);
                 self.types.intern(Type::Refined(base, refinement))
             }
             Type::Struct(s) => {
@@ -1666,13 +1700,16 @@ impl<'p> Checker<'p> {
                     let current = def.args.clone();
                     let next: Vec<TypeId> = current
                         .iter()
-                        .map(|arg| self.substitute(*arg, params, args, span))
+                        .map(|arg| self.substitute_in(*arg, params, args, span, done))
                         .collect();
-                    if next != current {
-                        return self.specialize_struct(decl, &next, &[], def.file, span, false);
+                    if next == current {
+                        ty
+                    } else {
+                        self.specialize_struct(decl, &next, &[], def.file, span, false)
                     }
+                } else {
+                    ty
                 }
-                ty
             }
             Type::Sum(s) => {
                 let def = self.types.sums[s.index()].clone();
@@ -1680,16 +1717,21 @@ impl<'p> Checker<'p> {
                     let current = def.args.clone();
                     let next: Vec<TypeId> = current
                         .iter()
-                        .map(|arg| self.substitute(*arg, params, args, span))
+                        .map(|arg| self.substitute_in(*arg, params, args, span, done))
                         .collect();
-                    if next != current {
-                        return self.specialize_sum(decl, &next, &[], def.file, span, false);
+                    if next == current {
+                        ty
+                    } else {
+                        self.specialize_sum(decl, &next, &[], def.file, span, false)
                     }
+                } else {
+                    ty
                 }
-                ty
             }
             _ => ty,
-        }
+        };
+        done.insert(ty, replaced);
+        replaced
     }
 
     /// Returns the type an alias names, resolving it on first use, or

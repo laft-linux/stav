@@ -128,3 +128,42 @@ fn a_function_deep_inside_a_declared_type_is_reported_where_it_is_held() {
     let at: Vec<&str> = errors.iter().map(|(_, at)| &source[*at..][..4]).collect();
     assert_eq!(at, ["Fn(I", "List", "S1 }"]);
 }
+
+/// Returns a library with the types `T0` to `T{levels}` and `U0` to
+/// `U{levels}`, each with two parts that are the type below. In `rest`,
+/// `{T}` and `{U}` stand for the last of each.
+fn doubled(levels: usize, rest: &str) -> String {
+    let mut source =
+        "struct Two<A, B> { a: A, b: B }\ntype T0 = Int\ntype U0 = Int where 1..=9\ntype F0 = Fn(Int) -> Int\ntype G0<X> = Two<X, X>\nlet v0 = 1\nfn two<A, B>(a: A, b: B) -> Two<A, B> = Two { a = a, b = b }\n"
+            .to_owned();
+    for i in 1..=levels {
+        let below = i - 1;
+        source.push_str(&format!(
+            "type T{i} = Two<T{below}, T{below}>\ntype U{i} = Two<U{below}, U{below}>\ntype F{i} = Fn(F{below}, F{below}) -> F{below}\n"
+        ));
+        source.push_str(
+            &rest
+                .replace("{i}", &i.to_string())
+                .replace("{below}", &below.to_string()),
+        );
+    }
+    source
+}
+
+#[test]
+fn a_part_that_a_type_repeats_is_checked_once() {
+    for rest in [
+        "fn id{i}<A>(x: A, y: A) -> A = x\nfn f{i}(x: T{i}) -> T{i} = id{i}(x, x)\n",
+        "fn one{i}<A>(x: Two<A, A>) -> A = x.a\nfn f{i}(x: T{i}) -> T{below} = one{i}(x)\n",
+        "fn f{i}(x: T{i}, y: U{i}) -> T{i} = if true { x } else { y }\n",
+        "fn eq{i}<A>(x: A, y: A) -> Bool = true\nfn f{i}(x: T{i}, y: U{i}) -> Bool = eq{i}(x, y)\n",
+        "type G{i}<X> = G{below}<Two<X, X>>\n",
+        "let v{i} = two(v{below}, v{below})\n",
+        "fn g{i}(x: F{i}) -> Int = 1\nfn f{i}(x: F{i}) -> Int = g{i}(x)\n",
+    ] {
+        let (errors, short) = checked(doubled(3, rest));
+        assert_eq!(errors, [], "{rest}");
+        let (_, long) = checked(doubled(12, rest));
+        assert!(long <= 30 * short.max(10), "{short} then {long} for {rest}");
+    }
+}
