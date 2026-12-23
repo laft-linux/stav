@@ -7,7 +7,7 @@ use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, Merge, NodeId, Seg, Selected, SpanTree};
-use super::val::{MapVal, RefVal, Size, Val};
+use super::val::{RefVal, Size, Val};
 use super::{Eval, R, Spent, Stop, grow};
 use crate::check::FileId;
 use crate::check::decls::GlobalKind;
@@ -269,10 +269,10 @@ impl<'c> Eval<'c> {
                 true => self.refinements(ty, &mut Known::default(), &value, at, depth, &mut walk),
                 false => Ok(()),
             };
-            if let (Ok(()), Depth::Top, Type::Map(key, _), Val::Map(map)) =
-                (&checked, depth, self.c.types.get(inner), &value)
+            if let (Ok(()), Depth::Top, Type::Map(key, _)) =
+                (&checked, depth, self.c.types.get(inner))
             {
-                checked = self.entry_keys(n, *key, map, &mut walk);
+                checked = self.entry_keys(n, *key, &value, &mut walk);
             }
             if let Err(stop) = checked {
                 return Err(self.keep_found(stop, walk.found));
@@ -301,14 +301,20 @@ impl<'c> Eval<'c> {
     }
 
     /// Checks the refinements of the key type `ty` on the keys of the merged
-    /// map `n`, each at the place that `entry_at` returns.
-    fn entry_keys(&mut self, n: NodeId, ty: TypeId, map: &MapVal, walk: &mut Walk) -> R<()> {
+    /// map `n`, each at the place that `entry_at` returns. Of an unknown map,
+    /// it checks the keys that every evaluation gives it.
+    fn entry_keys(&mut self, n: NodeId, ty: TypeId, map: &Val, walk: &mut Walk) -> R<()> {
         if !matches!(self.c.types.get(ty), Type::Refined(..)) {
             return Ok(());
         }
-        for (key, _) in &map.entries {
+        let keys = match map {
+            Val::Map(map) => map.entries.iter().map(|(key, _)| key.clone()).collect(),
+            Val::Unknown => self.certain_keys(n, ty)?,
+            _ => Vec::new(),
+        };
+        for key in keys {
             let at = self.entry_at(n, &key.text(&self.c.types));
-            self.refinements(ty, &mut Known::default(), key, at, Depth::Top, walk)?;
+            self.refinements(ty, &mut Known::default(), &key, at, Depth::Top, walk)?;
         }
         Ok(())
     }

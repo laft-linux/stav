@@ -145,6 +145,10 @@ struct Node {
     checked_defaults: bool,
     /// Whether a late whole value was registered here before evaluation.
     late_whole: bool,
+    /// Whether an evaluation may give this map other keys than the certain
+    /// ones, so that the map is unknown and only its certain entries are
+    /// merged.
+    open: bool,
     /// The strongest whole value that replaced lower parts at this boundary.
     replacement: Option<Prio>,
     state: State,
@@ -167,6 +171,7 @@ impl Node {
             defaults: false,
             checked_defaults: false,
             late_whole: false,
+            open: false,
             replacement: None,
             state: State::Open,
             coverage: Cell::new([None; PRIORITIES]),
@@ -498,6 +503,13 @@ impl Merge {
         node.contribs.iter().any(sets) || node.children.values().any(|&child| self.is_set(child))
     }
 
+    /// Returns whether `n` is an entry of a map whose keys are not known,
+    /// and an evaluation may lack the entry.
+    fn is_uncertain_entry(&self, n: NodeId) -> bool {
+        let open = self.parent(n).is_some_and(|map| self.node(map).open);
+        open && (!self.creates_entry(n) || self.possible.deletes(&self.path(n)))
+    }
+
     /// Returns the contributions under `n`, not at it.
     fn below(&self, n: NodeId) -> Vec<u32> {
         self.below_where(n, |id| !matches!(self.contrib(id).kind, Kind::Spent))
@@ -567,6 +579,7 @@ impl Merge {
                 .iter()
                 .filter(|(seg, _)| matches!(seg, Seg::Key(_) | Seg::Placeholder(_)))
                 .map(|(_, &c)| c)
+                .filter(|&c| !self.is_uncertain_entry(c))
                 .collect(),
             Shape::Tagged(Some(v)) => self.child(n, &Seg::Variant(v)).into_iter().collect(),
             _ => Vec::new(),
@@ -993,6 +1006,10 @@ impl<'c> Eval<'c> {
         if self.replace_or_delete(n) {
             return Ok(());
         }
+        if self.merge.is_uncertain_entry(n) {
+            self.merge.set_shape(n, Shape::Unknown);
+            return Ok(());
+        }
         let reach = self.merge.reach(n);
         let types = &self.c.types;
         let option = types.unwrap_option(ty).is_some();
@@ -1094,10 +1111,12 @@ impl<'c> Eval<'c> {
                 }
             }
             Type::Map(k, v) => {
-                if !self.keys_are_known(n, reach) {
+                let open = !self.keys_are_known(n, reach);
+                if open && (reach.above.is_some() || !self.merge.is_set(n)) {
                     self.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
+                self.merge.node_mut(n).open = open;
                 if !option
                     && !self.merge.is_set(n)
                     && (self.merge.static_checked || self.merge.node(n).checks.is_empty())
@@ -2269,7 +2288,6 @@ impl<'c> Eval<'c> {
                     .iter()
                     .map(|(s, &c)| (s.clone(), c))
                     .collect();
-                let key_sum = self.c.types.as_sum(k);
                 let mut entries = Vec::with_capacity(children.len());
                 for (seg, child) in children {
                     let Seg::Key(text) = seg else { continue };
@@ -2277,24 +2295,10 @@ impl<'c> Eval<'c> {
                     if self.is_missing(child) {
                         continue;
                     }
-                    let key = match key_sum {
-                        Some(sum) => match self.c.types.sum(sum).variant(&text) {
-                            Some((index, _)) => self.new_variant(sum, index, None, at)?,
-                            None => {
-                                let at = self.node_at(child);
-                                return Err(self.fail(
-                                    at,
-                                    "E0604",
-                                    format!(
-                                        "`{text}` is not a variant of `{}`",
-                                        self.c.types.sum(sum).name.show()
-                                    ),
-                                ));
-                            }
-                        },
-                        None => Val::Str(text.clone()),
-                    };
-                    entries.push((key, value));
+                    entries.push((self.entry_key(child, k, &text, at)?, value));
+                }
+                if self.merge.node(n).open {
+                    return Ok(Some(Val::Unknown));
                 }
                 self.new_map(entries, at).map(Some)
             }
@@ -2334,6 +2338,39 @@ impl<'c> Eval<'c> {
             Shape::Undecided(none, unchecked) => {
                 Err(self.opaque_need(n, Need::Presence { none, unchecked }))
             }
+        }
+    }
+
+    /// Returns the keys, of the type `ty`, of the entries that every evaluation
+    /// gives the unknown map `n`.
+    pub(crate) fn certain_keys(&mut self, n: NodeId, ty: TypeId) -> R<Vec<Val>> {
+        let at = self.node_at(n);
+        let mut keys = Vec::new();
+        for entry in self.merge.inside(n) {
+            if let (Some(Seg::Key(text)), State::Done(_)) = (
+                self.merge.node(entry).seg.clone(),
+                &self.merge.node(entry).state,
+            ) {
+                keys.push(self.entry_key(entry, ty, &text, at)?);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Returns the key `text` of the entry `n` as a value of the key type
+    /// `ty`, where `at` is the place of the map.
+    fn entry_key(&mut self, n: NodeId, ty: TypeId, text: &Rc<str>, at: SourceSpan) -> R<Val> {
+        let Some(sum) = self.c.types.as_sum(ty) else {
+            return Ok(Val::Str(text.clone()));
+        };
+        let def = self.c.types.sum(sum);
+        match def.variant(text) {
+            Some((index, _)) => self.new_variant(sum, index, None, at),
+            None => Err(self.fail(
+                self.node_at(n),
+                "E0604",
+                format!("`{text}` is not a variant of `{}`", def.name.show()),
+            )),
         }
     }
 

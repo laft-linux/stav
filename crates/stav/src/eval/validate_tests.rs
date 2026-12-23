@@ -1599,6 +1599,108 @@ fn the_keys_of_a_map_are_known_unless_a_statement_may_change_them() {
     }
 }
 
+/// The ways in which a file can add an entry to `servers` under a key that
+/// the application decides, or not at all.
+const MAY_ADD: [&str; 4] = [
+    "host \"#{ui.host()}\" { }",
+    "for h in ui.hosts() { host \"#{h}\" { } }",
+    "servers = { \"#{ui.host()}\" = Server { name = ui.host() } }",
+    "if ui.enabled() { host other { name = \"o\" } }",
+];
+
+#[test]
+fn a_certain_entry_beside_an_unknown_key_is_checked() {
+    for other in &MAY_ADD {
+        let found = |entry: &str| errors(&format!("{other}\n{entry}"));
+        let wrong = "host a { name = \"a\"\n port = 70000 }";
+        assert_eq!(found(wrong), ["E0803"], "{other}");
+        let late = "host a { name = \"a\" }\nservers.a.port = 1 / self.level";
+        assert_eq!(found(late), ["E0603"], "{other}");
+        let rivals = "host a { name = \"a\"\n port = 1 }\nhost a { port = 2 }";
+        assert_eq!(found(rivals), ["E0501"], "{other}");
+        let whole = "servers = { a = Server { name = \"a\", port = 70000 } }";
+        assert_eq!(found(whole), ["E0803"], "{other}");
+        let cycle = "host a { name = \"a\" }\nservers.a.port = 1 + len(self.servers)";
+        assert_eq!(found(cycle), ["E0607"], "{other}");
+        assert!(found("host a { name = \"a\"\n port = 7 }").is_empty());
+    }
+}
+
+#[test]
+fn a_field_that_a_certain_entry_lacks_is_missing_unless_the_unknown_key_may_be_its() {
+    let lacking = "host a { port = 1 }";
+    for (other, codes) in [
+        ("host \"#{ui.host()}\" { port = 2 }", ["E0801"].as_slice()),
+        ("if ui.enabled() { host b { name = \"b\" } }", &["E0801"]),
+        ("host \"#{ui.host()}\" { name = \"b\" }", &[]),
+        ("host \"#{ui.host()}\" { name = default(\"b\") }", &[]),
+        ("for h in ui.hosts() { host \"#{h}\" { name = h } }", &[]),
+        (
+            "servers = { \"#{ui.host()}\" = Server { name = \"b\" } }",
+            &[],
+        ),
+    ] {
+        assert_eq!(errors(&format!("{lacking}\n{other}")), codes, "{other}");
+        assert_eq!(errors(&format!("{other}\n{lacking}")), codes, "{other}");
+    }
+}
+
+#[test]
+fn an_unknown_key_may_be_that_of_a_certain_entry() {
+    let wrong = "host a { name = \"a\"\n port = 70000 }";
+    for (body, codes) in [
+        ("{ port = default(80) }", ["E0803"].as_slice()),
+        ("{ port = 80 }", &[]),
+        ("{ port = force(80) }", &[]),
+        ("{ port = exact(80) }", &[]),
+        ("{ include p }", &[]),
+    ] {
+        let part =
+            "let p: Part<Server> = if ui.enabled() { part { port = force(1) } } else { part { } }";
+        let source = format!("{part}\n{wrong}\nhost \"#{{ui.host()}}\" {body}");
+        assert_eq!(errors(&source), codes, "{body}");
+    }
+    for marker in ["", "default", "force"] {
+        let absent = format!("servers = {marker}({{ \"#{{ui.host()}}\" = absent }})");
+        assert!(errors(&format!("{wrong}\n{absent}")).is_empty(), "{marker}");
+    }
+}
+
+#[test]
+fn an_entry_that_an_evaluation_may_lack_or_replace_is_not_checked() {
+    let wrong = "host a { name = \"a\"\n port = 70000 }";
+    for other in [
+        "if ui.enabled() { servers.a = absent }",
+        "if ui.enabled() { servers = exact({ }) }",
+        "servers.a = force(absent)\nhost \"#{ui.host()}\" { port = exact(1) }",
+        "let p: Part<Config> = if ui.enabled() { part { } } else { part { } }\ninclude p",
+    ] {
+        let source = format!("{wrong}\nhost \"#{{ui.host()}}\" {{ }}\n{other}");
+        assert!(errors(&source).is_empty(), "{other}");
+    }
+}
+
+#[test]
+fn the_map_around_a_certain_entry_stays_unknown() {
+    let entries = "hosts.a = 1\nhosts.b = 2\nif ui.enabled() { hosts.c = 3 }\n";
+    assert!(errors(entries).is_empty());
+    assert!(errors(&format!("{entries}port = 70000 + len(self.hosts)")).is_empty());
+    assert!(errors(&format!("{entries}port = self.hosts[\"d\"]")).is_empty());
+}
+
+#[test]
+fn the_key_of_a_certain_entry_is_checked_beside_an_unknown_key() {
+    for other in [
+        "labels = { \"#{ui.host()}\" = 1 }",
+        "if ui.enabled() { labels.b = 1 }",
+    ] {
+        assert_eq!(errors(&format!("labels.\"\" = 1\n{other}")), ["E0803"]);
+        assert!(errors(&format!("labels.a = 1\n{other}")).is_empty());
+    }
+    let absent = "labels.\"\" = 1\nlabels = { \"#{ui.host()}\" = absent }";
+    assert!(errors(absent).is_empty());
+}
+
 #[test]
 fn an_option_that_may_only_gain_contributions_stays_present() {
     let wrong = "server { name = \"a\"\n port = 70000 }\n";
@@ -2845,6 +2947,322 @@ struct Root {
                 let (found, limited) = reported(&program);
                 prop_assert_eq!(found, Vec::<String>::new());
                 prop_assume!(!limited);
+            }
+        }
+    }
+}
+
+/// Random maps with entries whose keys the application decides.
+mod entries {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    use super::*;
+
+    const PRELUDE: &str = r##"struct Leaf {
+  need: Int where ..=60
+  o: Int where ..=60 = 1
+}
+type Pick = nothing | one(n: Int where ..=60, m: Int = 1)
+struct Entry {
+  need: Int where ..=60
+  v: Int where ..=60 = 0
+  w: Int where ..=60 = self.v + 1
+  l: List<Int> where ..=2 = []
+  opt: Option<Leaf>
+  pick: Pick = nothing block tagged
+  inner: Map<Str where matches(r"[ab]"), Leaf> = {} block leaf
+  check self.v != 7 : "seven"
+}
+struct Deep {
+  n: Int = 1
+  items: Map<Str where matches(r"[abc]"), Entry> = {} block item
+}
+struct Root {
+  n: Int = 1
+  items: Map<Str where matches(r"[abc]"), Entry> = {} block item
+  nums: Map<Str, Int where ..=60> = {}
+  some: Map<Str, Option<Int where ..=60>> = {}
+  lists: Map<Str where matches(r"[abc]"), List<Int where ..=60> where ..=2> = {}
+  deep: Deep = {}
+  opts: Option<Map<Str, Entry>>
+  total: Int = len(self.items)
+  check len(self.nums) != 1 : "one"
+}
+fn leaf(n: Int) -> Leaf = Leaf { need = n }
+fn make(n: Int) -> Entry = Entry { need = n }
+fn table(n: Int) -> Map<Str, Entry> = { a = Entry { need = n } }
+fn deep(n: Int) -> Deep = Deep { items = { a = Entry { need = n } } }
+fn some(n: Int) -> Part<Entry> = part { need = default(n), l = [n] }
+let low: Part<Entry> = part { v = default(2) }
+"##;
+
+    /// The strings that an unknown key may be: two that files name, of which
+    /// `d` breaks the refinement of most maps, and one that no file names.
+    const WORDS: [&str; 3] = ["a", "c", "d"];
+
+    /// A key, which the application decides when it holds a call.
+    fn key() -> impl Strategy<Value = &'static str> {
+        prop_oneof![
+            4 => Just("a"),
+            1 => Just("b"),
+            3 => Just("\"#{app.word(0)}\""),
+            1 => Just("\"#{app.word(1)}\""),
+        ]
+    }
+
+    fn known_key() -> impl Strategy<Value = &'static str> {
+        prop_oneof![6 => Just("a"), 2 => Just("b"), 1 => Just("d")]
+    }
+
+    /// An integer, which is seldom one that a refinement or a check refuses.
+    fn int() -> impl Strategy<Value = &'static str> {
+        prop_oneof![
+            12 => select(vec!["1", "2", "3"]),
+            3 => select(vec!["70", "7", "1 / 0"]),
+            2 => select(vec!["app.num(0)", "app.num(1)"]),
+        ]
+    }
+
+    /// An integer that may read `self`.
+    fn late() -> impl Strategy<Value = &'static str> {
+        prop_oneof![
+            6 => int(),
+            2 => Just("self.n"),
+            1 => select(vec!["self.total", "len(self.items)", "len(self.deep.items)", "70 * self.n"]),
+        ]
+    }
+
+    fn marker() -> impl Strategy<Value = &'static str> {
+        prop_oneof![
+            6 => Just(""),
+            3 => Just("default"),
+            2 => Just("force"),
+            1 => Just("exact"),
+        ]
+    }
+
+    /// A priority marker that `absent` may have.
+    fn below_exact() -> impl Strategy<Value = &'static str> {
+        select(vec!["", "", "default", "force"])
+    }
+
+    /// A value of an entry.
+    fn entry(int: BoxedStrategy<&'static str>) -> BoxedStrategy<String> {
+        prop_oneof![
+            int.clone().prop_map(|v| format!("Entry {{ need = {v} }}")),
+            (int.clone(), int.clone())
+                .prop_map(|(a, b)| format!("Entry {{ need = {a}, v = {b} }}")),
+            int.clone().prop_map(|v| format!("make({v})")),
+            (key(), int).prop_map(|(k, v)| {
+                format!("Entry {{ need = 1, inner = {{ {k} = leaf({v}) }} }}")
+            }),
+        ]
+        .boxed()
+    }
+
+    /// Wraps statements into one that an evaluation may skip or repeat.
+    fn around(statement: BoxedStrategy<String>) -> BoxedStrategy<String> {
+        prop_oneof![
+            (0..2, statement.clone()).prop_map(|(c, s)| format!("if app.flag({c}) {{\n{s}\n}}")),
+            (0..2, statement.clone(), statement.clone())
+                .prop_map(|(c, s, t)| format!("if app.flag({c}) {{\n{s}\n}} else {{\n{t}\n}}")),
+            statement.prop_map(|s| format!("for each in app.words() {{\n{s}\n}}")),
+        ]
+        .boxed()
+    }
+
+    /// A statement in the body of an entry.
+    fn field(depth: u32) -> BoxedStrategy<String> {
+        let of = |name: &'static str| {
+            (marker(), int()).prop_map(move |(p, v)| format!("{name} = {p}({v})"))
+        };
+        let leaf = prop_oneof![
+            5 => of("need"),
+            3 => of("v"),
+            1 => of("w"),
+            2 => (marker(), int(), int()).prop_map(|(p, a, b)| format!("l = {p}([{a}, {b}])")),
+            1 => int().prop_map(|v| format!("l = remove({v})")),
+            1 => Just("w = 1 / self.v".to_owned()),
+            1 => int().prop_map(|v| format!("opt {{ need = {v} }}")),
+            1 => int().prop_map(|v| format!("opt {{ o = {v} }}")),
+            1 => marker().prop_map(|p| format!("opt = {p}(none)")),
+            1 => (marker(), int()).prop_map(|(p, v)| format!("opt = {p}(leaf({v}))")),
+            1 => int().prop_map(|v| {
+                format!("opt = if app.flag(0) {{ leaf({v}) }} else {{ none }}")
+            }),
+            1 => int().prop_map(|v| format!("pick one {{ n = {v} }}")),
+            1 => int().prop_map(|v| format!("pick one {{ m = {v} }}")),
+            1 => (marker(), int()).prop_map(|(p, v)| format!("pick = {p}(one(n = {v}))")),
+            1 => marker().prop_map(|p| format!("pick = {p}(nothing)")),
+            2 => (key(), int()).prop_map(|(k, v)| format!("leaf {k} {{ need = {v} }}")),
+            2 => (key(), int()).prop_map(|(k, v)| format!("leaf {k} {{ o = {v} }}")),
+            1 => known_key().prop_map(|k| format!("inner.{k} = absent")),
+            1 => (below_exact(), key()).prop_map(|(p, k)| format!("inner = {p}({{ {k} = absent }})")),
+            1 => (marker(), key(), int())
+                .prop_map(|(p, k, v)| format!("inner = {p}({{ {k} = leaf({v}) }})")),
+            1 => int().prop_map(|v| format!("include some({v})")),
+            1 => Just("include low".to_owned()),
+            1 => Just("include if app.flag(1) { low } else { some(1) }".to_owned()),
+        ];
+        if depth == 0 {
+            return leaf.boxed();
+        }
+        prop_oneof![5 => leaf, 1 => around(field(depth - 1))].boxed()
+    }
+
+    /// A statement about the map of entries at `path`, whose blocks are
+    /// written with `block`.
+    fn map(path: &'static str, block: Option<&'static str>) -> BoxedStrategy<String> {
+        let body = || prop::collection::vec(field(1), 0..4).prop_map(|s| s.join("\n"));
+        let whole = prop_oneof![
+            4 => (marker(), key(), entry(int().boxed()))
+                .prop_map(move |(p, k, e)| format!("{path} = {p}({{ {k} = {e} }})")),
+            2 => (below_exact(), key())
+                .prop_map(move |(p, k)| format!("{path} = {p}({{ {k} = absent }})")),
+            2 => (known_key(), below_exact())
+                .prop_map(move |(k, p)| format!("{path}.{k} = {p}(absent)")),
+            3 => (known_key(), marker(), entry(late().boxed()))
+                .prop_map(move |(k, p, e)| format!("{path}.{k} = {p}({e})")),
+            2 => (known_key(), select(vec!["need", "v", "w"]), marker(), late())
+                .prop_map(move |(k, f, p, v)| format!("{path}.{k}.{f} = {p}({v})")),
+            1 => (marker(), late()).prop_map(move |(p, v)| format!("{path} = {p}(table({v}))")),
+            1 => (marker(), int()).prop_map(move |(p, v)| {
+                format!("{path} = {p}(if app.flag(1) {{ table({v}) }} else {{ {{}} }})")
+            }),
+        ];
+        match block {
+            Some(block) => prop_oneof![
+                3 => (key(), body()).prop_map(move |(k, b)| format!("{block} {k} {{\n{b}\n}}")),
+                1 => body().prop_map(move |b| {
+                    format!("for each in app.words() {{\n{block} \"#{{each}}\" {{\n{b}\n}}\n}}")
+                }),
+                2 => whole,
+            ]
+            .boxed(),
+            None => whole.boxed(),
+        }
+    }
+
+    /// A statement about a map whose values are no structs.
+    fn plain() -> BoxedStrategy<String> {
+        let scalar = select(vec!["nums", "some"]);
+        prop_oneof![
+            (scalar.clone(), marker(), key(), int())
+                .prop_map(|(m, p, k, v)| format!("{m} = {p}({{ {k} = {v} }})")),
+            (scalar.clone(), known_key(), marker(), late())
+                .prop_map(|(m, k, p, v)| format!("{m}.{k} = {p}({v})")),
+            (scalar, known_key(), below_exact())
+                .prop_map(|(m, k, p)| format!("{m}.{k} = {p}(absent)")),
+            (known_key(), marker()).prop_map(|(k, p)| format!("some.{k} = {p}(none)")),
+            (marker(), key(), int(), int())
+                .prop_map(|(p, k, a, b)| format!("lists = {p}({{ {k} = [{a}, {b}] }})")),
+            (known_key(), int()).prop_map(|(k, v)| format!("lists.{k} = remove({v})")),
+        ]
+        .boxed()
+    }
+
+    fn statement(depth: u32) -> BoxedStrategy<String> {
+        let deep = prop_oneof![
+            4 => map("items", Some("item")).prop_map(|s| format!("deep {{\n{s}\n}}")),
+            1 => (marker(), late()).prop_map(|(p, v)| format!("deep = {p}(deep({v}))")),
+            1 => (marker(), int()).prop_map(|(p, v)| {
+                format!("deep = {p}(if app.flag(0) {{ deep({v}) }} else {{ Deep {{}} }})")
+            }),
+        ];
+        let leaf = prop_oneof![
+            8 => map("items", Some("item")),
+            2 => plain(),
+            2 => deep,
+            1 => map("opts", None),
+            1 => marker().prop_map(|p| format!("opts = {p}(none)")),
+            1 => (marker(), int()).prop_map(|(p, v)| format!("n = {p}({v})")),
+        ];
+        if depth == 0 {
+            return leaf.boxed();
+        }
+        let inner = || statement(depth - 1);
+        prop_oneof![
+            8 => leaf,
+            1 => around(inner()),
+            1 => inner().prop_map(|s| {
+                format!("include (let p: Part<Root> = part {{\n{s}\n}} in p)")
+            }),
+        ]
+        .boxed()
+    }
+
+    fn program() -> impl Strategy<Value = String> {
+        prop::collection::vec(statement(2), 1..6)
+            .prop_map(|statements| format!("import \"ns/app\" as app\n{}\n", statements.join("\n")))
+    }
+
+    /// The answers of the application, one digit for each question.
+    struct Answers(Arc<AtomicU64>);
+
+    impl Answers {
+        fn digit(&self, place: i64, base: u64) -> u64 {
+            let shift = u32::try_from(place).expect("a place is small") * 4;
+            (self.0.load(Ordering::Relaxed) >> shift) % 16 % base
+        }
+    }
+
+    /// Returns the checked program, and the answers that its application
+    /// gives, which may change between two evaluations.
+    fn application(source: &str) -> (Checked, Arc<AtomicU64>) {
+        let answers = Arc::new(AtomicU64::new(0));
+        let of = || Answers(answers.clone());
+        let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
+        builder.prelude.push(Source::new("root.stav", PRELUDE));
+        let (word, words, flag, num) = (of(), of(), of(), of());
+        builder
+            .module("ns/app")
+            .function(
+                "word",
+                HostFn::new(move |n: i64| Ok(WORDS[word.digit(n, 3) as usize].to_owned())),
+            )
+            .function(
+                "words",
+                HostFn::new(move || {
+                    let keys = (2..4).map(|n| WORDS[words.digit(n, 3) as usize].to_owned());
+                    Ok(keys.take(words.digit(4, 3) as usize).collect::<Vec<_>>())
+                }),
+            )
+            .function(
+                "flag",
+                HostFn::new(move |n: i64| Ok(flag.digit(5 + n, 2) == 1)),
+            )
+            .function(
+                "num",
+                HostFn::new(move |n: i64| Ok(num.digit(7 + n, 4) as i64)),
+            );
+        let host = builder.build().expect("the host is valid");
+        (checked(&host, &app()), answers)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+        #[test]
+        fn an_error_beside_an_unknown_key_is_one_of_every_evaluation(
+            source in program(),
+            seeds in any::<[u64; 4]>(),
+        ) {
+            let (program, answers) = application(&source);
+            let found = codes(program.validate(&Limits::default()));
+            if found.is_empty() {
+                return Ok(());
+            }
+            for seed in seeds {
+                for words in 0..9 {
+                    let drawn = (seed & !0xff) | ((words / 3) << 4) | (words % 3);
+                    answers.store(drawn, Ordering::Relaxed);
+                    let accepted = program.eval(&Limits::default()).is_ok();
+                    prop_assert!(!accepted, "validation finds {:?}", found);
+                }
             }
         }
     }

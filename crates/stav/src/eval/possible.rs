@@ -71,9 +71,8 @@ struct Spot {
 
 /// The possible contributions to the root, by their paths.
 ///
-/// A contribution under an unknown key lies under [`Seg::Any`]. It may add a
-/// key to the map, which is then unknown as a whole, so the merge never asks
-/// about an attribute inside that map.
+/// A contribution under an unknown key lies under [`Seg::Any`]. That key may
+/// be any key of the map, so the contribution counts under each of them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Possibles {
     spots: Vec<Spot>,
@@ -121,31 +120,34 @@ impl Possibles {
         }
     }
 
-    /// Returns the spot at `path`, and the highest priority of the
-    /// contributions that set or delete the attribute at `path` or one that
-    /// holds it.
-    fn walk(&self, path: &[Seg]) -> (Option<&Spot>, Option<Prio>) {
-        let mut spot = self.spots.first();
-        let mut above = spot.and_then(|spot| spot.whole);
+    /// Returns the spots whose contributions may lie at `path`, and the
+    /// highest priority of the contributions that set or delete the attribute
+    /// at `path` or one that holds it.
+    fn walk(&self, path: &[Seg]) -> (Vec<&Spot>, Option<Prio>) {
+        let whole = |spots: &[&Spot]| spots.iter().filter_map(|spot| spot.whole).max();
+        let mut spots: Vec<&Spot> = self.spots.first().into_iter().collect();
+        let mut above = whole(&spots);
         for seg in path {
-            let Some(outer) = spot else { break };
-            if outer.anything {
+            if spots.iter().any(|spot| spot.anything) {
                 above = Some(Prio::Exact);
             }
-            let child = outer.children.get(seg);
-            spot = child.and_then(|&child| self.spots.get(child));
-            above = above.max(spot.and_then(|spot| spot.whole));
+            spots = spots
+                .iter()
+                .flat_map(|spot| [seg, &Seg::Any].map(|seg| spot.children.get(seg)))
+                .filter_map(|child| self.spots.get(*child?))
+                .collect();
+            above = above.max(whole(&spots));
         }
-        (spot, above)
+        (spots, above)
     }
 
     /// Returns what may change the attribute at `path`.
     pub(crate) fn reach(&self, path: &[Seg]) -> Reach {
-        let (spot, above) = self.walk(path);
+        let (spots, above) = self.walk(path);
         Reach {
             above,
-            mark: spot.and_then(|spot| spot.mark),
-            below: spot.and_then(|spot| spot.below),
+            mark: spots.iter().filter_map(|spot| spot.mark).max(),
+            below: spots.iter().filter_map(|spot| spot.below).max(),
         }
     }
 
@@ -153,11 +155,16 @@ impl Possibles {
     /// under, with [`Seg::Any`] for an unknown one, or `None` when one of
     /// them may delete a key or set anything.
     pub(crate) fn keys(&self, path: &[Seg]) -> Option<Vec<&Seg>> {
-        let Some(spot) = self.walk(path).0 else {
-            return Some(Vec::new());
-        };
+        let spots = self.walk(path).0;
         let deletes = |&child: &usize| self.spots.get(child).is_none_or(|child| child.absent);
-        let unknown = spot.anything || spot.children.values().any(deletes);
-        (!unknown).then(|| spot.children.keys().collect())
+        let unknown = |spot: &&Spot| spot.anything || spot.children.values().any(deletes);
+        (!spots.iter().any(unknown))
+            .then(|| spots.iter().flat_map(|spot| spot.children.keys()).collect())
+    }
+
+    /// Returns whether a contribution at `path`, an entry of a map, may
+    /// delete it.
+    pub(crate) fn deletes(&self, path: &[Seg]) -> bool {
+        self.walk(path).0.iter().any(|spot| spot.absent)
     }
 }
