@@ -53,8 +53,8 @@ enum Command {
     /// Writes a first program as `app.stav` and prints the command that
     /// evaluates it.
     Init(init::InitArgs),
-    /// Prints a program with inferred types that holds the data of a JSON
-    /// or TOML document.
+    /// Prints a program with inferred types that holds the data of a JSON,
+    /// TOML or YAML document.
     ///
     /// The program is a starting point to correct and to refine. It is printed
     /// only when it evaluates to the data of the document. Comments of a

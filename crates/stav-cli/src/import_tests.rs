@@ -438,6 +438,109 @@ impl TomlWriter<'_> {
     }
 }
 
+/// Writes a document as YAML, in the forms that `styles` picks in turn.
+struct YamlWriter<'a> {
+    styles: std::iter::Cycle<std::slice::Iter<'a, bool>>,
+    /// The lists and objects that have an anchor, whose name is the position.
+    anchored: Vec<document::Value>,
+}
+
+impl YamlWriter<'_> {
+    fn style(&mut self) -> bool {
+        *self.styles.next().unwrap()
+    }
+
+    fn string(&mut self, text: &str) -> String {
+        let word = text.starts_with(|c: char| c.is_ascii_alphabetic())
+            && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+            && !text.ends_with(' ');
+        match word && self.style() {
+            true => text.to_owned(),
+            false if !text.contains(char::is_control) && self.style() => {
+                format!("'{}'", text.replace('\'', "''"))
+            }
+            false => serde_json::to_string(text).unwrap(),
+        }
+    }
+
+    fn scalar(&mut self, value: &document::Value) -> String {
+        use document::Value;
+        match value {
+            Value::Null if self.style() => "~".to_owned(),
+            Value::Str(text) => self.string(text),
+            Value::Int(value) if *value >= 0 && self.style() => format!("{value:#o}"),
+            Value::List(_) => "[]".to_owned(),
+            Value::Object(_) => "{}".to_owned(),
+            value => json_of(value),
+        }
+    }
+
+    fn flow(&mut self, value: &document::Value) -> String {
+        use document::Value;
+        match value {
+            Value::List(items) => {
+                let items: Vec<_> = items.iter().map(|item| self.flow(item)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Value::Object(entries) => {
+                let entries = entries.iter();
+                let entries: Vec<_> = entries
+                    .map(|(key, value)| format!("{}: {}", self.string(key), self.flow(value)))
+                    .collect();
+                format!("{{{}}}", entries.join(", "))
+            }
+            value => self.scalar(value),
+        }
+    }
+
+    /// Returns what stands after `:` or `-`, with the entries on lines of
+    /// their own at `indent`.
+    fn block(&mut self, value: &document::Value, indent: usize) -> String {
+        use document::Value;
+        let full = match value {
+            Value::List(items) => !items.is_empty(),
+            Value::Object(entries) => !entries.is_empty(),
+            _ => false,
+        };
+        if !full {
+            return format!(" {}\n", self.scalar(value));
+        }
+        if let Some(at) = self.anchored.iter().position(|other| other == value) {
+            return format!(" *n{at}\n");
+        }
+        let anchor = match self.style() {
+            true => {
+                self.anchored.push(value.clone());
+                format!(" &n{}", self.anchored.len() - 1)
+            }
+            false => String::new(),
+        };
+        if self.style() {
+            return format!("{anchor} {}\n", self.flow(value));
+        }
+        let mut out = format!("{anchor}\n");
+        let margin = " ".repeat(indent);
+        match value {
+            Value::List(items) => {
+                for item in items {
+                    out += &format!("{margin}-{}", self.block(item, indent + 2));
+                }
+            }
+            Value::Object(entries) => {
+                for (key, value) in entries {
+                    let key = self.string(key);
+                    out += &format!(
+                        "{margin}? {key}\n{margin}:{}",
+                        self.block(value, indent + 1)
+                    );
+                }
+            }
+            _ => unreachable!("only a list or an object is full"),
+        }
+        out
+    }
+}
+
 /// Keys that share stems, that are keywords or that need quotes. There are
 /// few, so that generated objects often look alike.
 fn a_key() -> impl Strategy<Value = String> {
@@ -520,6 +623,30 @@ proptest! {
         prop_assert!(first.is_ok(), "{}\n{:?}", text, first);
         prop_assert_eq!(stav::format(first.as_ref().unwrap()), first.clone().map_err(|_| vec![]));
         prop_assert_eq!(program(&read.unwrap(), "Root"), first);
+    }
+
+    #[test]
+    fn a_program_holds_the_data_of_its_yaml_document(
+        entries in a_document(),
+        styles in prop::collection::vec(any::<bool>(), 1..40),
+    ) {
+        let mut writer = YamlWriter { styles: styles.iter().cycle(), anchored: Vec::new() };
+        let text = format!("---{}", writer.block(&document::Value::Object(entries.clone()), 0));
+        let read = yaml::read(&text);
+        prop_assert_eq!(read.as_ref(), Ok(&entries), "{}", text);
+        let first = program(&entries, "Root");
+        prop_assert!(first.is_ok(), "{}\n{:?}", text, first);
+        prop_assert_eq!(program(&read.unwrap(), "Root"), first);
+    }
+
+    #[test]
+    fn any_yaml_text_is_read_or_refused_inside_it(
+        text in "([ab]: ?|\n *- |\n *[ab]: |[\\[\\]{},:&*!|>?%@#~<\"'\\\\ .+\\-0-9abeoxn\n\r\t\u{e9}\u{feff}\u{0}]|&a |\\*a|--- ?|\\.\\.\\.\n){0,40}",
+    ) {
+        if let Err(refusal) = yaml::read(&text) {
+            prop_assert!(text.get(refusal.span.range()).is_some());
+            prop_assert!(refusal.labels.iter().all(|label| text.get(label.span.range()).is_some()));
+        }
     }
 
     #[test]

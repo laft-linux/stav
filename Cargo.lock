@@ -921,6 +921,7 @@ dependencies = [
  "liblzma",
  "nix",
  "proptest",
+ "saphyr-parser",
  "serde",
  "serde_json",
  "stav",

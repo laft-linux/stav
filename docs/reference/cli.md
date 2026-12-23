@@ -55,7 +55,7 @@ When anything has the name `app.stav` already, a link to a missing file included
 
 ## `stav import`
 
-`stav import <FILE>` prints a program that holds the data of a JSON or TOML document, with types that it infers. The program is a starting point, which you then correct and refine. Given this document:
+`stav import <FILE>` prints a program that holds the data of a JSON, TOML or YAML document, with types that it infers. The program is a starting point, which you then correct and refine, as [Moving a configuration](/guide/moving-configuration) shows. Given this document:
 
 <!-- file: app.json -->
 
@@ -97,7 +97,7 @@ server db { host = "10.0.0.2", weight = none }
 limits = [1, 0.5]
 ```
 
-The program goes to standard output, laid out as `stav fmt` lays it out, and no file is written. The extension `.json` or `.toml` names the format, and `--from json` or `--from toml` names it for any other file and for `-`, which reads standard input. Comments are not kept. The root struct is `Root`, or the name that `--root` gives.
+The program goes to standard output, laid out as `stav fmt` lays it out, and no file is written. The extension `.json`, `.toml`, `.yaml` or `.yml` names the format, and `--from json`, `--from toml` or `--from yaml` names it for any other file and for `-`, which reads standard input. Comments are not kept. The root struct is `Root`, or the name that `--root` gives.
 
 The types follow from the values, by these rules:
 
@@ -139,11 +139,47 @@ mask  = 255
 retry { at = "07:32:00.1200" }
 ```
 
+A YAML document is read by the core schema of YAML 1.2. Only `true` and `false`, also as `True` or `TRUE`, are booleans, so `no` and `on` are strings, and so are dates and `1_000`. `0o17` and `0xff` are integers, and `017` is 17. An alias stands for a copy of its node:
+
+<!-- file: shops.yaml -->
+
+```yaml
+base: &base { country: no, since: 2001-12-14 }
+shops:
+  - *base
+  - { country: se, since: 2004-02-29 }
+```
+
+<!-- run: import shops.yaml -->
+
+```stav
+struct Root {
+  base:  Base
+  shops: List<Shop>
+}
+
+struct Base {
+  country: Str
+  since:   Str
+}
+
+struct Shop {
+  country: Str
+  since:   Str
+}
+
+base { country = "no", since = "2001-12-14" }
+
+shops = [{ country = "no", since = "2001-12-14" }, { country = "se", since = "2004-02-29" }]
+```
+
+What YAML has beyond such data is refused: a tag, the merge key `<<`, a key that is not a string, a file of several documents, a `%YAML` directive with another version than 1.2, an alias inside the node of its own anchor, and aliases that stand for more than 1 000 000 values and keys together.
+
 The command infers no refinement, default, sum type or reference, because one document does not show which other values are valid.
 
 Before it prints anything, the command evaluates the program and compares its value with the document. Every key, element and value must be there, a `null` included. The value may only add a `null` for a key that one object lacks and another in the same place has.
 
-A document is refused with exit status 1 when it is not valid JSON or TOML 1.1, when its root is not an object, when an object has a key twice, when an integer is outside `Int`, when a number is too large for a `Float` or is `inf` or `nan`, when a date does not exist, when it is larger than 4 MiB or nested deeper than 200 levels, and when its program would exceed a limit of Stav:
+A document is refused with exit status 1 when it is not valid JSON, TOML 1.1 or YAML 1.2, when its root is not an object, when an object has a key twice, when an integer is outside `Int`, when a number is too large for a `Float` or is infinite or not a number, when a date of TOML does not exist, when it is larger than 4 MiB or nested deeper than 200 levels, and when its program would exceed a limit of Stav:
 
 <!-- file: twice.json -->
 

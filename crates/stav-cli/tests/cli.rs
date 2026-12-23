@@ -6557,6 +6557,135 @@ fn import_reads_toml_with_its_dates_as_strings() {
 }
 
 #[test]
+fn import_reads_yaml_with_its_aliases_expanded() {
+    let document = "\u{feff}# Not kept.\r\nbase: &base\r\n  country: no\r\n  mode: 0o17\r\n\
+        servers:\r\n  web: {conf: *base, since: 2001-12-14}\r\n  db:\r\n    conf: *base\r\n\
+        \x20   note: |\r\n      a\r\n      b\r\n";
+    let files = [
+        ("app.yaml", document),
+        ("tag.yml", "a: !!str 1\nb: 2\n"),
+        ("cycle.yml", "a: &a\n  b: [*a]\n"),
+        ("twice.yml", "é: 1\nb:\n  - {c: 1, 'c': 2}\n"),
+        ("several.yml", "a: 1\n---\na: 2\n"),
+        ("empty.yml", ""),
+    ];
+    let dir = fixture("import_reads_yaml_with_its_aliases_expanded", &files);
+    let outputs: Vec<String> = files
+        .iter()
+        .map(|(name, _)| stav(&dir, &["import", name], ""))
+        .collect();
+    let piped = stav(&dir, &["import", "-", "--from", "yaml"], document);
+    assert_eq!(piped, outputs[0]);
+    assert_snapshot!(outputs.join("\n"), @r#"
+    status: 0
+    --- stdout
+    struct Root {
+      base:    Base
+      servers: Map<Str, Server> block server
+    }
+
+    struct Base {
+      country: Str
+      mode:    Int
+    }
+
+    struct Server {
+      conf:  Conf
+      since: Option<Str>
+      note:  Option<Str>
+    }
+
+    struct Conf {
+      country: Str
+      mode:    Int
+    }
+
+    base { country = "no", mode = 15 }
+
+    server web {
+      conf { country = "no", mode = 15 }
+      since = "2001-12-14"
+    }
+    server db {
+      conf { country = "no", mode = 15 }
+      note = "a\nb\n"
+    }
+    --- stderr
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: a tag is not imported, so write the value without it
+      ┌─ tag.yml:1:4
+      │
+    1 │ a: !!str 1
+      │    ^^^^^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the alias is inside the node of its own anchor
+      ┌─ cycle.yml:2:7
+      │
+    2 │   b: [*a]
+      │       ^^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the object has this key twice
+      ┌─ twice.yml:3:12
+      │
+    3 │   - {c: 1, 'c': 2}
+      │      -     ^^^
+      │      │      
+      │      first given here
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the file has more than one document
+      ┌─ several.yml:2:1
+      │
+    2 │ ---
+      │ ^^^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the document is empty
+      ┌─ empty.yml:1:1
+      │
+    1 │ 
+      │ ^
+    "#);
+}
+
+#[test]
+fn import_refuses_many_aliases_of_a_long_text() {
+    let dir = fixture("import_refuses_many_aliases_of_a_long_text", &[]);
+    let long = "x".repeat(64 << 10);
+    for node in [
+        long.clone(),
+        format!("{{{long}: 1}}"),
+        format!("{{\"{long} \": 1}}"),
+        format!("{{\"{long} \": []}}"),
+    ] {
+        let text = format!("a: &a {node}\nb: [{}]\n", "*a,".repeat(32_000));
+        let output = stav(&dir, &["import", "-", "--from", "yaml"], &text);
+        assert!(
+            output.starts_with("status: 1\n--- stdout\n--- stderr\n")
+                && output.contains("the program of this document exceeds a limit of Stav"),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn import_refuses_a_document_without_printing_a_program() {
     let long = format!("{{\"a\": \"{}\"}}", "x".repeat(4 << 20));
     let files = [

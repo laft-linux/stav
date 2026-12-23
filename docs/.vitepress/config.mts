@@ -108,6 +108,7 @@ export default defineConfig({
             { text: 'Late-bound self', link: '/guide/self' },
             { text: 'Imports and modules', link: '/guide/modules' },
             { text: 'Packages', link: '/guide/packages' },
+            { text: 'Moving a configuration', link: '/guide/moving-configuration' },
             { text: 'Moving to a new edition', link: '/guide/moving-editions' },
             { text: 'Embedding in Rust', link: '/guide/embedding' },
             { text: 'Two-phase hosts', link: '/guide/two-phase-hosts' },

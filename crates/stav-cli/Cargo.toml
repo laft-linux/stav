@@ -25,6 +25,7 @@ codespan-reporting.workspace = true
 flate2.workspace = true
 liblzma.workspace = true
 nix.workspace = true
+saphyr-parser.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 stav-caps.workspace = true

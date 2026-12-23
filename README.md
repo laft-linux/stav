@@ -82,7 +82,7 @@ This installs the `stav` command. Building it needs Rust 1.89 or newer.
 ## Commands
 
 - `stav init [DIR]` writes the example above as `app.stav` and prints the command that evaluates it.
-- `stav import <FILE>` prints a program with inferred types that holds the data of a JSON or TOML document.
+- `stav import <FILE>` prints a program with inferred types that holds the data of a JSON, TOML or YAML document.
 - `stav fmt <PATH>...` formats files in place. A directory stands for every `.stav` file below it, skipping hidden entries and symbolic links. `--check` lists the files that would change instead of changing them, and `-` formats standard input to standard output.
 - `stav check <ENTRY>` type checks a program and reports its errors and warnings.
 - `stav fetch [DIR]` downloads the dependencies of a package's `stav.pkg.stav` into the cache and writes `stav.lock.stav`. `--update [NAME]` re-resolves them.

@@ -7,6 +7,7 @@ mod infer;
 mod json;
 mod toml;
 mod write;
+mod yaml;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use stav::{
     Diagnostic, Diagnostics, Host, ImportRoot, Limits, MAX_SOURCE_LEN, MemoryLoader, RootSpec, Span,
 };
 
-use self::document::Object;
+use self::document::{Object, Value};
 use crate::Status;
 use crate::entry::STDIN_NAME;
 use crate::report::Emitter;
@@ -31,7 +32,8 @@ pub(crate) struct ImportArgs {
     #[arg(value_name = "FILE")]
     file: PathBuf,
     /// The format of the document. Defaults to the one that the extension of
-    /// the file names, which is `.json` or `.toml`.
+    /// the file names, which is `.json`, `.toml`,
+    /// `.yaml` or `.yml`.
     #[arg(long, value_enum, value_name = "FORMAT")]
     from: Option<Format>,
     /// The name of the root struct.
@@ -44,6 +46,7 @@ pub(crate) struct ImportArgs {
 enum Format {
     Json,
     Toml,
+    Yaml,
 }
 
 impl Format {
@@ -52,6 +55,7 @@ impl Format {
         match path.extension()?.to_str()? {
             "json" => Some(Self::Json),
             "toml" => Some(Self::Toml),
+            "yaml" | "yml" => Some(Self::Yaml),
             _ => None,
         }
     }
@@ -103,6 +107,7 @@ pub(crate) fn run(args: &ImportArgs, emitter: &Emitter) -> io::Result<Status> {
     let document = match format {
         Format::Json => json::read(&text),
         Format::Toml => toml::read(&text),
+        Format::Yaml => yaml::read(&text),
     };
     let document = match document {
         Ok(document) => document,
@@ -132,6 +137,11 @@ fn plain(message: impl Into<String>) -> Diagnostic {
 /// Returns the formatted program of `document`, which evaluates to its data.
 fn program(document: &Object, root: &str) -> Result<String, Box<Diagnostic>> {
     let limits = Limits::default();
+    if key_bytes(document) > limits.value_bytes {
+        return Err(Box::new(beyond_limit(
+            "its objects have more than 512 MiB of keys, each counted where it stands",
+        )));
+    }
     let schema = infer::infer(document, root);
     if schema.parts > limits.value_bytes / PART_BYTES {
         return Err(Box::new(beyond_limit(
@@ -157,6 +167,22 @@ fn program(document: &Object, root: &str) -> Result<String, Box<Diagnostic>> {
         true => Ok(text),
         false => Err(refused(None)),
     }
+}
+
+/// Returns the bytes of all keys of `object`. Aliases can repeat a long key so
+/// often that even inferring the types would take minutes.
+fn key_bytes(object: &Object) -> u64 {
+    fn inside(value: &Value) -> u64 {
+        match value {
+            Value::List(items) => items.iter().map(inside).sum(),
+            Value::Object(object) => key_bytes(object),
+            _ => 0,
+        }
+    }
+    let entries = object.iter();
+    entries
+        .map(|(key, value)| key.len() as u64 + inside(value))
+        .sum()
 }
 
 fn too_large() -> Box<Diagnostic> {
