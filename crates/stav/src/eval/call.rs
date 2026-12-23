@@ -78,9 +78,9 @@ impl<'c> Eval<'c> {
                 let value = if fact.body_ret == TypeId::ERROR || fact.body_ret == fact.ret {
                     value
                 } else {
-                    self.retype(&value, fact.body_ret, &mut HashMap::new(), at)?
+                    self.instantiate(value, fact.body_ret, at)?
                 };
-                self.retype(&value, fact.ret, &mut HashMap::new(), at)
+                self.instantiate(value, fact.ret, at)
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -482,6 +482,17 @@ impl<'c> Eval<'c> {
             GlobalKind::Fn(sig) => sig.unchecked.as_deref(),
             GlobalKind::Let(_) => None,
         }
+    }
+
+    /// Returns what [`Eval::retype`] makes of `value`, counted as a copy.
+    /// Without an instantiation in `ty` the value
+    /// has its type already.
+    fn instantiate(&mut self, value: Val, ty: TypeId, at: SourceSpan) -> R<Val> {
+        if !self.is_instantiated(ty) {
+            return Ok(value);
+        }
+        self.charge_copy(&value, at)?;
+        self.retype(&value, ty, &mut HashMap::new(), at)
     }
 
     /// Returns `value` with the struct and sum instantiations of `ty`, so

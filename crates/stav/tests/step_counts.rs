@@ -634,3 +634,44 @@ fn a_type_name_that_doubles_stops_at_the_byte_limit() {
         .unwrap_err();
     assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0612");
 }
+
+#[test]
+fn a_generic_call_counts_each_part_of_an_instantiated_result() {
+    let cost = |ty: &str, rest: &str| {
+        let checked = checked(&format!(
+            "struct Box<T> {{ v: T }}\nstruct Int1 {{ v: Int }}\nfn id<T>(x: T) -> T = x\n\
+             struct Root {{ n: Int = 1 }}\n{}\n",
+            rest.replace("{T}", ty)
+        ));
+        (fewest(&checked), fewest_bytes(&checked))
+    };
+    let shared = "let b: {T} = {}\nlet v: List<{T}> = [b, b, b]\n";
+    let separate = "let v: List<{T}> = [{}, {}, {}]\n";
+    for values in [shared, separate] {
+        let values = values.replace("{}", "{ v = 1 }");
+        let call = |ty: &str| {
+            let with = cost(ty, &format!("{values}let y = id(v)"));
+            let without = cost(ty, &format!("{values}let y = v"));
+            (with.0 - without.0, with.1 - without.1)
+        };
+        // The list, its three structs and their three fields.
+        let (steps, bytes) = call("Int1");
+        let names = "Box<Int>v".len() as u64 * 3;
+        assert_eq!(call("Box<Int>"), (steps + 7, bytes + 7 * 256 + names));
+    }
+}
+
+#[test]
+fn a_generic_call_with_a_shared_value_stops_at_the_step_limit() {
+    let body = "struct Root { n: Int = 1 }\nfn id<T>(x: T) -> T = x\nlet v0: Option<A0> = 1\n";
+    let mut source = body.to_owned();
+    for i in 1..=40 {
+        source.push_str(&format!(
+            "let v{i}: Option<A{i}> = Two {{ a = v{0}, b = v{0} }}\n",
+            i - 1
+        ));
+    }
+    source.push_str("let y = id(v40)\n");
+    let found = eval(&long_name(40, &source), Limits::default().steps);
+    assert_eq!(found, Err(vec!["E0611"]));
+}

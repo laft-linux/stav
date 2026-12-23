@@ -78,6 +78,8 @@ pub(crate) struct Caches {
     pub(crate) defaults: BTreeMap<(UnitId, usize), DefaultFragment>,
     /// By type, whether a refinement is anywhere inside it, once asked.
     pub(crate) refined: Vec<Option<bool>>,
+    /// Whether an instantiation of a generic type is anywhere inside a type.
+    pub(crate) instantiated: Vec<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

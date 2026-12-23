@@ -622,7 +622,7 @@ fn an_argument_that_a_call_returns_is_checked_as_any_other_result() {
         };
         let taken = call(&format!("{ty} = x")) - call("Int = 1");
         assert!(
-            (once..once + 5).contains(&taken),
+            (once..once + 10).contains(&taken),
             "{ty}: {taken} and {once}"
         );
     }

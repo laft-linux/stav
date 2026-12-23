@@ -75,7 +75,9 @@ pub struct Limits {
     /// sets it merges, one per part of a value
     /// that it splits into contributions or checks against a type with a
     /// refinement, or that leaves it as output, as a host argument, as the
-    /// result of a call or as the text of `toJson`, one per `include` from
+    /// result of a call from the host or as the text of `toJson`, one per part of the
+    /// result of a call whose type names an instantiation of a generic type,
+    /// one per `include` from
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
@@ -92,7 +94,8 @@ pub struct Limits {
     ///
     /// A value that leaves the evaluation, as output, as a host argument, as
     /// the result of a call, as a prepared value or for the text of
-    /// `toJson`, counts 256 bytes for each part, hidden fields included, and
+    /// `toJson`, and the result of a call whose type names an instantiation of
+    /// a generic type, counts 256 bytes for each part, hidden fields included, and
     /// the bytes of its strings, byte sequences and keys and of the names of
     /// its types, fields and variants. The name of an instantiation spells
     /// out its arguments. A part that the value repeats counts at each place.
