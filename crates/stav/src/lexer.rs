@@ -481,18 +481,18 @@ impl<'a> Lexer<'a> {
         use TokenKind as T;
 
         let start = self.pos;
-        let c = self.current();
+        let b = self.bytes[start];
         let next = self.peek(1);
-        let (kind, len) = match c {
-            ' ' | '\t' => {
+        let (kind, len) = match b {
+            b' ' | b'\t' => {
                 self.eat_while(|b| b == b' ' || b == b'\t');
                 return self.push(T::Whitespace, start);
             }
-            '\n' => (T::Newline, 1),
-            '#' => return self.lex_comment(),
-            '"' if self.at("\"\"\"") => return self.open_string(StrForm::Multi, 0),
-            '"' => return self.open_string(StrForm::Plain, 0),
-            'b' if self.at("b\"") || self.at("b64\"") => {
+            b'\n' => (T::Newline, 1),
+            b'#' => return self.lex_comment(),
+            b'"' if self.at("\"\"\"") => return self.open_string(StrForm::Multi, 0),
+            b'"' => return self.open_string(StrForm::Plain, 0),
+            b'b' if self.at("b\"") || self.at("b64\"") => {
                 let base64 = next == Some(b'6');
                 let quote = start + if base64 { 3 } else { 1 };
                 if self.block_labels.at_statement_boundary(&self.tokens)
@@ -502,27 +502,27 @@ impl<'a> Lexer<'a> {
                 }
                 return self.lex_bytes(base64);
             }
-            'r' => {
+            b'r' => {
                 if let Some((form, hashes)) = self.raw_string() {
                     return self.open_string(form, hashes);
                 }
                 return self.lex_word();
             }
-            '0'..='9' => return self.lex_number(),
-            c if is_ident_start(c) => return self.lex_word(),
-            '.' if self.at("./") || self.at("../") => return self.lex_path(),
-            '.' if self.at("..=") => (T::DotDotEq, 3),
-            '.' if next == Some(b'.') => (T::DotDot, 2),
-            '.' => (T::Dot, 1),
-            '?' if next == Some(b'.') => (T::QuestionDot, 2),
-            '?' if next == Some(b'?') => (T::QuestionQuestion, 2),
-            '{' => {
+            b'0'..=b'9' => return self.lex_number(),
+            b if is_ident_start(char::from(b)) => return self.lex_word(),
+            b'.' if self.at("./") || self.at("../") => return self.lex_path(),
+            b'.' if self.at("..=") => (T::DotDotEq, 3),
+            b'.' if next == Some(b'.') => (T::DotDot, 2),
+            b'.' => (T::Dot, 1),
+            b'?' if next == Some(b'.') => (T::QuestionDot, 2),
+            b'?' if next == Some(b'?') => (T::QuestionQuestion, 2),
+            b'{' => {
                 if let Some(Mode::Interp { open_braces }) = self.modes.last_mut() {
                     *open_braces = open_braces.saturating_add(1);
                 }
                 (T::LBrace, 1)
             }
-            '}' => match self.modes.last_mut() {
+            b'}' => match self.modes.last_mut() {
                 Some(Mode::Interp { open_braces: 0 }) => {
                     self.pop_mode();
                     (T::InterpEnd, 1)
@@ -533,32 +533,32 @@ impl<'a> Lexer<'a> {
                 }
                 _ => (T::RBrace, 1),
             },
-            '[' => (T::LBracket, 1),
-            ']' => (T::RBracket, 1),
-            '(' => (T::LParen, 1),
-            ')' => (T::RParen, 1),
-            ',' => (T::Comma, 1),
-            ':' => (T::Colon, 1),
-            '=' if next == Some(b'=') => (T::EqEq, 2),
-            '=' if next == Some(b'>') => (T::FatArrow, 2),
-            '=' => (T::Eq, 1),
-            '-' if next == Some(b'>') => (T::Arrow, 2),
-            '-' => (T::Minus, 1),
-            '+' if next == Some(b'+') => (T::PlusPlus, 2),
-            '+' => (T::Plus, 1),
-            '*' => (T::Star, 1),
-            '/' => (T::Slash, 1),
-            '%' => (T::Percent, 1),
-            '<' if next == Some(b'=') => (T::LtEq, 2),
-            '<' => (T::Lt, 1),
-            '>' if next == Some(b'=') => (T::GtEq, 2),
-            '>' => (T::Gt, 1),
-            '!' if next == Some(b'=') => (T::NotEq, 2),
-            '!' => (T::Bang, 1),
-            '&' if next == Some(b'&') => (T::AndAnd, 2),
-            '|' if next == Some(b'|') => (T::OrOr, 2),
-            '|' => (T::Pipe, 1),
-            c => return self.lex_unexpected(c),
+            b'[' => (T::LBracket, 1),
+            b']' => (T::RBracket, 1),
+            b'(' => (T::LParen, 1),
+            b')' => (T::RParen, 1),
+            b',' => (T::Comma, 1),
+            b':' => (T::Colon, 1),
+            b'=' if next == Some(b'=') => (T::EqEq, 2),
+            b'=' if next == Some(b'>') => (T::FatArrow, 2),
+            b'=' => (T::Eq, 1),
+            b'-' if next == Some(b'>') => (T::Arrow, 2),
+            b'-' => (T::Minus, 1),
+            b'+' if next == Some(b'+') => (T::PlusPlus, 2),
+            b'+' => (T::Plus, 1),
+            b'*' => (T::Star, 1),
+            b'/' => (T::Slash, 1),
+            b'%' => (T::Percent, 1),
+            b'<' if next == Some(b'=') => (T::LtEq, 2),
+            b'<' => (T::Lt, 1),
+            b'>' if next == Some(b'=') => (T::GtEq, 2),
+            b'>' => (T::Gt, 1),
+            b'!' if next == Some(b'=') => (T::NotEq, 2),
+            b'!' => (T::Bang, 1),
+            b'&' if next == Some(b'&') => (T::AndAnd, 2),
+            b'|' if next == Some(b'|') => (T::OrOr, 2),
+            b'|' => (T::Pipe, 1),
+            _ => return self.lex_unexpected(self.current()),
         };
         self.pos += len;
         self.push(kind, start);
@@ -720,9 +720,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_comment(&mut self) {
         let start = self.pos;
-        while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
-            self.bump_char();
-        }
+        self.eat_while(|b| b != b'\n');
         let text = self.slice(start, self.pos);
         let doc = text
             .strip_prefix("##")
@@ -1120,12 +1118,18 @@ impl<'a> Lexer<'a> {
             Some(b'\\') if plain => self.lex_escape(),
             Some(b'#') if plain && interp_follows(self) => self.open_interp(),
             Some(_) => {
-                while let Some(b) = self.peek(0) {
-                    let special = b == b'\\' || interp_follows(self);
-                    if b == b'\n' || closer_follows(self) || (plain && special) {
+                loop {
+                    self.eat_while(|b| !matches!(b, b'"' | b'\\' | b'#' | b'\n'));
+                    let ends = match self.peek(0) {
+                        None | Some(b'\n') => true,
+                        Some(b'"') => closer_follows(self),
+                        Some(b'\\') => plain,
+                        Some(_) => plain && interp_follows(self),
+                    };
+                    if ends {
                         break;
                     }
-                    self.bump_char();
+                    self.pos += 1;
                 }
                 self.push(TokenKind::StrText, start);
             }
@@ -1198,7 +1202,11 @@ impl<'a> Lexer<'a> {
             return self.push(TokenKind::StrEscape, start);
         }
         let mut line_ended = false;
-        while let Some(b) = self.peek(0) {
+        loop {
+            self.eat_while(|b| !matches!(b, b'"' | b'\\' | b'#' | b'\n'));
+            let Some(b) = self.peek(0) else {
+                break;
+            };
             // Inside a single-line string, the line feed ends that string
             // and everything nested in it, which `run` takes care of.
             if b == b'\n' && self.single_line_from.is_some() {
@@ -1212,7 +1220,7 @@ impl<'a> Lexer<'a> {
             if self.at_closer(form, hashes) || (!raw && (self.at("#{") || self.at("\\#{"))) {
                 break;
             }
-            self.bump_char();
+            self.pos += 1;
         }
         if self.pos > start {
             self.push(TokenKind::StrText, start);
@@ -1385,10 +1393,14 @@ impl<'a> Lexer<'a> {
         self.pos += self.current().len_utf8();
     }
 
+    /// Eats the bytes that `predicate` accepts. It accepts either every byte
+    /// of a character that is not ASCII or none.
     fn eat_while(&mut self, predicate: impl Fn(u8) -> bool) {
-        while self.peek(0).is_some_and(&predicate) {
-            self.pos += 1;
-        }
+        let rest = self.bytes.get(self.pos..).unwrap_or_default();
+        self.pos += rest
+            .iter()
+            .position(|&b| !predicate(b))
+            .unwrap_or(rest.len());
     }
 
     fn slice(&self, start: usize, end: usize) -> &'a str {
