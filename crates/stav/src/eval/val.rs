@@ -720,16 +720,13 @@ impl Val {
                 ),
                 Val::Struct(s) => {
                     let def = types.structure(s.id);
+                    let mut fields = Vec::with_capacity(s.fields.len());
+                    fields.extend(def.fields.iter().zip(&s.fields).filter_map(|(f, v)| {
+                        Some((f.output_key()?.to_owned(), v.project(types, roots, bytes)))
+                    }));
                     Value::Struct {
                         name: def.name.to_string(),
-                        fields: def
-                            .fields
-                            .iter()
-                            .zip(&s.fields)
-                            .filter_map(|(f, v)| {
-                                Some((f.output_key()?.to_owned(), v.project(types, roots, bytes)))
-                            })
-                            .collect(),
+                        fields,
                     }
                 }
                 Val::Tag(sum, _, _) => {

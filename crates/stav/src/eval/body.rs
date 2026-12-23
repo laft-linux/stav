@@ -1250,8 +1250,7 @@ impl<'c> Eval<'c> {
                         if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
                             continue;
                         }
-                        let mut sub = path.clone();
-                        sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
+                        let sub = inside(&path, Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
                         let part = template.parts.as_ref().map(|_| template.part(&field.name));
                         let template = part.as_ref().unwrap_or(template);
                         self.split(sub, field.ty, val.clone(), template, out);
@@ -1267,8 +1266,7 @@ impl<'c> Eval<'c> {
                         let text = key.text(types);
                         let part = template.parts.as_ref().map(|_| template.part(&text));
                         let template = part.as_ref().unwrap_or(template);
-                        let mut sub = path.clone();
-                        sub.push(Seg::Key(text.into()));
+                        let sub = inside(&path, Seg::Key(text.into()));
                         self.split(sub, *value_ty, val.clone(), template, out);
                     }
                 }
@@ -1899,6 +1897,15 @@ impl<'c> Eval<'c> {
         self.decompose(Vec::new(), deferred.ty, value, &template, &mut out)?;
         Ok(out)
     }
+}
+
+/// Returns `path` with `seg` after it, in a buffer that holds no more, because
+/// a split makes one for each part.
+fn inside(path: &[Seg], seg: Seg) -> Vec<Seg> {
+    let mut sub = Vec::with_capacity(path.len() + 1);
+    sub.extend_from_slice(path);
+    sub.push(seg);
+    sub
 }
 
 /// Returns the elements of a collection: the values of a list or set, or
