@@ -524,6 +524,21 @@ impl Merge {
         out
     }
 
+    /// Returns `nodes`, in the order of [`Merge::reached`], with each after
+    /// the nodes inside it.
+    fn innermost_first(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut open: Vec<NodeId> = Vec::new();
+        for &n in nodes {
+            while let Some(last) = open.pop_if(|last| self.parent(n) != Some(*last)) {
+                order.push(last);
+            }
+            open.push(n);
+        }
+        order.extend(open.into_iter().rev());
+        order
+    }
+
     /// Returns the nodes whose values make up the value of `n`.
     fn inside(&self, n: NodeId) -> Vec<NodeId> {
         let node = self.node(n);
@@ -543,6 +558,17 @@ impl Merge {
             Shape::Tagged(Some(v)) => self.child(n, &Seg::Variant(v)).into_iter().collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// The position of each attribute in a list of them, by the number of the
+/// attribute, or `u32::MAX` for one that is not in the list.
+struct Positions(Vec<u32>);
+
+impl Positions {
+    fn get(&self, n: NodeId) -> Option<usize> {
+        let position = *self.0.get(n.index())?;
+        (position != u32::MAX).then_some(position as usize)
     }
 }
 
@@ -3290,6 +3316,9 @@ impl<'c> Eval<'c> {
     /// A shared static fallback-owner snapshot avoids rescanning each owner
     /// per field. Finalizing in dependency order never recurses along a long
     /// chain of dependencies.
+    ///
+    /// Without `self` reads, an attribute depends only on those inside it.
+    /// The order then needs no graph.
     fn dependency_order(
         &mut self,
         top: NodeId,
@@ -3298,14 +3327,21 @@ impl<'c> Eval<'c> {
         stops: &[NodeId],
     ) -> R<Vec<NodeId>> {
         let nodes = self.merge.reached(top);
-        let mut index = BTreeMap::new();
+        let reads = self.merge.contribs.iter().any(|c| {
+            let deferred = c.kind.deferred();
+            deferred.is_some_and(|d| !d.reads.is_empty())
+        });
+        if !reads && targets == [top] && stops.is_empty() {
+            return Ok(self.merge.innermost_first(&nodes));
+        }
+        let mut index = Positions(vec![u32::MAX; self.merge.nodes.len()]);
         for (i, &n) in nodes.iter().enumerate() {
-            index.insert(n, i);
+            index.0[n.index()] = u32::try_from(i).unwrap_or(u32::MAX);
         }
         let mut edges: Vec<Vec<(usize, Option<u32>)>> = vec![Vec::new(); nodes.len()];
         for (i, &n) in nodes.iter().enumerate() {
             for c in self.merge.inside(n) {
-                if let Some(&j) = index.get(&c) {
+                if let Some(j) = index.get(c) {
                     edges[i].push((j, None));
                 }
             }
@@ -3326,7 +3362,7 @@ impl<'c> Eval<'c> {
             let structural: Vec<u32> = node.pending.clone();
             for id in leaf_deferred {
                 for target in self.read_targets(id) {
-                    if let Some(&j) = index.get(&target) {
+                    if let Some(j) = index.get(target) {
                         edges[i].push((j, Some(id)));
                     }
                 }
@@ -3346,9 +3382,9 @@ impl<'c> Eval<'c> {
                         if self.covered_path(n, m, self.merge.contrib(id).prio) {
                             continue;
                         }
-                        let Some(&k) = index.get(&m) else { continue };
+                        let Some(k) = index.get(m) else { continue };
                         for &target in &targets {
-                            if let Some(&j) = index.get(&target) {
+                            if let Some(j) = index.get(target) {
                                 edges[k].push((j, Some(id)));
                             }
                         }
@@ -3435,11 +3471,12 @@ impl<'c> Eval<'c> {
     /// Returns which of `nodes` the attributes `targets` need: the nodes
     /// that `edges` reach from them, and that the reads of `stops` reach.
     /// Records, for each, the target that needs it and the last contribution
-    /// on the way whose `self` read needed it.
+    /// on the way whose `self` read needed it, unless the attribute that
+    /// holds it has the same reason.
     fn needed(
         &mut self,
         nodes: &[NodeId],
-        index: &BTreeMap<NodeId, usize>,
+        index: &Positions,
         edges: &[Vec<(usize, Option<u32>)>],
         targets: &[NodeId],
         stops: &[NodeId],
@@ -3449,7 +3486,7 @@ impl<'c> Eval<'c> {
         let mut queue: std::collections::VecDeque<(usize, bool)> = Default::default();
         let mut start = |start: &[NodeId], whole: bool, needed: &mut Vec<bool>| {
             for &target in start {
-                let Some(&i) = index.get(&target) else {
+                let Some(i) = index.get(target) else {
                     continue;
                 };
                 if !needed[i] {
@@ -3478,7 +3515,13 @@ impl<'c> Eval<'c> {
             }
         }
         for (i, &n) in nodes.iter().enumerate() {
-            if needed[i] {
+            if !needed[i] {
+                continue;
+            }
+            let parent = self.merge.parent(n).and_then(|parent| index.get(parent));
+            if parent.is_some_and(|p| needed[p] && reasons[p] == reasons[i]) {
+                self.selection.reasons.remove(&n);
+            } else {
                 self.selection.reasons.insert(n, reasons[i]);
             }
         }

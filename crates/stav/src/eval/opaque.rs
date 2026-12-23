@@ -32,7 +32,8 @@ pub(crate) struct Selection {
     pub(crate) listed: Vec<AttrPath>,
     /// For each needed attribute, the index of the selected attribute that
     /// needs it, and the contribution whose `self` read needed it last on
-    /// the way, if any.
+    /// the way, if any. An attribute without an entry has the reason of the
+    /// nearest attribute above it that has one.
     pub(crate) reasons: BTreeMap<NodeId, (usize, Option<SourceSpan>)>,
 }
 

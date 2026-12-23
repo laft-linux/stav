@@ -408,6 +408,27 @@ fn a_whole_value_of_a_struct_with_an_opaque_field_is_a_need() {
 }
 
 #[test]
+fn an_attribute_and_the_one_that_holds_it_can_be_needed_by_different_reads() {
+    let schema = "struct Inner {\n  hidden: Int = 0\n  middle: Int = self.hidden\n  \
+                  open: Int = self.middle\n}\n\
+                  fn sum(p: Inner) -> Int = p.open\n\
+                  struct Root { inner: Inner = {}, total: Int = sum(self.inner) }\n";
+    let checked = Root::new("")
+        .schema(schema)
+        .check(&[("Inner", "hidden")], &[])
+        .unwrap_or_else(|d| panic!("the program must check:\n{d}"));
+    let (diagnostics, first) = error(select(&checked, &["total", "inner.open"]));
+    let d = &first.diagnostic;
+    assert_eq!(d.code, "E0619", "{diagnostics}");
+    assert_eq!(
+        text(&checked, first.file, d.span),
+        "self.middle",
+        "{diagnostics}"
+    );
+    assert!(d.message.starts_with("`inner.open` needs"), "{diagnostics}");
+}
+
+#[test]
 fn an_eager_call_of_an_unchecked_function_stops_every_evaluation() {
     let main = format!(
         "fn pick() -> Str = \"#{{(System {{}}).package.mesa.x11}}\"\n{}",
