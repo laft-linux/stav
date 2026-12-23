@@ -50,7 +50,7 @@ impl<'c> Eval<'c> {
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, Some(&value))?;
-            self.collect_symbols(root, &mut Vec::new(), &mut symbols);
+            self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
             return Ok((value, self.walk_spans(&[NodeId::ROOT]), symbols));
         }
         let ends: Vec<(&[Seg], End<'_>)> = found
@@ -105,7 +105,7 @@ impl<'c> Eval<'c> {
         for &n in &roots {
             if let Some(value) = self.final_value(n) {
                 let mut path = self.attr_path(n).keys().to_vec();
-                self.collect_symbols(&value, &mut path, &mut symbols);
+                self.collect_symbols(&value, &mut path, &mut symbols)?;
             }
         }
         Ok((value, self.walk_spans(&roots), symbols))
@@ -978,59 +978,68 @@ impl<'c> Eval<'c> {
     }
 
     /// Collects the symbols inside `value` with the path of the value
-    /// that holds each, where `path` is the path of `value`.
-    fn collect_symbols(&self, value: &Val, path: &mut Vec<String>, out: &mut Vec<Symbol>) {
+    /// that holds each, where `path` is the path of `value`. Each counts as a
+    /// copied part with its text and the text of its type and path.
+    fn collect_symbols(
+        &mut self,
+        value: &Val,
+        path: &mut Vec<String>,
+        out: &mut Vec<Symbol>,
+    ) -> R<()> {
+        let types = &self.c.types;
         let mut nested = |key: String, item: &Val, path: &mut Vec<String>| {
             path.push(key);
-            grow(|| self.collect_symbols(item, path, out));
+            let collected = grow(|| self.collect_symbols(item, path, out));
             path.pop();
+            collected
         };
         match value {
             Val::Symbol(s) => {
-                let ty = self
-                    .c
-                    .types
-                    .symbols
-                    .get(s.ty.index())
-                    .map_or_else(String::new, |d| d.name.clone());
+                let at = SourceSpan {
+                    file: s.file,
+                    span: s.span,
+                };
+                let ty = types.symbols.get(s.ty.index());
+                let ty = ty.map_or("", |def| def.name.as_str());
+                let keys = path.iter().map(String::len).sum::<usize>();
+                let text = ty.len() + s.text.len() + keys;
+                self.hold(Size::scalar(text as u64).bytes(), at)?;
                 out.push(Symbol {
-                    ty,
+                    ty: ty.to_owned(),
                     text: s.text.clone(),
                     path: AttrPath::new(path.iter().cloned()),
-                    at: SourceSpan {
-                        file: s.file,
-                        span: s.span,
-                    },
+                    at,
                 });
             }
             Val::List(s) | Val::Set(s) => {
                 for (i, item) in s.items.iter().enumerate() {
-                    nested(i.to_string(), item, path);
+                    nested(i.to_string(), item, path)?;
                 }
             }
             Val::Map(m) => {
                 for (key, item) in &m.entries {
-                    nested(key.text(&self.c.types), item, path);
+                    nested(key.text(types), item, path)?;
                 }
             }
             Val::Struct(s) => {
-                let def = self.c.types.structure(s.id);
+                let def = types.structure(s.id);
                 for (f, item) in def.fields.iter().zip(&s.fields) {
-                    nested(f.name.clone(), item, path);
+                    nested(f.name.clone(), item, path)?;
                 }
             }
             Val::Variant(v) => {
-                let Some(variant) = self.c.types.sum(v.sum).variants.get(v.index as usize) else {
-                    return;
+                let Some(variant) = types.sum(v.sum).variants.get(v.index as usize) else {
+                    return Ok(());
                 };
                 path.push(variant.name.clone());
                 for (p, item) in variant.fields.iter().flatten().zip(&v.fields) {
-                    nested(p.name.clone(), item, path);
+                    nested(p.name.clone(), item, path)?;
                 }
                 path.pop();
             }
             _ => {}
         }
+        Ok(())
     }
 }
 

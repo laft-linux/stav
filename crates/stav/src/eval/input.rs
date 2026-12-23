@@ -441,7 +441,8 @@ impl Eval<'_> {
         let slots = len as u64;
         let bytes = super::collection_bytes(slots);
         let steps = slots.saturating_add(slots / 4);
-        // The constructor checks element steps, then storage, then allocation steps.
+        // The storage is checked between the steps of the elements and those of
+        // their bytes. The constructor charges all steps before the storage.
         self.check_budget(slots, bytes, at).map_err(Stopped)?;
         self.check_budget(steps, 0, at).map_err(Stopped)?;
         Ok((steps, bytes))

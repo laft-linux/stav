@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use stav::{
     AttrPath, CallOptions, Checked, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits,
-    MemoryLoader, RootSpec, Value, check,
+    MemoryLoader, RootSpec, SymbolType, Value, check,
 };
 
 /// A struct whose type shows how deep its value nests.
@@ -790,4 +790,28 @@ fn only_a_reference_that_names_nothing_counts_its_path() {
     assert!((2..12).contains(&codes.len()), "{codes:?}");
     let errors = program("no").eval(&Limits::default()).unwrap_err();
     assert_eq!(errors.iter().count(), 100);
+}
+
+#[test]
+fn each_symbol_counts_the_path_of_its_value() {
+    let program = |key: usize| {
+        let source = format!(
+            "struct Item {{ on: List<Token> }}\nstruct Root {{ items: Map<Str, Item> }}\n\
+             items = {{ \"{}\" = Item {{ on = [for i in range(0, 100) -> token(\"a\")] }} }}\n",
+            "k".repeat(key)
+        );
+        let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", &source));
+        host.symbols.push(SymbolType {
+            name: "Token".into(),
+            words: false,
+            strings: true,
+            constructor: "token".into(),
+            parse: |text| Ok(text.to_owned()),
+            values: Vec::new(),
+            complete: false,
+            values_from: None,
+        });
+        fewest_bytes(&checked_with(&host, &source))
+    };
+    assert!(program(1010) - program(10) >= 100 * 1000);
 }

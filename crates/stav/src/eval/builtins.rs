@@ -142,6 +142,7 @@ impl<'c> Eval<'c> {
                         entries.push((key.clone(), value.clone()));
                     }
                 }
+                entries.shrink_to_fit();
                 self.new_map(entries, at)
             }
             Builtin::SortBy => {

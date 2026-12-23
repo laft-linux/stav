@@ -299,12 +299,13 @@ The size limit bounds the memory that an evaluation can take. It counts:
 - 256 bytes for every part of a value that evaluation turns into another form, hidden fields included, and the bytes of the strings, byte sequences and keys in it and of the names of its types, fields and variants, where a type such as `Pair<Pair<Int>>` has its whole name,
 - 768 bytes for every contribution that a value splits into, also when it loses, 24 bytes for every step of its path and the bytes of its key,
 - the bytes of the label of a block and of the key of an entry each time a statement with it runs,
-- 256 bytes for every reference that names no declared block, and the bytes of its path and label.
+- 256 bytes for every reference that names no declared block, and the bytes of its path and label,
+- 256 bytes for every symbol in the output, and the bytes of its path, its type and its text.
 
 Evaluation counts one step for:
 
 - every expression and every statement it evaluates,
-- every element of every collection it builds, and every 64 bytes of the strings, byte sequences and collections it builds,
+- every element of every collection it builds, and every 64 bytes of the strings and byte sequences it builds and of the elements of its collections, which count 16 bytes each,
 - every key it checks for duplicates in a map literal or a map comprehension,
 - every entry of the `Data` maps and every element of the lists and sets it merges,
 - every part of a value that it splits into contributions to separate attributes, also when those contributions lose,

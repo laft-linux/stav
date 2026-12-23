@@ -685,3 +685,19 @@ fn a_frozen_copy_is_refused_beforehand_exactly_when_it_would_stop() {
         assert!((1..40).contains(&accepted));
     }
 }
+
+#[test]
+fn a_filtered_map_releases_the_storage_of_the_entries_it_drops() {
+    let checked = bytes_program(
+        "struct Root {}
+let m = filterMap({ for i in range(0, 1000) -> \"#{i}\" = i }, fn(k: Str, v: Int) = v == 1)",
+    )
+    .unwrap();
+    let mut eval = super::Eval::new(&checked, Limits::default(), None, None, None);
+    let global = *checked.let_order.last().unwrap();
+    let Ok(super::Val::Map(map)) = eval.global_let(global, &[]) else {
+        panic!("the map is built")
+    };
+    assert_eq!(map.entries.len(), 1);
+    assert!(map.entries.capacity() < 10, "{}", map.entries.capacity());
+}

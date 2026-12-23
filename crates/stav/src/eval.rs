@@ -69,22 +69,23 @@ use crate::value::{AttrPath, Key, Value};
 pub struct Limits {
     /// The number of evaluation steps. Evaluation counts one per expression and
     /// per statement evaluated, one per element of every collection it builds,
-    /// one per 64 bytes of the strings, byte sequences and collections it
-    /// builds, one per key it checks for duplicates in a map literal or
-    /// comprehension, one per entry of the `Data` maps and one per element of
-    /// the lists and sets it merges, one per part of a value that it splits
-    /// into contributions or checks against a type with a refinement, or that
-    /// leaves it as output, as a host argument, as the result of a call from
-    /// the host or as the text of `toJson`, one per part of the result of a
-    /// call whose type names an instantiation of a generic type, one per
-    /// `include` from one body to another that it follows to find the
-    /// `default(...)` winners that an including body overrides, one per byte of
-    /// every regular expression it compiles and one per 64 bytes of every
-    /// string that it gives to a built-in function, checks against a
-    /// refinement, sorts, orders or looks up in a map. Comparing two values
-    /// costs a step per pair of parts and one per 64 bytes of two strings, keys
-    /// or byte sequences of one length. A part that a value repeats counts at
-    /// each place. Crossing the limit is `E0611`.
+    /// one per 64 bytes of the strings and byte sequences it builds and of the
+    /// elements of its collections, which count 16 bytes each, one per key it
+    /// checks for duplicates in a map literal or comprehension, one per entry
+    /// of the `Data` maps and one per element of the lists and sets it merges,
+    /// one per part of a value that it splits into contributions or checks
+    /// against a type with a refinement, or that leaves it as output, as a host
+    /// argument, as the result of a call from the host or as the text of
+    /// `toJson`, one per part of the result of a call whose type names an
+    /// instantiation of a generic type, one per `include` from one body to
+    /// another that it follows to find the `default(...)` winners that an
+    /// including body overrides, one per byte of every regular expression it
+    /// compiles and one per 64 bytes of every string that it gives to a
+    /// built-in function, checks against a refinement, sorts, orders or looks
+    /// up in a map. Comparing two values costs a step per pair of parts and one
+    /// per 64 bytes of two strings, keys or byte sequences of one length. A
+    /// part that a value repeats counts at each place. Crossing the limit is
+    /// `E0611`.
     pub steps: u64,
     /// The total size in bytes of the strings, byte sequences and collections
     /// evaluation builds, counting intermediate values. A collection counts 128
@@ -105,7 +106,8 @@ pub struct Limits {
     /// The maps, lists and sets that a merge of `Data` reads count as
     /// collections, and the label of a block and the key of an entry count
     /// each time their statement runs. A reference that names no declared block
-    /// counts 256 bytes and the bytes of its path and label.
+    /// counts 256 bytes and the bytes of its path and label, and a symbol in the
+    /// output 256 bytes and the bytes of its path, its type and its text.
     ///
     /// This bounds the memory that an evaluation can take. Crossing it is
     /// `E0612`.
