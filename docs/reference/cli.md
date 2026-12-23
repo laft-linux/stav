@@ -877,6 +877,7 @@ It gives every open document:
   - anything in a program with errors, or when a file has changed since it was checked
 
   A file that imports the renamed declaration and belongs to no open program is not changed. Open it, or a file whose program reads it, before you rename.
+- **Code actions** that remove a diagnostic: the one close candidate for a misspelled name, the replacement that a help names in full, and a `_` before the name of a `let` that nothing reads. They are the [fixes](/reference/diagnostics#json-output) that `stav check` writes as JSON. The program is checked again with the edits before an action is offered, and every other open program that reads the edited file must need the same fix. A file of a package or of the standard modules is never edited.
 - **Signature help** inside the parentheses of a call: the parameters with their types and defaults, the doc comment of the function, and the parameter that the argument at the cursor binds to, also in a method call and for a named argument. A function value shows its types by position. Built-in functions have no signature help.
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
 - **Formatting** as `stav fmt` formats. A document that does not parse is left as it is.

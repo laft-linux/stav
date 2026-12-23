@@ -7,6 +7,7 @@
 - go to definition, also into imported files and part files
 - find references, in the programs of all open files
 - rename of a binding, a parameter, a function, a struct, a sum type or an import alias, which changes no value
+- code actions that fix a misspelled name, syntax from other languages or a binding that nothing reads
 - signature help while a call is written
 - completion of fields, variants, module members and names in scope
 - formatting, as `stav fmt` formats

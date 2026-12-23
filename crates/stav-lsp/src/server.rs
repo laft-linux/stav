@@ -15,9 +15,9 @@ use stav::packages::{
     requested_file_link_paths, reserved_path, reserved_spelling, spelled_parent, stored_path,
 };
 use stav::{
-    Checked, Completion, CompletionKind, Diagnostics, Edit, FileId, Highlight, HighlightKind, Host,
-    ImportRoot, Limits, LoadError, Loader, PackageError, Packages, Profile, RelPath, RenameError,
-    RootSpec, Severity, SourceSpan, Span,
+    Checked, Completion, CompletionKind, Diagnostics, Edit, FileDiagnostic, FileId, Highlight,
+    HighlightKind, Host, ImportRoot, Limits, LoadError, Loader, PackageError, Packages, Profile,
+    RelPath, RenameError, RootSpec, Severity, SourceSpan, Span,
 };
 use stav_caps::DiskLoader;
 
@@ -31,6 +31,8 @@ const INVALID_PARAMS: i64 = -32602;
 const SERVER_NOT_INITIALIZED: i64 = -32002;
 /// The code of a valid request that cannot be carried out.
 const REQUEST_FAILED: i64 = -32803;
+/// The kind of the code actions, each of which removes a diagnostic.
+const QUICK_FIX: &str = "quickfix";
 /// The semantic token types, in the order their indexes refer to.
 const TOKEN_TYPES: [&str; 14] = [
     "namespace",
@@ -572,6 +574,7 @@ impl Server {
             },
             "textDocument/references" => self.references(params),
             "textDocument/rename" => self.rename(params),
+            "textDocument/codeAction" => self.code_actions(params),
             "textDocument/signatureHelp" => self.at(params, Self::signature_help),
             "textDocument/completion" => self.at(params, Self::completion),
             "textDocument/formatting" => Ok(self.formatting(&document_uri(params)?)),
@@ -732,6 +735,7 @@ impl Server {
                 "definitionProvider": true,
                 "referencesProvider": true,
                 "renameProvider": true,
+                "codeActionProvider": {"codeActionKinds": [QUICK_FIX]},
                 "completionProvider": {"triggerCharacters": ["."]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "documentFormattingProvider": true,
@@ -1080,6 +1084,163 @@ impl Server {
             }
         }
         Ok(self.workspace_edit(&edits, &uris))
+    }
+
+    /// Returns the fixes of the diagnostics that touch a range of a document.
+    fn code_actions(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let uri = document_uri(params)?;
+        let point = |name: &str| {
+            let point = &params["range"][name];
+            let number = |part: &str| {
+                let number = point[part].as_u64()?;
+                Some(u32::try_from(number).unwrap_or(u32::MAX))
+            };
+            number("line").zip(number("character"))
+        };
+        let Some(range) = point("start").zip(point("end")) else {
+            return Err((INVALID_PARAMS, "the request has no range".to_owned()));
+        };
+        // A kind stands for the kinds below it, and the empty kind for all.
+        let only = params["context"]["only"].as_array();
+        let covers = |kind: &Value| kind == QUICK_FIX || kind == "";
+        if only.is_some_and(|only| !only.is_empty() && !only.iter().any(covers)) {
+            return Ok(json!([]));
+        }
+        self.analyze(&uri);
+        if self.touched(&uri, range).is_empty() {
+            return Ok(json!([]));
+        }
+        self.analyze_all();
+        if self.changed_file().is_some() {
+            self.refresh_all();
+            self.analyze_all();
+        }
+        Ok(self.fixes(&uri, &self.touched(&uri, range)).into())
+    }
+
+    /// Returns the diagnostics of the document `uri` that touch a range, by
+    /// their index as [`stav::Fix`] gives it. A document that is not checked
+    /// as a program has none.
+    fn touched(&self, uri: &str, (start, end): ((u32, u32), (u32, u32))) -> Vec<usize> {
+        let document = self.documents.get(uri);
+        let Some((document, analysis)) =
+            document.and_then(|document| Some((document, document.analysis.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let checked = &analysis.checked;
+        let Some(path) = analysis.file.and_then(|file| checked.path(file)) else {
+            return Vec::new();
+        };
+        if analysis.blocked {
+            return Vec::new();
+        }
+        let index = LineIndex::new(&document.text, self.encoding);
+        let (start, end) = (index.offset(start.0, start.1), index.offset(end.0, end.1));
+        let found = found(checked).iter().enumerate().filter(|(_, item)| {
+            let span = item.diagnostic.span;
+            span.start <= end
+                && start <= span.end
+                && item.file.and_then(|file| checked.path(file)).as_ref() == Some(&path)
+        });
+        found.map(|(index, _)| index).collect()
+    }
+
+    /// Returns a code action for each fix of the diagnostics `touched` of the
+    /// document `uri`. A fix that edits a file that must not change is left
+    /// out, and so is one that another open program with the file has not.
+    fn fixes(&self, uri: &str, touched: &[usize]) -> Vec<Value> {
+        let document = self.documents.get(uri);
+        let Some((document, analysis)) =
+            document.and_then(|document| Some((document, document.analysis.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let index = LineIndex::new(&document.text, self.encoding);
+        let mut known = BTreeSet::new();
+        let mut actions = Vec::new();
+        for fix in analysis.checked.fixes_of(touched.iter().copied()) {
+            let Some(item) = found(&analysis.checked).iter().nth(fix.diagnostic) else {
+                continue;
+            };
+            let Some(file) = item.file else { continue };
+            let mut uris = BTreeMap::new();
+            let Some(edits) = self.placed(analysis, &fix, &mut uris) else {
+                continue;
+            };
+            let editable = |place: &Place| self.check_editable(&place.file).is_ok();
+            // A file with two roles has one diagnostic for each.
+            if known.contains(&(fix.title.clone(), edits.clone()))
+                || !edits.keys().all(editable)
+                || !self.agreed(analysis, item, &edits)
+            {
+                continue;
+            }
+            actions.push(json!({
+                "title": fix.title,
+                "kind": QUICK_FIX,
+                "diagnostics": [self.diagnostic(analysis, file, &index, &item.diagnostic)],
+                "edit": self.workspace_edit(&edits, &uris),
+            }));
+            known.insert((fix.title, edits));
+        }
+        actions
+    }
+
+    /// Returns the edits of `fix` by where the editor sees them, and adds the
+    /// URIs of their files to `uris`. Returns `None` when a file is not on
+    /// disk.
+    fn placed(
+        &self,
+        analysis: &Analysis,
+        fix: &stav::Fix,
+        uris: &mut BTreeMap<PathBuf, String>,
+    ) -> Option<BTreeMap<Place, String>> {
+        let edits = fix.edits.iter().map(|edit| {
+            let shown = self.shown(analysis, edit.file)?;
+            let place = shown.place(edit.span);
+            uris.insert(place.file.clone(), shown.uri?);
+            Some((place, edit.text.clone()))
+        });
+        edits.collect()
+    }
+
+    /// Returns whether every other open program that reads a file of `edits`
+    /// has a fix with the same edits for `item`, a diagnostic of `analysis`.
+    /// The text that is wrong in one program can be right in another.
+    fn agreed(
+        &self,
+        analysis: &Analysis,
+        item: &FileDiagnostic,
+        edits: &BTreeMap<Place, String>,
+    ) -> bool {
+        let at = |analysis: &Analysis, item: &FileDiagnostic| {
+            let shown = self.shown(analysis, item.file?)?;
+            Some(shown.place(item.diagnostic.span))
+        };
+        let place = at(analysis, item);
+        let mut others = self
+            .programs()
+            .filter(|other| !std::ptr::eq(*other, analysis));
+        others.all(|other| {
+            let checked = &other.checked;
+            let mut files = checked.files();
+            let reads = files.any(|(file, _)| {
+                let shown = self.shown(other, file);
+                shown.is_some_and(|shown| edits.keys().any(|edit| edit.file == shown.key()))
+            });
+            if !reads {
+                return true;
+            }
+            let same = found(checked).iter().enumerate().filter(|(_, own)| {
+                own.diagnostic.code == item.diagnostic.code && at(other, own) == place
+            });
+            let same: Vec<usize> = same.map(|(index, _)| index).collect();
+            !other.blocked
+                && checked.fixes_of(same).iter().any(|fix| {
+                    self.placed(other, fix, &mut BTreeMap::new()).as_ref() == Some(edits)
+                })
+        })
     }
 
     /// Refuses to edit the file whose buffer has the key `path` when it
@@ -2835,6 +2996,11 @@ fn document_uri(params: &Value) -> Result<String, (i64, String)> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| (INVALID_PARAMS, "the request names no document".to_owned()))
+}
+
+/// Returns the diagnostics of the check, whose indexes a [`stav::Fix`] names.
+fn found(checked: &Checked) -> &Diagnostics {
+    checked.errors().unwrap_or(checked.warnings())
 }
 
 fn range(index: &LineIndex<'_>, span: Span) -> Value {

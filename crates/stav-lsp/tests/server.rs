@@ -119,6 +119,10 @@ fn initialize_announces_the_features_and_negotiates_utf8() {
         json!(["."])
     );
     assert_eq!(
+        capabilities["codeActionProvider"]["codeActionKinds"],
+        json!(["quickfix"])
+    );
+    assert_eq!(
         capabilities["signatureHelpProvider"]["triggerCharacters"],
         json!(["(", ","])
     );
@@ -852,6 +856,146 @@ fn a_file_that_is_open_under_two_names_is_not_renamed() {
         rename(&mut server, &link, LIB, "base", "x"),
         Err(format!("`{}` is open under two names", path.display()))
     );
+}
+
+/// Returns the code actions at the first `needle` of a document.
+fn code_actions(server: &mut Server, path: &Path, text: &str, needle: &str) -> Vec<Value> {
+    let at = position(text, needle);
+    let params = json!({
+        "textDocument": {"uri": uri(path)},
+        "range": {"start": at, "end": at},
+        "context": {"diagnostics": []},
+    });
+    let actions = request(server, "textDocument/codeAction", params);
+    actions.as_array().expect("a list").clone()
+}
+
+#[test]
+fn a_code_action_removes_a_diagnostic_of_the_text_in_the_editor() {
+    let dir = Dir::new();
+    let main = "struct Root { s: Str = \"\", port: Int = 0 }\nlet port = 1\ns = \"𝕊#{prot}\"\n";
+    let path = dir.file("main.stav", "struct Root {}\n");
+    let mut server = versioned();
+    open(&mut server, &path, main);
+    let published = server.diagnostics()[0]["params"]["diagnostics"].clone();
+    let actions = code_actions(&mut server, &path, main, "prot");
+    assert_eq!(
+        actions,
+        [json!({
+            "title": "write `port`",
+            "kind": "quickfix",
+            "diagnostics": published,
+            "edit": {"documentChanges": [change(&path, json!(1), &[(2, 9, 13)], "port")]},
+        })]
+    );
+    assert!(code_actions(&mut server, &path, main, "struct").is_empty());
+
+    let all = json!({"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}});
+    let mut asked = |only: Value| {
+        let context = json!({"diagnostics": [], "only": only});
+        let params = json!({"textDocument": {"uri": uri(&path)}, "range": all, "context": context});
+        let actions = request(&mut server, "textDocument/codeAction", params);
+        actions.as_array().expect("a list").len()
+    };
+    assert_eq!(
+        [
+            asked(json!(["quickfix"])),
+            asked(json!([""])),
+            asked(json!([])),
+            asked(json!(["refactor", "source"]))
+        ],
+        [1, 1, 1, 0]
+    );
+}
+
+#[test]
+fn a_code_action_renames_an_unread_binding_everywhere() {
+    let dir = Dir::new();
+    let main = "struct Root { n: Int = 0 }\nlet a = 1\nlet c = a\n";
+    let path = dir.file("main.stav", main);
+    let mut server = initialized(json!({}));
+    open(&mut server, &path, main);
+    let actions = code_actions(&mut server, &path, main, "a = 1");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0]["title"], "rename `a` to `_a`");
+    let edits = &change(&path, json!(1), &[(1, 4, 5), (2, 8, 9)], "_a")["edits"];
+    assert_eq!(actions[0]["edit"], json!({"changes": {uri(&path): edits}}));
+}
+
+#[test]
+fn every_open_program_with_the_file_must_have_the_fix() {
+    let dir = Dir::new();
+    let part = "purt = 1\n";
+    let main = |field: &str| {
+        format!(
+            "struct A {{ {field}: Int = 0 }}\nstruct Root {{ a: A }}\na {{ include \"./part.stav\" }}\n"
+        )
+    };
+    let (wrong, right) = (main("port"), main("purt"));
+    let part_path = dir.file("part.stav", part);
+    let [a, b, c] = [("a", &wrong), ("b", &wrong), ("c", &right)]
+        .map(|(name, text)| (dir.file(&format!("{name}.stav"), text), text));
+    let mut server = versioned();
+    open(&mut server, &part_path, part);
+    open(&mut server, &a.0, a.1);
+    open(&mut server, &b.0, b.1);
+    assert_eq!(code_actions(&mut server, &part_path, part, "purt").len(), 1);
+    open(&mut server, &c.0, c.1);
+    assert!(code_actions(&mut server, &part_path, part, "purt").is_empty());
+}
+
+#[test]
+fn a_code_action_reads_a_file_that_changed_again() {
+    let dir = Dir::new();
+    dir.file("lib.stav", "struct A { port: Int = 0 }\n");
+    let main = "import \"./lib.stav\" as lib\nstruct Root { a: lib.A = lib.A { prot = 1 } }\n";
+    let path = dir.file("main.stav", main);
+    let mut server = versioned();
+    open(&mut server, &path, main);
+    let titles = |server: &mut Server| {
+        let actions = code_actions(server, &path, main, "prot");
+        actions
+            .iter()
+            .map(|action| action["title"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&mut server), ["write `port`"]);
+    dir.file("lib.stav", "struct A { prop: Int = 0 }\n");
+    assert_eq!(titles(&mut server), ["write `prop`"]);
+    dir.file("lib.stav", "struct A { prot: Int = 0 }\n");
+    assert!(titles(&mut server).is_empty());
+}
+
+#[test]
+fn a_standard_module_gets_no_code_action() {
+    let dir = Dir::new();
+    fs::create_dir_all(dir.0.join("std")).expect("created");
+    let text = "struct A { port: Int = 0 }\nlet a = A { prot = 1 }\n";
+    let std_path = dir.file("std/lib.stav", text);
+    let path = dir.file("lib.stav", text);
+    let mut server = Server::new(Options {
+        std_dir: Some(dir.0.join("std")),
+        ..Options::default()
+    });
+    request(&mut server, "initialize", json!({"capabilities": {}}));
+    open(&mut server, &std_path, text);
+    open(&mut server, &path, text);
+    assert_eq!(code_actions(&mut server, &path, text, "prot").len(), 1);
+    assert!(code_actions(&mut server, &std_path, text, "prot").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_open_under_two_names_gets_no_code_action() {
+    let dir = Dir::new();
+    let text = "struct A { port: Int = 0 }\nlet a = A { prot = 1 }\n";
+    let path = dir.file("lib.stav", text);
+    let link = dir.0.join("link.stav");
+    std::os::unix::fs::symlink(&path, &link).expect("linked");
+    let mut server = versioned();
+    open(&mut server, &path, text);
+    open(&mut server, &link, text);
+    assert!(code_actions(&mut server, &link, text, "prot").is_empty());
 }
 
 #[test]
