@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
-use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
+use super::merge::{Frame, Merge, NodeId, Seg, Selected, SpanTree};
 use super::val::{MapVal, RefVal, Size, Val};
 use super::{Eval, R, Spent, Stop, grow};
 use crate::check::FileId;
@@ -48,10 +48,14 @@ impl<'c> Eval<'c> {
         {
             self.charge_copy(root, self.node_at(NodeId::ROOT))?;
             self.check_capabilities(root)?;
+            let spans = self.walk_spans(&[NodeId::ROOT]);
+            // Nothing reads the contributions any more, and the value takes
+            // the memory that they free.
+            self.merge = Merge::default();
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, Some(&value))?;
             self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
-            return Ok((value, self.walk_spans(&[NodeId::ROOT]), symbols));
+            return Ok((value, spans, symbols));
         }
         let ends: Vec<(&[Seg], End<'_>)> = found
             .iter()
