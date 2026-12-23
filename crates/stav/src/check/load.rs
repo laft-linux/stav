@@ -194,6 +194,16 @@ pub(crate) fn load_captured_entry(
     load_entries(host, spec, Some(entry), Some(captured))
 }
 
+/// Resolves the entries again using only the sources in `program`, whose
+/// parsed texts may differ from those that it was loaded with.
+pub(crate) fn reload(
+    host: &Host,
+    spec: &RootSpec,
+    program: &Program,
+) -> (Program, Vec<FileDiagnostic>) {
+    load_entries(host, spec, None, Some(program))
+}
+
 fn load_entries(
     host: &Host,
     spec: &RootSpec,

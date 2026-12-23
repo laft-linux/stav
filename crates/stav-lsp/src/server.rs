@@ -15,9 +15,9 @@ use stav::packages::{
     requested_file_link_paths, reserved_path, reserved_spelling, spelled_parent, stored_path,
 };
 use stav::{
-    Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
-    ImportRoot, Limits, LoadError, Loader, PackageError, Packages, Profile, RelPath, RootSpec,
-    Severity, SourceSpan, Span,
+    Checked, Completion, CompletionKind, Diagnostics, Edit, FileId, Highlight, HighlightKind, Host,
+    ImportRoot, Limits, LoadError, Loader, PackageError, Packages, Profile, RelPath, RenameError,
+    RootSpec, Severity, SourceSpan, Span,
 };
 use stav_caps::DiskLoader;
 
@@ -29,6 +29,8 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const SERVER_NOT_INITIALIZED: i64 = -32002;
+/// The code of a valid request that cannot be carried out.
+const REQUEST_FAILED: i64 = -32803;
 /// The semantic token types, in the order their indexes refer to.
 const TOKEN_TYPES: [&str; 14] = [
     "namespace",
@@ -104,6 +106,8 @@ pub struct Server {
     /// Whether the editor reads the parameters of a signature as offsets
     /// into its label, and not only as their text.
     label_offsets: bool,
+    /// Whether the editor takes edits that name the versions of documents.
+    versioned_edits: bool,
     /// Where host interfaces are found, if anywhere.
     store: Option<Store>,
     /// The downloads of interfaces named by URLs.
@@ -417,6 +421,7 @@ impl Server {
             shutdown: false,
             watch: false,
             label_offsets: false,
+            versioned_edits: false,
             store: options.store.clone().or_else(Store::from_env),
             options,
             fetches: RefCell::new(Fetches::default()),
@@ -566,6 +571,7 @@ impl Server {
                 None => self.at(params, Self::definition),
             },
             "textDocument/references" => self.references(params),
+            "textDocument/rename" => self.rename(params),
             "textDocument/signatureHelp" => self.at(params, Self::signature_help),
             "textDocument/completion" => self.at(params, Self::completion),
             "textDocument/formatting" => Ok(self.formatting(&document_uri(params)?)),
@@ -708,6 +714,8 @@ impl Server {
         self.label_offsets = params["capabilities"]["textDocument"]["signatureHelp"]["signatureInformation"]
             ["parameterInformation"]["labelOffsetSupport"]
             == true;
+        self.versioned_edits =
+            params["capabilities"]["workspace"]["workspaceEdit"]["documentChanges"] == true;
         let utf8 = params["capabilities"]["general"]["positionEncodings"]
             .as_array()
             .is_some_and(|encodings| encodings.iter().any(|e| e == "utf-8"));
@@ -723,6 +731,7 @@ impl Server {
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "referencesProvider": true,
+                "renameProvider": true,
                 "completionProvider": {"triggerCharacters": ["."]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 "documentFormattingProvider": true,
@@ -919,6 +928,212 @@ impl Server {
             }
         }
         Ok(found.into_values().collect())
+    }
+
+    /// Renames the declaration that the name at a position belongs to, in the
+    /// programs of all open documents. Each program checks its own edits, and
+    /// all programs that read a file must need the same edits of it.
+    fn rename(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let Some(name) = params["newName"].as_str() else {
+            return Err((INVALID_PARAMS, "the request has no new name".to_owned()));
+        };
+        let failed = |message: String| (REQUEST_FAILED, message);
+        self.analyze_all();
+        if let Some(path) = self.changed_file() {
+            self.refresh_all();
+            return Err(failed(format!(
+                "`{}` changed since it was checked. Try again",
+                path.display()
+            )));
+        }
+        let target = self.at(params, |server, analysis, file, offset| {
+            Some(server.rename_target(analysis, file, offset))
+        })?;
+        target
+            .unwrap_or_else(|| Err("the document is not checked as a program".to_owned()))
+            .and_then(|declared| self.rename_everywhere(&declared, name))
+            .map_err(failed)
+    }
+
+    /// Finds a file of the open programs whose text is no longer the one that
+    /// was checked. An editor may not report the changes on disk.
+    fn changed_file(&self) -> Option<PathBuf> {
+        self.programs().find_map(|analysis| {
+            let checked = &analysis.checked;
+            checked.files().find_map(|(file, _)| {
+                let path = checked.path(file).filter(|_| Some(file) != analysis.file)?;
+                let text = self.source_of(&path, buffer_key(&path).as_deref());
+                (text.as_deref() != checked.source(file)).then_some(path)
+            })
+        })
+    }
+
+    /// Returns the place of the declaration that the name at `offset` belongs
+    /// to, or why it cannot be renamed.
+    fn rename_target(
+        &self,
+        analysis: &Analysis,
+        file: FileId,
+        offset: usize,
+    ) -> Result<Place, String> {
+        if analysis.is_interface {
+            return Err("a host interface declares the name".to_owned());
+        }
+        let checked = &analysis.checked;
+        let declaration = checked
+            .rename_target(file, offset)
+            .map_err(|error| self.rename_error(analysis, &error))?;
+        let shown = self.shown(analysis, declaration.file);
+        let shown = shown.ok_or("the declaration is in no file on disk")?;
+        Ok(shown.place(declaration.span))
+    }
+
+    /// Returns the message of `error` with the place it names.
+    fn rename_error(&self, analysis: &Analysis, error: &RenameError) -> String {
+        let place = error.place.and_then(|at| {
+            let shown = self.shown(analysis, at.file)?;
+            let (line, character) = shown.position(at.span.start);
+            let file = shown.path.display();
+            Some(format!(" (at {file}:{}:{})", line + 1, character + 1))
+        });
+        format!("{}{}", error.message, place.unwrap_or_default())
+    }
+
+    fn rename_everywhere(&self, declared: &Place, name: &str) -> Result<Value, String> {
+        let mut edits: BTreeMap<Place, String> = BTreeMap::new();
+        let mut uris: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut programs = Vec::new();
+        for analysis in self.programs() {
+            let checked = &analysis.checked;
+            let shown: Vec<(FileId, Shown<'_>)> = checked
+                .files()
+                .filter_map(|(file, _)| Some((file, self.shown(analysis, file)?)))
+                .collect();
+            let declaration = shown.iter().find_map(|(file, shown)| {
+                let span = shown.span(declared)?;
+                Some(SourceSpan { file: *file, span })
+            });
+            let mut own: BTreeSet<Edit> = BTreeSet::new();
+            if let Some(declaration) = declaration {
+                if analysis.blocked {
+                    let entry = analysis.entry.display();
+                    return Err(format!("`{entry}`, which uses the name, cannot be checked"));
+                }
+                own = checked
+                    .rename(declaration, name)
+                    .map_err(|error| self.rename_error(analysis, &error))?
+                    .into_iter()
+                    .collect();
+            }
+            for (file, shown) in &shown {
+                for edit in own.iter().filter(|edit| edit.file == *file) {
+                    let place = shown.place(edit.span);
+                    if let Some(uri) = &shown.uri {
+                        uris.entry(place.file.clone())
+                            .or_insert_with(|| uri.clone());
+                    }
+                    edits.insert(place, edit.text.clone());
+                }
+            }
+            programs.push((analysis, shown, own));
+        }
+        let edited: BTreeSet<&Path> = edits.keys().map(|place| place.file.as_path()).collect();
+        for path in &edited {
+            self.check_editable(path)?;
+        }
+        for (analysis, shown, own) in &programs {
+            if !shown.iter().any(|(_, shown)| edited.contains(shown.key())) {
+                continue;
+            }
+            for (file, shown) in shown {
+                let path = analysis.checked.path(*file);
+                let current =
+                    |edit: &&Edit| path.is_some() && analysis.checked.path(edit.file) == path;
+                let own: BTreeMap<Place, &String> = own
+                    .iter()
+                    .filter(current)
+                    .map(|edit| (shown.place(edit.span), &edit.text))
+                    .collect();
+                let wanted = edits.iter().filter(|(place, _)| place.file == shown.key());
+                if !own.iter().map(|(place, text)| (place, *text)).eq(wanted) {
+                    return Err(format!(
+                        "the open programs do not agree on what the name means in `{}`",
+                        shown.path.display()
+                    ));
+                }
+                if own.is_empty() {
+                    continue;
+                }
+                let source = analysis.checked.source(*file).unwrap_or_default();
+                let mut text = source.to_owned();
+                for place in own.keys().rev() {
+                    if let Some(span) = shown.span(place) {
+                        text.replace_range(span.range(), own[place]);
+                    }
+                }
+                if declares_root(source) != declares_root(&text) {
+                    return Err(format!(
+                        "`{}` is checked as a configuration only while it declares a struct `Root`",
+                        shown.path.display()
+                    ));
+                }
+            }
+        }
+        Ok(self.workspace_edit(&edits, &uris))
+    }
+
+    /// Refuses to edit the file whose buffer has the key `path` when it
+    /// belongs to a downloaded package or to the std catalog, or when two
+    /// open documents hold its text.
+    fn check_editable(&self, path: &Path) -> Result<(), String> {
+        let shown = path.display();
+        let std_dir = self.options.std_dir.as_deref().map(real);
+        if std_dir.is_some_and(|dir| path.starts_with(dir)) {
+            return Err(format!("`{shown}` is a standard module"));
+        }
+        if package_cache().is_some_and(|cache| stav::packages::in_package_cache(path, &cache)) {
+            return Err(format!("`{shown}` belongs to a downloaded package"));
+        }
+        let open = self.documents.values();
+        let open = open.filter(|document| document.buffer_key() == Some(path));
+        if open.count() > 1 {
+            return Err(format!("`{shown}` is open under two names"));
+        }
+        Ok(())
+    }
+
+    /// Returns the protocol form of `edits`. An open document is named by its
+    /// own URI, and any other file by the one in `uris`.
+    fn workspace_edit(
+        &self,
+        edits: &BTreeMap<Place, String>,
+        uris: &BTreeMap<PathBuf, String>,
+    ) -> Value {
+        let mut files: BTreeMap<&Path, Vec<Value>> = BTreeMap::new();
+        for (place, text) in edits {
+            let point = |(line, character)| json!({"line": line, "character": character});
+            let range = json!({"start": point(place.start), "end": point(place.end)});
+            let edits = files.entry(&place.file).or_default();
+            edits.push(json!({"range": range, "newText": text}));
+        }
+        let files = files.into_iter().map(|(path, edits)| {
+            let open = self.supplier_of_key(path).map(|(uri, _)| uri);
+            let version = open.and_then(|uri| self.documents[uri].version);
+            let uri = open.or_else(|| uris.get(path).map(String::as_str));
+            (uri.unwrap_or_default().to_owned(), version, edits)
+        });
+        match self.versioned_edits {
+            true => {
+                let changes = files.map(|(uri, version, edits)| {
+                    json!({"textDocument": {"uri": uri, "version": version}, "edits": edits})
+                });
+                json!({"documentChanges": changes.collect::<Vec<_>>()})
+            }
+            false => {
+                let changes = files.map(|(uri, _, edits)| (uri, Value::Array(edits)));
+                json!({"changes": changes.collect::<serde_json::Map<_, _>>()})
+            }
+        }
     }
 
     fn signature_help(&self, analysis: &Analysis, file: FileId, offset: usize) -> Value {

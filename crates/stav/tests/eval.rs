@@ -24,12 +24,13 @@
 //! A line `#! edition <N>` sets no option. It starts the file
 //! `main.stav` as the edition directive of that file.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use stav::{
     AttrPath, Format, Host, HostModule, HostValues, ImplicitRefs, ImportRoot, Limits, MemoryLoader,
-    Priority, Profile, RootSpec, Source, Span, SymbolType, Value, check,
+    Priority, Profile, RootSpec, Severity, Source, Span, SymbolType, Value, check,
 };
 
 const ROOT_DIR: &str = "app";
@@ -57,6 +58,11 @@ fn user_groups(root: &Value) -> Vec<String> {
 }
 
 fn fixture(text: &str) -> Fixture {
+    fixture_with(text, &BTreeMap::new())
+}
+
+/// Reads a fixture whose files at the paths in `replaced` have other texts.
+fn fixture_with(text: &str, replaced: &BTreeMap<PathBuf, String>) -> Fixture {
     let mut loader = MemoryLoader::new();
     let mut host_parts = (Vec::new(), Vec::new(), Vec::new());
     let mut symbols = Vec::new();
@@ -135,6 +141,7 @@ fn fixture(text: &str) -> Fixture {
             "file" => {
                 let path = Path::new(ROOT_DIR).join(&name);
                 files.push(path.clone());
+                let body = replaced.get(&path).cloned().unwrap_or(body);
                 loader = loader.with_file(path, body);
             }
             "std" => loader = loader.with_std(name, body),
@@ -292,6 +299,88 @@ fn evaluating_twice_gives_identical_canonical_json() {
             path.display()
         );
     }
+}
+
+/// Renames every declaration of every fixture that checks, to a name that
+/// the program does not have and to some of the names that it has.
+#[test]
+fn an_accepted_rename_leaves_the_value_as_it_was() {
+    let mut refused = BTreeMap::<String, usize>::new();
+    let (mut fresh, mut taken) = (0, 0);
+    for path in every_fixture() {
+        let text = fs::read_to_string(&path).expect("the fixture is readable");
+        let before = fixture(&text);
+        let Ok(checked) = check(&before.host, &before.root) else {
+            continue;
+        };
+        let expected = outcome(&before);
+        let mut declarations = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for (file, _) in checked.files() {
+            let source = checked.source(file).expect("the file has a source");
+            for found in checked.occurrences(file) {
+                names.insert(source[found.span.range()].to_owned());
+                declarations.insert(found.declaration);
+            }
+        }
+        names.extend(["len", "nonEmpty", "default", "remove", "Int", "path"].map(str::to_owned));
+        for (index, declaration) in declarations.into_iter().enumerate() {
+            let some = names.iter().cycle().skip(index).step_by(7).take(3);
+            let new = ["fresh_name", "FreshName"].map(str::to_owned);
+            // Only a type needs an uppercase name, and an alias cannot have one.
+            let errors = new
+                .each_ref()
+                .map(|name| checked.rename(declaration, name).err());
+            if let [Some(_), Some(error)] = errors {
+                *refused.entry(error.message).or_default() += 1;
+                continue;
+            }
+            for name in new.iter().chain(some) {
+                let Ok(edits) = checked.rename(declaration, name) else {
+                    continue;
+                };
+                let mut texts = BTreeMap::new();
+                for edit in edits.iter().rev() {
+                    let path = checked.path(edit.file).expect("a file of the program");
+                    let source = checked.source(edit.file).expect("the file has a source");
+                    texts
+                        .entry(path)
+                        .or_insert_with(|| source.to_owned())
+                        .replace_range(edit.span.range(), &edit.text);
+                }
+                assert_eq!(
+                    outcome(&fixture_with(&text, &texts)),
+                    expected,
+                    "{}: `{name}` in {texts:?}",
+                    path.display()
+                );
+                *(if new.contains(name) {
+                    &mut fresh
+                } else {
+                    &mut taken
+                }) += 1;
+            }
+        }
+    }
+    assert!(fresh > 500 && taken > 100, "{fresh} and {taken} renames");
+    let unexpected: Vec<&String> = refused
+        .keys()
+        .filter(|reason| reason.starts_with("with the name"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+/// Returns the canonical JSON of a fixture, or the codes of its errors.
+fn outcome(fixture: &Fixture) -> Result<String, Vec<String>> {
+    let codes = |errors: stav::Diagnostics| -> Vec<String> {
+        let errors = errors
+            .iter()
+            .filter(|e| e.diagnostic.severity == Severity::Error);
+        errors.map(|e| e.diagnostic.code.to_owned()).collect()
+    };
+    let checked = check(&fixture.host, &fixture.root).map_err(codes)?;
+    let evaluated = checked.eval(&fixture.limits).map_err(codes)?;
+    Ok(evaluated.to_canonical_json().expect("the value has JSON"))
 }
 
 /// `eval_with` is the selection of the root path, so the two cannot

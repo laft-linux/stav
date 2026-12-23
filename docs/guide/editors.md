@@ -6,6 +6,7 @@
 - hover with the type and doc comment of a name
 - go to definition, also into imported files and part files
 - find references, in the programs of all open files
+- rename of a binding, a parameter, a function, a struct, a sum type or an import alias, which changes no value
 - signature help while a call is written
 - completion of fields, variants, module members and names in scope
 - formatting, as `stav fmt` formats

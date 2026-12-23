@@ -108,6 +108,7 @@ fn initialize_announces_the_features_and_negotiates_utf8() {
         "hoverProvider",
         "definitionProvider",
         "referencesProvider",
+        "renameProvider",
         "documentFormattingProvider",
         "documentSymbolProvider",
     ] {
@@ -640,6 +641,216 @@ fn references_in_a_part_file_cover_every_struct_it_is_included_under() {
     assert_eq!(
         references(&mut server, &main_path, main, "port", true),
         ["main.stav:0:11-15", "part.stav:1:0-4"]
+    );
+}
+
+/// Renames the name at the first `needle`, and returns the edit or why the
+/// server refuses.
+fn rename(
+    server: &mut Server,
+    path: &Path,
+    text: &str,
+    needle: &str,
+    name: &str,
+) -> Result<Value, String> {
+    let mut params = at(path, text, needle);
+    params["newName"] = json!(name);
+    let message =
+        json!({"jsonrpc": "2.0", "id": 7, "method": "textDocument/rename", "params": params});
+    let reply = server.handle(&message).remove(0);
+    match reply["error"]["message"].as_str() {
+        Some(message) => {
+            assert_eq!(reply["error"]["code"], -32803);
+            Err(message.to_owned())
+        }
+        None => Ok(reply["result"].clone()),
+    }
+}
+
+fn versioned() -> Server {
+    initialized(json!({"workspace": {"workspaceEdit": {"documentChanges": true}}}))
+}
+
+/// Returns the edit of one line of a document, with its version.
+fn change(path: &Path, version: Value, places: &[(u32, u32, u32)], name: &str) -> Value {
+    let edits: Vec<Value> = places
+        .iter()
+        .map(|(line, start, end)| {
+            json!({
+                "range": {
+                    "start": {"line": line, "character": start},
+                    "end": {"line": line, "character": end},
+                },
+                "newText": name,
+            })
+        })
+        .collect();
+    json!({"textDocument": {"uri": uri(path), "version": version}, "edits": edits})
+}
+
+#[test]
+fn a_rename_edits_every_open_program_and_names_the_versions() {
+    let dir = Dir::new();
+    let lib = "let base = 10\n";
+    let main = "import \"./lib.stav\" as lib\nstruct Root { s: Str = \"𝕊#{lib.base}\" }\n";
+    let other = "import \"./lib.stav\" as lib\nlet one = lib.base\n";
+    let [lib_path, main_path, other_path] = [("lib", lib), ("main", main), ("other", other)]
+        .map(|(name, text)| dir.file(&format!("{name}.stav"), text));
+    let mut server = versioned();
+    // The buffer is ahead of the text on disk.
+    let edited = format!("# A comment.\n{main}");
+    open(&mut server, &main_path, main);
+    notify(
+        &mut server,
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri(&main_path), "version": 4}, "contentChanges": [{"text": edited}]}),
+    );
+    open(&mut server, &other_path, other);
+    let found = rename(&mut server, &main_path, &edited, "base", "first");
+    let expected = json!({"documentChanges": [
+        change(&lib_path, Value::Null, &[(0, 4, 8)], "first"),
+        change(&main_path, json!(4), &[(2, 32, 36)], "first"),
+        change(&other_path, json!(1), &[(1, 14, 18)], "first"),
+    ]});
+    assert_eq!(found, Ok(expected));
+
+    let mut server = initialized(json!({}));
+    open(&mut server, &other_path, other);
+    let found = rename(&mut server, &other_path, other, "one", "two").expect("renamed");
+    let edits = &change(&other_path, json!(1), &[(1, 4, 7)], "two")["edits"];
+    assert_eq!(found, json!({"changes": {uri(&other_path): edits}}));
+}
+
+#[test]
+fn a_rename_that_another_open_program_refuses_is_refused() {
+    let dir = Dir::new();
+    let lib = "let base = 10\nlet more = 1\n";
+    let main = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.base }\n";
+    let broken = "import \"./lib.stav\" as lib\nlet one: Str = lib.more\n";
+    let [lib_path, main_path, broken_path] = [("lib", lib), ("main", main), ("broken", broken)]
+        .map(|(name, text)| dir.file(&format!("{name}.stav"), text));
+    let mut server = versioned();
+    open(&mut server, &lib_path, lib);
+    open(&mut server, &main_path, main);
+    assert!(rename(&mut server, &lib_path, lib, "base", "x").is_ok());
+    let taken = rename(&mut server, &main_path, main, "base", "more").expect_err("taken");
+    assert!(
+        taken.starts_with("with the name `more`, the program has an error: ")
+            && taken.contains("lib.stav:2:"),
+        "{taken}"
+    );
+    open(&mut server, &broken_path, broken);
+    assert_eq!(
+        rename(&mut server, &lib_path, lib, "base", "x"),
+        Err(format!(
+            "the program has errors (at {}:2:16)",
+            broken_path.display()
+        ))
+    );
+    assert_eq!(
+        rename(&mut server, &main_path, main, "Root", "X"),
+        Err("the root struct is found by its name".to_owned())
+    );
+}
+
+#[test]
+fn a_struct_does_not_become_the_root_of_a_library() {
+    let dir = Dir::new();
+    let lib = "struct Source { url: Str }\n";
+    let path = dir.file("lib.stav", lib);
+    let mut server = versioned();
+    open(&mut server, &path, lib);
+    let refused = rename(&mut server, &path, lib, "Source", "Root").expect_err("refused");
+    assert!(
+        refused.contains("only while it declares a struct `Root`"),
+        "{refused}"
+    );
+    assert!(rename(&mut server, &path, lib, "Source", "Origin").is_ok());
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_checked_is_not_edited() {
+    let dir = Dir::new();
+    let lib_path = dir.file("lib.stav", "let base = 10\n");
+    let main = "import \"./lib.stav\" as lib\nstruct Root { n: Int = lib.base }\n";
+    let main_path = dir.file("main.stav", main);
+    let mut server = versioned();
+    open(&mut server, &main_path, main);
+    server.diagnostics();
+    dir.file("lib.stav", "# Moved.\nlet base = 10\n");
+    assert_eq!(
+        rename(&mut server, &main_path, main, "base", "x"),
+        Err(format!(
+            "`{}` changed since it was checked. Try again",
+            lib_path.display()
+        ))
+    );
+    let found = rename(&mut server, &main_path, main, "base", "x").expect("checked again");
+    assert_eq!(
+        found["documentChanges"][0],
+        change(&lib_path, Value::Null, &[(1, 4, 8)], "x")
+    );
+}
+
+#[test]
+fn a_name_of_a_package_or_a_standard_module_is_not_renamed() {
+    let dir = Dir::new();
+    for sub in ["util", "app", "std"] {
+        fs::create_dir_all(dir.0.join(sub)).expect("created");
+    }
+    dir.file(
+        "util/stav.pkg.stav",
+        "name = \"util\"\nversion = \"1.0.0\"\n",
+    );
+    let lib = dir.file("util/lib.stav", LIB);
+    dir.file(
+        "app/stav.pkg.stav",
+        "name = \"app\"\nversion = \"1.0.0\"\n\ndeps.util.path = \"../util\"\n",
+    );
+    dir.file(
+        "app/stav.lock.stav",
+        "format = 1\npackages = exact({ util = { version = \"1.0.0\", path = \"../util\" } })\n",
+    );
+    let std = "let two = 2\n";
+    let std_path = dir.file("std/lib.stav", std);
+    let text = "import \"pkg/util\" as util\nimport \"std/lib\" as other\n\
+                struct Root { n: Int = util.add(1, other.two) }\n";
+    let path = dir.file("app/main.stav", text);
+    let mut server = Server::new(Options {
+        std_dir: Some(dir.0.join("std")),
+        ..Options::default()
+    });
+    request(&mut server, "initialize", json!({"capabilities": {}}));
+    open(&mut server, &std_path, std);
+    assert_eq!(
+        rename(&mut server, &std_path, std, "two", "x"),
+        Err(format!("`{}` is a standard module", std_path.display()))
+    );
+    open(&mut server, &path, text);
+    let package = Err("the package `util` declares the name".to_owned());
+    assert_eq!(rename(&mut server, &path, text, "add", "x"), package);
+    assert_eq!(
+        rename(&mut server, &path, text, "two", "x"),
+        Err("the module `std/lib` declares the name".to_owned())
+    );
+    open(&mut server, &lib, LIB);
+    assert_eq!(rename(&mut server, &lib, LIB, "add", "x"), package);
+    assert!(rename(&mut server, &path, text, "util\n", "tools").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_open_under_two_names_is_not_renamed() {
+    let dir = Dir::new();
+    let path = dir.file("lib.stav", LIB);
+    let link = dir.0.join("link.stav");
+    std::os::unix::fs::symlink(&path, &link).expect("linked");
+    let mut server = versioned();
+    open(&mut server, &path, LIB);
+    open(&mut server, &link, LIB);
+    assert_eq!(
+        rename(&mut server, &link, LIB, "base", "x"),
+        Err(format!("`{}` is open under two names", path.display()))
     );
 }
 

@@ -3,8 +3,8 @@
 //! required, and checks that checking never
 //! panics, that every diagnostic points into its file, that checking
 //! twice gives the same result, that highlighting gives tokens of the
-//! file in order without overlap, and that every name belongs to a
-//! declaration in a file.
+//! file in order without overlap, that every name belongs to a
+//! declaration in a file, and that the edits of a rename point into their files.
 //!
 //! The input is split at lines `#-` into the entry file, a file that the
 //! entry may import or include as `./lib.stav`, the module `std/lib` and
@@ -124,6 +124,14 @@ fuzz_target!(|input: &str| {
             let declared = analyzed.source(declaration.file);
             assert!(declared.is_some_and(|text| text.get(declaration.span.range()).is_some()));
             assert!(tree.text().get(found.span.range()).is_some());
+        }
+        // A rename checks the program again, so only a few are tried.
+        let declarations = analyzed.occurrences(file).into_iter().map(|f| f.declaration);
+        for declaration in declarations.step_by(16).take(4) {
+            for edit in analyzed.rename(declaration, "Fresh").unwrap_or_default() {
+                let edited = analyzed.source(edit.file).expect("the file has a source");
+                assert!(edited.get(edit.span.range()).is_some());
+            }
         }
     }
 });

@@ -812,6 +812,45 @@ fn references_of_an_interface_field_cover_the_files_that_name_the_interface() {
 }
 
 #[test]
+fn only_the_names_of_a_hosted_file_itself_are_renamed() {
+    let dir = Dir::new();
+    let interface = dir.file("data/stav/hosts/editor.stav", EDITOR);
+    let text = "#! host editor\nimport \"editor/ui\" as ui\nlet wide = 2\nstruct Extra { n: Int }\n\
+                name = \"a\"\ntab_width = ui.width(\"a\") + wide\n";
+    let path = dir.file("repo/main.stav", text);
+    let mut server = server(dir.options(true));
+    let mut rename = |path: &Path, text: &str, needle: &str, name: &str| {
+        open(&mut server, path, text);
+        let offset = text.find(needle).expect("the needle occurs");
+        let line = text[..offset].matches('\n').count();
+        let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let params = json!({"textDocument": {"uri": uri(path)}, "position": {"line": line, "character": offset - start}, "newName": name});
+        let request =
+            json!({"jsonrpc": "2.0", "id": 9, "method": "textDocument/rename", "params": params});
+        server.handle(&request).remove(0)
+    };
+    let edits = rename(&path, text, "wide", "narrow")["result"]["changes"][uri(&path)].clone();
+    assert_eq!(edits.as_array().map(Vec::len), Some(2), "{edits}");
+    let reason = |reply: Value| reply["error"]["message"].as_str().map(str::to_owned);
+    assert_eq!(
+        reason(rename(&path, text, "width(", "x")).as_deref(),
+        Some("the host declares the name")
+    );
+    assert_eq!(
+        reason(rename(&path, text, "tab_width", "x")).as_deref(),
+        Some("the host declares the name")
+    );
+    assert_eq!(
+        reason(rename(&path, text, "Extra", "Config")).as_deref(),
+        Some("the application looks up the type `Config` by its name")
+    );
+    assert_eq!(
+        reason(rename(&interface, EDITOR, "width(", "x")).as_deref(),
+        Some("a host interface declares the name")
+    );
+}
+
+#[test]
 fn names_in_an_open_interface_belong_to_the_module_that_declares_them() {
     let dir = Dir::new();
     let host = "#! interface 1 stav 0.6.0\n#! root Config\n\

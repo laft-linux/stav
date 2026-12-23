@@ -792,6 +792,13 @@ It gives every open document:
 - **Hover** with the type and doc comment of a name, at its uses and where it is declared.
 - **Go to definition**, also into imported files, part files, standard modules and the files of packages.
 - **Find references** of a binding, a parameter, a function, a type, a field, a variant or an import alias, in the programs of all open documents. Two aliases of one module are told apart. In a part file that is included under several structs, a field stands for the field of each of them. A block counts as a use of the field that it adds to.
+- **Rename** of a binding, a parameter, a function, a struct, a sum type or an import alias, in the programs of all open documents. The programs are checked again with the new name before anything changes, and every name must still belong to the same declaration, so the programs evaluate to the same values. Otherwise the server refuses and says why, with the place that is in the way. With a renamed binding `level`, `Heading { level }` becomes `Heading { level = rank }`. The server refuses to rename:
+  - a field or a variant, whose name is part of the value, and a type alias
+  - a name that the host, a package or a standard module declares, and the root struct
+  - a function or an import alias in a program that has an `FnName` type, and a struct or a sum type in a program that calls `parseJson` or `parseToml`, because data may hold the name
+  - anything in a program with errors, or when a file has changed since it was checked
+
+  A file that imports the renamed declaration and belongs to no open program is not changed. Open it, or a file whose program reads it, before you rename.
 - **Signature help** inside the parentheses of a call: the parameters with their types and defaults, the doc comment of the function, and the parameter that the argument at the cursor binds to, also in a method call and for a named argument. A function value shows its types by position. Built-in functions have no signature help.
 - **Completion** of the declarations of a module, the variants of a sum type, the fields of a struct, the fields and block kinds of a body, the types in scope and the names in scope. It works on the line that is being typed.
 - **Formatting** as `stav fmt` formats. A document that does not parse is left as it is.

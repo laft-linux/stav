@@ -768,6 +768,11 @@ impl Types {
         self.list.get(id.index()).unwrap_or(&Type::Error)
     }
 
+    /// Returns whether the program names an `FnName` type.
+    pub(crate) fn has_fn_names(&self) -> bool {
+        self.list.iter().any(|ty| matches!(ty, Type::FnName(_)))
+    }
+
     /// Returns the opaque type the Rust type `rust` stands for, if the host
     /// declared one.
     pub(crate) fn opaque_by_rust(&self, rust: RustTypeId) -> Option<OpaqueId> {
