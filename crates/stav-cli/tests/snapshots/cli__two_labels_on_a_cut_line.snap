@@ -8,9 +8,8 @@ status: 1
 error[E0306]: `twice` is declared more than once
   ┌─ app.stav:1:417
   │
-1 │ struct Root { twice: Int, a0: Int, a1: Int, a2: Int, a3: In...a36: Int, a37: Int, a38: Int, a39: Int, twice: Int, b0: Int, b1: Int, b2: Int, b3: In...
-  │               -----                                                                                   ^^^^^
-  │               │                                                                                        
-  │               first declared here
+1 │ ...a36: Int, a37: Int, a38: Int, a39: Int, twice: Int, b0: Int, b1: Int, b2: Int, b3: In...
+  │                                            ^^^^^
   │
+  = note: first declared here (app.stav:1:15)
   = help: rename or remove one of the declarations

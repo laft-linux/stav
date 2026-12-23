@@ -264,7 +264,7 @@ fn carets_stay_under_a_cut_line_with_tabs_and_wide_characters() {
 }
 
 #[test]
-fn a_long_span_shows_both_of_its_ends() {
+fn a_long_span_shows_as_much_as_fits_after_its_start() {
     let long = "abcdefghi ".repeat(30);
     let one = format!("struct Root {{ n: Int }}\nn = \"{long}\"\n");
     let output = run("long_span", &[("app.stav", &one)], &["check", "app.stav"]);
@@ -283,7 +283,7 @@ fn a_long_span_shows_both_of_its_ends() {
 }
 
 #[test]
-fn a_cut_line_shows_every_label() {
+fn a_label_outside_of_a_cut_line_becomes_a_note() {
     let fields = |name: &str| -> String { (0..40).map(|i| format!("{name}{i}: Int, ")).collect() };
     let same = format!(
         "struct Root {{ twice: Int, {}twice: Int, {}z: Int }}\n",
@@ -305,6 +305,77 @@ fn a_cut_line_shows_every_label() {
         &["check", "app.stav"],
     );
     assert_snapshot!("labels_on_two_cut_lines", output);
+
+    let near = format!(
+        "struct Root {{ {}twice: Int, y: Int, twice: Int, {}z: Int }}\n",
+        fields("a"),
+        fields("b")
+    );
+    let output = run(
+        "near_labels",
+        &[("app.stav", &near)],
+        &["check", "app.stav"],
+    );
+    assert_snapshot!("two_near_labels_on_a_cut_line", output);
+}
+
+/// Returns the columns of `text` on a terminal, where the Han characters of
+/// these tests take two.
+fn columns(text: &str) -> usize {
+    let wide = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c);
+    text.chars().map(|c| if wide(c) { 2 } else { 1 }).sum()
+}
+
+#[test]
+fn a_cut_line_takes_at_most_160_columns_with_the_marker_under_the_span() {
+    let texts = [
+        ("Int", "1, "),
+        ("Int", "\t1,\t"),
+        ("Str", "\"\u{4e16}\u{754c}\", "),
+        ("Str", " "),
+    ];
+    let spans = [
+        "x".to_owned(),
+        "nope".repeat(18),
+        "nope".repeat(38),
+        "nope".repeat(60),
+    ];
+    let mut widest = 0;
+    for (element, text) in texts {
+        for span in &spans {
+            for shift in ["", " ", "  ", "   "] {
+                let padding = text.repeat(5000 / text.chars().count());
+                let line = format!("r = [{shift}{padding}{span}, {padding}{span}]");
+                let program = format!("struct Root {{ r: List<{element}> }}\n{line}\n");
+                let output = run(
+                    "cut_columns",
+                    &[("app.stav", &program)],
+                    &["check", "app.stav"],
+                );
+                let error = output.split("\n\n").next().unwrap_or_default();
+                assert!(error.contains("unknown name"), "{error}");
+                let mut lines = error.lines().skip_while(|line| !line.starts_with("2 │ "));
+                let excerpt = lines.next().and_then(|line| line.strip_prefix("2 │ "));
+                let excerpt = excerpt.expect("the line is shown");
+                let marker = lines.next().and_then(|line| line.strip_prefix("  │ "));
+                let marker = marker.expect("the marker is shown");
+                assert!(columns(excerpt) <= 160, "{error}");
+                assert!(columns(marker) <= 160, "{error}");
+                widest = widest.max(columns(excerpt));
+                let at = excerpt
+                    .find(&span[..span.len().min(150)])
+                    .expect("the span is shown");
+                assert_eq!(
+                    columns(&excerpt[..at]),
+                    marker.find('^').expect("a marker"),
+                    "{error}"
+                );
+                let fits = span.len().min(154);
+                assert_eq!(marker.matches('^').count(), fits, "{error}");
+            }
+        }
+    }
+    assert_eq!(widest, 160);
 }
 
 #[test]

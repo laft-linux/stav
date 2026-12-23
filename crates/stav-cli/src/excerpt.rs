@@ -2,8 +2,8 @@
 //!
 //! The renderer writes every line that a label touches in full, so a file
 //! with thousands of errors on one line would be written thousands of times.
-//! It is given [`Excerpts`] instead of the files: the lines it asks for, with
-//! the long ones cut, and labels that point into them.
+//! It is given [`Excerpts`] instead of the files: the lines it asks for, each
+//! cut down to one window when it is long, and labels that point into them.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -11,20 +11,25 @@ use std::ops::Range;
 use codespan_reporting::diagnostic::Label;
 use codespan_reporting::files::{Error, Files};
 use codespan_reporting::term::Config;
+use unicode_width::UnicodeWidthChar;
 
 use crate::report::{Shown, Sources};
 
-/// The characters that a long line keeps on each side of the start and of
-/// the end of a span.
-const AROUND: usize = 40;
+/// The most display columns of a line that are shown, [`CUT`] included.
+const WIDTH: usize = 160;
 
-/// The most characters of a line that is shown in full, which is what one
-/// span at most keeps of a longer line. Cutting a shorter line could only
-/// hide text that fits.
-const FULL: usize = 4 * AROUND;
+/// The columns that a cut line keeps on each side of a span, when it has
+/// room for them.
+const AROUND: usize = 40;
 
 /// What stands for the text that is left out.
 const CUT: &str = "...";
+
+/// The columns between two tab stops of the renderer.
+const TAB: usize = 4;
+
+/// The columns of a line that is cut at both ends.
+const ROOM: usize = WIDTH - 2 * CUT.len();
 
 /// The lines around the labels of one diagnostic.
 pub(crate) struct Excerpts<'a> {
@@ -42,7 +47,7 @@ struct Excerpt {
     parts: Vec<Part>,
 }
 
-/// A part of one line that is kept.
+/// The part of one line that is kept.
 struct Part {
     /// The index of the line in the file.
     line: usize,
@@ -52,33 +57,61 @@ struct Part {
     from: Range<usize>,
 }
 
+/// The parts of the lines of one file that are kept, by the index of the
+/// line.
+type Windows = BTreeMap<usize, Range<usize>>;
+
 impl<'a> Excerpts<'a> {
     /// Returns the lines that a renderer with `config` writes for `labels`,
     /// and points the labels into them.
+    ///
+    /// A long line is cut around the first label on it. A later label outside
+    /// of that window is taken out of `labels`, and a note with its position
+    /// is added to `left_out`.
     pub(crate) fn cut(
         sources: &'a Sources<'a>,
-        labels: &mut [Label<usize>],
+        labels: &mut Vec<Label<usize>>,
         config: &Config,
+        left_out: &mut Vec<String>,
     ) -> Self {
-        // The offsets to show of each line, by file and line.
-        let mut wanted: BTreeMap<usize, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
-        for label in &mut *labels {
+        let mut wanted: BTreeMap<usize, Windows> = BTreeMap::new();
+        labels.retain_mut(|label| {
             let Some(shown) = sources.0.get(&label.file_id) else {
-                continue;
+                return true;
             };
             let text = *shown.file.source();
             label.range = boundary(text, label.range.start)..boundary(text, label.range.end);
+            let windows = wanted.entry(label.file_id).or_default();
+            if show(shown, windows, &mut label.range) {
+                return true;
+            }
+            let (line, column) = shown.marks.line_column(label.range.start);
+            left_out.push(format!(
+                "note: {} ({}:{}:{column})",
+                label.message,
+                shown.file.name(),
+                shown.lines_before + line,
+            ));
+            false
+        });
+        for label in &*labels {
+            let Some(shown) = sources.0.get(&label.file_id) else {
+                continue;
+            };
             let first = line_of(shown, label.range.start);
             let last = line_of(shown, label.range.end);
-            let lines = wanted.entry(label.file_id).or_default();
+            let windows = wanted.entry(label.file_id).or_default();
             // The renderer also fills a gap of one line between two lines.
             let top = first..=last.min(first + config.start_context_lines) + 1;
             let bottom = first.max(last.saturating_sub(config.end_context_lines + 1))..=last + 1;
             for line in top.chain(bottom) {
-                lines.entry(line).or_default();
+                if let Ok(range) = shown.file.line_range((), line) {
+                    let start = range.start..range.start;
+                    windows
+                        .entry(line)
+                        .or_insert_with(|| window(shown.file.source(), range, start));
+                }
             }
-            lines.entry(first).or_default().push(label.range.start);
-            lines.entry(last).or_default().push(label.range.end);
         }
         let files = wanted
             .into_iter()
@@ -102,30 +135,25 @@ impl<'a> Excerpts<'a> {
 }
 
 impl Excerpt {
-    /// Returns the excerpt of `file` with `lines`, each cut around its
-    /// offsets when it is long.
-    fn new(file: &Shown<'_>, lines: BTreeMap<usize, Vec<usize>>) -> Self {
+    /// Returns the excerpt of `file` with `windows`.
+    fn new(file: &Shown<'_>, windows: Windows) -> Self {
         let text = *file.file.source();
         let mut excerpt = Self::default();
-        for (line, offsets) in lines {
+        for (line, from) in windows {
             let Ok(range) = file.file.line_range((), line) else {
                 continue;
             };
             let start = excerpt.text.len();
-            for from in kept(text, range.clone(), offsets) {
-                let last = excerpt.parts.last().filter(|part| part.line == line);
-                if from.start > last.map_or(range.start, |part| part.from.end) {
-                    excerpt.text.push_str(CUT);
-                }
-                let at = excerpt.text.len();
-                excerpt.text.push_str(&text[from.clone()]);
-                excerpt.parts.push(Part { line, at, from });
+            if from.start > range.start {
+                excerpt.text.push_str(CUT);
             }
-            let end = excerpt.parts.last().map_or(range.end, |part| part.from.end);
-            if end < range.end {
+            let at = excerpt.text.len();
+            excerpt.text.push_str(&text[from.clone()]);
+            if from.end < range.end {
                 excerpt.text.push_str(CUT);
                 excerpt.text.push('\n');
             }
+            excerpt.parts.push(Part { line, at, from });
             excerpt.lines.insert(line, start..excerpt.text.len());
         }
         excerpt
@@ -195,35 +223,120 @@ fn line_of(shown: &Shown<'_>, offset: usize) -> usize {
     shown.marks.line_column(offset).0 - 1
 }
 
-/// Returns the parts to show of the line at `range`: all of it, or what is
-/// around `offsets` when it is long. A line inside a span has no offsets and
-/// shows its start.
-fn kept(text: &str, range: Range<usize>, mut offsets: Vec<usize>) -> Vec<Range<usize>> {
+/// Adds the windows that `span` needs to `windows`, and cuts it down to its
+/// window when it is on one line. Returns false, and changes nothing, when a
+/// line of it has a window already that does not show it.
+fn show(shown: &Shown<'_>, windows: &mut Windows, span: &mut Range<usize>) -> bool {
+    let text = *shown.file.source();
+    let line = |index: usize| {
+        let range = shown.file.line_range((), index);
+        range.unwrap_or(text.len()..text.len())
+    };
+    let first = line_of(shown, span.start);
+    let last = line_of(shown, span.end);
+    if first == last {
+        let range = line(first);
+        let kept = windows
+            .entry(first)
+            .or_insert_with(|| window(text, range.clone(), span.clone()));
+        if !holds(kept, &range, span.start) && (span.start >= kept.end || span.end <= kept.start) {
+            return false;
+        }
+        *span = span.start.max(kept.start)..span.end.min(kept.end);
+        return true;
+    }
+    let ends = [(first, span.start), (last, span.end)];
+    let hidden = |&(index, offset): &(usize, usize)| {
+        let kept = windows.get(&index);
+        kept.is_some_and(|kept| !holds(kept, &line(index), offset))
+    };
+    if ends.iter().any(hidden) {
+        return false;
+    }
+    for (index, offset) in ends {
+        windows
+            .entry(index)
+            .or_insert_with(|| window(text, line(index), offset..offset));
+    }
+    true
+}
+
+/// Returns whether the part `kept` of the line at `range` shows `offset`,
+/// which may be the end of the line.
+fn holds(kept: &Range<usize>, range: &Range<usize>, offset: usize) -> bool {
+    kept.contains(&offset) || (offset == kept.end && kept.end == range.end)
+}
+
+/// Returns the part to show of the line at `range`: all of it when it fits in
+/// [`WIDTH`], or else `span`, as much of it as fits, and what is around it.
+fn window(text: &str, range: Range<usize>, span: Range<usize>) -> Range<usize> {
     let line = text[range.clone()].trim_end_matches(['\n', '\r']);
-    if line.chars().nth(FULL).is_none() {
-        return vec![range];
+    if fits(line, 0, WIDTH) {
+        return range;
     }
-    if offsets.is_empty() {
-        offsets.push(range.start);
-    }
-    offsets.sort_unstable();
-    let mut parts: Vec<Range<usize>> = Vec::new();
-    for offset in offsets {
-        let before = text[range.start..offset].char_indices();
-        let start = before.rev().nth(AROUND - 1);
-        let start = start.map_or(range.start, |(i, _)| range.start + i);
-        let after = text[offset..range.end].char_indices().nth(AROUND);
-        let end = after.map_or(range.end, |(i, _)| offset + i);
-        // A gap that is no longer than its mark is shown.
-        let fits = |gap: Range<usize>| text[gap].chars().nth(CUT.len()).is_none();
-        let end = if fits(end..range.end) { range.end } else { end };
-        match parts.last_mut() {
-            Some(part) if start <= part.end || fits(part.end..start) => {
-                part.end = part.end.max(end)
-            }
-            None if fits(range.start..start) => parts.push(range.start..end),
-            _ => parts.push(start..end),
+    let content = range.start..range.start + line.len();
+    let span = span.start.min(content.end)..span.end.min(content.end);
+    let mut long = 0;
+    for c in text[span.clone()].chars() {
+        long += widest(c);
+        if long >= ROOM {
+            long = ROOM;
+            break;
         }
     }
-    parts
+    let around = AROUND.min((ROOM - long) / 2);
+    let before = text[content.start..span.start].char_indices().rev();
+    let start = within(before, around).map_or(span.start, |(i, _)| content.start + i);
+    // A gap that is no longer than its mark is shown.
+    let (start, mut column) = match fits(&text[content.start..start], 0, CUT.len()) {
+        true => (content.start, 0),
+        false => (start, CUT.len()),
+    };
+    let after = text[span.end..content.end].char_indices();
+    let end = within(after, around).map_or(span.end, |(i, c)| span.end + i + c.len_utf8());
+    let mut kept = start..start;
+    for c in text[start..end].chars() {
+        column = advance(column, c);
+        if column > WIDTH - CUT.len() {
+            break;
+        }
+        kept.end += c.len_utf8();
+    }
+    if fits(&text[kept.end..content.end], 0, CUT.len()) {
+        kept.end = range.end;
+    }
+    kept
+}
+
+/// Returns the last of `chars` that is within `columns` of their start.
+fn within(chars: impl Iterator<Item = (usize, char)>, columns: usize) -> Option<(usize, char)> {
+    let mut column = 0;
+    let near = chars.take_while(|(_, c)| {
+        column += widest(*c);
+        column <= columns
+    });
+    near.last()
+}
+
+/// Returns whether `text`, which starts at `column`, ends within `columns`.
+fn fits(text: &str, mut column: usize, columns: usize) -> bool {
+    text.chars().all(|c| {
+        column = advance(column, c);
+        column <= columns
+    })
+}
+
+/// Returns the column after `c`, which starts at `column`, as the renderer
+/// counts it. A character without a width counts as one column, so that a
+/// window holds a bounded number of them.
+fn advance(column: usize, c: char) -> usize {
+    match c {
+        '\t' => (column / TAB + 1) * TAB,
+        _ => column + c.width().unwrap_or(0).max(1),
+    }
+}
+
+/// Returns the most columns that `c` takes wherever it starts.
+fn widest(c: char) -> usize {
+    advance(0, c)
 }

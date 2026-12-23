@@ -56,8 +56,8 @@ Each diagnostic has the same parts.
 - **Severity and code.** `error[E0302]` is an error with the code `E0302`. A code names one kind of problem and keeps its meaning across releases.
 - **Message.** One line that says what is wrong. Messages start with a lowercase letter and end without a period.
 - **Location.** The file, line and column of the primary span, after `┌─`. Lines and columns count from 1, and columns count characters.
-- **Source excerpt.** The lines around the problem. The primary span is underlined with `^`.
-- **Labels.** Other places that explain the problem are underlined with `-` and carry a short message. They may be in other files.
+- **Source excerpt.** The lines around the problem. The primary span is underlined with `^`. A line of more than 160 columns is cut to the part around the span, with `...` for the text that is left out.
+- **Labels.** Other places that explain the problem are underlined with `-` and carry a short message. They may be in other files. One that a cut line does not show is a note with its position instead.
 - **Notes.** Lines starting with `= note:` add context that belongs to no single place, such as the cycle a value depends on.
 - **Help.** A line starting with `= help:` suggests a fix whenever one can be given.
 

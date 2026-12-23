@@ -342,7 +342,9 @@ fn render(
     mut diagnostic: cs::Diagnostic<usize>,
 ) -> io::Result<()> {
     let config = Config::default();
-    let excerpts = Excerpts::cut(sources, &mut diagnostic.labels, &config);
+    let mut notes = Vec::new();
+    let excerpts = Excerpts::cut(sources, &mut diagnostic.labels, &config, &mut notes);
+    diagnostic.notes.splice(0..0, notes);
     term::emit_to_write_style(out, &config, &excerpts, &diagnostic).map_err(|error| match error {
         files::Error::Io(error) => error,
         error => io::Error::other(error.to_string()),
