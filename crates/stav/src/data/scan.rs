@@ -61,6 +61,11 @@ pub(super) struct Scanner<'de> {
     pub(super) failed: Option<DataError>,
     /// The last offset whose line and column were asked for, with both.
     marker: (usize, usize, usize),
+    /// How often [`Scanner::enter`] was called, which is at least once for
+    /// each value.
+    pub(super) entered: u64,
+    /// The deepest nesting that was entered.
+    pub(super) deepest: u32,
 }
 
 impl<'de> Scanner<'de> {
@@ -72,6 +77,8 @@ impl<'de> Scanner<'de> {
             scratch: String::new(),
             failed: None,
             marker: (0, 1, 1),
+            entered: 0,
+            deepest: 0,
         }
     }
 
@@ -208,6 +215,8 @@ impl<'de> Scanner<'de> {
 
     /// Fails when a value at `depth` nests deeper than the parser allows.
     pub(super) fn enter(&mut self, depth: u32) -> Read<()> {
+        self.entered += 1;
+        self.deepest = self.deepest.max(depth);
         match depth as usize > MAX_DEPTH {
             true => self.fail_from(self.pos, "the document is nested too deeply"),
             false => Ok(()),

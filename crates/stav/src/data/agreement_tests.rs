@@ -943,6 +943,11 @@ proptest! {
                 let written = written.unwrap_or_else(|e| panic!("{e}\n{schema}\n{text}"));
                 let read = agree(&schema, &reader, &written);
                 prop_assert!(read, "\n{}\n{}", schema, written);
+                let needed = reader.limits_for(&written, evaluated.value());
+                let needed = needed.unwrap_or_else(|| panic!("no proof\n{schema}\n{written}"));
+                if let Err(e) = program(&schema, &written).eval(&needed) {
+                    panic!("{e}\n{needed:?}\n{schema}\n{written}");
+                }
             }
         }
     }

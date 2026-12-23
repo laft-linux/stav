@@ -133,6 +133,9 @@ pub struct Checked {
     /// The operator of every `/` whose operands are both `Int`s, by file
     /// and the start of the operator.
     pub(crate) int_divisions: BTreeSet<(FileId, usize)>,
+    /// The reader that proves written documents, for the edition of the first
+    /// one, or none when it does not support the schema.
+    pub(crate) document_reader: std::sync::OnceLock<(Edition, Option<crate::DataReader>)>,
 }
 
 impl Checked {
@@ -804,6 +807,7 @@ fn check_loaded(
         field_refs: parts.field_refs,
         scopes: parts.scopes,
         prelude: parts.prelude,
+        document_reader: std::sync::OnceLock::new(),
     }
 }
 

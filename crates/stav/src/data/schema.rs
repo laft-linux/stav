@@ -28,6 +28,50 @@ pub(super) struct Schema {
     /// The types of the schema. Each comes after the types it holds, and the
     /// root is the last.
     pub(super) nodes: Vec<Node>,
+    /// The most rules that one value is checked against.
+    pub(super) rules: u64,
+    /// The length of all patterns together.
+    pub(super) patterns: u64,
+}
+
+/// How large a value is, or a bound of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Extent {
+    /// The number of values, with the ones inside it.
+    pub(super) parts: u64,
+    /// The bytes of its text, and of the names of its types and fields.
+    pub(super) text: u64,
+    /// How deeply it nests.
+    pub(super) depth: u64,
+}
+
+impl Extent {
+    /// Returns the extent of two values beside each other.
+    pub(super) fn and(self, other: Self) -> Self {
+        Self {
+            parts: self.parts.saturating_add(other.parts),
+            text: self.text.saturating_add(other.text),
+            depth: self.depth.max(other.depth),
+        }
+    }
+
+    /// Returns the extent of a value when each part of it brings `added`.
+    fn with(self, added: Self) -> Self {
+        let text = self.parts.saturating_mul(added.text);
+        Self {
+            parts: self.parts.saturating_mul(added.parts.saturating_add(1)),
+            text: self.text.saturating_add(text),
+            depth: self.depth.saturating_add(added.depth),
+        }
+    }
+
+    fn max(self, other: Self) -> Self {
+        Self {
+            parts: self.parts.max(other.parts),
+            text: self.text.max(other.text),
+            depth: self.depth.max(other.depth),
+        }
+    }
 }
 
 /// A type, without the names of its aliases.
@@ -37,6 +81,10 @@ pub(super) struct Node {
     pub(super) optional: bool,
     pub(super) rules: Vec<Rule>,
     pub(super) kind: Kind,
+    /// A bound of what one value of the type, or inside it, has beside the
+    /// parts that a text gives it: the names of its type and fields, and the
+    /// defaults of all fields.
+    pub(super) added: Extent,
 }
 
 /// The shape of a type. Other types are named by their index in
@@ -86,6 +134,13 @@ impl Rule {
             Self::Matches(_) => None,
         }
     }
+
+    fn pattern_len(&self) -> u64 {
+        match self {
+            Self::Matches(regex) => regex.as_str().len() as u64,
+            _ => 0,
+        }
+    }
 }
 
 /// A field of a struct or a payload field of a variant.
@@ -110,7 +165,7 @@ pub(super) enum Omitted {
     None,
     /// The text of the declared default. It is read again wherever it is
     /// needed, so that it follows the rules of the document.
-    Default(Box<str>),
+    Default(Box<str>, Extent),
 }
 
 /// A variant of a sum type.
@@ -169,6 +224,18 @@ impl Schema {
         Ok(Self {
             edition,
             directive: directive(edition),
+            rules: builder
+                .nodes
+                .iter()
+                .map(|n| n.rules.len() as u64)
+                .max()
+                .unwrap_or(0),
+            patterns: builder
+                .nodes
+                .iter()
+                .flat_map(|n| &n.rules)
+                .map(Rule::pattern_len)
+                .sum(),
             nodes: builder.nodes,
         })
     }
@@ -313,6 +380,7 @@ impl Builder<'_> {
                 base => break base,
             }
         };
+        let mut names = 0;
         let kind = match base {
             Type::Bool => Kind::Bool,
             Type::Int => Kind::Int,
@@ -322,8 +390,18 @@ impl Builder<'_> {
             Type::List(item) => Kind::List(self.node(*item, at)?),
             Type::Set(item) => Kind::Set(self.set_item(*item, at)?),
             Type::Map(key, value) => Kind::Map(self.map_key(*key, at)?, self.node(*value, at)?),
-            Type::Struct(id) => Kind::Struct(self.structure(*id)?),
-            Type::Sum(id) => Kind::Sum(self.sum(*id, at)?),
+            Type::Struct(id) => {
+                names = types.struct_text(*id);
+                Kind::Struct(self.structure(*id)?)
+            }
+            Type::Sum(id) => {
+                let variants = 0..types.sum(*id).variants.len() as u32;
+                names = variants
+                    .map(|i| types.variant_text(*id, i))
+                    .max()
+                    .unwrap_or(0);
+                Kind::Sum(self.sum(*id, at)?)
+            }
             _ => {
                 return refuse(
                     at,
@@ -349,8 +427,44 @@ impl Builder<'_> {
         Ok(Node {
             optional,
             rules,
+            added: self.added(&kind, names),
             kind,
         })
+    }
+
+    /// Returns [`Node::added`] for a type of `kind` whose names have `names`
+    /// bytes.
+    fn added(&self, kind: &Kind, names: u64) -> Extent {
+        let fields = |fields: &[Field]| {
+            let mut own = Extent {
+                text: names,
+                ..Extent::default()
+            };
+            let mut inside = Extent::default();
+            for field in fields {
+                let added = self.nodes[field.node].added;
+                inside = inside.max(added);
+                own = own.and(match field.omitted {
+                    Omitted::Required => Extent::default(),
+                    Omitted::None => Extent {
+                        parts: 1,
+                        ..Extent::default()
+                    },
+                    Omitted::Default(_, extent) => extent.with(added),
+                });
+            }
+            own.max(inside)
+        };
+        match kind {
+            Kind::List(node) | Kind::Set(node) | Kind::Map(None, node) => self.nodes[*node].added,
+            Kind::Map(Some(keys), node) => self.nodes[*keys].added.max(self.nodes[*node].added),
+            Kind::Struct(all) => fields(all),
+            Kind::Sum(variants) => {
+                let payloads = variants.iter().map(|v| v.params.as_deref().unwrap_or(&[]));
+                payloads.map(fields).fold(Extent::default(), Extent::max)
+            }
+            _ => Extent::default(),
+        }
     }
 
     fn set_item(&mut self, item: TypeId, at: SourceSpan) -> Prepare<usize> {
@@ -545,17 +659,17 @@ impl Builder<'_> {
         };
         let tree = &self.checked.program.file(at.file).parsed.tree;
         let text = tree.node(default).map_or("", |expr| expr.text());
-        if let Err(error) = read::check_default(&self.nodes, node, self.edition, text) {
-            return refuse(
+        match read::check_default(&self.nodes, node, self.edition, text) {
+            Ok(extent) => Ok(Omitted::Default(text.into(), extent)),
+            Err(error) => refuse(
                 at,
                 format!(
                     "a data reader cannot use the default of `{name}`: {}",
                     error.message()
                 ),
                 "write the default as `render_stav` writes a value, and give the fields it omits a default",
-            );
+            ),
         }
-        Ok(Omitted::Default(text.into()))
     }
 }
 

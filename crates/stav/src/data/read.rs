@@ -22,7 +22,7 @@ use serde::de::{
 use serde::forward_to_deserialize_any;
 
 use super::scan::{Frame, Read, Scanner, Text};
-use super::schema::{Field, Kind, Node, Omitted, Rule, Schema, Variant};
+use super::schema::{Extent, Field, Kind, Node, Omitted, Rule, Schema, Variant};
 use super::{DataError, LENIENT};
 use crate::check::builtins::Builtin;
 use crate::check::types::Number;
@@ -33,6 +33,12 @@ use crate::value::Value;
 
 /// Reads the document `text` into a `T`.
 pub(super) fn document<T: DeserializeOwned>(schema: &Schema, text: &str) -> Read<T> {
+    let (mut reader, root) = open(schema, text)?;
+    reader.seed(PhantomData::<T>, root)
+}
+
+/// Returns a reader of the document `text`, and the place of its root.
+pub(super) fn open<'de>(schema: &'de Schema, text: &'de str) -> Read<(Reader<'de>, Place<'de>)> {
     let mut reader = Reader {
         nodes: &schema.nodes,
         edition: schema.edition,
@@ -49,12 +55,17 @@ pub(super) fn document<T: DeserializeOwned>(schema: &Schema, text: &str) -> Read
     let root = &schema.nodes[schema.nodes.len() - 1];
     let mut place = Place::new(root, 1);
     place.document = true;
-    reader.seed(PhantomData::<T>, place)
+    Ok((reader, place))
 }
 
 /// Checks that `text` is a value of `node` and nothing else, which the
-/// default of a field must be.
-pub(super) fn check_default(nodes: &[Node], node: usize, edition: Edition, text: &str) -> Read<()> {
+/// default of a field must be, and returns its extent.
+pub(super) fn check_default(
+    nodes: &[Node],
+    node: usize,
+    edition: Edition,
+    text: &str,
+) -> Read<Extent> {
     let mut reader = Reader {
         nodes,
         edition,
@@ -63,15 +74,15 @@ pub(super) fn check_default(nodes: &[Node], node: usize, edition: Edition, text:
     };
     reader.check(Place::of_default(&nodes[node]))?;
     match reader.scan.peek() {
-        None => Ok(()),
+        None => Ok(reader.extent()),
         Some(_) => reader.scan.expected("the end of the value"),
     }
 }
 
-struct Reader<'de> {
+pub(super) struct Reader<'de> {
     nodes: &'de [Node],
     edition: Edition,
-    scan: Scanner<'de>,
+    pub(super) scan: Scanner<'de>,
     /// Whether the text is the default of a field. It is known to be valid,
     /// and a place in it means nothing to the reader of a document.
     in_default: bool,
@@ -79,8 +90,8 @@ struct Reader<'de> {
 
 /// A value of a document, which the scanner stands at.
 #[derive(Clone, Copy)]
-struct Place<'de> {
-    node: &'de Node,
+pub(super) struct Place<'de> {
+    pub(super) node: &'de Node,
     /// The nesting of the value, as the parser counts it.
     depth: u32,
     /// Whether the value stands directly in parentheses.
@@ -122,6 +133,15 @@ impl<'de> Place<'de> {
 }
 
 impl<'de> Reader<'de> {
+    /// Returns the extent of what was read so far.
+    pub(super) fn extent(&self) -> Extent {
+        Extent {
+            parts: self.scan.entered,
+            text: self.scan.pos as u64,
+            depth: u64::from(self.scan.deepest),
+        }
+    }
+
     /// Gives the value at `place` to `seed`, and checks it when `seed` does
     /// not read it.
     fn seed<S: DeserializeSeed<'de>>(&mut self, seed: S, place: Place<'de>) -> Read<S::Value> {
@@ -156,12 +176,12 @@ impl<'de> Reader<'de> {
     }
 
     /// Starts to read the value at `place`, and returns whether it is `none`.
-    fn is_none(&mut self, place: Place<'de>) -> Read<bool> {
+    pub(super) fn is_none(&mut self, place: Place<'de>) -> Read<bool> {
         self.scan.enter(place.depth)?;
         Ok(place.node.optional && self.scan.eat_none())
     }
 
-    fn int(&mut self, place: Place<'de>) -> Read<i64> {
+    pub(super) fn int(&mut self, place: Place<'de>) -> Read<i64> {
         let start = self.scan.pos;
         match self.scan.number(place.depth, "an integer")? {
             Number::Int(n) => {
@@ -174,7 +194,7 @@ impl<'de> Reader<'de> {
         }
     }
 
-    fn float(&mut self, place: Place<'de>) -> Read<f64> {
+    pub(super) fn float(&mut self, place: Place<'de>) -> Read<f64> {
         let start = self.scan.pos;
         match self.scan.number(place.depth, "a float")? {
             Number::Float(n) => {
@@ -188,7 +208,7 @@ impl<'de> Reader<'de> {
         }
     }
 
-    fn string(&mut self, node: &Node) -> Read<Text<'de>> {
+    pub(super) fn string(&mut self, node: &Node) -> Read<Text<'de>> {
         let start = self.scan.pos;
         let text = self.scan.string()?;
         if !node.rules.is_empty() {
@@ -232,7 +252,11 @@ impl<'de> Reader<'de> {
     }
 
     /// Reads the name of a variant, and the `(` of its payload if it has one.
-    fn variant(&mut self, place: Place<'de>, variants: &'de [Variant]) -> Read<Chosen<'de>> {
+    pub(super) fn variant(
+        &mut self,
+        place: Place<'de>,
+        variants: &'de [Variant],
+    ) -> Read<Chosen<'de>> {
         let start = self.scan.pos;
         let (first, second) = self.scan.variant_name("a variant")?;
         let (type_name, name) = match second {
@@ -281,7 +305,7 @@ impl<'de> Reader<'de> {
     }
 
     /// Reads the payload of `chosen` with `read`, and then what `read` left.
-    fn payload<T>(
+    pub(super) fn payload<T>(
         &mut self,
         place: Place<'de>,
         chosen: &Chosen<'de>,
@@ -304,12 +328,12 @@ impl<'de> Reader<'de> {
         })
     }
 
-    fn structure<V: Visitor<'de>>(
+    pub(super) fn structure<T>(
         &mut self,
         place: Place<'de>,
         fields: &'de [Field],
-        visitor: V,
-    ) -> Read<V::Value> {
+        read: impl FnOnce(&mut Fields<'_, 'de>) -> Read<T>,
+    ) -> Read<T> {
         grow(|| {
             let frame = match place.document {
                 true => Frame::Document,
@@ -319,13 +343,13 @@ impl<'de> Reader<'de> {
                 }
             };
             let mut fields = Fields::new(self, fields, frame, place.depth + 1);
-            let result = visitor.visit_map(&mut fields);
+            let result = read(&mut fields);
             fields.finish()?;
             result
         })
     }
 
-    fn map<T>(
+    pub(super) fn map<T>(
         &mut self,
         place: Place<'de>,
         keys: Option<usize>,
@@ -352,13 +376,13 @@ impl<'de> Reader<'de> {
         })
     }
 
-    fn list<V: Visitor<'de>>(
+    pub(super) fn list<T>(
         &mut self,
         place: Place<'de>,
         item: usize,
         set: bool,
-        visitor: V,
-    ) -> Read<V::Value> {
+        read: impl FnOnce(&mut Elements<'_, 'de>) -> Read<T>,
+    ) -> Read<T> {
         grow(|| {
             let start = self.scan.pos;
             self.scan.expect(b'[')?;
@@ -370,7 +394,7 @@ impl<'de> Reader<'de> {
                 len: 0,
                 ended: false,
             };
-            let result = visitor.visit_seq(&mut elements);
+            let result = read(&mut elements);
             let len = elements.finish()?;
             self.length(place.node, len, start)?;
             result
@@ -401,7 +425,7 @@ impl<'de> Reader<'de> {
             end: self.scan.pos,
         };
         let result = match &field.omitted {
-            Omitted::Default(text) => {
+            Omitted::Default(text, _) => {
                 let mut reader = Reader {
                     nodes: self.nodes,
                     edition: self.edition,
@@ -417,9 +441,9 @@ impl<'de> Reader<'de> {
 }
 
 /// A variant that a document names, before its payload is read.
-struct Chosen<'de> {
+pub(super) struct Chosen<'de> {
     index: usize,
-    variant: &'de Variant,
+    pub(super) variant: &'de Variant,
     /// Whether the document writes the variant without the name of its type.
     bare: bool,
     /// The nesting of the payload values.
@@ -472,12 +496,14 @@ impl<'de> Deserializer<'de> for Data<'_, 'de> {
                 Text::Decoded => visitor.visit_str(&reader.scan.scratch),
             },
             Kind::Bytes => visitor.visit_bytes(&reader.scan.byte_literal()?),
-            Kind::List(item) => reader.list(place, *item, false, visitor),
-            Kind::Set(item) => reader.list(place, *item, true, visitor),
+            Kind::List(item) => reader.list(place, *item, false, |items| visitor.visit_seq(items)),
+            Kind::Set(item) => reader.list(place, *item, true, |items| visitor.visit_seq(items)),
             Kind::Map(keys, value) => {
                 reader.map(place, *keys, *value, |entries| visitor.visit_map(entries))
             }
-            Kind::Struct(fields) => reader.structure(place, fields, visitor),
+            Kind::Struct(fields) => {
+                reader.structure(place, fields, |fields| visitor.visit_map(fields))
+            }
             Kind::Sum(variants) => {
                 let chosen = reader.variant(place, variants)?;
                 let name = &*chosen.variant.name;
@@ -629,8 +655,8 @@ impl<'de> Deserializer<'de> for Data<'_, 'de> {
 
 /// The fields of a struct or the payload fields of a variant, as a map in
 /// declaration order. Fields that the document omits have their place in it.
-struct Fields<'r, 'de> {
-    reader: &'r mut Reader<'de>,
+pub(super) struct Fields<'r, 'de> {
+    pub(super) reader: &'r mut Reader<'de>,
     fields: &'de [Field],
     frame: Frame,
     /// The nesting of the values.
@@ -644,12 +670,12 @@ struct Fields<'r, 'de> {
     /// How many fields the document gives, up to `found`.
     given: usize,
     ended: bool,
-    unread: Option<Pending<'de>>,
+    pub(super) unread: Option<Pending<'de>>,
 }
 
 /// A field whose name was returned, but not its value.
 #[derive(Clone, Copy)]
-enum Pending<'de> {
+pub(super) enum Pending<'de> {
     Given(&'de Field),
     Omitted(&'de Field),
 }
@@ -671,7 +697,7 @@ impl<'r, 'de> Fields<'r, 'de> {
     }
 
     /// Moves to the value of the next visible field and returns its key.
-    fn advance(&mut self) -> Read<Option<&'de str>> {
+    pub(super) fn advance(&mut self) -> Read<Option<&'de str>> {
         self.reader.ok()?;
         if let Some(Pending::Given(field)) = self.unread.take() {
             self.value(field, |reader, place| reader.check(place))?;
@@ -746,7 +772,7 @@ impl<'r, 'de> Fields<'r, 'de> {
 
     /// Reads the value of a given field with `read`, and the `exact(...)`
     /// around it.
-    fn value<T>(
+    pub(super) fn value<T>(
         &mut self,
         field: &'de Field,
         read: impl FnOnce(&mut Reader<'de>, Place<'de>) -> Read<T>,
@@ -829,23 +855,23 @@ impl<'de> SeqAccess<'de> for Fields<'_, 'de> {
 }
 
 /// The entries of a map.
-struct Entries<'r, 'de> {
-    reader: &'r mut Reader<'de>,
+pub(super) struct Entries<'r, 'de> {
+    pub(super) reader: &'r mut Reader<'de>,
     /// The type of the keys, for a map whose keys are variants.
-    keys: Option<&'de Node>,
+    pub(super) keys: Option<&'de Node>,
     /// Where each value stands.
-    place: Place<'de>,
+    pub(super) place: Place<'de>,
     /// The last key, after its index among the variants for such a map.
     last: Option<(usize, Cow<'de, str>)>,
     len: usize,
     ended: bool,
     /// Whether the value of the last key was not read yet.
-    unread: bool,
+    pub(super) unread: bool,
 }
 
 impl<'de> Entries<'_, 'de> {
     /// Moves to the value of the next entry and returns whether there is one.
-    fn advance(&mut self) -> Read<bool> {
+    pub(super) fn advance(&mut self) -> Read<bool> {
         self.reader.ok()?;
         if std::mem::take(&mut self.unread) {
             self.reader.check(self.place)?;
@@ -882,7 +908,7 @@ impl<'de> Entries<'_, 'de> {
         Ok(true)
     }
 
-    fn key(&self) -> &str {
+    pub(super) fn key(&self) -> &str {
         self.last.as_ref().map_or("", |(_, key)| key)
     }
 
@@ -922,10 +948,10 @@ impl<'de> MapAccess<'de> for Entries<'_, 'de> {
 }
 
 /// The elements of a list or a set.
-struct Elements<'r, 'de> {
-    reader: &'r mut Reader<'de>,
+pub(super) struct Elements<'r, 'de> {
+    pub(super) reader: &'r mut Reader<'de>,
     /// Where each element stands.
-    place: Place<'de>,
+    pub(super) place: Place<'de>,
     set: bool,
     /// The last element of a set.
     last: Option<Order<'de>>,
@@ -935,7 +961,7 @@ struct Elements<'r, 'de> {
 
 impl<'de> Elements<'_, 'de> {
     /// Moves to the next element and returns whether there is one.
-    fn advance(&mut self) -> Read<bool> {
+    pub(super) fn advance(&mut self) -> Read<bool> {
         self.reader.ok()?;
         if self.ended {
             return Ok(false);

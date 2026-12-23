@@ -6,11 +6,12 @@ use std::path::Path;
 
 use crate::check::builtins::{Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use crate::check::decls::TypeItem;
-use crate::check::load::{File, Origin, Role, locate};
+use crate::check::load::{File, Origin, Role, locate, reserved_source_error};
 use crate::check::model::{Fact, Step};
 use crate::check::questions_value;
 use crate::check::types::{FieldDef, StructId, Type, TypeId, Types, VariantDef};
 use crate::edition::Edition;
+use crate::eval::NO_GROW_DEPTH;
 use crate::token::TokenKind;
 use crate::value::{Quoted, string_literal};
 use crate::{
@@ -467,9 +468,17 @@ impl Checked {
             ));
         };
 
+        let origin = Origin::Path { root, rel };
+        let nowhere = Span { start: 0, end: 0 };
+        if intent == Output::Data
+            && reserved_source_error(&origin, destination, nowhere).is_none()
+            && self.reads_back(&source, value, limits, edition)
+        {
+            return Ok(source);
+        }
         let entry = File {
             name: destination.display().to_string(),
-            origin: Origin::Path { root, rel },
+            origin,
             role: Role::Entry,
             parsed: crate::parse(&source),
             proposals: Vec::new(),
@@ -524,6 +533,32 @@ impl Checked {
             }]));
         }
         Ok(source)
+    }
+
+    /// Returns whether a [`crate::DataReader`] reads `value` from the document
+    /// `source`, and an evaluation of it surely fits `limits`.
+    ///
+    /// The evaluation would then give `value` too, so it can be left out. For
+    /// 1 MB of records that saves 1.7 of 2.8 billion instructions.
+    fn reads_back(&self, source: &str, value: &Value, limits: &Limits, edition: Edition) -> bool {
+        let prepare = || self.data_reader(edition).ok();
+        let kept = self.document_reader.get_or_init(|| (edition, prepare()));
+        let other;
+        let reader = match kept.0 == edition {
+            true => &kept.1,
+            false => {
+                other = prepare();
+                &other
+            }
+        };
+        let needed = reader.as_ref().and_then(|r| r.limits_for(source, value));
+        needed.is_some_and(|needed| {
+            needed.steps <= limits.steps
+                && needed.value_bytes <= limits.value_bytes
+                && needed.string_bytes <= limits.string_bytes
+                && needed.collection_len <= limits.collection_len
+                && needed.depth <= limits.depth.min(NO_GROW_DEPTH)
+        })
     }
 
     fn rendered_symbol_errors(&self, mut errors: Diagnostics) -> Diagnostics {

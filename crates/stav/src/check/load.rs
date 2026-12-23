@@ -422,7 +422,11 @@ pub(crate) fn is_relative(path: &str) -> bool {
     path.starts_with("./") || path.starts_with("../")
 }
 
-fn reserved_source_error(origin: &Origin, selected: &Path, span: Span) -> Option<Diagnostic> {
+pub(crate) fn reserved_source_error(
+    origin: &Origin,
+    selected: &Path,
+    span: Span,
+) -> Option<Diagnostic> {
     let (Origin::Path { rel, .. } | Origin::Package { rel, .. }) = origin else {
         return None;
     };

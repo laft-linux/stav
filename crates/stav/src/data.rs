@@ -5,6 +5,7 @@
 //! [`Checked::render_stav`] writes straight from their text, without the check
 //! and the evaluation of a program.
 
+mod proof;
 mod read;
 mod scan;
 mod schema;
@@ -17,7 +18,9 @@ use serde::de::{self, Deserialize, DeserializeOwned, Deserializer, SeqAccess, Vi
 use crate::check::Checked;
 use crate::diagnostic::{Diagnostics, FileDiagnostic};
 use crate::edition::{self, Edition};
+use crate::eval::Limits;
 use crate::span::Span;
+use crate::value::Value;
 
 /// The name under which a [`Lenient`] asks for its value, which a
 /// [`DataReader`] recognizes and other deserializers ignore.
@@ -130,6 +133,15 @@ impl DataReader {
     /// the diagnostics of the compiler.
     pub fn read<T: DeserializeOwned>(&self, text: &str) -> Result<T, DataError> {
         read::document(&self.0, text)
+    }
+
+    /// Returns limits under which an evaluation of the document `text` gives
+    /// `value`, or `None` when the reader does not read `value` from it.
+    ///
+    /// They are a bound of what the evaluation is charged and not its cost,
+    /// so it may pass under smaller limits too.
+    pub(crate) fn limits_for(&self, text: &str, value: &Value) -> Option<Limits> {
+        proof::limits_for(&self.0, text, value)
     }
 }
 
