@@ -9,7 +9,7 @@
 //! their dependencies, and memoizes the resulting values.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound;
 use std::rc::Rc;
 
@@ -3536,17 +3536,19 @@ impl<'c> Eval<'c> {
     /// Returns the removals at `n` that take part: their priority is at
     /// least that of the winning contributions.
     fn removals(&self, n: NodeId) -> Vec<u32> {
-        let node = self.merge.node(n);
-        let top = node
-            .winners
-            .iter()
-            .map(|&id| self.merge.contrib(id).prio)
-            .max();
+        let top = self.winning_prio(n);
         let takes_part = |id: &&u32| {
             let c = self.merge.contrib(**id);
-            matches!(c.kind, Kind::Remove(_)) && top.is_none_or(|top| c.prio >= top)
+            matches!(c.kind, Kind::Remove(_)) && Some(c.prio) >= top
         };
-        node.contribs.iter().filter(takes_part).copied().collect()
+        let contribs = &self.merge.node(n).contribs;
+        contribs.iter().filter(takes_part).copied().collect()
+    }
+
+    /// Returns the highest priority among the winners of `n`.
+    fn winning_prio(&self, n: NodeId) -> Option<Prio> {
+        let winners = self.merge.node(n).winners.iter();
+        winners.map(|&id| self.merge.contrib(id).prio).max()
     }
 
     /// Returns the attributes a deferred contribution reads through
@@ -3668,19 +3670,30 @@ impl<'c> Eval<'c> {
                 let c = self.merge.contrib(id);
                 (std::cmp::Reverse(c.prio), c.seq)
             });
-            let removals = self.removals(n);
+            let top = self.winning_prio(n);
+            let many = ids.len() > SCANNED;
+            let winners: HashSet<u32> = match many {
+                true => node.winners.iter().copied().collect(),
+                false => HashSet::new(),
+            };
+            let mut seen: HashSet<Placed> = HashSet::new();
             let mut placed: Vec<Placed> = Vec::new();
             for id in ids {
                 let c = self.merge.contrib(id);
                 let won = match &c.kind {
                     Kind::Spent => false,
                     Kind::Absent => true,
-                    Kind::Remove(_) => removals.contains(&id),
+                    Kind::Remove(_) => Some(c.prio) >= top,
                     _ if node.winners.is_empty() => true,
-                    _ => node.winners.contains(&id),
+                    _ if many => winners.contains(&id),
+                    _ => holds(&node.winners, &id),
                 };
                 let record = Placed::new(c.at(), c.prio, won, c.via.as_deref());
-                if !placed.contains(&record) {
+                let new = match many {
+                    true => seen.insert(record.clone()),
+                    false => !holds(&placed, &record),
+                };
+                if new {
                     placed.push(record);
                 }
             }
@@ -3945,13 +3958,27 @@ fn element_origins<'v, 'a>(
         .collect()
 }
 
+/// The most contributions to one attribute whose record scans the ones before
+/// each. Beyond them it keeps sets. For 64 contributions the sets took 6
+/// percent more instructions in the whole evaluation than the scan.
+const SCANNED: usize = 256;
+
+/// Returns whether `item` is among `items`.
+fn holds<T: PartialEq>(items: &[T], item: &T) -> bool {
+    items.iter().any(|other| {
+        #[cfg(test)]
+        crate::work::count();
+        other == item
+    })
+}
+
 fn field_seg(i: usize) -> Seg {
     Seg::Field(u32::try_from(i).unwrap_or(u32::MAX))
 }
 
 /// One contribution to an attribute, with what [`Contribution`] reports of
 /// it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Placed {
     pub(crate) at: SourceSpan,
     pub(crate) prio: Prio,

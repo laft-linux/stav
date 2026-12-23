@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::work::measured;
-use crate::{Checked, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Value};
+use crate::{AttrPath, Checked, Host, ImportRoot, Limits, MemoryLoader, Priority, RootSpec, Value};
 
 /// Returns a program with the value `v{levels}`, which has two parts that
 /// are the same value of the level below, then the statements of `rest`.
@@ -173,6 +173,53 @@ fn a_value_that_an_exact_block_replaces_does_not_cross_the_step_limit() {
         assert!(eval(&program, steps).is_ok(), "{source}");
         assert!(eval(&program, steps - 1).is_err(), "{source}");
     }
+}
+
+#[test]
+fn the_record_of_the_contributions_to_a_field_grows_with_their_number() {
+    let program = |count: usize, rest: &str, statement: &str| {
+        let statements: String = (0..count)
+            .map(|i| statement.replace("{i}", &i.to_string()))
+            .collect();
+        doubled(
+            0,
+            &format!("struct Root {{ r: List<Int> }}\n{rest}{statements}"),
+        )
+    };
+    for (rest, statement) in [
+        ("", "r = [{i}]\n"),
+        ("r = [1]\n", "r = remove({i})\n"),
+        ("r = force([1])\n", "r = [{i}]\n"),
+    ] {
+        let (short, long) = (
+            program(400, rest, statement),
+            program(1600, rest, statement),
+        );
+        let (_, short) = measured(|| eval(&short, 100_000).unwrap());
+        let (_, long) = measured(|| eval(&long, 100_000).unwrap());
+        assert!(long <= 5 * short, "{short} then {long} for {statement}");
+    }
+}
+
+#[test]
+fn the_record_of_many_contributions_lists_each_place_once_in_order() {
+    let record = |count: usize| {
+        let source = format!(
+            "struct Root {{ r: List<Int> }}
+             r = default([0])
+             for i in range(0, {count:3}) {{ r = [i], r = remove(1), r = [i + 1] }}
+             r = default(remove(2))"
+        );
+        let evaluated = doubled(0, &source).eval(&Limits::default()).unwrap();
+        evaluated.contributions(&AttrPath::new(["r"]))
+    };
+    let (few, many) = (record(3), record(300));
+    assert_eq!(few, many);
+    let outcomes: Vec<_> = many.iter().map(|c| (c.priority, c.won)).collect();
+    let (plain, default) = ((Priority::Plain, true), (Priority::Default, false));
+    assert_eq!(outcomes, [plain, plain, plain, default, default]);
+    let starts: Vec<usize> = many.iter().map(|c| c.at.span.start).collect();
+    assert!(starts[..3].is_sorted() && starts[3..].is_sorted());
 }
 
 #[test]
