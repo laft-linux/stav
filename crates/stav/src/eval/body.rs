@@ -851,8 +851,7 @@ impl<'c> Eval<'c> {
                 for (i, (param, argument)) in params.iter().zip(&call.args).enumerate() {
                     let Some(node) = argument else { continue };
                     let value = self.expr_at(body.unit, *node)?;
-                    let mut sub = path.clone();
-                    sub.push(Seg::Variant(variant));
+                    let mut sub = inside(&path, Seg::Variant(variant));
                     sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
                     let template = template.spanning(value.syntax().span());
                     self.contribute(body, sub, param.ty, value, &template, out)?;
@@ -892,8 +891,8 @@ impl<'c> Eval<'c> {
                             ));
                         };
                         let field_ty = field.ty;
-                        let mut sub = path.clone();
-                        sub.push(Seg::Field(u32::try_from(index).unwrap_or(u32::MAX)));
+                        let index = u32::try_from(index).unwrap_or(u32::MAX);
+                        let sub = inside(&path, Seg::Field(index));
                         let template = template.spanning(entry.syntax().span());
                         self.contribute(body, sub, field_ty, value, &template, out)?;
                     }
@@ -1076,8 +1075,7 @@ impl<'c> Eval<'c> {
                 self.key_text(&cx, key)?
             };
             let Some(name) = known else {
-                let mut sub = path.clone();
-                sub.push(Seg::Any);
+                let sub = inside(&path, Seg::Any);
                 let start = out.len();
                 self.contribute(body, sub, value_ty, value, template, out)?;
                 for pending in &mut out[start..] {
@@ -1096,8 +1094,7 @@ impl<'c> Eval<'c> {
             if body.defer_values && resolve_computed && !computed {
                 continue;
             }
-            let mut sub = path.clone();
-            sub.push(Seg::Key(name.into()));
+            let sub = inside(&path, Seg::Key(name.into()));
             let template = template.spanning(entry.syntax().span());
             self.contribute(body, sub, value_ty, value, &template, out)?;
         }

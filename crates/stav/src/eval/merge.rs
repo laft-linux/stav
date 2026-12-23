@@ -291,11 +291,35 @@ impl Merge {
             self.possible.add(&full, contrib.prio, possible);
             return;
         }
-        self.unknown_wholes |= matches!(contrib.kind, Kind::Unknown);
         let mut n = base;
         for seg in path {
             n = self.child_or_new(n, seg.clone());
         }
+        self.attach(n, contrib);
+    }
+
+    /// Inserts a contribution at a path from the root. `trail` holds the
+    /// steps of the path inserted before it, each with its attribute. The
+    /// contributions of one block share most steps, so only the others are
+    /// looked up.
+    fn insert_near(&mut self, trail: &mut Vec<(Seg, NodeId)>, path: Vec<Seg>, contrib: Contrib) {
+        if matches!(contrib.kind, Kind::Possible(_)) {
+            return self.insert(NodeId::ROOT, &path, contrib);
+        }
+        let steps = trail.iter().zip(&path);
+        let shared = steps.take_while(|((seg, _), step)| seg == *step).count();
+        trail.truncate(shared);
+        let mut n = trail.last().map_or(NodeId::ROOT, |&(_, n)| n);
+        for seg in path.into_iter().skip(shared) {
+            n = self.child_or_new(n, seg.clone());
+            trail.push((seg, n));
+        }
+        self.attach(n, contrib);
+    }
+
+    /// Adds a contribution to the attribute `n`.
+    fn attach(&mut self, n: NodeId, contrib: Contrib) {
+        self.unknown_wholes |= matches!(contrib.kind, Kind::Unknown);
         let id = u32::try_from(self.contribs.len()).unwrap_or(u32::MAX);
         let priority = contrib.prio;
         self.contribs.push(contrib);
@@ -557,6 +581,7 @@ impl<'c> Eval<'c> {
         paths: &[Vec<Seg>],
     ) -> R<Vec<(Selected, Val)>> {
         self.merge.nodes.push(Node::new(None, None, 0));
+        let mut trail = Vec::new();
         for p in pending {
             if p.path.len() > self.depth as usize {
                 let at = p.contrib.at();
@@ -566,7 +591,7 @@ impl<'c> Eval<'c> {
                     format!("an attribute path is longer than {} steps", self.depth),
                 ));
             }
-            self.merge.insert(NodeId::ROOT, &p.path, p.contrib);
+            self.merge.insert_near(&mut trail, p.path, p.contrib);
         }
         let Some(root_ty) = self.root_ty else {
             let at = SourceSpan {
@@ -2462,13 +2487,12 @@ impl<'c> Eval<'c> {
             self.merge.set_kind(id, Kind::Value(value));
             self.merge.contribs[id as usize].parts = parts;
         }
-        let mut values: Vec<(Val, u32)> = winners
-            .iter()
-            .filter_map(|&id| match &self.merge.contrib(id).kind {
-                Kind::Value(v) => Some((v.clone(), id)),
-                _ => None,
-            })
-            .collect();
+        let mut values: Vec<(Val, u32)> = Vec::with_capacity(winners.len());
+        for id in winners.iter().copied() {
+            if let Kind::Value(v) = &self.merge.contrib(id).kind {
+                values.push((v.clone(), id));
+            }
+        }
         let ty = self.merge.node(n).ty;
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
@@ -2519,6 +2543,13 @@ impl<'c> Eval<'c> {
             Type::List(_) | Type::Set(_) if values.iter().all(|(v, _)| !v.is_none()) => {
                 let parts: usize = values.iter().map(|(v, _)| v.items().len()).sum();
                 self.charge(parts as u64, at)?;
+                if let [(only @ Val::List(list), _)] = &values[..]
+                    && removed.is_empty()
+                    && matches!(self.c.types.get(inner), Type::List(_))
+                {
+                    self.charge_list(&list.items, at)?;
+                    return Ok(Some(only.clone()));
+                }
                 let mut items = Vec::new();
                 'items: for item in values.iter().flat_map(|(v, _)| v.items()) {
                     for other in &removed {

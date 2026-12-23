@@ -589,6 +589,20 @@ fn a_merge_of_lists_or_sets_costs_a_step_for_each_part_it_reads() {
 }
 
 #[test]
+fn a_merged_list_costs_the_same_for_one_and_for_several_contributions() {
+    let more = |len: usize, fewest: fn(&Checked) -> u64| {
+        let source = format!(
+            "struct Root {{ x: List<Int> = [] }}\nlet v = [{}]\nx = v\n",
+            vec!["1"; len].join(", ")
+        );
+        fewest(&checked(&format!("{source}x = []\n"))) - fewest(&checked(&source))
+    };
+    for fewest in [fewest, fewest_bytes] {
+        assert_eq!(more(10, fewest), more(400, fewest));
+    }
+}
+
+#[test]
 fn a_repeated_part_that_violates_its_type_does_so_at_each_place() {
     let codes = |value: &str| {
         let program = checked(&format!(
