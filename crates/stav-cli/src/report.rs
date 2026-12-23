@@ -11,7 +11,7 @@ use std::path::Path;
 
 use codespan_reporting::diagnostic as cs;
 use codespan_reporting::files::{self, Files, SimpleFile};
-use codespan_reporting::term::termcolor::{ColorChoice, StandardStream};
+use codespan_reporting::term::termcolor::{BufferWriter, ColorChoice, StandardStream};
 use codespan_reporting::term::{self, Config};
 use serde::Serialize;
 use stav::{Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Severity, Span};
@@ -274,8 +274,10 @@ impl Emitter {
         let file = file.filter(|file| sources.0.contains_key(file));
         match self.format {
             MessageFormat::Human => {
-                let stream = StandardStream::stderr(self.color);
-                let mut out = stream.lock();
+                // Standard error has no buffer of its own, and a diagnostic
+                // is written in some hundred pieces.
+                let stream = BufferWriter::stderr(self.color);
+                let mut out = stream.buffer();
                 term::emit_to_write_style(
                     &mut out,
                     &Config::default(),
@@ -285,12 +287,14 @@ impl Emitter {
                 .map_err(|error| match error {
                     files::Error::Io(error) => error,
                     error => io::Error::other(error.to_string()),
-                })
+                })?;
+                stream.print(&out)
             }
             MessageFormat::Json => {
-                let line = serde_json::to_string(&json(severity, sources, file, diagnostic))
+                let mut line = serde_json::to_string(&json(severity, sources, file, diagnostic))
                     .map_err(io::Error::other)?;
-                writeln!(io::stderr().lock(), "{line}")
+                line.push('\n');
+                io::stderr().lock().write_all(line.as_bytes())
             }
         }
     }

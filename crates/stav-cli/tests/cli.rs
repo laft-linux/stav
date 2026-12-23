@@ -6059,3 +6059,31 @@ fn fmt_takes_the_size_limit_of_source_files_as_an_option() {
     );
     assert!(manifest.contains("it is larger than 4 MiB"), "{manifest}");
 }
+
+/// Standard error has no buffer, so each piece written alone is a system
+/// call. A datagram socket keeps the writes apart, so they can be counted.
+#[cfg(unix)]
+#[test]
+fn a_diagnostic_is_written_in_one_piece() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixDatagram;
+
+    let files = [("main.stav", "struct Root { n: Int }\nn = \"a\"\n")];
+    let dir = fixture("a_diagnostic_is_written_in_one_piece", &files);
+    for format in ["human", "json"] {
+        let (read, write) = UnixDatagram::pair().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_stav"))
+            .args(["check", "main.stav", "--message-format", format])
+            .current_dir(&dir)
+            .stderr(OwnedFd::from(write))
+            .spawn()
+            .unwrap();
+        let mut buffer = vec![0; 64 * 1024];
+        read.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        let len = read.recv(&mut buffer).unwrap();
+        let text = String::from_utf8_lossy(&buffer[..len]).into_owned();
+        assert!(text.contains("E0401") && text.ends_with('\n'), "{text}");
+        child.wait().unwrap();
+    }
+}
