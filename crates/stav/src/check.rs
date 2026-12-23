@@ -1265,7 +1265,7 @@ impl<'p> Checker<'p> {
 
     fn report(&mut self, file: Option<FileId>, diagnostic: Diagnostic) {
         let key = (
-            file,
+            file.map(|file| self.first_role(file)),
             diagnostic.code,
             diagnostic.span,
             diagnostic.message.clone(),
@@ -1273,6 +1273,20 @@ impl<'p> Checker<'p> {
         if self.seen.insert(key) {
             self.diagnostics.push(FileDiagnostic { file, diagnostic });
         }
+    }
+
+    /// Returns the first loaded file with the text of `file`, which is
+    /// another one when a file is both imported and an entry or a part.
+    fn first_role(&self, file: FileId) -> FileId {
+        let origin = &self.program.file(file).origin;
+        if matches!(origin, Origin::Host(_)) {
+            return file;
+        }
+        self.program
+            .files
+            .iter()
+            .position(|other| other.origin == *origin)
+            .map_or(file, FileId::new)
     }
 
     fn error(&mut self, file: FileId, diagnostic: Diagnostic) {

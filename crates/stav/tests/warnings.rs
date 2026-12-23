@@ -277,6 +277,18 @@ fn a_binding_of_a_file_that_is_also_a_module_does_not_warn() {
 }
 
 #[test]
+fn a_file_loaded_in_two_roles_is_reported_once() {
+    let part = [
+        (
+            "app/main.stav",
+            "import \"./m.stav\" as m\ninclude \"./m.stav\"\nxs = [m.shared]",
+        ),
+        ("app/m.stav", "let shared = let dead = 2 in 1"),
+    ];
+    assert_eq!(outcome(&[PLAIN], &part).0, [("W0303", "dead".to_owned())]);
+}
+
+#[test]
 fn a_library_root_keeps_its_bindings() {
     let loader = MemoryLoader::new().with_file("app/lib.stav", "let a = let k = 1 in 2");
     let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
