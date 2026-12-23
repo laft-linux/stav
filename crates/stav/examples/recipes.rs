@@ -6,7 +6,7 @@
 //! run fails when the fastest round exceeds the time budget or the process
 //! exceeds the memory budget, which needs the peak resident size that Linux
 //! reports for a process. On an AMD Ryzen 7 7700 a round takes about 0.25 s
-//! and the process peaks at about 225 MB.
+//! and the process peaks at about 123 MB.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
