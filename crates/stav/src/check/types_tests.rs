@@ -145,6 +145,28 @@ fn the_search_for_the_maps_of_references_grows_with_the_structs() {
 }
 
 #[test]
+fn the_search_for_types_without_a_value_grows_with_their_fields() {
+    let structs = |count: usize| {
+        let chain: String = (0..count)
+            .map(|i| format!("struct S{i} {{ a: S{} }}\n", i + 1))
+            .collect();
+        chain + &format!("struct S{count} {{ a: Int }}\n")
+    };
+    let sums = |count: usize| {
+        let chain: String = (0..count)
+            .map(|i| format!("type S{i} = | a(x: S{0}, y: S{0}) | b(x: S{0})\n", i + 1))
+            .collect();
+        chain + &format!("type S{count} = | a\n")
+    };
+    for source in [&structs as &dyn Fn(usize) -> String, &sums] {
+        let (errors, short) = checked(source(100));
+        assert_eq!(errors, []);
+        let (_, long) = checked(source(400));
+        assert!(long <= 5 * short, "{short} then {long}");
+    }
+}
+
+#[test]
 fn a_function_deep_inside_a_declared_type_is_reported_where_it_is_held() {
     let code = "struct S0 { x: Fn(Int) -> Int }\n";
     let (errors, _) = checked(chain(4, code).concat());

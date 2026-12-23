@@ -46,7 +46,7 @@ type Generator = fn(usize) -> (String, Expected);
 
 /// Each construct with its smallest size and its generator. The checker refuses
 /// a `match` on a sum of 16 000 variants, so the sums are smaller.
-const CONSTRUCTS: [(&str, usize, Generator); 13] = [
+const CONSTRUCTS: [(&str, usize, Generator); 14] = [
     ("lists", 2_000, lists),
     ("maps", 2_000, maps),
     ("blocks", 2_000, blocks),
@@ -55,6 +55,7 @@ const CONSTRUCTS: [(&str, usize, Generator); 13] = [
     ("functions", 2_000, functions),
     ("structs", 2_000, structs),
     ("struct-chain", 2_000, struct_chain),
+    ("reverse-chain", 2_000, reverse_chain),
     ("sums", 500, sums),
     ("self", 2_000, self_chain),
     ("contributions", 2_000, contributions),
@@ -151,6 +152,16 @@ fn struct_chain(n: usize) -> (String, Expected) {
     (
         format!("struct S0 {{ a: Int = 0 }}\n{chain}struct Root {{ top: S{n} = {{}} }}\n"),
         Expected::Json(r#"{"top":{"a":null}}"#.to_owned()),
+    )
+}
+
+/// Every struct needs the one declared after it. The root does not hold the
+/// chain, because its value would nest too deeply.
+fn reverse_chain(n: usize) -> (String, Expected) {
+    let chain = lines(n, |i| format!("struct S{i} {{ a: S{} }}", i + 1));
+    (
+        format!("{chain}struct S{n} {{ a: Int }}\nstruct Root {{ x: Int = 0 }}\n"),
+        Expected::Json(r#"{"x":0}"#.to_owned()),
     )
 }
 

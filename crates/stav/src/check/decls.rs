@@ -2540,17 +2540,15 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// Returns whether a type has a finite value, given the declarations
-    /// that have one so far: a collection, an option and a map have the
-    /// empty value, and every other type has one when its declaration does.
-    fn has_value(&self, ty: TypeId, has: &[bool]) -> bool {
-        let structs = self.types.structs.len();
+    /// Returns the struct or sum that must have a finite value before `ty`
+    /// has one, or `None` when `ty` always has one: a collection, an option
+    /// and a map have the empty value.
+    fn needed_for_value(&self, ty: TypeId) -> Option<usize> {
         match self.types.get(self.types.peel(ty)) {
-            Type::Option(_) | Type::List(_) | Type::Set(_) | Type::Map(_, _) => true,
-            Type::Struct(s) => has[s.index()],
-            Type::Sum(s) => has[structs + s.index()],
+            Type::Struct(s) => Some(s.index()),
+            Type::Sum(s) => Some(self.types.structs.len() + s.index()),
             // A function or a part field is `E0412`, which reports it once.
-            _ => true,
+            _ => None,
         }
     }
 
@@ -2560,31 +2558,53 @@ impl<'p> Checker<'p> {
     /// recursion.
     fn valued(&self) -> Vec<bool> {
         let structs = self.types.structs.len();
-        let mut has = vec![false; structs + self.types.sums.len()];
-        loop {
-            let mut changed = false;
-            for (i, s) in self.types.structs.iter().enumerate() {
-                if !has[i] && s.fields.iter().all(|f| self.has_value(f.ty, &has)) {
-                    has[i] = true;
-                    changed = true;
+        let total = structs + self.types.sums.len();
+        // Each struct body and variant payload, with the struct or sum it
+        // belongs to and the number of its fields that have no value yet.
+        let mut bodies: Vec<(usize, usize)> = Vec::new();
+        // The bodies with a field that needs each struct or sum, once for
+        // each such field.
+        let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); total];
+        let mut found = Vec::new();
+        let mut add = |owner: usize, fields: &mut dyn Iterator<Item = TypeId>| {
+            let mut missing = 0;
+            for ty in fields {
+                #[cfg(test)]
+                crate::work::count();
+                if let Some(needed) = self.needed_for_value(ty) {
+                    waiting[needed].push(bodies.len());
+                    missing += 1;
                 }
             }
-            for (i, s) in self.types.sums.iter().enumerate() {
-                let valued = s.variants.iter().any(|v| {
-                    v.fields
-                        .iter()
-                        .flatten()
-                        .all(|field| self.has_value(field.ty, &has))
-                });
-                if !has[structs + i] && valued {
-                    has[structs + i] = true;
-                    changed = true;
-                }
+            bodies.push((owner, missing));
+            if missing == 0 {
+                found.push(owner);
             }
-            if !changed {
-                return has;
+        };
+        for (i, s) in self.types.structs.iter().enumerate() {
+            add(i, &mut s.fields.iter().map(|f| f.ty));
+        }
+        for (i, s) in self.types.sums.iter().enumerate() {
+            for v in &s.variants {
+                add(structs + i, &mut v.fields.iter().flatten().map(|f| f.ty));
             }
         }
+        let mut has = vec![false; total];
+        while let Some(node) = found.pop() {
+            if std::mem::replace(&mut has[node], true) {
+                continue;
+            }
+            for &body in &waiting[node] {
+                #[cfg(test)]
+                crate::work::count();
+                let (owner, missing) = &mut bodies[body];
+                *missing -= 1;
+                if *missing == 0 {
+                    found.push(*owner);
+                }
+            }
+        }
+        has
     }
 
     /// Returns whether a default expression is `none`, `[]` or `{}`, the only
