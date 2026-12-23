@@ -12,8 +12,9 @@ use super::merge::Frame;
 use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
 use super::{Eval, R, grow};
 use crate::ast;
+use crate::check::FileId;
 use crate::check::decls::GlobalKind;
-use crate::check::model::{CallFact, Callee, Fact, Meaning, Read};
+use crate::check::model::{CallFact, Callee, Fact, Meaning, Read, UnitId};
 use crate::check::types::{GlobalId, HostId, ParamDef, StructId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Label};
 use crate::host_fn::{AdapterError, CallCx, HostValue};
@@ -35,6 +36,20 @@ pub(crate) enum Field {
     Ready(Val),
     Pending,
     Busy,
+}
+
+/// The expression through which a function value is called. The refinements
+/// of its type hold for the arguments and the result, besides those that the
+/// function declares.
+#[derive(Clone, Copy)]
+pub(crate) struct Through<'a> {
+    /// The type of the expression.
+    pub(crate) ty: TypeId,
+    /// The unit and the file of the call.
+    pub(crate) place: (UnitId, FileId),
+    /// The nodes of the arguments, which are none when a built-in function
+    /// makes the call.
+    pub(crate) args: &'a [Option<usize>],
 }
 
 impl<'c> Eval<'c> {
@@ -156,7 +171,14 @@ impl<'c> Eval<'c> {
                     args.push(self.expr(cx, e)?);
                 }
                 match f {
-                    Some(f) => self.apply(&f, args, at),
+                    Some(f) => {
+                        let through = Through {
+                            ty: self.static_type(cx.unit, callee.syntax().index()),
+                            place: (cx.unit, cx.file),
+                            args: &fact.args,
+                        };
+                        self.apply(&f, args, through, at)
+                    }
                     None => Ok(Val::Unknown),
                 }
             }
@@ -681,8 +703,102 @@ impl<'c> Eval<'c> {
         Ok(value)
     }
 
-    /// Calls a function value with every argument positional.
-    pub(crate) fn apply(&mut self, f: &FnVal, args: Vec<Val>, at: SourceSpan) -> R<Val> {
+    /// Returns the type that the expression `node` was checked to have.
+    pub(crate) fn static_type(&self, unit: UnitId, node: usize) -> TypeId {
+        match self.fact(unit, node) {
+            Fact::Expr(fact) => fact.ty,
+            _ => TypeId::ERROR,
+        }
+    }
+
+    /// Returns the type that the called expression gives the argument `index`,
+    /// or the result without one.
+    fn asked(&self, through: Through<'_>, index: Option<usize>) -> Option<TypeId> {
+        let types = &self.c.types;
+        let Type::Fn(params, ret) = types.get(types.peel(through.ty)) else {
+            return None;
+        };
+        match index {
+            Some(index) => params.get(index).copied(),
+            None => Some(*ret),
+        }
+    }
+
+    /// Adds the type of the called expression to a violated refinement that
+    /// it asks for.
+    fn called_as(&self, mut stop: Stop, through: Through<'_>) -> Stop {
+        if let Stop::Stop(stop) = &mut stop
+            && stop.diagnostic.code == "E0803"
+        {
+            let ty = self.c.types.show(through.ty);
+            stop.diagnostic
+                .notes
+                .push(format!("the function is called as `{ty}`"));
+        }
+        stop
+    }
+
+    /// Checks the argument `index` against the parameter type `own` of the
+    /// function, then against what the called expression adds.
+    fn refine_argument(
+        &mut self,
+        through: Through<'_>,
+        index: usize,
+        own: TypeId,
+        value: &Val,
+        at: SourceSpan,
+    ) -> R<()> {
+        self.refine(own, value, at).map_err(|stop| {
+            let types = &self.c.types;
+            match self.asked(through, Some(index)) {
+                Some(asked) if types.resolve(asked) == types.resolve(own) => {
+                    self.called_as(stop, through)
+                }
+                _ => stop,
+            }
+        })?;
+        self.refine_through(through, Some(index), own, value, at)
+    }
+
+    /// Checks `value`, which the called function checked for its own type
+    /// `own`, against what the type of the called expression adds. The value
+    /// is the argument `index`, or the result without one.
+    fn refine_through(
+        &mut self,
+        through: Through<'_>,
+        index: Option<usize>,
+        own: TypeId,
+        value: &Val,
+        at: SourceSpan,
+    ) -> R<()> {
+        let Some(asked) = self.asked(through, index) else {
+            return Ok(());
+        };
+        let types = &self.c.types;
+        if types.resolve(asked) == types.resolve(own) || !self.is_refined(asked) {
+            return Ok(());
+        }
+        let node = index.and_then(|index| through.args.get(index).copied().flatten());
+        let at = match node {
+            Some(node) => SourceSpan {
+                file: through.place.1,
+                span: self.expr_at(through.place.0, node)?.syntax().span(),
+            },
+            None => at,
+        };
+        self.refine_beyond(asked, [own], value, at)
+            .map_err(|stop| self.called_as(stop, through))
+    }
+
+    /// Calls a function value with every argument positional, `through` an
+    /// expression.
+    pub(crate) fn apply(
+        &mut self,
+        f: &FnVal,
+        args: Vec<Val>,
+        through: Through<'_>,
+        at: SourceSpan,
+    ) -> R<Val> {
         match f {
             FnVal::Global(g) if self.validation.is_some() && self.unchecked_fn(*g).is_some() => {
                 Ok(Val::Unknown)
@@ -690,15 +806,19 @@ impl<'c> Eval<'c> {
             FnVal::Global(g) => {
                 self.checked_fn(*g, at)?;
                 if let GlobalKind::Fn(sig) = &self.c.globals[g.index()].kind {
-                    for (param, value) in sig.params.iter().zip(&args) {
-                        self.refine(param.ty, value, at)?;
+                    for (i, (param, value)) in sig.params.iter().zip(&args).enumerate() {
+                        self.refine_argument(through, i, param.ty, value, at)?;
                     }
+                    let value = self.call_global(*g, args, at)?;
+                    self.refine_through(through, None, sig.ret, &value, at)?;
+                    return Ok(value);
                 }
                 self.call_global(*g, args, at)
             }
             FnVal::Host(_) if self.validation.is_some() => Ok(Val::Unknown),
             FnVal::Host(h) => {
-                let params = self.c.host_fns.function(*h).params.clone();
+                let function = self.c.host_fns.function(*h);
+                let params = &function.params;
                 if args.len() != params.len() {
                     return Err(self.bug(
                         at.file,
@@ -707,15 +827,19 @@ impl<'c> Eval<'c> {
                     ));
                 }
                 let mut values = Vec::with_capacity(args.len());
-                for (param, value) in params.iter().zip(&args) {
+                for (i, (param, value)) in params.iter().zip(&args).enumerate() {
                     values.push(self.host_value(*param, value, at)?);
+                    self.refine_through(through, Some(i), *param, value, at)?;
                 }
-                self.host_call(*h, values, args.into_iter().map(|value| (value, at)), at)
+                let args = args.into_iter().map(|value| (value, at));
+                let value = self.host_call(*h, values, args, at)?;
+                self.refine_through(through, None, function.result, &value, at)?;
+                Ok(value)
             }
             FnVal::Lambda { unit, node, env } => {
                 let file = self.unit_file(*unit);
                 let lambda = self.tree(file).node(*node).and_then(ast::Lambda::cast);
-                let Some((lambda, body)) = lambda.and_then(|l| Some((l, l.body()?))) else {
+                let Some(body) = lambda.and_then(ast::Lambda::body) else {
                     return Err(self.bug(at.file, at.span, "a function value has no body"));
                 };
                 let Fact::Expr(fact) = self.fact(*unit, *node) else {
@@ -725,14 +849,9 @@ impl<'c> Eval<'c> {
                     return Err(self.bug(at.file, at.span, "a function value has no parameters"));
                 };
                 let mut inner = env.clone();
-                let mut params = lambda.params().into_iter().flat_map(ast::ParamList::params);
-                for (&id, value) in binds.iter().zip(args) {
+                for (i, (&id, value)) in binds.iter().zip(args).enumerate() {
                     let ty = self.local_type(*unit, id);
-                    if params.next().is_some_and(|param| param.ty().is_some()) {
-                        self.refine(ty, &value, at)?;
-                    } else {
-                        self.refine_inferred(ty, &value, at)?;
-                    }
+                    self.refine_argument(through, i, ty, &value, at)?;
                     inner = bind(&inner, id, Slot::Ready(value));
                 }
                 self.calls.push(("fn".to_owned(), at));
@@ -751,12 +870,9 @@ impl<'c> Eval<'c> {
                 };
                 if let Type::Fn(_, ret) = self.c.types.get(fact.ty) {
                     let body_at = cx.at(body.syntax().span());
-                    let checked = if lambda.return_type().is_some() {
-                        self.refine(*ret, &value, body_at)
-                    } else {
-                        self.refine_inferred(*ret, &value, body_at)
-                    };
-                    checked.map_err(|stop| in_call(stop, at))?;
+                    self.refine(*ret, &value, body_at)
+                        .map_err(|stop| in_call(stop, at))?;
+                    self.refine_through(through, None, *ret, &value, at)?;
                 }
                 Ok(value)
             }

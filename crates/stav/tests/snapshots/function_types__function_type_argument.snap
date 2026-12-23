@@ -1,0 +1,9 @@
+---
+source: crates/stav/tests/function_types.rs
+expression: "errors(\"let f: Fn(Int, Pos) -> Int = fn(a: Int, b: Int) = a + b\\nout = [f(1, 0)]\")"
+---
+error[E0803]: value violates a refinement
+  --> app/main.stav:14:13
+  label: app/main.stav:14:13: 0 is not in 1..
+  label: app/main.stav:1:12: constraint declared here
+  note: the function is called as `Fn(Int, Int where ...) -> Int`

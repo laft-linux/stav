@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use super::call::Through;
 use super::expr::{Cx, map_get};
 use super::val::Val;
 use super::{Eval, R};
@@ -64,7 +65,17 @@ impl<'c> Eval<'c> {
             | Builtin::Fold
             | Builtin::MapValues
             | Builtin::FilterMap
-            | Builtin::SortBy => self.higher_order(b, values, at),
+            | Builtin::SortBy => {
+                let through = Through {
+                    ty: match args.last() {
+                        Some(Some(node)) => self.static_type(cx.unit, *node),
+                        _ => TypeId::ERROR,
+                    },
+                    place: (cx.unit, cx.file),
+                    args: &[],
+                };
+                self.higher_order(b, values, through, at)
+            }
             Builtin::ParseJson | Builtin::ParseToml => {
                 let Type::Sum(result) = self.c.types.get(self.c.types.peel(ret)).clone() else {
                     return Err(self.bug(cx.file, at.span, "a parse does not give a `Result`"));
@@ -105,7 +116,13 @@ impl<'c> Eval<'c> {
     /// Applies a built-in function that calls a function value. It is kept
     /// apart from the others, so that the frames of nested calls through
     /// it stay small.
-    fn higher_order(&mut self, b: Builtin, values: Vec<Val>, at: SourceSpan) -> R<Val> {
+    fn higher_order(
+        &mut self,
+        b: Builtin,
+        values: Vec<Val>,
+        through: Through<'_>,
+        at: SourceSpan,
+    ) -> R<Val> {
         let mut values = values.into_iter();
         let (a, b0, c0) = (
             values.next().unwrap_or(Val::None),
@@ -119,7 +136,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut acc = b0;
                 for item in &list.items {
-                    acc = self.apply(f, vec![acc, item.clone()], at)?;
+                    acc = self.apply(f, vec![acc, item.clone()], through, at)?;
                     if acc.holds_unknown() {
                         return Ok(Val::Unknown);
                     }
@@ -132,7 +149,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut entries = Vec::with_capacity(map.entries.len());
                 for (key, value) in &map.entries {
-                    let result = self.apply(f, vec![key.clone(), value.clone()], at)?;
+                    let result = self.apply(f, vec![key.clone(), value.clone()], through, at)?;
                     if result.holds_unknown() {
                         return Ok(Val::Unknown);
                     }
@@ -151,7 +168,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut keyed = Vec::with_capacity(list.items.len());
                 for item in &list.items {
-                    let key = self.apply(f, vec![item.clone()], at)?;
+                    let key = self.apply(f, vec![item.clone()], through, at)?;
                     if key.holds_unknown() {
                         return Ok(Val::Unknown);
                     }
@@ -167,7 +184,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut out = Vec::new();
                 for item in &list.items {
-                    let result = self.apply(f, vec![item.clone()], at)?;
+                    let result = self.apply(f, vec![item.clone()], through, at)?;
                     if result.holds_unknown() {
                         return Ok(Val::Unknown);
                     }

@@ -714,6 +714,8 @@ enabled = true
 - A lambda captures the bindings around it.
 - [Builtins](/reference/builtins) are not values. Wrap one in a lambda to pass it on, as in `map(xs, fn(x: Int) = toStr(x))`.
 - Function types cannot be rendered and cannot appear in struct fields, except as the argument of `FnName<F>`.
+- A call through a function value checks the arguments and the result against the function type of the expression that is called, besides what the function itself declares. A builtin such as `map` holds the function that it calls to the type of its argument in the same way.
+- Only the type of the called expression counts. A function that gets another function type, for example as an argument of a parameter `f: Fn(Int) -> Int`, is called with that type. A type that is inferred for several functions, such as the elements of a list literal, asks for nothing more than the functions declare.
 
 <!-- file: functions.stav -->
 
@@ -738,6 +740,37 @@ labels = apply(label, [1, 2]) ++ [label(3)]
     "#3"
   ]
 }
+```
+
+In the next program `share` accepts any `Int`, but `perWorker` is declared to take a positive one, so the second call fails:
+
+<!-- file: function_refinements.stav -->
+
+```stav
+struct Root { shares: List<Int> }
+
+fn share(workers: Int) -> Int = if workers == 0 { 0 } else { 100 / workers }
+
+let perWorker: Fn(Int where 1..) -> Int = share
+
+shares = [perWorker(4), perWorker(0)]
+```
+
+<!-- run: eval function_refinements.stav -->
+
+```text
+error[E0803]: value violates a refinement
+  ┌─ function_refinements.stav:7:35
+  │
+5 │ let perWorker: Fn(Int where 1..) -> Int = share
+  │                   ------------- constraint declared here
+6 │ 
+7 │ shares = [perWorker(4), perWorker(0)]
+  │                                   ^
+  │                                   │
+  │                                   0 is not in 1..
+  │
+  = note: the function is called as `Fn(Int where ...) -> Int`
 ```
 
 ## Function names
@@ -866,7 +899,7 @@ struct Root {
 | `f` or `f(args)` | any type `T` | a function in scope of type `Fn(T) -> Bool`, or `Fn(T, ...) -> Bool` with the other arguments given |
 
 - `matches` always matches the whole string, as if the pattern were anchored at both ends. Regular expressions run in linear time. An invalid pattern is [E0415](/reference/error-codes#e0415) when the program is checked.
-- Refinements are checked on the final, merged values of struct fields, on function arguments when the function is called, on variant payloads when the variant is constructed, and on `let` values with an annotated refined type.
+- Refinements are checked on the final, merged values of struct fields, on function arguments when the function is called, on the arguments and the result of a call through a function value whose type has refinements, on variant payloads when the variant is constructed, and on `let` values with an annotated refined type.
 - A refinement inside a collection type holds for every element of a list or a set, and for every key and every value of a map. A `Map<Str where nonEmpty, Int>` therefore has no entry with an empty key.
 - A type argument may have a refinement too. Where a `Result<Int, Str>` is used as a `Result<Int where 1.., Str>`, the number inside it is checked.
 - A refinement belongs to the place where it is written. A type that nobody wrote has none where it is the common type of several expressions, or where a call infers it for a type parameter. That holds for the branches of `if` and `match`, both sides of `??` and `++`, the elements of a list literal, the values of a map literal, the maps of `union` and the start of `fold`, in whatever order they are written. In `==` and `contains`, a literal is not checked against the refinements of the value it is compared with. A refinement in the declaration of a struct or a sum type always holds, and the value is checked wherever a written type asks for the refinement.

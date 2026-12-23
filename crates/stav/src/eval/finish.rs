@@ -221,13 +221,6 @@ impl<'c> Eval<'c> {
         self.refine_to(ty, &known, value, at, Depth::Nominals)
     }
 
-    /// Checks `value` against `ty`, a type that nobody wrote. It may come
-    /// from one of several values and be narrower than the others, so the
-    /// structs and variants inside keep the types they were built with.
-    pub(crate) fn refine_inferred(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<()> {
-        self.refine_to(ty, &Known::default(), value, at, Depth::Collections)
-    }
-
     fn refine_to(
         &mut self,
         ty: TypeId,
@@ -361,9 +354,6 @@ impl<'c> Eval<'c> {
         }
         let deep = depth == Depth::Fields;
         if depth == Depth::Top || !deep && known.shapes.contains(&current) {
-            return Ok(());
-        }
-        if depth == Depth::Collections && matches!(value, Val::Struct(_) | Val::Variant(_)) {
             return Ok(());
         }
         if !self.is_refined(current) {
@@ -1101,11 +1091,9 @@ struct Inside {
 enum Depth {
     /// Only the refinements of the type itself.
     Top,
-    /// Also those of the elements of collections and options and of the
-    /// keys of maps.
-    Collections,
-    /// Also those that the fields of a struct or variant gain, when it was
-    /// built for another instantiation of its type.
+    /// Also those of the elements of collections and options, of the keys of
+    /// maps, and those that the fields of a struct or variant gain, when it
+    /// was built for another instantiation of its type.
     Values,
     /// Also those of the fields of every struct and variant inside.
     Fields,

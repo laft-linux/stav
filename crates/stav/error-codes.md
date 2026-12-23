@@ -3245,7 +3245,7 @@ Fix the label, or declare the block it refers to.
 
 ### E0803
 
-A value violates a refinement. Refinements of fields are checked on the final value, and refinements of parameters, payload fields and annotated `let` bindings when the value is passed or bound. The refinement of the key type of a map is checked on every key. The diagnostic points at the value and at the declaration of the constraint.
+A value violates a refinement. Refinements of fields are checked on the final value, and refinements of parameters, payload fields and annotated `let` bindings when the value is passed or bound. A call through a function value also checks the refinements of the function type that it is called with, and a note names that type. The refinement of the key type of a map is checked on every key. The diagnostic points at the value and at the declaration of the constraint.
 
 <!-- file: e0803.stav -->
 
