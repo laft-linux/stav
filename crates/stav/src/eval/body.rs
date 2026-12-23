@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use super::env::{Env, LateLet, Slot, bind, identity};
 use super::expr::Cx;
-use super::merge::{Frame, Seg};
+use super::merge::{Frame, NodeId, Seg};
 use super::possible::Possible;
 use super::val::{Holds, Nested, PartId, PartVal, Val};
 use super::{Eval, R, Stop, grow};
@@ -209,7 +209,7 @@ pub(crate) struct Contrib {
     /// Whether every field of the value was supplied by a late whole.
     pub(crate) complete: bool,
     /// The instance declaring a default, preserved through literal splitting.
-    pub(crate) default_owner: Option<Rc<[Seg]>>,
+    pub(crate) default_owner: Option<NodeId>,
     /// The body whose statement made the contribution, by its index in
     /// [`Bodies`]. A declared default has none, and so has a contribution
     /// of a part until the part is included into a block of the root.

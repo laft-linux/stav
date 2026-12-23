@@ -1031,6 +1031,42 @@ fn symbol_paths_name_the_value_that_holds_each_symbol() {
 }
 
 #[test]
+fn references_and_symbols_are_found_wherever_the_root_holds_them() {
+    // Each program has one place that can hold a reference and a symbol, so
+    // that no other field makes the evaluation look for them.
+    let places = [
+        ("Option<{T}>", "{v}"),
+        ("List<{T}>", "[{v}]"),
+        ("Map<Str, Set<{T}>>", "{ k = [{v}] }"),
+        ("Inner", "Inner { v = {v} }"),
+        ("Pick", "one(v = {v})"),
+        ("Pair<Int, {T}>", "Pair { a = 1, b = {v} }"),
+        ("Data", "{ k = [{v}] }"),
+    ];
+    for (ty, value) in places {
+        let program = |held: &str, name: &str| {
+            let text = "#! symbol Pkg pkg words\n\
+                        struct User { id: Int = 0 }\n\
+                        struct Inner { v: Option<{T}> }\n\
+                        type Pick = nothing | one(v: {T})\n\
+                        struct Pair<A, B> { a: A, b: B }\n\
+                        struct Root { x: {X}, users: Map<Str, User> = {} block user }\n\
+                        let v: {T} = {name}\nuser a { }\nx = {value}\n";
+            text.replace("{X}", ty)
+                .replace("{value}", &value.replace("{v}", "v"))
+                .replace("{T}", held)
+                .replace("{name}", name)
+        };
+        let (evaluates, report) = run_fixture(fixture(&program("Ref<User>", "\"a\"")), ty);
+        assert!(evaluates, "{ty}: {report}");
+        let (evaluates, report) = run_fixture(fixture(&program("Ref<User>", "\"b\"")), ty);
+        assert!(!evaluates && report.contains("E0802"), "{ty}: {report}");
+        let evaluated = evaluate(&program("Pkg", "shell"));
+        assert_eq!(evaluated.symbols("Pkg").count(), 1, "{ty}");
+    }
+}
+
+#[test]
 fn spans_point_inside_variant_payloads() {
     let text = "struct Target { host: Str, port: Int = 80 }\n\
                 type Retry = never | backoff(limit: Int, delays: List<Int> = [])\n\

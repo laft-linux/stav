@@ -53,8 +53,15 @@ impl<'c> Eval<'c> {
             // the memory that they free.
             self.merge = Merge::default();
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
-            self.check_refs(root, Some(&value))?;
-            self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
+            let types = &self.c.types;
+            let named = |found: &Type| matches!(found, Type::Ref(_) | Type::Symbol(_) | Type::Data);
+            if self
+                .root_ty
+                .is_none_or(|ty| contains(types, &mut Vec::new(), ty, named))
+            {
+                self.check_refs(root, Some(&value))?;
+                self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
+            }
             return Ok((value, spans, symbols));
         }
         let ends: Vec<(&[Seg], End<'_>)> = found

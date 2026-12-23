@@ -448,6 +448,16 @@ impl Merge {
         &self.contribs[id as usize]
     }
 
+    /// Returns whether the contribution `id` is a default that an instance at
+    /// or inside `n` declares.
+    fn is_default_of(&self, id: u32, n: NodeId) -> bool {
+        let mut current = self.contrib(id).default_owner;
+        while let Some(c) = current.filter(|&c| c != n) {
+            current = self.parent(c);
+        }
+        current.is_some()
+    }
+
     /// Returns the contributions at `n`.
     pub(crate) fn contribs_at(&self, n: NodeId) -> &[u32] {
         &self.node(n).contribs
@@ -637,8 +647,9 @@ impl<'c> Eval<'c> {
             return Ok(Vec::new());
         }
         self.phase = Phase::Shapes;
-        self.prepare_default_shapes()?;
-        self.static_paths(NodeId::ROOT, root_ty, true)?;
+        if self.prepare_default_shapes()? {
+            self.static_paths(NodeId::ROOT, root_ty, true)?;
+        }
         self.merge.static_checked = true;
         if !self.errors.is_empty() {
             return Ok(Vec::new());
@@ -786,11 +797,16 @@ impl<'c> Eval<'c> {
     /// Exposes participating fixed default shapes before the dependency graph.
     /// Defaults below unresolved late wholes remain suspended fallbacks.
     /// At one non-optional map path both whole maps may contribute keys.
-    fn prepare_default_shapes(&mut self) -> R<()> {
+    /// Returns whether it changed any attribute.
+    fn prepare_default_shapes(&mut self) -> R<bool> {
+        let mut changed = false;
         let mut index = 0;
         while index < self.merge.nodes.len() {
             let n = NodeId(u32::try_from(index).unwrap_or(u32::MAX));
             index += 1;
+            if self.merge.node(n).pending.is_empty() {
+                continue;
+            }
             let mut current = Some(n);
             let mut waiting = false;
             while let Some(c) = current {
@@ -821,6 +837,7 @@ impl<'c> Eval<'c> {
                         && !self.covered(n, contrib.prio)
                 });
                 let Some(id) = candidate else { break };
+                changed = true;
                 let contrib = self.merge.contrib(id).clone();
                 let Kind::Deferred(deferred) = &contrib.kind else {
                     break;
@@ -839,7 +856,7 @@ impl<'c> Eval<'c> {
                 self.structure(n, ty)?;
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Makes every suspended contribution that an evaluation may not evaluate
@@ -891,17 +908,12 @@ impl<'c> Eval<'c> {
 
     /// Rebuilds fallbacks whose eligibility changed when a fixed shape arrived.
     fn refresh_default_checks(&mut self, top: NodeId) {
-        let path = self.merge.path(top);
         let mut stack = vec![top];
         while let Some(n) = stack.pop() {
-            let contribs = &self.merge.contribs;
-            let node = &mut self.merge.nodes[n.index()];
-            node.checks.retain(|&id| {
-                contribs[id as usize]
-                    .default_owner
-                    .as_deref()
-                    .is_none_or(|owner| !owner.starts_with(&path))
-            });
+            let mut checks = std::mem::take(&mut self.merge.node_mut(n).checks);
+            checks.retain(|&id| !self.merge.is_default_of(id, top));
+            let node = self.merge.node_mut(n);
+            node.checks = checks;
             node.checked_defaults = false;
             node.late_whole = false;
             stack.extend(node.children.values().copied());
@@ -1677,14 +1689,10 @@ impl<'c> Eval<'c> {
     /// An instance's own defaults cannot create it, but a conditional default
     /// of an enclosing instance can. A genuine whole supplies complete values.
     fn fallback_creator(&self, boundary: NodeId) -> bool {
-        let path = self.merge.path(boundary);
         let applicable = |n: NodeId, id: u32| {
             let contrib = self.merge.contrib(id);
             !matches!(contrib.kind, Kind::Spent)
-                && !contrib
-                    .default_owner
-                    .as_deref()
-                    .is_some_and(|owner| owner.starts_with(&path))
+                && !self.merge.is_default_of(id, boundary)
                 && !self.declared_replaced(n, id)
                 && !(n == boundary
                     && (matches!(contrib.kind, Kind::Value(Val::None))
@@ -1932,14 +1940,13 @@ impl<'c> Eval<'c> {
     /// Whether a higher late boundary always removes an enclosing default.
     fn declared_replaced(&self, n: NodeId, id: u32) -> bool {
         let contrib = self.merge.contrib(id);
-        let Some(owner) = contrib.default_owner.as_ref() else {
+        let Some(owner) = contrib.default_owner else {
             return false;
         };
-        let owner = self.merge.resolve(owner);
         let mut current = Some(n);
         while let Some(c) = current {
             let node = self.merge.node(c);
-            if owner == Some(c) {
+            if owner == c {
                 break;
             }
             let types = &self.c.types;
@@ -1991,12 +1998,11 @@ impl<'c> Eval<'c> {
         let Some(unit) = self.file_unit(file) else {
             return Err(self.bug(file, span, "a declaration has no unit"));
         };
-        let owner: Rc<[Seg]> = self.merge.path(n).into();
         let body = Body {
             unit,
             file,
             base: Vec::new(),
-            frames: vec![owner.to_vec()],
+            frames: vec![self.merge.path(n)],
             env: Env::default(),
             via: None,
             body: None,
@@ -2025,7 +2031,7 @@ impl<'c> Eval<'c> {
                 seq: 0,
                 parts: None,
                 complete: false,
-                default_owner: Some(owner.clone()),
+                default_owner: Some(n),
                 body: None,
                 raisable: false,
             };
