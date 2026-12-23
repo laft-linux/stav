@@ -260,22 +260,52 @@ enum Step<'k> {
     NoField,
 }
 
+/// Returns the names of the structs in `value`, without recursion.
+fn struct_names(value: &Value) -> BTreeSet<&str> {
+    let mut names = BTreeSet::new();
+    let mut work = vec![value];
+    while let Some(value) = work.pop() {
+        if let Value::Struct { name, .. } = value {
+            names.insert(name.as_str());
+        }
+        match value {
+            Value::List(items) | Value::Set(items) => work.extend(items),
+            Value::Map(entries)
+            | Value::Struct {
+                fields: entries, ..
+            }
+            | Value::Variant {
+                fields: Some(entries),
+                ..
+            } => work.extend(entries.iter().map(|(_, item)| item)),
+            _ => {}
+        }
+    }
+    names
+}
+
 impl FieldKeys {
-    fn of(types: &Types) -> Self {
+    /// Returns the keys of the structs in `value`. The name of a type that
+    /// the value does not hold is never spelled out, because it can be far
+    /// longer than the value.
+    fn of(types: &Types, value: &Value) -> Self {
         let annotated = |s: &&crate::check::types::StructDef| {
             s.fields.iter().any(|f| f.hidden || f.key.is_some())
         };
-        let names: BTreeSet<&str> = types
-            .structs
-            .iter()
-            .filter(annotated)
-            .map(|s| &*s.name)
-            .collect();
-        let mut table = Self::default();
-        if names.is_empty() {
-            return table;
+        if !types.structs.iter().any(|s| annotated(&s)) {
+            return Self::default();
         }
-        for s in types.structs.iter().filter(|s| names.contains(&*s.name)) {
+        let used = struct_names(value);
+        let lengths: BTreeSet<usize> = used.iter().map(|name| name.len()).collect();
+        let structs = || {
+            types
+                .structs
+                .iter()
+                .filter(|s| lengths.contains(&s.name.len()) && used.contains(&*s.name))
+        };
+        let names: BTreeSet<&str> = structs().filter(annotated).map(|s| &*s.name).collect();
+        let mut table = Self::default();
+        for s in structs().filter(|s| names.contains(&*s.name)) {
             let fields: BTreeMap<String, Option<String>> = s
                 .fields
                 .iter()
@@ -1010,7 +1040,7 @@ impl Checked {
                     });
                 }
                 Ok(Evaluated {
-                    keys: FieldKeys::of(&self.types),
+                    keys: FieldKeys::of(&self.types, &value),
                     value,
                     diagnostics: Diagnostics {
                         files,

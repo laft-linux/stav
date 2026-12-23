@@ -675,3 +675,17 @@ fn a_generic_call_with_a_shared_value_stops_at_the_step_limit() {
     let found = eval(&long_name(40, &source), Limits::default().steps);
     assert_eq!(found, Err(vec!["E0611"]));
 }
+
+#[test]
+fn a_type_name_that_the_output_does_not_hold_is_not_spelled_out() {
+    let rest = "struct Kept { a: Int = 1, hidden b: Int = 2 }\n\
+                struct Hides<T> { x: Option<T>, hidden y: Int = 1 }\n\
+                struct Root { r: Option<Hides<{T}>>, k: Kept = {} }\n";
+    let evaluated = long_name(40, rest).eval(&Limits::default()).unwrap();
+    assert_eq!(
+        evaluated.to_canonical_json().unwrap(),
+        r#"{"k":{"a":1},"r":null}"#
+    );
+    let hidden = evaluated.value_at(&AttrPath::new(["k", "b"])).unwrap_err();
+    assert!(hidden.to_string().contains("hidden field"), "{hidden}");
+}
