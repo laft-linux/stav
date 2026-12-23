@@ -1,14 +1,14 @@
 //! The call graph: under `config`, no function may call itself, directly or
 //! through other functions, top-level `let` values or the defaults of types.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Checker;
 use super::decls::GlobalKind;
 use super::graph;
 use super::host::Profile;
 use super::load::FileId;
-use super::types::{AliasId, GlobalId, StructId, SumId};
+use super::types::{AliasId, GlobalId, Nominal, StructId, SumId};
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 
@@ -35,6 +35,9 @@ pub(crate) struct CallGraph {
     /// The edges in the order they were added, so that the edges of an
     /// unchecked definition can be taken back.
     pub(crate) added: Vec<(Node, Node)>,
+    /// For each declaration, the structs and sums whose defaults, and those
+    /// of all they hold, it already depends on. A call adds nothing for them.
+    pub(crate) covered: BTreeMap<Node, BTreeSet<Nominal>>,
 }
 
 impl CallGraph {
@@ -48,6 +51,9 @@ impl CallGraph {
 
     /// Removes the edges added after the first `len`.
     pub(crate) fn truncate(&mut self, len: usize) {
+        if len < self.added.len() {
+            self.covered.clear();
+        }
         for edge in self.added.drain(len.min(self.added.len())..) {
             self.edges.remove(&edge);
         }

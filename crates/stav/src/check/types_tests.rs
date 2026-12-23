@@ -188,3 +188,21 @@ fn the_name_of_an_instantiation_spells_out_its_arguments() {
     let names: Vec<&str> = checked.types.structs.iter().map(|s| &*s.name).collect();
     assert!(names.contains(&"Two<Map<Str, List<Int where ...>>, Two<Option<Bool>, Set<Str>>>"));
 }
+
+#[test]
+fn calls_with_a_type_that_holds_many_others_share_the_walk_over_it() {
+    let source = |count: usize| {
+        let last = format!("S{}", count - 1);
+        let mut source = chain(count, "struct S0 { x: Int = 1 }\n").concat();
+        source.push_str(&format!(
+            "fn id<A>(x: A) -> A = x\nfn g(x: {last}) -> {last} = x\nfn h(x: {last}) -> List<{last}> = ["
+        ));
+        source.push_str(&"id(g(x)), ".repeat(count));
+        source.push_str("]\n");
+        source
+    };
+    let (errors, short) = checked(source(100));
+    assert_eq!(errors, []);
+    let (_, long) = checked(source(400));
+    assert!(long <= 5 * short, "{short} then {long}");
+}

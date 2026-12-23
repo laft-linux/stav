@@ -685,23 +685,46 @@ impl<'p> Checker<'p> {
         span: Span,
     ) {
         let mut work: Vec<TypeId> = types.to_vec();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut covered = self.calls.covered.remove(&owner).unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let mut settled = true;
         while let Some(ty) = work.pop() {
-            let ty = self.types.resolve(ty);
-            match self.types.get(self.types.peel(ty)).clone() {
-                Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                    work.push(t);
+            let ty = self.types.peel(self.types.resolve(ty));
+            if !seen.insert(ty) {
+                continue;
+            }
+            #[cfg(test)]
+            crate::work::count();
+            let nominal = match self.types.get(ty) {
+                Type::List(t)
+                | Type::Set(t)
+                | Type::Option(t)
+                | Type::Refined(t, _)
+                | Type::FnName(t) => {
+                    work.push(*t);
+                    continue;
                 }
                 Type::Map(k, v) => {
-                    work.push(k);
-                    work.push(v);
+                    work.extend([*k, *v]);
+                    continue;
                 }
                 Type::Fn(params, ret) => {
-                    work.extend(params);
-                    work.push(ret);
+                    work.extend(params.iter().chain([ret]));
+                    continue;
                 }
-                Type::FnName(f) => work.push(f),
-                Type::Struct(s) if seen.insert((true, s.index())) => {
+                Type::Var(_) => {
+                    settled = false;
+                    continue;
+                }
+                Type::Struct(s) => Nominal::Struct(*s),
+                Type::Sum(s) => Nominal::Sum(*s),
+                _ => continue,
+            };
+            if covered.contains(&nominal) {
+                continue;
+            }
+            match nominal {
+                Nominal::Struct(s) => {
                     let def = &self.types.structs[s.index()];
                     let decl = def.decl.unwrap_or(s);
                     self.calls
@@ -709,7 +732,7 @@ impl<'p> Checker<'p> {
                     work.extend(def.args.iter().copied());
                     work.extend(def.fields.iter().map(|field| field.ty));
                 }
-                Type::Sum(s) if seen.insert((false, s.index())) => {
+                Nominal::Sum(s) => {
                     let def = &self.types.sums[s.index()];
                     let decl = def.decl.unwrap_or(s);
                     if !self.types.sums[decl.index()].builtin {
@@ -723,9 +746,16 @@ impl<'p> Checker<'p> {
                         }
                     }
                 }
-                _ => {}
             }
         }
+        if settled {
+            covered.extend(seen.into_iter().filter_map(|ty| match self.types.get(ty) {
+                Type::Struct(s) => Some(Nominal::Struct(*s)),
+                Type::Sum(s) => Some(Nominal::Sum(*s)),
+                _ => None,
+            }));
+        }
+        self.calls.covered.insert(owner, covered);
     }
 
     /// Returns the instantiation of a generic sum that the expected type

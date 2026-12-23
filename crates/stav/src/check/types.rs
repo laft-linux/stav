@@ -405,6 +405,8 @@ struct Code {
     marked: BTreeSet<Nominal>,
     /// For each declaration, those with a field that holds it.
     holders: BTreeMap<Nominal, Vec<Nominal>>,
+    /// The types whose answer to [`Types::has_code`] no longer changes.
+    known: BTreeMap<TypeId, bool>,
 }
 
 impl Code {
@@ -1020,39 +1022,62 @@ impl Types {
 
     /// Returns whether the type contains a function or part type, which
     /// makes its values impossible to render.
-    pub(crate) fn has_code(&self, id: TypeId) -> bool {
+    pub(crate) fn has_code(&mut self, id: TypeId) -> bool {
+        let id = self.peel(self.resolve(id));
         let mut work = vec![id];
         let mut seen = BTreeSet::new();
+        let mut settled = true;
+        let mut found = false;
         while let Some(id) = work.pop() {
-            let id = self.resolve(id);
-            match self.get(self.peel(id)) {
-                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => return true,
+            let id = self.peel(self.resolve(id));
+            if let Some(&known) = self.code.known.get(&id) {
+                found |= known;
+                if found {
+                    break;
+                }
+                continue;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            #[cfg(test)]
+            crate::work::count();
+            match self.get(id) {
+                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => {
+                    found = true;
+                    break;
+                }
                 Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
                     work.push(*t);
                 }
-                Type::Map(k, v) => {
-                    work.push(*k);
-                    work.push(*v);
-                }
-                Type::FnName(_) => {}
-                Type::Struct(s) if seen.insert((true, s.index())) => {
+                Type::Map(k, v) => work.extend([*k, *v]),
+                Type::Var(_) => settled = false,
+                Type::Struct(s) => {
                     let def = &self.structs[s.index()];
+                    settled &= def.filled;
                     work.extend(&def.args);
                     work.extend(def.fields.iter().map(|field| field.ty));
                 }
-                Type::Sum(s) if seen.insert((false, s.index())) => {
+                Type::Sum(s) => {
                     let def = &self.sums[s.index()];
+                    settled &= def.filled;
                     work.extend(&def.args);
-                    for variant in &def.variants {
-                        if let Some(fields) = &variant.fields {
-                            work.extend(fields.iter().map(|field| field.ty));
-                        }
-                    }
+                    let payloads = def.variants.iter().filter_map(|v| v.fields.as_ref());
+                    work.extend(payloads.flatten().map(|field| field.ty));
                 }
                 _ => {}
             }
         }
-        false
+        if found {
+            if !self.is_open(id) {
+                self.code.known.insert(id, true);
+            }
+        } else if settled {
+            self.code
+                .known
+                .extend(seen.into_iter().map(|id| (id, false)));
+        }
+        found
     }
 
     /// Returns whether values of the type are totally ordered: `Int`,
