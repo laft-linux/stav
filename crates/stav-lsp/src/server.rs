@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use stav::ast::Item;
 use stav::packages::{
     exact_entry_metadata, file_link_paths, file_target_until, read_entry_metadata,
     requested_file_link_paths, reserved_path, reserved_spelling, spelled_parent, stored_path,
 };
 use stav::{
     Checked, Completion, CompletionKind, Diagnostics, FileId, Highlight, HighlightKind, Host,
-    ImportRoot, Limits, LoadError, Loader, NodeKind, PackageError, Packages, Profile, RelPath,
-    RootSpec, Severity, SourceSpan, Span, SyntaxElement, TokenKind,
+    ImportRoot, Limits, LoadError, Loader, PackageError, Packages, Profile, RelPath, RootSpec,
+    Severity, SourceSpan, Span,
 };
 use stav_caps::DiskLoader;
 
@@ -49,6 +50,8 @@ const TOKEN_TYPES: [&str; 14] = [
 const TOKEN_MODIFIERS: [&str; 3] = ["declaration", "documentation", "defaultLibrary"];
 /// The code of a statement in a library root.
 const LIBRARY_STATEMENT: &str = "E0209";
+/// The code of a configuration root whose entry declares no root struct.
+const NO_ROOT_STRUCT: &str = "E0710";
 /// The code of an evaluation that ran out of steps.
 const OUT_OF_STEPS: &str = "E0611";
 /// The steps of the evaluation that finds a configuration's evaluation
@@ -1125,20 +1128,22 @@ impl Server {
                 return self.blocked(document, vec![value]);
             }
         }
-        let config = declares_root(text);
-        let mut analysis = self.root_analysis(path, document, config);
+        if let Some(analysis) = self.config_analysis(path, text, document) {
+            return analysis;
+        }
+        let mut analysis = self.root_analysis(path, document, false);
         let broken = stav::parse(text)
             .diagnostics
             .iter()
             .any(|d| d.severity == Severity::Error);
-        if config || !(broken || analysis.has_code(LIBRARY_STATEMENT)) {
+        if !broken && !analysis.has_code(LIBRARY_STATEMENT) {
             return analysis;
         }
         let found = self.includer(path, |candidate, source| {
             if let Ok(Some(named)) = interface::find(candidate, source) {
                 return self.hosted_part(candidate, document, &named);
             }
-            declares_root(source).then(|| self.root_analysis(candidate, document, true))
+            self.config_analysis(candidate, source, document)
         });
         if let Some(found) = found {
             return found;
@@ -1152,7 +1157,7 @@ impl Server {
             "range": range(&index, Span { start: 0, end: 0 }),
             "severity": 3,
             "source": "stav",
-            "message": "no entry file that declares `struct Root` includes this file, so its \
+            "message": "no entry file that declares `Root` includes this file, so its \
                         statements are not checked",
         }));
         analysis
@@ -1162,8 +1167,9 @@ impl Server {
     /// diagnostics are `extra` alone. The plain check of the document still
     /// serves the outline and highlighting.
     fn blocked(&self, document: OpenProgram<'_>, extra: Vec<Value>) -> Analysis {
-        let mut analysis =
-            self.root_analysis(document.stored, document, declares_root(document.text));
+        let mut analysis = self
+            .config_analysis(document.stored, document.text, document)
+            .unwrap_or_else(|| self.root_analysis(document.stored, document, false));
         analysis.blocked = true;
         analysis.package_targets.clear();
         analysis.extra = extra;
@@ -1662,6 +1668,20 @@ impl Server {
             open,
             reads: self.reads.clone(),
         }
+    }
+
+    /// Checks the configuration root whose entry is `entry` with the text
+    /// `text`, or returns `None` when the entry declares no root struct. An
+    /// alias declares one only when it names a struct, which the check finds.
+    fn config_analysis(
+        &self,
+        entry: &Path,
+        text: &str,
+        document: OpenProgram<'_>,
+    ) -> Option<Analysis> {
+        declares_root(text)
+            .then(|| self.root_analysis(entry, document, true))
+            .filter(|analysis| !analysis.has_code(NO_ROOT_STRUCT))
     }
 
     /// Checks the plain root whose entry is `entry`, and finds `document`
@@ -2443,20 +2463,18 @@ fn normalize(path: &Path) -> PathBuf {
     normal
 }
 
-/// Returns whether `text` declares a struct named `Root` at its top level.
+/// Returns whether `text` declares a struct or a type alias named `Root` at
+/// its top level.
 fn declares_root(text: &str) -> bool {
     let parsed = stav::parse(text);
-    parsed
-        .tree
-        .root()
-        .children()
-        .filter(|node| node.kind() == NodeKind::Struct)
-        .any(|node| {
-            node.children_with_tokens().any(|element| {
-                matches!(element, SyntaxElement::Token(token)
-                    if token.kind() == TokenKind::TypeIdent && token.text() == "Root")
-            })
-        })
+    parsed.file().items().any(|item| {
+        let name = match item {
+            Item::Struct(item) => item.name(),
+            Item::Type(item) if item.aliased().is_some() => item.name(),
+            _ => None,
+        };
+        name.is_some_and(|name| name.text() == "Root")
+    })
 }
 
 /// Returns the directory of the package cache, which `stav fetch` fills:

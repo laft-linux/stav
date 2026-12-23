@@ -1089,6 +1089,50 @@ fn a_part_file_is_checked_through_the_entry_that_includes_it() {
 }
 
 #[test]
+fn the_statements_of_an_entry_whose_root_is_an_alias_are_described() {
+    let dir = Dir::new();
+    let lib = "struct Config {\n  ## Where to listen.\n  port: Int = 1\n}\n";
+    let main = "import \"./lib.stav\" as m\ntype Root = m.Config\n\
+                include \"./part.stav\"\nport = force(2)\n";
+    let part = "port = 3\n";
+    let [lib_path, main_path, part_path] = [("lib", lib), ("main", main), ("part", part)]
+        .map(|(name, text)| dir.file(&format!("{name}.stav"), text));
+    let mut server = initialized(json!({}));
+    let expected = ["lib.stav:2:2-6", "main.stav:3:0-4", "part.stav:0:0-4"];
+    for (path, text) in [(&main_path, main), (&part_path, part)] {
+        open(&mut server, path, text);
+        assert_eq!(published(&mut server, path), json!([]));
+        let place = at(path, text, "port =");
+        let hover = request(&mut server, "textDocument/hover", place.clone());
+        assert_eq!(
+            hover["contents"]["value"],
+            "```stav\nport: Int\n```\n\nWhere to listen."
+        );
+        let found = request(&mut server, "textDocument/definition", place);
+        assert_eq!(found["uri"], uri(&lib_path));
+        assert_eq!(found["range"]["start"], position(lib, "port"));
+        assert_eq!(
+            references(&mut server, path, text, "port =", true),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_module_whose_root_alias_is_no_struct_stays_a_library() {
+    let dir = Dir::new();
+    for (name, text) in [
+        ("scalar", "type Root = Str\nlet one: Root = \"a\"\n"),
+        ("sum", "type Root = a | b\nlet one: Root = a\n"),
+    ] {
+        let path = dir.file(&format!("{name}.stav"), text);
+        let mut server = initialized(json!({}));
+        open(&mut server, &path, text);
+        assert_eq!(published(&mut server, &path), json!([]), "{name}");
+    }
+}
+
+#[test]
 fn a_part_file_that_no_entry_includes_gets_a_note_instead_of_errors() {
     let dir = Dir::new();
     let text = "port = 2\nname = \"y\"\n";
