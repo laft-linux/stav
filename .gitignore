@@ -8,3 +8,6 @@
 /docs/.vitepress/dist
 /fuzz/*.log
 *.pending-snap
+/editors/vscode/node_modules
+/editors/vscode/dist
+/editors/vscode/stav.vsix

@@ -112,9 +112,41 @@ Emacs 29 and newer include Eglot, a client for language servers. Stav has no maj
 
 `M-x eglot-format-buffer` formats the file.
 
-## VS Code and Zed
+## VS Code
 
-VS Code starts a language server only through an extension, and Zed defines a language only in an extension with a tree-sitter grammar. Stav does not publish either yet.
+VS Code starts a language server only through an extension. The one for Stav is in the repository and is not published, so you build it yourself with [bun](https://bun.sh):
+
+```sh
+git clone https://github.com/laft-linux/stav
+cd stav/editors/vscode
+bun install --frozen-lockfile
+bun run build
+code --install-extension stav.vsix
+```
+
+Reload the window afterwards. The extension highlights `*.stav` files and starts `stav lsp` when you open the first one. It downloads nothing and sends no telemetry. When `stav` does not run, it shows a message that links the [installation page](./installation).
+
+If the command is not on the `PATH` of the editor, set its absolute path in your settings:
+
+```json
+{
+  "stav.path": "/path/to/stav"
+}
+```
+
+The settings of a folder can set `stav.path` too, but only once you trust the folder. Until then the extension runs the command of your own settings. Reload the window after you change the path or trust a folder that sets it.
+
+To format on save, add this to your settings:
+
+```json
+{
+  "[stav]": { "editor.formatOnSave": true }
+}
+```
+
+## Zed
+
+Zed defines a language only in an extension with a tree-sitter grammar. Stav does not publish one yet.
 
 ## Other editors
 

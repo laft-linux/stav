@@ -1,0 +1,76 @@
+{
+  "name": "stav",
+  "displayName": "Stav",
+  "description": "Highlighting and the language server for the Stav configuration language.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "laft-linux",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/laft-linux/stav",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": ["Programming Languages"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The `stav` command of your own settings checks the files. The path that the workspace sets is ignored until you trust it.",
+      "restrictedConfigurations": ["stav.path"]
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Files that are not on a disk are highlighted, but the language server does not read them."
+    }
+  },
+  "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "stav",
+        "aliases": ["Stav"],
+        "extensions": [".stav"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "stav",
+        "scopeName": "source.stav",
+        "path": "./dist/stav.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Stav",
+      "properties": {
+        "stav.path": {
+          "type": "string",
+          "default": "stav",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `stav` command that runs the language server: a name on the `PATH` or an absolute path. A change takes effect when the window is reloaded."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[stav]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2,
+        "editor.detectIndentation": false
+      }
+    }
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "test": "bun run build && bun test"
+  },
+  "devDependencies": {
+    "fflate": "0.8.4",
+    "vscode-languageclient": "12.0.0",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}
