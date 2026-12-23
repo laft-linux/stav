@@ -2,11 +2,16 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::super::call::in_call;
+use super::super::env::Env;
+use super::super::expr::Cx;
 use super::super::val::Val;
-use super::super::{Eval, R, Stop};
-use super::Machine;
-use super::code::{Code, NO_BLOCK, Op, Test, WINDOW, cell_float, float_cell};
+use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
+use super::code::{Code, DefaultOf, Info, NO_BLOCK, Op, Test, WINDOW, cell_float, float_cell};
+use super::{Frame, Machine};
 use crate::ast::BinaryOp;
+use crate::check::decls::GlobalKind;
+use crate::check::types::GlobalId;
 use crate::span::{SourceSpan, Span};
 
 /// How many steps pass between two looks at the clock. Reading it for every
@@ -17,7 +22,7 @@ const CLOCK_STEPS: u64 = 4096;
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Where a run is.
-struct Place<'c> {
+struct Place<'c, 'f> {
     code: &'c Code,
     /// The next instruction, or the one that stopped the loop.
     pc: usize,
@@ -28,7 +33,29 @@ struct Place<'c> {
     steps: u64,
     /// The block whose entries are counted one by one, with how many are.
     careful: Option<(u32, u16)>,
+    /// How many frames wait below this run.
+    bottom: usize,
+    /// The blocks that `self` names in the outermost frame of the run.
+    around: &'f [merge::Frame],
 }
+
+impl<'c> Place<'c, '_> {
+    fn info(&self) -> Option<&'c Info> {
+        self.code.infos.get(self.pc)
+    }
+
+    /// Goes on after the call of `frame`.
+    fn go_back(&mut self, frame: Frame<'c>) {
+        self.code = frame.code;
+        self.pc = frame.pc + 1;
+        self.base = frame.base;
+        self.nest = frame.nest;
+        self.careful = self.careful.map(|_| COUNTED);
+    }
+}
+
+/// What the careful mode has left of the blocks before a jump into other code.
+const COUNTED: (u32, u16) = (NO_BLOCK, 0);
 
 /// Why the loop stopped.
 enum Exit {
@@ -40,6 +67,8 @@ enum Exit {
     Limit,
     /// The instruction at the place cannot give a result.
     Failed,
+    /// The instruction at the place needs more than registers.
+    Outside,
 }
 
 impl<'c> Eval<'c> {
@@ -47,10 +76,12 @@ impl<'c> Eval<'c> {
     /// cell of its value.
     pub(super) fn run_code(
         &mut self,
-        machine: &mut Machine,
+        machine: &mut Machine<'c>,
         code: &'c Code,
         base: usize,
+        around: &[merge::Frame],
     ) -> R<i64> {
+        let bottom = machine.frames.len();
         let mut at = Place {
             code,
             pc: 0,
@@ -58,22 +89,203 @@ impl<'c> Eval<'c> {
             nest: self.nesting,
             steps: self.steps,
             careful: None,
+            bottom,
+            around,
         };
-        loop {
+        let result = loop {
             let exit = match at.careful {
                 None => self.spin::<false>(machine, &mut at),
                 Some(_) => self.spin::<true>(machine, &mut at),
             };
-            match exit {
+            let next = match exit {
                 Exit::Done(cell) => {
                     self.steps = at.steps;
-                    return Ok(cell);
+                    break Ok(cell);
                 }
-                Exit::Block => self.open_block(machine, &mut at)?,
-                Exit::Limit => return Err(self.past_limit(&at)),
-                Exit::Failed => return Err(self.failed(machine, &at)),
+                Exit::Outside => self.instruction(machine, &mut at),
+                Exit::Block => {
+                    let frames = machine.frames.len();
+                    self.with_calls(&machine.frames[bottom..frames], |eval| {
+                        eval.open_block(&mut machine.clock, &mut at)
+                    })
+                }
+                Exit::Limit => {
+                    Err(self.with_calls(&machine.frames[bottom..], |eval| eval.past_limit(&at)))
+                }
+                Exit::Failed => Err(self.with_calls(&machine.frames[bottom..], |eval| {
+                    eval.failed(&machine.cells, &at)
+                })),
+            };
+            if let Err(stop) = next {
+                break Err(stop);
             }
-        }
+        };
+        machine.frames.truncate(bottom);
+        result
+    }
+
+    /// Adds the calls of `frames` to those that a diagnostic names, and
+    /// returns how many there were.
+    fn show_calls(&mut self, frames: &[Frame<'c>]) -> usize {
+        let before = self.calls.len();
+        let shown = &frames[frames.len().saturating_sub(SHOWN_CALLS)..];
+        self.calls.extend(shown.iter().filter_map(|frame| {
+            let Op::Call { call, .. } = *frame.code.ops.get(frame.pc)? else {
+                return None;
+            };
+            let function = frame.code.calls.get(call as usize)?.function;
+            let at = frame.code.infos.get(frame.pc)?.at;
+            Some((Called::Function(function), source(frame.code, at)))
+        }));
+        before
+    }
+
+    /// Runs `work` with the calls of `frames` among those that a diagnostic
+    /// names.
+    fn with_calls<T>(&mut self, frames: &[Frame<'c>], work: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.show_calls(frames);
+        let result = work(self);
+        self.calls.truncate(before);
+        result
+    }
+
+    /// Runs `work`, which is no part of the loop, for the instruction at the
+    /// place and where it stands.
+    fn outside<T>(
+        &mut self,
+        machine: &mut Machine<'c>,
+        at: &mut Place<'c, '_>,
+        work: impl FnOnce(&mut Self, SourceSpan) -> R<T>,
+    ) -> R<T> {
+        let Some(info) = at.info() else {
+            return Err(self.no_end(at));
+        };
+        let nesting = self.nesting;
+        let inside = at.nest.saturating_add(u32::from(info.depth));
+        let place = source(at.code, info.at);
+        let calls = self.show_calls(&machine.frames[at.bottom..]);
+        self.steps = at.steps;
+        self.nesting = inside;
+        // What runs inside takes the storage above this window.
+        self.machine = std::mem::take(machine);
+        self.machine.top = at.base + WINDOW;
+        let result = work(self, place);
+        *machine = std::mem::take(&mut self.machine);
+        self.calls.truncate(calls);
+        // An expression past the depth limit does not leave its level.
+        self.nesting = nesting + self.nesting.saturating_sub(inside);
+        at.steps = self.steps;
+        result
+    }
+
+    /// Runs the instruction at the place with the functions of the walk.
+    #[inline(never)]
+    fn instruction(&mut self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> R<()> {
+        let code = at.code;
+        let cell = |machine: &Machine<'c>, reg: usize| {
+            let cell = machine.cells.get(at.base + reg);
+            cell.copied().unwrap_or_default()
+        };
+        let Some(&op) = code.ops.get(at.pc) else {
+            return Err(self.no_end(at));
+        };
+        let (dst, kind, value) = match op {
+            Op::Global(dst, kind, g) => {
+                let around = match machine.frames.len() == at.bottom {
+                    true => at.around,
+                    false => &[],
+                };
+                let value = self.outside(machine, at, |eval, place| {
+                    eval.global(GlobalId::new(g as usize), place, around)
+                })?;
+                (dst, kind, value)
+            }
+            Op::Refine(reg, refined) => {
+                let Some(&(ty, kind)) = code.refined.get(refined as usize) else {
+                    return Err(self.no_end(at));
+                };
+                let value = kind.value(cell(machine, usize::from(reg)));
+                self.outside(machine, at, |eval, place| eval.refine(ty, &value, place))?;
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Default(dst, default) => {
+                let Some(&DefaultOf { unit, node, kind }) = code.defaults.get(default as usize)
+                else {
+                    return Err(self.no_end(at));
+                };
+                let value = self.outside(machine, at, |eval, _| {
+                    let e = eval.expr_at(unit, node)?;
+                    let cx = Cx {
+                        unit,
+                        file: eval.unit_file(unit),
+                        env: Env::default(),
+                        frames: &[],
+                    };
+                    eval.unit(&cx, e)
+                })?;
+                (dst, kind, value)
+            }
+            Op::Unchecked(g) => {
+                let g = GlobalId::new(g as usize);
+                self.outside(machine, at, |eval, place| eval.checked_fn(g, place))?;
+                return Err(self.no_end(at));
+            }
+            Op::Call { dst, args, call } => {
+                let Some(call) = code.calls.get(call as usize) else {
+                    return Err(self.no_end(at));
+                };
+                let registers = usize::from(args)..;
+                let args = registers.zip(&call.args);
+                let args = args.map(|(reg, kind)| kind.value(cell(machine, reg)));
+                let args = args.collect();
+                let value = self.outside(machine, at, |eval, place| {
+                    eval.call_global(call.function, args, place)
+                })?;
+                (dst, call.result, value)
+            }
+            Op::ReturnRefined(reg) => {
+                let value = code.result.value(cell(machine, usize::from(reg)));
+                let body = source(code, code.span);
+                let Some(frame) = machine.frames.pop() else {
+                    return Err(self.no_end(at));
+                };
+                at.go_back(frame);
+                // The check belongs to the call, which waits for it.
+                at.pc = frame.pc;
+                let (dst, function) = match frame.code.ops.get(frame.pc) {
+                    Some(&Op::Call { dst, call, .. }) => (dst, frame.code.calls.get(call as usize)),
+                    _ => return Err(self.no_end(at)),
+                };
+                let ty =
+                    function.and_then(|call| match &self.c.globals[call.function.index()].kind {
+                        GlobalKind::Fn(sig) => Some(sig.ret),
+                        GlobalKind::Let(_) => None,
+                    });
+                let Some(ty) = ty else {
+                    return Err(self.no_end(at));
+                };
+                self.outside(machine, at, |eval, place| {
+                    let checked = eval.refine(ty, &value, body);
+                    checked.map_err(|stop| in_call(stop, place))
+                })?;
+                (dst, code.result, value)
+            }
+            _ => return Err(self.no_end(at)),
+        };
+        let slot = machine.cells.get_mut(at.base + usize::from(dst));
+        let (Some(slot), Some(value)) = (slot, kind.cell(&value)) else {
+            return Err(self.no_end(at));
+        };
+        *slot = value;
+        at.pc += 1;
+        Ok(())
+    }
+
+    /// Returns the error for code that the compiler does not write.
+    fn no_end(&self, at: &Place<'c, '_>) -> Stop {
+        let span = at.info().map_or(at.code.span, |info| info.at);
+        self.bug(at.code.file, span, "an instruction cannot run")
     }
 
     /// Runs instructions until one needs more than registers.
@@ -81,150 +293,220 @@ impl<'c> Eval<'c> {
     /// The careful form counts each entry of a block just before the
     /// instruction that comes after it, so that a limit strikes at the entry
     /// and what comes before the entry happens first.
-    fn spin<const CAREFUL: bool>(&self, machine: &mut Machine, at: &mut Place<'c>) -> Exit {
+    fn spin<const CAREFUL: bool>(&self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> Exit {
         let cancel = self.cancel.as_deref().unwrap_or(&NEVER);
         let limit = match self.deadline {
             Some(_) => self.limits.steps.min(machine.clock),
             None => self.limits.steps,
         };
-        let ops = at.code.ops.as_slice();
-        let window = machine.cells.get_mut(at.base..at.base + WINDOW);
-        let Some(r) = window.and_then(|w| <&mut [i64; WINDOW]>::try_from(w).ok()) else {
-            return Exit::Failed;
-        };
-        let (mut pc, mut steps) = (at.pc, at.steps);
-        macro_rules! r {
-            ($reg:expr) => {
-                r[usize::from($reg)]
+        let mut steps = at.steps;
+        'frame: loop {
+            let end = at.base + WINDOW;
+            if machine.cells.len() < end {
+                // Twice the size, so that deep calls seldom grow the stack.
+                machine.cells.resize(end * 2, 0);
+            }
+            let window = machine.cells.get_mut(at.base..end);
+            let Some(r) = window.and_then(|w| <&mut [i64; WINDOW]>::try_from(w).ok()) else {
+                return Exit::Failed;
             };
-        }
-        macro_rules! set {
-            ($dst:expr, $value:expr) => {
-                match $value {
-                    Some(value) => r!($dst) = value,
-                    None => break Exit::Failed,
-                }
-            };
-        }
-        macro_rules! set_float {
-            ($dst:expr, $value:expr) => {{
-                let value: f64 = $value;
-                if !value.is_finite() {
+            let (code, nest) = (at.code, at.nest);
+            let ops = code.ops.as_slice();
+            let mut pc = at.pc;
+            macro_rules! r {
+                ($reg:expr) => {
+                    r[usize::from($reg)]
+                };
+            }
+            macro_rules! set {
+                ($dst:expr, $value:expr) => {
+                    match $value {
+                        Some(value) => r!($dst) = value,
+                        None => break Exit::Failed,
+                    }
+                };
+            }
+            macro_rules! set_float {
+                ($dst:expr, $value:expr) => {{
+                    let value: f64 = $value;
+                    if !value.is_finite() {
+                        break Exit::Failed;
+                    }
+                    r!($dst) = float_cell(value);
+                }};
+            }
+            let exit = loop {
+                let Some(&op) = ops.get(pc) else {
                     break Exit::Failed;
+                };
+                if CAREFUL {
+                    at.pc = pc;
+                    at.steps = steps;
+                    if !self.count_entries(at) {
+                        return Exit::Limit;
+                    }
+                    steps = at.steps;
                 }
-                r!($dst) = float_cell(value);
-            }};
-        }
-        let exit = loop {
-            let Some(&op) = ops.get(pc) else {
-                break Exit::Failed;
+                match op {
+                    Op::Charge { steps: n, depth } => {
+                        let next = steps.saturating_add(u64::from(n));
+                        if CAREFUL
+                            || next > limit
+                            || nest.saturating_add(u32::from(depth)) > self.depth
+                            || cancel.load(Ordering::Relaxed)
+                        {
+                            break Exit::Block;
+                        }
+                        steps = next;
+                    }
+                    Op::Load(dst, k) => r!(dst) = i64::from(k),
+                    Op::Const(dst, index) => set!(dst, code.consts.get(index as usize).copied()),
+                    Op::Move(dst, a) => r!(dst) = r!(a),
+                    Op::Add(dst, a, b) => set!(dst, r!(a).checked_add(r!(b))),
+                    Op::Sub(dst, a, b) => set!(dst, r!(a).checked_sub(r!(b))),
+                    Op::Mul(dst, a, b) => set!(dst, r!(a).checked_mul(r!(b))),
+                    Op::Div(dst, a, b) => {
+                        set!(dst, divide(r!(a), r!(b), code.edition.floors_division()));
+                    }
+                    Op::Rem(dst, a, b) => {
+                        let by = r!(b);
+                        set!(dst, (by != 0).then(|| r!(a).wrapping_rem(by)));
+                    }
+                    Op::AddK(dst, a, k) => set!(dst, r!(a).checked_add(i64::from(k))),
+                    Op::SubK(dst, a, k) => set!(dst, r!(a).checked_sub(i64::from(k))),
+                    Op::MulK(dst, a, k) => set!(dst, r!(a).checked_mul(i64::from(k))),
+                    Op::RemK(dst, a, k) => {
+                        set!(dst, (k != 0).then(|| r!(a).wrapping_rem(i64::from(k))));
+                    }
+                    Op::Neg(dst, a) => set!(dst, r!(a).checked_neg()),
+                    Op::AddFloat(dst, a, b) => {
+                        set_float!(dst, cell_float(r!(a)) + cell_float(r!(b)));
+                    }
+                    Op::SubFloat(dst, a, b) => {
+                        set_float!(dst, cell_float(r!(a)) - cell_float(r!(b)));
+                    }
+                    Op::MulFloat(dst, a, b) => {
+                        set_float!(dst, cell_float(r!(a)) * cell_float(r!(b)));
+                    }
+                    Op::DivFloat(dst, a, b) => {
+                        set_float!(dst, cell_float(r!(a)) / cell_float(r!(b)));
+                    }
+                    Op::NegFloat(dst, a) => r!(dst) = float_cell(-cell_float(r!(a))),
+                    Op::Jump { to } => {
+                        pc = to as usize;
+                        continue;
+                    }
+                    Op::JumpInt { test, a, b, to } => {
+                        if holds(test, r!(a).cmp(&r!(b))) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JumpFloat { test, a, b, to } => {
+                        let order = cell_float(r!(a)).partial_cmp(&cell_float(r!(b)));
+                        if holds(test, order.unwrap_or(std::cmp::Ordering::Equal)) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JumpLtK { a, k, to } => {
+                        if r!(a) < i64::from(k) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JumpGeK { a, k, to } => {
+                        if r!(a) >= i64::from(k) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JumpEqK { a, k, to } => {
+                        if r!(a) == i64::from(k) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::JumpNeK { a, k, to } => {
+                        if r!(a) != i64::from(k) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::Global(dst, kind, g) => {
+                        // Reading a value again costs nothing, and only the
+                        // records of a preparation note it.
+                        let value = match self.globals.get(g as usize) {
+                            Some(GlobalSlot::Ready(value)) if self.records.is_empty() => {
+                                kind.cell(value)
+                            }
+                            _ => None,
+                        };
+                        match value {
+                            Some(value) => r!(dst) = value,
+                            None => break Exit::Outside,
+                        }
+                    }
+                    Op::Call { args, call, .. } => {
+                        let Some(call) = code.calls.get(call as usize) else {
+                            break Exit::Failed;
+                        };
+                        let Some(callee) = self.c.cells.compiled(call.function) else {
+                            break Exit::Outside;
+                        };
+                        let base = at.base;
+                        machine.frames.push(Frame {
+                            code,
+                            pc,
+                            base,
+                            nest,
+                        });
+                        at.code = callee;
+                        at.pc = 0;
+                        at.base = base + usize::from(args);
+                        at.nest = nest.saturating_add(u32::from(call.depth));
+                        if CAREFUL {
+                            at.careful = Some(COUNTED);
+                        }
+                        continue 'frame;
+                    }
+                    Op::Return(a) => {
+                        let value = r!(a);
+                        if machine.frames.len() == at.bottom {
+                            break Exit::Done(value);
+                        }
+                        let Some(frame) = machine.frames.pop() else {
+                            break Exit::Failed;
+                        };
+                        at.go_back(frame);
+                        let Some(&Op::Call { dst, .. }) = frame.code.ops.get(frame.pc) else {
+                            break Exit::Failed;
+                        };
+                        match machine.cells.get_mut(frame.base + usize::from(dst)) {
+                            Some(slot) => *slot = value,
+                            None => break Exit::Failed,
+                        }
+                        continue 'frame;
+                    }
+                    Op::ReturnRefined(a) => {
+                        if machine.frames.len() == at.bottom {
+                            break Exit::Done(r!(a));
+                        }
+                        break Exit::Outside;
+                    }
+                    Op::Refine(..) | Op::Default(..) | Op::Unchecked(_) => break Exit::Outside,
+                }
+                pc += 1;
             };
-            if CAREFUL {
-                at.pc = pc;
-                at.steps = steps;
-                if !self.count_entries(at) {
-                    return Exit::Limit;
-                }
-                steps = at.steps;
-            }
-            match op {
-                Op::Charge { steps: n, depth } => {
-                    let next = steps.saturating_add(u64::from(n));
-                    if CAREFUL
-                        || next > limit
-                        || at.nest.saturating_add(u32::from(depth)) > self.depth
-                        || cancel.load(Ordering::Relaxed)
-                    {
-                        break Exit::Block;
-                    }
-                    steps = next;
-                }
-                Op::Load(dst, k) => r!(dst) = i64::from(k),
-                Op::Const(dst, index) => set!(dst, at.code.consts.get(index as usize).copied()),
-                Op::Move(dst, a) => r!(dst) = r!(a),
-                Op::Add(dst, a, b) => set!(dst, r!(a).checked_add(r!(b))),
-                Op::Sub(dst, a, b) => set!(dst, r!(a).checked_sub(r!(b))),
-                Op::Mul(dst, a, b) => set!(dst, r!(a).checked_mul(r!(b))),
-                Op::Div(dst, a, b) => {
-                    set!(dst, divide(r!(a), r!(b), at.code.edition.floors_division()));
-                }
-                Op::Rem(dst, a, b) => {
-                    let by = r!(b);
-                    set!(dst, (by != 0).then(|| r!(a).wrapping_rem(by)));
-                }
-                Op::AddK(dst, a, k) => set!(dst, r!(a).checked_add(i64::from(k))),
-                Op::SubK(dst, a, k) => set!(dst, r!(a).checked_sub(i64::from(k))),
-                Op::MulK(dst, a, k) => set!(dst, r!(a).checked_mul(i64::from(k))),
-                Op::RemK(dst, a, k) => {
-                    set!(dst, (k != 0).then(|| r!(a).wrapping_rem(i64::from(k))));
-                }
-                Op::Neg(dst, a) => set!(dst, r!(a).checked_neg()),
-                Op::AddFloat(dst, a, b) => {
-                    set_float!(dst, cell_float(r!(a)) + cell_float(r!(b)));
-                }
-                Op::SubFloat(dst, a, b) => {
-                    set_float!(dst, cell_float(r!(a)) - cell_float(r!(b)));
-                }
-                Op::MulFloat(dst, a, b) => {
-                    set_float!(dst, cell_float(r!(a)) * cell_float(r!(b)));
-                }
-                Op::DivFloat(dst, a, b) => {
-                    set_float!(dst, cell_float(r!(a)) / cell_float(r!(b)));
-                }
-                Op::NegFloat(dst, a) => r!(dst) = float_cell(-cell_float(r!(a))),
-                Op::Jump { to } => {
-                    pc = to as usize;
-                    continue;
-                }
-                Op::JumpInt { test, a, b, to } => {
-                    if holds(test, r!(a).cmp(&r!(b))) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::JumpFloat { test, a, b, to } => {
-                    let order = cell_float(r!(a)).partial_cmp(&cell_float(r!(b)));
-                    if holds(test, order.unwrap_or(std::cmp::Ordering::Equal)) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::JumpLtK { a, k, to } => {
-                    if r!(a) < i64::from(k) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::JumpGeK { a, k, to } => {
-                    if r!(a) >= i64::from(k) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::JumpEqK { a, k, to } => {
-                    if r!(a) == i64::from(k) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::JumpNeK { a, k, to } => {
-                    if r!(a) != i64::from(k) {
-                        pc = to as usize;
-                        continue;
-                    }
-                }
-                Op::Return(a) => break Exit::Done(r!(a)),
-            }
-            pc += 1;
-        };
-        at.pc = pc;
-        at.steps = steps;
-        exit
+            at.pc = pc;
+            at.steps = steps;
+            return exit;
+        }
     }
 
     /// Counts the entries of the careful block that come before the
     /// instruction at the place. Returns whether they all fit the limits.
-    fn count_entries(&self, at: &mut Place<'c>) -> bool {
+    fn count_entries(&self, at: &mut Place<'c, '_>) -> bool {
         let (Some((block, counted)), Some(info)) = (&mut at.careful, at.code.infos.get(at.pc))
         else {
             return true;
@@ -255,11 +537,11 @@ impl<'c> Eval<'c> {
     /// loop count its entries one by one when they do not all fit.
     #[cold]
     #[inline(never)]
-    fn open_block(&mut self, machine: &mut Machine, at: &mut Place<'c>) -> R<()> {
+    fn open_block(&mut self, clock: &mut u64, at: &mut Place<'c, '_>) -> R<()> {
         let (Some(&Op::Charge { steps, depth }), Some(info)) =
             (at.code.ops.get(at.pc), at.code.infos.get(at.pc))
         else {
-            return Err(self.failed(machine, at));
+            return Err(self.no_end(at));
         };
         self.steps = at.steps;
         let place = source(at.code, info.at);
@@ -270,9 +552,9 @@ impl<'c> Eval<'c> {
         {
             self.check_cancelled(place)?;
         }
-        if self.deadline.is_some() && at.steps >= machine.clock {
+        if self.deadline.is_some() && at.steps >= *clock {
             self.check_cancelled(place)?;
-            machine.clock = at.steps.saturating_add(CLOCK_STEPS);
+            *clock = at.steps.saturating_add(CLOCK_STEPS);
         }
         let next = at.steps.saturating_add(u64::from(steps));
         let fits =
@@ -291,7 +573,7 @@ impl<'c> Eval<'c> {
     /// Returns the failure of the entry that the careful block counts next.
     #[cold]
     #[inline(never)]
-    fn past_limit(&mut self, at: &Place<'c>) -> Stop {
+    fn past_limit(&mut self, at: &Place<'c, '_>) -> Stop {
         self.steps = at.steps;
         let entry = at
             .careful
@@ -326,11 +608,10 @@ impl<'c> Eval<'c> {
     /// the steps of the expressions that did not run.
     #[cold]
     #[inline(never)]
-    fn failed(&mut self, machine: &Machine, at: &Place<'c>) -> Stop {
+    fn failed(&mut self, cells: &[i64], at: &Place<'c, '_>) -> Stop {
         self.steps = at.steps;
-        let bug = Span { start: 0, end: 0 };
-        let (Some(op), Some(info)) = (at.code.ops.get(at.pc), at.code.infos.get(at.pc)) else {
-            return self.bug(at.code.file, bug, "the code of a unit has no end");
+        let (Some(op), Some(info)) = (at.code.ops.get(at.pc), at.info()) else {
+            return self.no_end(at);
         };
         if at.careful.is_none() && info.block != NO_BLOCK {
             let after = at.code.block(info.block).len() - usize::from(info.before);
@@ -338,11 +619,11 @@ impl<'c> Eval<'c> {
         }
         let place = source(at.code, info.at);
         let int = |reg: u8| {
-            let cell = machine.cells.get(at.base + usize::from(reg));
+            let cell = cells.get(at.base + usize::from(reg));
             Val::Int(cell.copied().unwrap_or_default())
         };
         let float = |reg: u8| {
-            let cell = machine.cells.get(at.base + usize::from(reg));
+            let cell = cells.get(at.base + usize::from(reg));
             Val::Float(cell_float(cell.copied().unwrap_or_default()))
         };
         let (operator, a, b) = match *op {
@@ -364,7 +645,7 @@ impl<'c> Eval<'c> {
                     Ok(_) => self.bug(at.code.file, info.at, "a negation does not fail"),
                 };
             }
-            _ => return self.bug(at.code.file, info.at, "an instruction cannot run"),
+            _ => return self.no_end(at),
         };
         match self.arithmetic(operator, &a, &b, place, at.code.edition) {
             Err(stop) => stop,

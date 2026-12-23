@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::val::Val;
 use crate::check::FileId;
-use crate::check::model::LocalId;
+use crate::check::model::{LocalId, UnitId};
+use crate::check::types::{GlobalId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
 
@@ -131,8 +132,27 @@ pub(super) enum Op {
         k: i16,
         to: u32,
     },
+    /// Reads a top-level `let`, by its identifier, which can evaluate it.
+    Global(Reg, Kind, u32),
+    /// Checks a register against a type with a refinement.
+    Refine(Reg, u32),
+    /// Evaluates the default of a parameter.
+    Default(Reg, u32),
+    /// Stops at the call of a function whose body the checker left unchecked,
+    /// by its identifier.
+    Unchecked(u32),
+    /// Calls a function whose arguments are in the registers from `args` on,
+    /// which become the first ones of its window.
+    Call {
+        dst: Reg,
+        args: Reg,
+        call: u32,
+    },
     /// Ends the unit with the value of a register.
     Return(Reg),
+    /// Does the same in a function whose result type has a refinement, which
+    /// the caller checks.
+    ReturnRefined(Reg),
 }
 
 /// A comparison. The others swap the operands of one of these.
@@ -155,6 +175,26 @@ pub(super) struct Info {
     /// How many entries of the block the walk counts before it does what the
     /// instruction does.
     pub(super) before: u16,
+    /// The nesting of the expression inside the frame.
+    pub(super) depth: u16,
+}
+
+/// A call of a named function.
+#[derive(Debug)]
+pub(super) struct Call {
+    pub(super) function: GlobalId,
+    pub(super) args: Vec<Kind>,
+    pub(super) result: Kind,
+    /// The nesting of the call inside the frame.
+    pub(super) depth: u16,
+}
+
+/// The default of a parameter.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DefaultOf {
+    pub(super) unit: UnitId,
+    pub(super) node: usize,
+    pub(super) kind: Kind,
 }
 
 /// The block of an instruction that has none.
@@ -186,11 +226,17 @@ pub(crate) struct Code {
     pub(super) blocks: Vec<Block>,
     pub(super) entries: Vec<Entry>,
     pub(super) consts: Vec<i64>,
+    pub(super) calls: Vec<Call>,
+    pub(super) defaults: Vec<DefaultOf>,
+    /// The types that [`Op::Refine`] checks, with the kind of the register.
+    pub(super) refined: Vec<(TypeId, Kind)>,
     /// The locals that the first registers hold when the unit starts. A
     /// parameter that no register can hold has no kind, and the unit does
     /// not read it.
     pub(super) inputs: Vec<(LocalId, Option<Kind>)>,
     pub(super) result: Kind,
+    /// The place of the whole unit.
+    pub(super) span: Span,
     pub(super) file: FileId,
     pub(super) edition: Edition,
 }
@@ -268,11 +314,29 @@ type Nodes = OnceLock<Box<[Chunk]>>;
 /// are such units.
 #[derive(Debug, Default)]
 pub(crate) struct Cells {
+    /// One cell for each top-level declaration, for the bodies of functions.
+    functions: OnceLock<Box<[Cell]>>,
     /// For each unit of the checker, the chunks of its nodes.
     units: OnceLock<Box<[Nodes]>>,
 }
 
+fn empty<T: Default>(len: usize) -> Box<[T]> {
+    (0..len).map(|_| T::default()).collect()
+}
+
 impl Cells {
+    /// Returns the cell of the body of the function `g` out of `globals`
+    /// declarations.
+    pub(super) fn function(&self, g: GlobalId, globals: usize) -> Option<&Cell> {
+        self.functions.get_or_init(|| empty(globals)).get(g.index())
+    }
+
+    /// Returns the code of the body of `g` when there is one.
+    pub(super) fn compiled(&self, g: GlobalId) -> Option<&Code> {
+        let cell = self.functions.get()?.get(g.index())?;
+        cell.code.get()?.as_deref()
+    }
+
     /// Returns the cell of the node `node` of the unit `unit` out of
     /// `units`, which has `nodes` nodes.
     pub(super) fn node(
@@ -280,9 +344,6 @@ impl Cells {
         (unit, units): (usize, usize),
         (node, nodes): (usize, usize),
     ) -> Option<&Cell> {
-        fn empty<T: Default>(len: usize) -> Box<[T]> {
-            (0..len).map(|_| T::default()).collect()
-        }
         self.units
             .get_or_init(|| empty(units))
             .get(unit)?

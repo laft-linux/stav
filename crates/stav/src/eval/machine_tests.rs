@@ -215,6 +215,98 @@ fn a_late_binding_is_evaluated_for_each_read() {
     );
 }
 
+#[test]
+fn calls_keep_their_labels_and_their_depth() {
+    runs(
+        "fn half(x: Int) -> Int = 100 / x\nfn g(x: Int) -> Int = 1 + half(x - 1)\n\
+         fn f(a: Int) -> Int = (g(a) * 2) + g(a - 1)",
+        &["[1]", "[2]", "[5]"],
+    );
+    runs(
+        "fn f(n: Int) -> Int = if n < 2 { 10 / n } else { f(n - 1) + f(n - 2) }",
+        &["[1]", "[3]", "[6]", "[0]"],
+    );
+    runs(
+        "fn odd(n: Int) -> Bool = if n == 0 { false } else { even(n - 1) }\n\
+         fn even(n: Int) -> Bool = n == 0 || odd(n - 1)\n\
+         fn f(a: Int) -> Bool = !even(a)",
+        &["[0]", "[13]", "[1200]"],
+    );
+}
+
+#[test]
+fn arguments_are_evaluated_in_the_order_of_the_parameters() {
+    runs(
+        "fn g(a: Int, b: Int, c: Int) -> Int = a - b * c\n\
+         fn f(a: Int) -> Int = g(c = 1 / a, a = 1 / (a - 1), b = 1 / (a - 2)) + \
+         g(g(a, a, a), g(1, a, 2), -a)",
+        &["[0]", "[1]", "[2]", "[3]"],
+    );
+}
+
+#[test]
+fn refinements_hold_for_arguments_results_and_bindings() {
+    let types = "type Low = Int where ..10\ntype Even = Int where even\n\
+                 fn even(n: Int) -> Bool = n % 2 == 0\n";
+    let calls = &["[1]", "[2]", "[3]", "[8]", "[9]", "[10]"];
+    for ty in ["Low", "Even", "Int where 0..=8 && even"] {
+        for body in [
+            format!(
+                "fn g(x: {ty}, y: Int) -> Int = x + y\nfn f(a: Int) -> Int = 1 + g(a, 1 / (a - 9))"
+            ),
+            format!("fn g(x: Int) -> {ty} = x + 1\nfn f(a: Int) -> Int = g(a) + g(g(a))"),
+            format!("fn f(a: Int) -> {ty} = let x: {ty} = a + 2 in x - 1"),
+            format!("fn g(x: {ty}) -> {ty} = x\nfn f(a: {ty}) -> {ty} = g(g(a))"),
+        ] {
+            runs(&format!("{types}{body}"), calls);
+        }
+    }
+}
+
+#[test]
+fn defaults_run_for_each_call() {
+    runs(
+        "fn low(a: Int, by: Int where 1.. = 10 / 5) -> Int = a % by\n\
+         fn g(a: Int, b: Int = low(7) + 1, c: Int where 5.. = 4) -> Int = a * b + c\n\
+         fn f(a: Int) -> Int = low(a) + (if a > 2 { g(a) } else { g(a, c = 5) })",
+        &["[1]", "[3]"],
+    );
+}
+
+#[test]
+fn top_level_bindings_are_read_where_the_walk_reads_them() {
+    runs(
+        "let base = 40 + 2\nlet rate = 0.5\nlet on: Bool = base > 7\n\
+         fn f(a: Int) -> Int = if on && rate < 1.0 { base / a + base } else { 0 }",
+        &["[0]", "[5]"],
+    );
+    same(
+        "struct Root { a: Int = 1, b: Int = 0 }\nlet n = self.a + 1\nfn f(x: Int) -> Int = x * 3\n\
+         a = 4\nb = f(n) + n\n",
+    );
+}
+
+#[test]
+fn a_function_that_the_machine_cannot_run_is_walked_from_it() {
+    runs(
+        "fn size(n: Int) -> Int = len(\"n#{10 / n}\") + g(n)\nfn g(n: Int) -> Int = 6 / (n - 2)\n\
+         fn f(a: Int) -> Int = 1 + size(a) * 2",
+        &["[0]", "[2]", "[4]"],
+    );
+}
+
+#[test]
+fn a_call_of_an_unchecked_function_stops_before_its_arguments() {
+    let text = "#! opaque System.package\n\
+                struct System { package: Int = 1, n: Int = 0 }\n\
+                struct Root { system: System, n: Int = 0 }\n\
+                fn secret(x: Int, s: System) -> Int = x + s.package\n\
+                fn low(x: Int) -> Int = secret(1 / x, System { n = 1 })\n\
+                fn f(a: Int) -> Int = 1 + low(a - 1)\n\
+                system.n = 2\nn = f(1)\n";
+    assert!(same(text) > 0);
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {
@@ -240,6 +332,7 @@ fn number(depth: u32) -> BoxedStrategy<String> {
         2 => (truth(depth - 1), inner(), inner())
             .prop_map(|(c, a, b)| format!("(if {c} {{ {a} }} else {{ {b} }})")),
         2 => (inner(), inner()).prop_map(|(x, y)| format!("(let a = {x}, b = a + 1 in {y})")),
+        2 => (inner(), inner()).prop_map(|(a, b)| format!("g({a}, {b})")),
     ]
     .boxed()
 }
@@ -284,7 +377,8 @@ proptest! {
     ) {
         let args = [format!("[{a}, {b}, {c}]")];
         let args = args.each_ref().map(String::as_str);
-        runs(&format!("fn f(a: Int, b: Int, c: Bool) -> Int = {number}"), &args);
-        runs(&format!("fn f(a: Int, b: Int, c: Bool) -> Bool = {truth}"), &args);
+        let g = "fn g(a: Int, b: Int where ..40) -> Int where -90.. = if a > b { a - b } else { b / a }\n";
+        runs(&format!("{g}fn f(a: Int, b: Int, c: Bool) -> Int = {number}"), &args);
+        runs(&format!("{g}fn f(a: Int, b: Int, c: Bool) -> Bool = {truth}"), &args);
     }
 }

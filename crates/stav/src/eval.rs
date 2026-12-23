@@ -1185,6 +1185,16 @@ impl Spent {
     }
 }
 
+/// How many calls, innermost first, a diagnostic names.
+const SHOWN_CALLS: usize = 8;
+
+/// What a call being evaluated runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Called {
+    Function(GlobalId),
+    Lambda,
+}
+
 /// The state of one evaluation.
 pub(crate) struct Eval<'c> {
     pub(crate) c: &'c Checked,
@@ -1206,9 +1216,9 @@ pub(crate) struct Eval<'c> {
     pub(crate) deadline: Option<std::time::Instant>,
     /// The cancellation flag of the call, when the host gave a token.
     pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// The calls being evaluated, innermost last, with the name of the
-    /// function and the place of the call.
-    pub(crate) calls: Vec<(String, SourceSpan)>,
+    /// The calls being evaluated, innermost last, with the function and the
+    /// place of the call.
+    pub(crate) calls: Vec<(Called, SourceSpan)>,
     file_units: BTreeMap<FileId, UnitId>,
     pub(crate) globals: Vec<GlobalSlot>,
     pub(crate) caches: merge::Caches,
@@ -1248,7 +1258,7 @@ pub(crate) struct Eval<'c> {
     pub(crate) selection: Selection,
     /// The state of a validation, or none in an evaluation.
     pub(crate) validation: Option<Validation>,
-    machine: machine::Machine,
+    machine: machine::Machine<'c>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
     /// Whether every unit is compiled at its first run, or none ever, for the
@@ -1388,7 +1398,11 @@ impl<'c> Eval<'c> {
     /// it as labels.
     pub(crate) fn stop(&self, at: SourceSpan, diagnostic: Diagnostic) -> Stop {
         let mut diagnostic = diagnostic;
-        for (name, site) in self.calls.iter().rev().take(8) {
+        for (called, site) in self.calls.iter().rev().take(SHOWN_CALLS) {
+            let name = match called {
+                Called::Function(g) => self.c.globals[g.index()].name.as_str(),
+                Called::Lambda => "fn",
+            };
             diagnostic = diagnostic.with_label(
                 Some(site.file),
                 site.span,

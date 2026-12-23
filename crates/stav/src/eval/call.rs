@@ -10,7 +10,7 @@ use super::env::{Env, Slot, bind};
 use super::expr::Cx;
 use super::merge::Frame;
 use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
-use super::{Eval, R, grow};
+use super::{Called, Eval, R, grow};
 use crate::ast;
 use crate::check::FileId;
 use crate::check::decls::GlobalKind;
@@ -482,7 +482,7 @@ impl<'c> Eval<'c> {
 
     /// Stops with `E0619` when the body of the function `g`, called at
     /// `at`, reads an opaque field.
-    fn checked_fn(&self, g: GlobalId, at: SourceSpan) -> R<()> {
+    pub(super) fn checked_fn(&self, g: GlobalId, at: SourceSpan) -> R<()> {
         let Some(read) = self.unchecked_fn(g) else {
             return Ok(());
         };
@@ -668,32 +668,21 @@ impl<'c> Eval<'c> {
         let GlobalKind::Fn(sig) = &global.kind else {
             return Err(self.bug(at.file, at.span, "a called declaration is not a function"));
         };
-        let file = global.file;
-        let Some(unit) = self.file_unit(file) else {
-            return Err(self.bug(at.file, at.span, "a function has no unit"));
-        };
-        let body = self
-            .tree(file)
-            .node(global.node)
-            .and_then(ast::FnDecl::cast)
-            .and_then(ast::FnDecl::body);
-        let Some(body) = body else {
-            return Err(self.bug(at.file, at.span, "a function has no body"));
-        };
-        self.calls.push((global.name.clone(), at));
-        let mut cx = Cx {
-            unit,
-            file,
-            env: Env::default(),
-            frames: &[],
-        };
-        let result = match self.function_unit(&cx, body, &sig.binds, &args) {
+        self.calls.push((Called::Function(g), at));
+        let (result, body_at) = match self.function_unit(g, &args) {
             Some(result) => result,
             None => {
+                let (mut cx, body) = match self.function_body(g) {
+                    Ok(found) => found,
+                    Err(stop) => {
+                        self.calls.pop();
+                        return Err(stop);
+                    }
+                };
                 for (&id, value) in sig.binds.iter().zip(args) {
                     cx.env = bind(&cx.env, id, Slot::Ready(value));
                 }
-                self.expr(&cx, body)
+                (self.expr(&cx, body), cx.at(body.syntax().span()))
             }
         };
         self.calls.pop();
@@ -702,9 +691,33 @@ impl<'c> Eval<'c> {
             Err(Stop::Return(value)) => value,
             Err(stop) => return Err(stop),
         };
-        self.refine(sig.ret, &value, cx.at(body.syntax().span()))
+        self.refine(sig.ret, &value, body_at)
             .map_err(|stop| in_call(stop, at))?;
         Ok(value)
+    }
+
+    /// Returns the body of the function `g`, with a context without bindings.
+    pub(super) fn function_body(&self, g: GlobalId) -> R<(Cx<'static>, ast::Expr<'c>)> {
+        let global = &self.c.globals[g.index()];
+        let (file, at) = (global.file, global.span);
+        let Some(unit) = self.file_unit(file) else {
+            return Err(self.bug(file, at, "a function has no unit"));
+        };
+        let body = self
+            .tree(file)
+            .node(global.node)
+            .and_then(ast::FnDecl::cast)
+            .and_then(ast::FnDecl::body);
+        let Some(body) = body else {
+            return Err(self.bug(file, at, "a function has no body"));
+        };
+        let cx = Cx {
+            unit,
+            file,
+            env: Env::default(),
+            frames: &[],
+        };
+        Ok((cx, body))
     }
 
     /// Returns the type that the expression `node` was checked to have.
@@ -858,7 +871,7 @@ impl<'c> Eval<'c> {
                     self.refine_argument(through, i, ty, &value, at)?;
                     inner = bind(&inner, id, Slot::Ready(value));
                 }
-                self.calls.push(("fn".to_owned(), at));
+                self.calls.push((Called::Lambda, at));
                 let cx = Cx {
                     unit: *unit,
                     file,
@@ -1158,7 +1171,7 @@ impl<'c> Eval<'c> {
 }
 
 /// Adds to the stop of a check of a result the call that produced it.
-fn in_call(mut stop: Stop, call: SourceSpan) -> Stop {
+pub(super) fn in_call(mut stop: Stop, call: SourceSpan) -> Stop {
     if let Stop::Stop(stop) = &mut stop {
         stop.diagnostic.labels.push(Label {
             file: Some(call.file),

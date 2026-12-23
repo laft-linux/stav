@@ -9,11 +9,13 @@
 use super::super::Eval;
 use super::super::expr::Cx;
 use super::code::{
-    BLOCK, Block, Code, Entry, Info, Kind, NO_BLOCK, Op, Reg, Test, WINDOW, float_cell,
+    BLOCK, Block, Call, Code, DefaultOf, Entry, Info, Kind, NO_BLOCK, Op, Reg, Test, WINDOW,
+    float_cell,
 };
 use crate::ast::{self, BinaryOp, Expr, LiteralKind, UnaryOp};
-use crate::check::model::{Fact, LetFact, LocalId, Meaning, UnitId};
-use crate::check::types::{Type, TypeId, Types};
+use crate::check::decls::{FnSig, GlobalKind};
+use crate::check::model::{CallFact, Callee, Fact, LetFact, LocalId, Meaning, UnitId};
+use crate::check::types::{GlobalId, Type, TypeId, Types};
 use crate::lexer::{parse_float, parse_int};
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
@@ -36,8 +38,8 @@ type C<T> = Result<T, Refusal>;
 pub(super) enum Inputs<'a> {
     /// In its environment, whose locals it reads as it needs them.
     Free,
-    /// They are the parameters of a function.
-    Params(&'a [LocalId]),
+    /// They are the parameters of this function, whose body is the unit.
+    Function(&'a FnSig),
 }
 
 /// Returns how a register holds a value of the type `ty`, or `None` for a
@@ -87,8 +89,12 @@ pub(super) fn compile<'c>(
             blocks: Vec::new(),
             entries: Vec::new(),
             consts: Vec::new(),
+            calls: Vec::new(),
+            defaults: Vec::new(),
+            refined: Vec::new(),
             inputs: Vec::new(),
             result,
+            span: e.syntax().span(),
             file: cx.file,
             edition: e.syntax().edition(),
         },
@@ -103,7 +109,11 @@ pub(super) fn compile<'c>(
     if found != result {
         return Err(Refusal::Unsupported);
     }
-    compiler.emit(Op::Return(reg), e.syntax().span())?;
+    let end = match inputs {
+        Inputs::Function(sig) if compiler.eval.is_refined(sig.ret) => Op::ReturnRefined(reg),
+        _ => Op::Return(reg),
+    };
+    compiler.emit(end, e.syntax().span())?;
     compiler.close();
     Ok(compiler.code)
 }
@@ -111,16 +121,24 @@ pub(super) fn compile<'c>(
 impl<'c> Compiler<'_, 'c> {
     /// Gives a register to every local that the unit reads and does not bind.
     fn inputs(&mut self, root: SyntaxNode<'c>, inputs: &Inputs<'_>) -> C<()> {
-        let free;
-        let ids = match inputs {
-            Inputs::Params(ids) => *ids,
+        let typed: Vec<(LocalId, TypeId)> = match inputs {
+            Inputs::Function(sig) => {
+                // A call in other code expects the declared result.
+                let ret = kind(&self.eval.c.types, sig.ret);
+                if ret.is_some_and(|ret| ret != self.code.result) {
+                    return Err(Refusal::Unsupported);
+                }
+                let types = sig.params.iter().map(|param| param.ty);
+                sig.binds.iter().copied().zip(types).collect()
+            }
             Inputs::Free => {
-                free = self.free(root)?;
-                &free
+                let free = self.free(root)?;
+                let ty = |id| self.eval.local_type(self.unit, id);
+                free.into_iter().map(|id| (id, ty(id))).collect()
             }
         };
-        for &id in ids {
-            let kind = kind(&self.eval.c.types, self.eval.local_type(self.unit, id));
+        for (id, ty) in typed {
+            let kind = kind(&self.eval.c.types, ty);
             let reg = self.register()?;
             self.code.inputs.push((id, kind));
             if let Some(kind) = kind {
@@ -214,7 +232,12 @@ impl<'c> Compiler<'_, 'c> {
             _ => (NO_BLOCK, 0),
         };
         self.code.ops.push(op);
-        self.code.infos.push(Info { at, block, before });
+        self.code.infos.push(Info {
+            at,
+            block,
+            before,
+            depth: self.depth,
+        });
         Ok(())
     }
 
@@ -313,6 +336,15 @@ impl<'c> Compiler<'_, 'c> {
                     c.emit(Op::Move(dst, reg), e.syntax().span())?;
                     Ok(kind)
                 }),
+                (_, Meaning::Global(g)) => self.global(e, *g, ty, dst),
+                _ => Err(Refusal::Unsupported),
+            },
+            Expr::Field(_) => match meaning {
+                Meaning::Global(g) => self.global(e, *g, ty, dst),
+                _ => Err(Refusal::Unsupported),
+            },
+            Expr::Call(_) => match meaning {
+                Meaning::Call(fact) => self.nested(e, |c| c.call(fact, e.syntax().span(), dst)),
                 _ => Err(Refusal::Unsupported),
             },
             Expr::Binary(binary) => match binary.op() {
@@ -441,6 +473,95 @@ impl<'c> Compiler<'_, 'c> {
         Ok(kind)
     }
 
+    /// Compiles a read of a top-level `let`, which has the type `ty`.
+    fn global(&mut self, e: Expr<'c>, g: GlobalId, ty: TypeId, dst: Reg) -> C<Kind> {
+        let kind = kind(&self.eval.c.types, ty).ok_or(Refusal::Unsupported)?;
+        let op = Op::Global(dst, kind, index(g.index())?);
+        self.nested(e, |c| {
+            c.emit(op, e.syntax().span())?;
+            // Evaluating the binding charges on its own.
+            c.close();
+            Ok(kind)
+        })
+    }
+
+    /// Compiles the check of a register against `ty`, when it has a
+    /// refinement.
+    fn refine(&mut self, reg: Reg, kind: Kind, ty: TypeId, at: Span) -> C<()> {
+        if self.eval.is_refined(ty) {
+            self.code.refined.push((ty, kind));
+            let refined = index(self.code.refined.len())? - 1;
+            self.emit(Op::Refine(reg, refined), at)?;
+            self.close();
+        }
+        Ok(())
+    }
+
+    /// Compiles a call of a named function. The arguments are evaluated in
+    /// the order of the parameters, each followed by its refinement.
+    fn call(&mut self, fact: &'c CallFact, at: Span, dst: Reg) -> C<Kind> {
+        let checked = self.eval.c;
+        let Callee::Global(g) = fact.callee else {
+            return Err(Refusal::Unsupported);
+        };
+        let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
+            return Err(Refusal::Unsupported);
+        };
+        let result = kind(&checked.types, sig.ret).ok_or(Refusal::Unsupported)?;
+        if sig.unchecked.is_some() {
+            self.emit(Op::Unchecked(index(g.index())?), at)?;
+            self.close();
+            return Ok(result);
+        }
+        let first = Reg::try_from(self.next).map_err(|_| Refusal::Unsupported)?;
+        let mut args = Vec::with_capacity(sig.params.len());
+        for (i, param) in sig.params.iter().enumerate() {
+            let expected = kind(&checked.types, param.ty).ok_or(Refusal::Unsupported)?;
+            let reg = self.register()?;
+            let place = match (fact.args.get(i).copied().flatten(), param.default) {
+                (Some(node), _) => {
+                    let e = self
+                        .eval
+                        .expr_at(self.unit, node)
+                        .map_err(|_| Refusal::Unsupported)?;
+                    if self.into(e, reg)? != expected {
+                        return Err(Refusal::Unsupported);
+                    }
+                    e.syntax().span()
+                }
+                (None, Some(node)) => {
+                    let file = checked.globals[g.index()].file;
+                    let unit = self.eval.file_unit(file).ok_or(Refusal::Unsupported)?;
+                    let kind = expected;
+                    self.code.defaults.push(DefaultOf { unit, node, kind });
+                    let default = index(self.code.defaults.len())? - 1;
+                    self.emit(Op::Default(reg, default), at)?;
+                    self.close();
+                    at
+                }
+                (None, None) => return Err(Refusal::Unsupported),
+            };
+            self.refine(reg, expected, param.ty, place)?;
+            args.push(expected);
+        }
+        self.code.calls.push(Call {
+            function: g,
+            args,
+            result,
+            depth: self.depth,
+        });
+        let call = index(self.code.calls.len())? - 1;
+        let args = first;
+        self.emit(Op::Call { dst, args, call }, at)?;
+        self.close();
+        if self.eval.is_refined(fact.ret) {
+            // The result was checked for its declared type, so the type that
+            // the call gives it costs one look at a value without parts.
+            self.entry(at, 0)?;
+        }
+        Ok(result)
+    }
+
     fn conditional(&mut self, branch: ast::IfExpr<'c>, dst: Reg) -> C<Kind> {
         let (Some(condition), Some(then), Some(otherwise)) = (
             branch.condition(),
@@ -469,11 +590,11 @@ impl<'c> Compiler<'_, 'c> {
             };
             let value = binding.value().ok_or(Refusal::Unsupported)?;
             let ty = self.eval.local_type(self.unit, *id);
-            if binding.ty().is_some() && self.eval.is_refined(ty) {
-                return Err(Refusal::Unsupported);
-            }
             let reg = self.register()?;
             let found = self.into(value, reg)?;
+            if binding.ty().is_some() {
+                self.refine(reg, found, ty, value.syntax().span())?;
+            }
             if kind(&self.eval.c.types, ty) != Some(found) {
                 return Err(Refusal::Unsupported);
             }

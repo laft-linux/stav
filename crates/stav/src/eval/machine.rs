@@ -22,30 +22,45 @@ mod run;
 pub(crate) use self::code::Cells;
 pub(super) use self::run::divide;
 
-use self::code::{Code, Found, WINDOW};
+use self::code::{Cell, Code, Found, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Slot, lookup};
 use super::expr::Cx;
 use super::val::Val;
 use super::{Eval, R, grow};
 use crate::ast::Expr;
-use crate::check::model::LocalId;
+use crate::check::decls::GlobalKind;
+use crate::check::types::GlobalId;
+use crate::span::SourceSpan;
 
 /// The storage of the machine in one evaluation.
 #[derive(Debug, Default)]
-pub(crate) struct Machine {
+pub(crate) struct Machine<'c> {
     /// The windows of the frames, which overlap where a caller keeps nothing.
     cells: Vec<i64>,
     /// The first cell that no frame uses.
     top: usize,
+    /// The calls that wait for the frame that runs, innermost last.
+    frames: Vec<Frame<'c>>,
     /// The step at which the clock is read next, for a call with a deadline.
     clock: u64,
+}
+
+/// A frame that waits for the result of its call.
+#[derive(Debug, Clone, Copy)]
+struct Frame<'c> {
+    code: &'c Code,
+    /// The index of the [`code::Op::Call`].
+    pc: usize,
+    base: usize,
+    /// The nesting around the frame.
+    nest: u32,
 }
 
 impl<'c> Eval<'c> {
     /// Evaluates an expression that can run again, like [`Eval::expr`].
     pub(crate) fn unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
-        let code = self.code(cx, e, &Inputs::Free);
+        let code = self.code(cx, e);
         let inputs = |code: &'c Code| {
             code.inputs
                 .iter()
@@ -54,7 +69,7 @@ impl<'c> Eval<'c> {
                     _ => None,
                 })
         };
-        match code.and_then(|code| self.start(code, inputs(code))) {
+        match code.and_then(|code| self.start(code, inputs(code), cx.frames)) {
             Some(result) => result,
             None => self.expr(cx, e),
         }
@@ -69,21 +84,34 @@ impl<'c> Eval<'c> {
         self.unit(cx, e)
     }
 
-    /// Runs the body `e` of a function with `args` for the locals `params`.
-    /// Returns `None` when the body has to be walked.
+    /// Runs the body of the function `g` with `args`, and returns its result
+    /// and the place of the body. Returns `None` when it has to be walked.
     pub(crate) fn function_unit(
         &mut self,
-        cx: &Cx<'_>,
-        e: Expr<'c>,
-        params: &[LocalId],
+        g: GlobalId,
         args: &[Val],
-    ) -> Option<R<Val>> {
-        let code = self.code(cx, e, &Inputs::Params(params))?;
-        self.start(code, args.iter().map(Some))
+    ) -> Option<(R<Val>, SourceSpan)> {
+        if self.validation.is_some() {
+            return None;
+        }
+        let checked = self.c;
+        let cell = checked.cells.function(g, checked.globals.len())?;
+        let code = self.found(cell, |eval| {
+            let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
+                return Err(Refusal::Unsupported);
+            };
+            let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Unsupported)?;
+            compile(eval, &cx, body, &Inputs::Function(sig))
+        })?;
+        let at = SourceSpan {
+            file: code.file,
+            span: code.span,
+        };
+        Some((self.start(code, args.iter().map(Some), &[])?, at))
     }
 
     /// Returns the code of the unit `e`, compiling it when that pays.
-    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>, inputs: &Inputs<'_>) -> Option<&'c Code> {
+    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<&'c Code> {
         if self.validation.is_some() {
             return None;
         }
@@ -92,10 +120,20 @@ impl<'c> Eval<'c> {
         let cell = checked
             .cells
             .node((cx.unit.index(), checked.units.len()), node)?;
+        self.found(cell, |eval| compile(eval, cx, e, &Inputs::Free))
+    }
+
+    /// Returns the code of `cell`, for which `compile` is called when that
+    /// pays.
+    fn found(
+        &mut self,
+        cell: &'c Cell,
+        compile: impl FnOnce(&mut Self) -> Result<Code, Refusal>,
+    ) -> Option<&'c Code> {
         match cell.find(self.forced) {
             Found::Code(code) => Some(code),
             Found::Walk => None,
-            Found::Compile => match compile(self, cx, e, inputs) {
+            Found::Compile => match compile(self) {
                 Ok(code) => cell.publish(Some(code)),
                 Err(Refusal::Unsupported) => cell.publish(None),
                 Err(Refusal::Cancelled) => None,
@@ -110,6 +148,7 @@ impl<'c> Eval<'c> {
         &mut self,
         code: &'c Code,
         inputs: impl Iterator<Item = Option<&'v Val>>,
+        around: &[super::merge::Frame],
     ) -> Option<R<Val>> {
         let mut machine = std::mem::take(&mut self.machine);
         let base = machine.top;
@@ -133,7 +172,7 @@ impl<'c> Eval<'c> {
         });
         #[cfg(test)]
         crate::work::note_run(loaded);
-        let result = loaded.then(|| grow(|| self.run_code(&mut machine, code, base)));
+        let result = loaded.then(|| grow(|| self.run_code(&mut machine, code, base, around)));
         machine.top = base;
         self.machine = machine;
         Some(result?.map(|cell| code.result.value(cell)))
