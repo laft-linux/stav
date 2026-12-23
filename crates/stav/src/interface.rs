@@ -1867,6 +1867,10 @@ impl Loader for InterfaceLoader {
         self.inner.read_label_source(root, rel)
     }
 
+    fn before_package_file(&self, path: &std::path::Path) {
+        self.inner.before_package_file(path);
+    }
+
     fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
         self.inner.is_file(root, rel)
     }

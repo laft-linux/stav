@@ -18,6 +18,7 @@ use crate::Status;
 use crate::report::Emitter;
 use crate::run::{Output, ProfileArg, enable_packages, format_of};
 use crate::source::SourceError;
+use crate::watch::Asked;
 
 /// The name of the file the session is.
 const SESSION: &str = "repl.stav";
@@ -404,7 +405,7 @@ impl Session {
             RootSpec::library(vec![entry], vec![ImportRoot::new(&self.dir)])
         };
         root.profile = self.profile.into();
-        if !enable_packages(&mut root, &self.dir, emitter)? {
+        if !enable_packages(&mut root, &self.dir, &Asked::default(), emitter)? {
             return Ok(Candidate::Reported);
         }
         Ok(match stav::check(&host, &root) {

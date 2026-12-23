@@ -15,6 +15,7 @@ use stav::{
 use crate::entry::Entry;
 use crate::report::Emitter;
 use crate::source::parse_size;
+use crate::watch::{self, Asked};
 use crate::{Status, read_error};
 use crate::{exchange, hosted};
 use stav_caps::loader::relative_to_root;
@@ -121,6 +122,11 @@ pub(crate) struct EvalArgs {
     /// packages, the manifest, the lock and a host interface keep 4 MiB.
     #[arg(long, value_name = "SIZE", default_value = "4MiB", value_parser = parse_size)]
     pub(crate) max_source_size: usize,
+    /// Evaluates again whenever a file changes that the program read or
+    /// looked for, until an interrupt. Clears the terminal between two runs,
+    /// so it needs one on standard output.
+    #[arg(long)]
+    pub(crate) watch: bool,
 }
 
 /// Type checks the program and reports its diagnostics. A program that names
@@ -162,7 +168,7 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
 
 /// Returns whether `check` and `eval` read the entry `path` from standard
 /// input.
-fn is_stdin(path: &Path) -> bool {
+pub(crate) fn is_stdin(path: &Path) -> bool {
     path.as_os_str() == "-"
 }
 
@@ -373,17 +379,32 @@ fn absolute_spelling(path: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
     Ok((result, links))
 }
 
-/// Type checks and evaluates the program, and prints its value or the
-/// value of one attribute on standard output.
+/// Type checks and evaluates the program, once or with `--watch` after each
+/// change, and prints its value or the value of one attribute on standard
+/// output.
 ///
 /// # Errors
 ///
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
+    if args.watch {
+        watch::run(args, emitter)
+    } else {
+        eval_once(args, emitter, &Asked::default())
+    }
+}
+
+/// Does what [`eval`] does without `--watch`, and adds the paths that the
+/// program asks for to `asked`.
+///
+/// # Errors
+///
+/// Returns the errors of [`eval`].
+pub(crate) fn eval_once(args: &EvalArgs, emitter: &Emitter, asked: &Asked) -> io::Result<Status> {
     let source = &args.root.source;
     let stdin = is_stdin(&source.entry);
-    let entry = match hosted::evaluable(source, stdin, args.max_source_size, emitter)? {
+    let entry = match hosted::evaluable(source, stdin, args.max_source_size, asked, emitter)? {
         Ok(entry) => entry,
         Err(status) => return Ok(status),
     };
@@ -465,7 +486,13 @@ pub(crate) struct CallArgs {
 /// be read, a diagnostic cannot be written, or standard output cannot be
 /// written.
 pub(crate) fn call(args: &CallArgs, emitter: &Emitter) -> io::Result<Status> {
-    let entry = match hosted::evaluable(&args.source, false, MAX_SOURCE_LEN, emitter)? {
+    let entry = match hosted::evaluable(
+        &args.source,
+        false,
+        MAX_SOURCE_LEN,
+        &Asked::default(),
+        emitter,
+    )? {
         Ok(entry) => entry,
         Err(status) => return Ok(status),
     };
@@ -575,7 +602,13 @@ pub(crate) fn format_of(output: Output) -> Format {
 /// Returns an error when the entry file cannot be read, a diagnostic
 /// cannot be written, or standard output cannot be written.
 pub(crate) fn why(args: &WhyArgs, emitter: &Emitter) -> io::Result<Status> {
-    let entry = match hosted::evaluable(&args.root.source, false, MAX_SOURCE_LEN, emitter)? {
+    let entry = match hosted::evaluable(
+        &args.root.source,
+        false,
+        MAX_SOURCE_LEN,
+        &Asked::default(),
+        emitter,
+    )? {
         Ok(entry) => entry,
         Err(status) => return Ok(status),
     };
@@ -644,7 +677,7 @@ pub(crate) fn program(
     );
     entry.add_to(&mut root, path);
     root.profile = args.source.profile.into();
-    if !enable_packages(&mut root, &import_root, emitter)? {
+    if !enable_packages(&mut root, &import_root, &entry.asked, emitter)? {
         return Ok(None);
     }
     Ok(Some((host, root)))
@@ -660,7 +693,7 @@ fn checked_library(
     let host = host_of(args, entry, &path);
     let mut root = RootSpec::library(vec![path], vec![ImportRoot::new(&import_root)]);
     root.profile = args.profile.into();
-    if !enable_packages(&mut root, &import_root, emitter)? {
+    if !enable_packages(&mut root, &import_root, &entry.asked, emitter)? {
         return Ok(None);
     }
     check_root(&host, root, emitter)
@@ -671,11 +704,12 @@ fn checked_library(
 pub(crate) fn enable_packages(
     root: &mut RootSpec,
     dir: &Path,
+    asked: &Asked,
     emitter: &Emitter,
 ) -> io::Result<bool> {
     use crate::cache::{PackagesError, packages};
     use stav::PackageError;
-    match packages(dir) {
+    match packages(dir, asked) {
         Ok(packages) => {
             root.packages = packages;
             Ok(true)

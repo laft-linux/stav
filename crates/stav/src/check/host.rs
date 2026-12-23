@@ -124,6 +124,14 @@ pub trait Loader {
         within(self.read_label_source(root, rel), max_len)
     }
 
+    /// Tells the loader that the checker is about to read the file `path` of
+    /// a package, which [`Packages`](crate::Packages) supplies and no loader reads. The file
+    /// need not exist. The default does nothing. A host that watches the
+    /// files of a program can keep the path.
+    fn before_package_file(&self, path: &Path) {
+        let _ = path;
+    }
+
     /// Returns whether `rel` names a regular file inside `root` for a
     /// host interface's `paths` pattern. The default probes with [`Loader::read`].
     /// Disk loaders can match a package manifest without serving it as source.

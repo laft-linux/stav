@@ -168,11 +168,7 @@ pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
     {
         return Ok(None);
     }
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let dir = directory_of(path);
     match stav::host_directive(text) {
         Ok(Some(directive)) => resolve_directive(directive, text, &dir).map(Some),
         Ok(None) => find_host_file(&dir),
@@ -217,11 +213,7 @@ fn resolve_directive(
 
 /// Searches for a `stav.host` from `dir` upward.
 fn find_host_file(dir: &Path) -> Result<Option<Named>, NamingError> {
-    let home = env::var_os("HOME").map(|home| {
-        let home = PathBuf::from(home);
-        home.canonicalize().unwrap_or(home)
-    });
-    for dir in dir.ancestors() {
+    for dir in searched_dirs(dir) {
         let path = dir.join(HOST_FILE);
         if let Ok(metadata) = fs::symlink_metadata(&path)
             && metadata.is_file()
@@ -229,11 +221,42 @@ fn find_host_file(dir: &Path) -> Result<Option<Named>, NamingError> {
         {
             return read_host_file(dir, path).map(Some);
         }
-        if is_repository(dir) || home.as_deref() == Some(dir) {
-            break;
-        }
     }
     Ok(None)
+}
+
+/// Returns `dir` and the directories above it, up to the root of the
+/// repository or the home directory.
+fn searched_dirs(dir: &Path) -> impl Iterator<Item = &Path> {
+    let home = env::var_os("HOME").map(|home| {
+        let home = PathBuf::from(home);
+        home.canonicalize().unwrap_or(home)
+    });
+    let mut last = false;
+    dir.ancestors().take_while(move |dir| {
+        let ended = last;
+        last = ended || is_repository(dir) || home.as_deref() == Some(*dir);
+        !ended
+    })
+}
+
+/// Returns the paths on which the search of [`find`] for the `stav.host` of
+/// the file at `path` depends: each place where one can stand, and the
+/// directories that would make the root of a repository of its directory.
+/// Someone who watches them sees when the answer of [`find`] changes.
+pub fn searched(path: &Path) -> Vec<PathBuf> {
+    searched_dirs(&directory_of(path))
+        .flat_map(|dir| [HOST_FILE, ".git", ".jj"].map(|name| dir.join(name)))
+        .collect()
+}
+
+/// Returns the real path of the directory that holds the file at `path`.
+fn directory_of(path: &Path) -> PathBuf {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
 /// Returns whether a `stav.host` with `metadata` in `dir` may be used: the

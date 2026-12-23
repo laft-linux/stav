@@ -1393,7 +1393,9 @@ impl Packages {
 
     /// Loads packages as in [`Self::from_lock_with_manifests`], also asking
     /// `open` for the root's `stav.lock.stav`. The supplied lock follows the
-    /// same file and directory rules as a supplied manifest.
+    /// same file and directory rules as a supplied manifest. `open` is asked
+    /// for each document before the disk is, also when the document or its
+    /// package turns out to be missing.
     ///
     /// # Errors
     ///
@@ -1755,6 +1757,8 @@ impl Packages {
                             "a lock that parse read gives a downloaded package a tree hash"
                         )
                     ));
+                    let path = tree.join(manifest::FILE_NAME);
+                    let buffer = open(&path);
                     if !read_entry_metadata(&tree, true)
                         .map_err(|error| PackageError::Io {
                             path: tree.clone(),
@@ -1774,8 +1778,7 @@ impl Packages {
                             )),
                         )));
                     }
-                    let path = tree.join(manifest::FILE_NAME);
-                    let source = match read_manifest(&path, open(&path)) {
+                    let source = match read_manifest(&path, buffer) {
                         Ok(source) => source,
                         Err(PackageError::Io { error, .. })
                             if error.kind() == io::ErrorKind::NotFound =>
@@ -1810,13 +1813,14 @@ impl Packages {
                 }
                 LockEntry::Path { path, .. } => {
                     let directory = self.dir.join(path);
+                    let requested = directory.join(manifest::FILE_NAME);
+                    let buffer = open(&requested);
                     let tree = fs::canonicalize(&directory).map_err(|error| PackageError::Io {
                         path: directory.clone(),
                         error,
                     })?;
-                    let requested = directory.join(manifest::FILE_NAME);
                     let canonical = tree.join(manifest::FILE_NAME);
-                    let (path, buffer) = match open(&requested) {
+                    let (path, buffer) = match buffer {
                         None if requested.as_os_str() != canonical.as_os_str() => {
                             match open(&canonical) {
                                 Some(buffer) => (canonical, Some(buffer)),

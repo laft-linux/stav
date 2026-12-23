@@ -11,6 +11,7 @@ use stav_lsp::interface::normalize;
 
 use crate::read_error;
 use crate::source::{SourceError, read_bounded, read_regular_file};
+use crate::watch::Asked;
 
 /// The name of standard input in diagnostics and in lists of files.
 pub(crate) const STDIN_NAME: &str = "<stdin>";
@@ -26,6 +27,8 @@ pub(crate) struct Entry {
     pub(crate) stdin: bool,
     /// The largest size in bytes of this and every other file of the program.
     pub(crate) max_len: usize,
+    /// The paths that the program asks for.
+    pub(crate) asked: Asked,
 }
 
 impl Entry {
@@ -76,6 +79,7 @@ impl Entry {
             text,
             stdin,
             max_len,
+            asked: Asked::default(),
         })
     }
 
@@ -126,6 +130,9 @@ impl Loader for EntryLoader {
         name: &str,
         max_len: usize,
     ) -> Result<Cow<'static, str>, LoadError> {
+        if let Some(dir) = &self.disk.std_dir {
+            self.entry.asked.add(&dir.join(format!("{name}.stav")));
+        }
         self.disk.read_std_module_within(name, max_len)
     }
 
@@ -139,7 +146,9 @@ impl Loader for EntryLoader {
         rel: &RelPath,
         max_len: usize,
     ) -> Result<String, LoadError> {
-        if normalize(&root.path().join(rel.to_path())) != self.path {
+        let path = root.path().join(rel.to_path());
+        self.entry.asked.add(&path);
+        if normalize(&path) != self.path {
             return self.disk.read_within(root, rel, max_len);
         }
         if self.entry.stdin {
@@ -168,6 +177,10 @@ impl Loader for EntryLoader {
         max_len: usize,
     ) -> Result<String, LoadError> {
         self.disk.read_label_source_within(root, rel, max_len)
+    }
+
+    fn before_package_file(&self, path: &Path) {
+        self.entry.asked.add(path);
     }
 
     fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {

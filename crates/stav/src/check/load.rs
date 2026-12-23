@@ -596,6 +596,9 @@ impl Loader<'_> {
                 let packages = self
                     .packages
                     .expect("the resolver gives a package origin only with packages");
+                self.host
+                    .loader
+                    .before_package_file(&packages.file_path(name, rel));
                 match packages.read(name, rel) {
                     Ok(text) => Ok((full, text)),
                     Err(error) => Err(Box::new(load_error(&full, error))),

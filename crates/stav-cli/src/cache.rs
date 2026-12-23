@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use stav::packages::{exact_entry_metadata, read_entry_metadata};
 use stav::{PackageError, Packages};
 
+use crate::watch::Asked;
+
 /// The packages in the cache.
 pub(crate) struct Cache {
     base: PathBuf,
@@ -245,8 +247,12 @@ pub(crate) fn legacy_read_error(old: &Path, path: &Path, error: &io::Error) -> i
 }
 
 /// Loads the packages of the root whose import root is `dir`, from its
-/// lock and the cache. Returns `None` when the root has no `stav.pkg.stav`.
-pub(crate) fn packages(dir: &Path) -> Result<Option<Packages>, PackagesError> {
+/// lock and the cache, and adds the documents that it looks for to `asked`.
+/// Returns `None` when the root has no `stav.pkg.stav`.
+pub(crate) fn packages(dir: &Path, asked: &Asked) -> Result<Option<Packages>, PackagesError> {
+    for name in [stav::manifest::FILE_NAME, "stav.pkg"] {
+        asked.add(&dir.join(name));
+    }
     if !has_manifest(dir).map_err(|error| PackagesError::Cache(error.to_string()))? {
         if let Some(message) = legacy_manifest(dir, None) {
             return Err(PackagesError::Cache(message));
@@ -254,9 +260,12 @@ pub(crate) fn packages(dir: &Path) -> Result<Option<Packages>, PackagesError> {
         return Ok(None);
     }
     let cache = Cache::discover().map_err(PackagesError::Cache)?;
-    Packages::from_lock(dir, cache.pkgs())
-        .map(Some)
-        .map_err(PackagesError::Package)
+    Packages::from_lock_with_documents(dir, cache.pkgs(), |path| {
+        asked.add(path);
+        None
+    })
+    .map(Some)
+    .map_err(PackagesError::Package)
 }
 
 #[cfg(unix)]

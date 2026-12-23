@@ -15,6 +15,7 @@ use crate::Status;
 use crate::entry::Entry;
 use crate::report::{Emitter, InterfaceFile};
 use crate::run::{CheckArgs, SourceArgs, check_root_within, enable_packages, source_of};
+use crate::watch::Asked;
 
 /// Returns the interface that the entry file names, `Some(Err(()))` after
 /// reporting a mistake in naming it, or `None` when it names none.
@@ -86,7 +87,8 @@ pub(crate) fn check_interface(entry: &Entry, emitter: &Emitter) -> io::Result<Op
 
 /// Reads the entry that a command evaluates, from standard input with
 /// `stdin`. Refuses a package document and an entry that names a host
-/// interface, and returns the exit status then.
+/// interface, and returns the exit status then. Adds the entry and each place
+/// that is searched for a `stav.host` to `asked`.
 ///
 /// # Errors
 ///
@@ -96,9 +98,14 @@ pub(crate) fn evaluable(
     args: &SourceArgs,
     stdin: bool,
     max_len: usize,
+    asked: &Asked,
     emitter: &Emitter,
 ) -> io::Result<Result<Entry, Status>> {
-    let entry = if stdin {
+    asked.add(&args.entry);
+    if let Some(root) = &args.root_dir {
+        asked.add(root);
+    }
+    let mut entry = if stdin {
         Entry::stdin(max_len)?
     } else {
         if let Some(status) = crate::run::document_command(
@@ -111,6 +118,10 @@ pub(crate) fn evaluable(
         }
         Entry::read(&args.entry, max_len)?
     };
+    entry.asked = asked.clone();
+    for path in interface::searched(&entry.path) {
+        asked.add(&path);
+    }
     Ok(match named(&entry, emitter)? {
         None => Ok(entry),
         Some(Err(())) => Err(Status::Failure),
@@ -252,7 +263,7 @@ pub(crate) fn program(
     };
     entry.add_to(&mut root, path);
     root.import_roots.push(ImportRoot::new(&import_root));
-    if !enable_packages(&mut root, &import_root, emitter)? {
+    if !enable_packages(&mut root, &import_root, &entry.asked, emitter)? {
         return Ok(None);
     }
     let file = InterfaceFile {

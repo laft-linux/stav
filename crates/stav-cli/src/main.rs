@@ -22,6 +22,7 @@ mod repl;
 mod report;
 mod run;
 mod source;
+mod watch;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

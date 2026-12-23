@@ -356,6 +356,7 @@ error[E0706]: `levels.stav` is larger than 100 bytes
 | `--path <ATTR>` | Prints only the attribute at this path. |
 | `--fuel <STEPS>` | Sets the number of evaluation steps after which evaluation stops. The default is 50000000. |
 | `--max-source-size <SIZE>` | Sets the largest source file that the program may have. The size is a number of bytes, or a whole number directly before `KiB`, `MiB` or `GiB`, such as `16MiB`. The default is `4MiB`. |
+| `--watch` | Evaluates again after each change, until an interrupt. See [Watching](#watching). |
 
 <!-- file: service.stav -->
 
@@ -410,6 +411,16 @@ With `-` as the entry, `stav check` and `stav eval` read the program from standa
 ```json
 80
 ```
+
+### Watching
+
+`stav eval --watch app.stav` prints the value and evaluates again when a file of the program changes, until you interrupt it with Ctrl+C. It clears the terminal before each new run and then shows the value, or the diagnostics when there are errors.
+
+The command watches every path that the last run asked for, also those that it did not find: the entry, imports and part files, standard modules, the manifest, the lock and the files of packages, and each place where a `stav.host` can stand. So a program with a missing import recovers when the file appears. While a run fails, the paths of the last run that worked are watched too.
+
+Every 200 ms the command compares whether each path exists, its size and its modification time. It misses a change that keeps all three. Of a directory it sees only that it appears or goes.
+
+`--watch` needs a terminal on standard output and cannot be combined with `-` as the entry. Otherwise it ends with exit status 2.
 
 ### Selecting an attribute
 
@@ -1043,7 +1054,7 @@ A locked package that is not in the cache is [`E0721`](/reference/error-codes#e0
 |---|---|
 | 0 | Success. Warnings do not change the status. |
 | 1 | A diagnostic is an error, `fmt --check` found a file that would change, `fix` found a construct that needs a manual change, or `fetch` could not resolve, download or verify a dependency. |
-| 2 | The command line is wrong, for example an unknown option or value, `init` found the name `app.stav` taken, an edition that `fix` cannot move a file to, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
+| 2 | The command line is wrong, for example an unknown option or value, `init` found the name `app.stav` taken, an edition that `fix` cannot move a file to, `eval --watch` has no terminal or reads standard input, or `eval`, `why` or `call` was given a file that names a host interface, which only the application can evaluate. |
 | 3 | A file or a stream could not be read or written outside of diagnostics, for example a missing entry file, an arguments file that is not a JSON array, or a fixture that does not answer the requests of an exchange. |
 
 <!-- run: eval missing.stav -->
