@@ -92,7 +92,7 @@ impl<'p> Checker<'p> {
             return TypeId::ERROR;
         }
         let start = cx.reads.len();
-        let (ty, meaning) = self.expr_kind(cx, e, context);
+        let (ty, meaning) = crate::eval::grow(|| self.expr_kind(cx, e, context));
         let reads = cx.reads[start..].to_vec();
         self.coerce(cx, e, ty, meaning, context.required(), reads)
     }
