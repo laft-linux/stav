@@ -136,6 +136,8 @@ pub struct Checked {
     /// The reader that proves written documents, for the edition of the first
     /// one, or none when it does not support the schema.
     pub(crate) document_reader: std::sync::OnceLock<(Edition, Option<crate::DataReader>)>,
+    /// The code of the expressions that evaluations ran more than once.
+    pub(crate) cells: crate::eval::machine::Cells,
 }
 
 impl Checked {
@@ -808,6 +810,7 @@ fn check_loaded(
         scopes: parts.scopes,
         prelude: parts.prelude,
         document_reader: std::sync::OnceLock::new(),
+        cells: crate::eval::machine::Cells::default(),
     }
 }
 

@@ -706,6 +706,7 @@ impl<'c> Eval<'c> {
                     });
                 }
                 let env = body.env.clone();
+                self.loops += 1;
                 for (key, value) in elements(&source, fact.binds.len() == 2) {
                     body.env = env.clone();
                     let mut binds = fact.binds.iter();
@@ -719,6 +720,7 @@ impl<'c> Eval<'c> {
                         self.statements(body, inner.statements(), out)?;
                     }
                 }
+                self.loops -= 1;
                 body.env = env;
                 Ok(())
             }
@@ -739,7 +741,7 @@ impl<'c> Eval<'c> {
         }
         let annotation = l.ty().map(|_| local.ty);
         let slot = if local.reads.is_empty() {
-            let val = self.expr(&body.cx(), value)?;
+            let val = self.statement_unit(&body.cx(), value)?;
             if let Some(ty) = annotation {
                 self.refine(
                     ty,
@@ -1778,7 +1780,9 @@ impl<'c> Eval<'c> {
         let Some(condition) = branch.condition() else {
             return Ok(());
         };
-        match self.truth(&body.cx(), condition)? {
+        let cx = body.cx();
+        let value = self.statement_unit(&cx, condition)?;
+        match self.known_truth(&cx, condition, &value)? {
             Some(taken) => self.branch(body, branch, taken, out),
             None => {
                 self.possibly(body, out, |eval, body, out| {

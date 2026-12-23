@@ -7,6 +7,7 @@ use std::rc::Rc;
 use super::body::{Parts, Written, elements};
 use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
+use super::machine::divide;
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
 use super::{Eval, R, Stop, grow};
@@ -282,7 +283,7 @@ impl<'c> Eval<'c> {
             _ => false,
         };
         if !recorded {
-            return Ok((self.expr(cx, e)?, None));
+            return Ok((self.statement_unit(cx, e)?, None));
         }
         self.step(at)?;
         self.enter(at)?;
@@ -425,7 +426,13 @@ impl<'c> Eval<'c> {
 
     /// Evaluates a condition. Returns `None` when it is unknown.
     pub(crate) fn truth(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Option<bool>> {
-        match self.expr(cx, e)? {
+        let value = self.expr(cx, e)?;
+        self.known_truth(cx, e, &value)
+    }
+
+    /// Returns the condition that `value`, the one of `e`, gives.
+    pub(crate) fn known_truth(&self, cx: &Cx<'_>, e: Expr<'c>, value: &Val) -> R<Option<bool>> {
+        match *value {
             Val::Bool(b) => Ok(Some(b)),
             Val::Unknown => Ok(None),
             _ => Err(self.bug(cx.file, e.syntax().span(), "a condition is not a `Bool`")),
@@ -1016,7 +1023,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Applies an arithmetic operator that a file of `edition` writes.
-    fn arithmetic(
+    pub(super) fn arithmetic(
         &mut self,
         op: BinaryOp,
         a: &Val,
@@ -1034,14 +1041,7 @@ impl<'c> Eval<'c> {
                     BinaryOp::Add => x.checked_add(y),
                     BinaryOp::Sub => x.checked_sub(y),
                     BinaryOp::Mul => x.checked_mul(y),
-                    BinaryOp::Div if edition.floors_division() => x.checked_div(y).map(|q| {
-                        if x.wrapping_rem(y) != 0 && (x < 0) != (y < 0) {
-                            q - 1
-                        } else {
-                            q
-                        }
-                    }),
-                    BinaryOp::Div => x.checked_div(y),
+                    BinaryOp::Div => divide(x, y, edition.floors_division()),
                     _ => Some(x.wrapping_rem(y)),
                 };
                 result.map(Val::Int).ok_or_else(|| {
@@ -1086,12 +1086,20 @@ impl<'c> Eval<'c> {
         match (op, value) {
             (_, Val::Unknown) => Ok(Val::Unknown),
             (UnaryOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
-            (UnaryOp::Neg, Val::Int(i)) => i
+            (UnaryOp::Neg, value) => self.negate(value, at),
+            _ => Err(self.bug(cx.file, at.span, "an operator has the wrong operand")),
+        }
+    }
+
+    /// Returns the negation of a number.
+    pub(super) fn negate(&self, value: Val, at: SourceSpan) -> R<Val> {
+        match value {
+            Val::Int(i) => i
                 .checked_neg()
                 .map(Val::Int)
                 .ok_or_else(|| self.fail(at, "E0601", format!("integer overflow in `-({i})`"))),
-            (UnaryOp::Neg, Val::Float(f)) => Ok(Val::Float(-f)),
-            _ => Err(self.bug(cx.file, at.span, "an operator has the wrong operand")),
+            Val::Float(f) => Ok(Val::Float(-f)),
+            _ => Err(self.bug(at.file, at.span, "an operator has the wrong operand")),
         }
     }
 }

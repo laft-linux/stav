@@ -1,0 +1,294 @@
+//! The code of the machine: its instructions, the tables that only an error
+//! or a limit reads, and the cells that share a unit between evaluations.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::super::val::Val;
+use crate::check::FileId;
+use crate::check::model::LocalId;
+use crate::edition::Edition;
+use crate::span::Span;
+
+/// A register of the window of a frame.
+pub(super) type Reg = u8;
+
+/// The number of registers of a window.
+pub(super) const WINDOW: usize = 256;
+
+/// The most entries of a block, which bounds the work between two looks at
+/// the cancellation flag.
+pub(super) const BLOCK: usize = 256;
+
+/// How a register holds a value. The compiler knows it for every register, so
+/// no register says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// Zero or one.
+    Bool,
+    Int,
+    /// The bits of the number.
+    Float,
+}
+
+impl Kind {
+    /// Returns the register contents of `value`, or `None` when it is of
+    /// another kind.
+    pub(super) fn cell(self, value: &Val) -> Option<i64> {
+        match (self, value) {
+            (Self::Bool, Val::Bool(b)) => Some(i64::from(*b)),
+            (Self::Int, Val::Int(i)) => Some(*i),
+            (Self::Float, Val::Float(f)) => Some(float_cell(*f)),
+            _ => None,
+        }
+    }
+
+    /// Returns the value that a register of this kind holds.
+    pub(super) fn value(self, cell: i64) -> Val {
+        match self {
+            Self::Bool => Val::Bool(cell != 0),
+            Self::Int => Val::Int(cell),
+            Self::Float => Val::Float(cell_float(cell)),
+        }
+    }
+}
+
+/// Returns the register contents of a float.
+pub(super) fn float_cell(f: f64) -> i64 {
+    f.to_bits().cast_signed()
+}
+
+/// Returns the float whose bits a register holds.
+pub(super) fn cell_float(cell: i64) -> f64 {
+    f64::from_bits(cell.cast_unsigned())
+}
+
+/// An instruction. The first register is the one it writes, and `to` is the
+/// index of the instruction that a jump goes on at.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Op {
+    /// Opens a block: counts `steps` entries, the deepest of which nests
+    /// `depth` levels inside the frame.
+    Charge {
+        steps: u16,
+        depth: u16,
+    },
+    Load(Reg, i32),
+    /// Loads a constant of the pool.
+    Const(Reg, u32),
+    Move(Reg, Reg),
+    Add(Reg, Reg, Reg),
+    Sub(Reg, Reg, Reg),
+    Mul(Reg, Reg, Reg),
+    /// Divides and rounds as the edition of the file says.
+    Div(Reg, Reg, Reg),
+    Rem(Reg, Reg, Reg),
+    AddK(Reg, Reg, i32),
+    SubK(Reg, Reg, i32),
+    MulK(Reg, Reg, i32),
+    /// Gives the remainder of a division by a constant other than zero.
+    RemK(Reg, Reg, i32),
+    Neg(Reg, Reg),
+    AddFloat(Reg, Reg, Reg),
+    SubFloat(Reg, Reg, Reg),
+    MulFloat(Reg, Reg, Reg),
+    DivFloat(Reg, Reg, Reg),
+    NegFloat(Reg, Reg),
+    Jump {
+        to: u32,
+    },
+    /// Jumps when the comparison of two integers holds.
+    JumpInt {
+        test: Test,
+        a: Reg,
+        b: Reg,
+        to: u32,
+    },
+    /// Jumps when the comparison of two floats holds.
+    JumpFloat {
+        test: Test,
+        a: Reg,
+        b: Reg,
+        to: u32,
+    },
+    JumpLtK {
+        a: Reg,
+        k: i16,
+        to: u32,
+    },
+    JumpGeK {
+        a: Reg,
+        k: i16,
+        to: u32,
+    },
+    JumpEqK {
+        a: Reg,
+        k: i16,
+        to: u32,
+    },
+    JumpNeK {
+        a: Reg,
+        k: i16,
+        to: u32,
+    },
+    /// Ends the unit with the value of a register.
+    Return(Reg),
+}
+
+/// A comparison. The others swap the operands of one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Test {
+    Lt,
+    Le,
+    Eq,
+    Ne,
+}
+
+/// What an instruction needs only when it stops.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Info {
+    /// The place of an error of the instruction.
+    pub(super) at: Span,
+    /// The block that the instruction runs in, or [`NO_BLOCK`] after a join,
+    /// where every entry before it is counted.
+    pub(super) block: u32,
+    /// How many entries of the block the walk counts before it does what the
+    /// instruction does.
+    pub(super) before: u16,
+}
+
+/// The block of an instruction that has none.
+pub(super) const NO_BLOCK: u32 = u32::MAX;
+
+/// Entries that are counted at once.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Block {
+    /// The index of the first entry.
+    pub(super) first: u32,
+    pub(super) len: u16,
+}
+
+/// One step of a block.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Entry {
+    pub(super) at: Span,
+    /// The nesting of the expression inside the frame, or zero for a step
+    /// that enters no expression, such as that of `==`.
+    pub(super) depth: u16,
+}
+
+/// A compiled unit: one expression in one checked role.
+#[derive(Debug)]
+pub(crate) struct Code {
+    pub(super) ops: Vec<Op>,
+    /// One for each instruction.
+    pub(super) infos: Vec<Info>,
+    pub(super) blocks: Vec<Block>,
+    pub(super) entries: Vec<Entry>,
+    pub(super) consts: Vec<i64>,
+    /// The locals that the first registers hold when the unit starts. A
+    /// parameter that no register can hold has no kind, and the unit does
+    /// not read it.
+    pub(super) inputs: Vec<(LocalId, Option<Kind>)>,
+    pub(super) result: Kind,
+    pub(super) file: FileId,
+    pub(super) edition: Edition,
+}
+
+impl Code {
+    /// Returns the entries of a block.
+    pub(super) fn block(&self, block: u32) -> &[Entry] {
+        self.blocks
+            .get(block as usize)
+            .and_then(|b| {
+                self.entries
+                    .get(b.first as usize..b.first as usize + usize::from(b.len))
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// The code of one unit, once an evaluation compiled it.
+///
+/// Threads that need a unit at the same time compile it each, and the first
+/// result stays. None waits for another.
+#[derive(Debug, Default)]
+pub(crate) struct Cell {
+    /// Whether the unit ran before it was compiled.
+    ran: AtomicBool,
+    /// The code, or none for a unit that the machine cannot run.
+    code: OnceLock<Option<Box<Code>>>,
+}
+
+/// What a cell says about its unit.
+pub(super) enum Found<'c> {
+    Code(&'c Code),
+    /// The unit is walked, because the machine cannot run it or because this
+    /// is its first run.
+    Walk,
+    /// The unit is worth compiling.
+    Compile,
+}
+
+impl Cell {
+    /// Returns what to do for a run of the unit. Most units run once, and
+    /// compiling one takes longer than walking it, so it waits for the
+    /// second run. `forced` compiles it at once or never.
+    pub(super) fn find(&self, forced: Option<bool>) -> Found<'_> {
+        if forced == Some(false) {
+            return Found::Walk;
+        }
+        match self.code.get() {
+            Some(Some(code)) => Found::Code(code),
+            Some(None) => Found::Walk,
+            None if forced.is_some() || self.ran.swap(true, Ordering::Relaxed) => Found::Compile,
+            None => Found::Walk,
+        }
+    }
+
+    /// Publishes the code of the unit, and returns the one that stays.
+    pub(super) fn publish(&self, code: Option<Code>) -> Option<&Code> {
+        // An error means that another thread was first with the same code.
+        let _ = self.code.set(code.map(Box::new));
+        self.code.get()?.as_deref()
+    }
+}
+
+/// How many nodes next to each other have their cells made together.
+const CHUNK: usize = 32;
+
+/// The cells of nodes next to each other.
+type Chunk = OnceLock<Box<[Cell]>>;
+
+/// The chunks of one unit of the checker.
+type Nodes = OnceLock<Box<[Chunk]>>;
+
+/// The cells of a program. They are made in chunks when a unit that can run
+/// again does so for the first time, because few of the nodes of a program
+/// are such units.
+#[derive(Debug, Default)]
+pub(crate) struct Cells {
+    /// For each unit of the checker, the chunks of its nodes.
+    units: OnceLock<Box<[Nodes]>>,
+}
+
+impl Cells {
+    /// Returns the cell of the node `node` of the unit `unit` out of
+    /// `units`, which has `nodes` nodes.
+    pub(super) fn node(
+        &self,
+        (unit, units): (usize, usize),
+        (node, nodes): (usize, usize),
+    ) -> Option<&Cell> {
+        fn empty<T: Default>(len: usize) -> Box<[T]> {
+            (0..len).map(|_| T::default()).collect()
+        }
+        self.units
+            .get_or_init(|| empty(units))
+            .get(unit)?
+            .get_or_init(|| empty(nodes.div_ceil(CHUNK)))
+            .get(node / CHUNK)?
+            .get_or_init(|| empty(CHUNK))
+            .get(node % CHUNK)
+    }
+}

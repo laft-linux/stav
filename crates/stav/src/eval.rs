@@ -22,6 +22,7 @@ mod finish;
 mod fits;
 pub(crate) mod frozen;
 pub(crate) mod input;
+pub(crate) mod machine;
 mod merge;
 mod opaque;
 mod parse;
@@ -1247,6 +1248,12 @@ pub(crate) struct Eval<'c> {
     pub(crate) selection: Selection,
     /// The state of a validation, or none in an evaluation.
     pub(crate) validation: Option<Validation>,
+    machine: machine::Machine,
+    /// How many `for` statements are running, whose expressions run again.
+    pub(crate) loops: u32,
+    /// Whether every unit is compiled at its first run, or none ever, for the
+    /// tests that hold the machine to the walk.
+    forced: Option<bool>,
 }
 
 /// The state of a top-level `let` or function.
@@ -1312,6 +1319,12 @@ impl<'c> Eval<'c> {
             finalizing: Vec::new(),
             selection: Selection::default(),
             validation: None,
+            machine: machine::Machine::default(),
+            loops: 0,
+            #[cfg(test)]
+            forced: crate::work::forced(),
+            #[cfg(not(test))]
+            forced: None,
         }
     }
 
@@ -2023,7 +2036,7 @@ impl<'c> Eval<'c> {
             env: Env::default(),
             frames,
         };
-        let val = self.expr(&cx, value)?;
+        let val = self.statement_unit(&cx, value)?;
         if let Some(annotation) = self.c.let_annotation(g) {
             self.refine(
                 annotation,

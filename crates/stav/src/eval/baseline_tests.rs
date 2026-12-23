@@ -92,8 +92,9 @@ fn is_own(name: &str) -> bool {
     name.starts_with("baseline/")
 }
 
-/// Records every program that checks, by its name.
-fn records() -> BTreeMap<String, Vec<Phase>> {
+/// Records every program that checks, by its name. With `machine`, everything
+/// that the machine can run is compiled at its first run.
+fn records(machine: bool) -> BTreeMap<String, Vec<Phase>> {
     let programs = programs();
     let next = AtomicUsize::new(0);
     let records = Mutex::new(BTreeMap::new());
@@ -102,7 +103,12 @@ fn records() -> BTreeMap<String, Vec<Phase>> {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(program) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let phases = match record(&program.text, program.detail) {
+                    let run = || record(&program.text, program.detail);
+                    let phases = match machine {
+                        true => crate::work::forcing(true, run).0,
+                        false => run(),
+                    };
+                    let phases = match phases {
                         Ok(phases) => phases,
                         Err(errors) if is_own(&program.name) => {
                             panic!("{} does not check:\n{errors}", program.name)
@@ -156,9 +162,18 @@ fn difference(recorded: &str, now: &str, phase: &Phase) -> String {
 
 #[test]
 fn programs_give_and_cost_what_was_recorded() {
+    compare(&records(false));
+}
+
+#[test]
+fn programs_give_and_cost_the_same_when_the_machine_runs_what_it_can() {
+    compare(&records(true));
+}
+
+/// Fails when `records` differ from the recorded ones.
+fn compare(records: &BTreeMap<String, Vec<Phase>>) {
     let recorded = std::fs::read_to_string(tests_dir().join("baseline/recorded.txt"))
         .expect("the records are readable");
-    let records = records();
     let mut problems = Vec::new();
     for name in records.keys().filter(|name| is_own(name)) {
         if !recorded.lines().any(|line| line == name) {
@@ -199,7 +214,7 @@ fn programs_give_and_cost_what_was_recorded() {
 #[test]
 #[ignore = "writes the records of the baseline again"]
 fn write_the_baseline() {
-    let records = records();
+    let records = records(false);
     if let Some(directory) = std::env::var_os("STAV_BASELINE_TEXT") {
         for (name, phases) in &records {
             let path = Path::new(&directory).join(format!("{name}.txt"));

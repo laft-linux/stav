@@ -6,6 +6,8 @@ use std::cell::Cell;
 thread_local! {
     static WORK: Cell<u64> = const { Cell::new(0) };
     static SPENT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+    static RUNS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Counts one unit of work on this thread.
@@ -29,4 +31,24 @@ pub(crate) fn note_spent(steps: u64, bytes: u64) {
 /// thread, and forgets them.
 pub(crate) fn take_spent() -> (u64, u64) {
     SPENT.take()
+}
+
+/// Runs `f` with the machine used for everything that it can run, or for
+/// nothing. Returns its result with the number of units that the machine ran.
+pub(crate) fn forcing<T>(machine: bool, f: impl FnOnce() -> T) -> (T, u64) {
+    let (before, runs) = (FORCED.replace(Some(machine)), RUNS.get());
+    let value = f();
+    FORCED.set(before);
+    (value, RUNS.get() - runs)
+}
+
+/// Returns whether the evaluations that start now use the machine for
+/// everything or for nothing, when a test says so.
+pub(crate) fn forced() -> Option<bool> {
+    FORCED.get()
+}
+
+/// Notes that the machine ran a unit, when it did.
+pub(crate) fn note_run(ran: bool) {
+    RUNS.set(RUNS.get() + u64::from(ran));
 }

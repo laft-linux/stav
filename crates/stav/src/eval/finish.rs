@@ -653,7 +653,7 @@ impl<'c> Eval<'c> {
                 frames,
             };
             let e = self.expr_at(unit, check.condition)?;
-            match self.expr(&cx, e)? {
+            match self.unit(&cx, e)? {
                 Val::Bool(true) | Val::Unknown => continue,
                 Val::Bool(false) => {}
                 _ => return Err(self.bug(file, e.syntax().span(), "a check is not a `Bool`")),
@@ -803,7 +803,7 @@ impl<'c> Eval<'c> {
                 let params = self.parameters(*function).iter().skip(1);
                 for (&node, param) in args.iter().zip(params) {
                     let e = self.expr_at(unit, node)?;
-                    let value = self.expr(&cx, e)?;
+                    let value = self.unit(&cx, e)?;
                     self.refine(param.ty, &value, cx.at(e.syntax().span()))?;
                     values.push(value);
                 }

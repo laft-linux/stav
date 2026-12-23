@@ -466,7 +466,7 @@ impl<'c> Eval<'c> {
                             if cache_defaults {
                                 self.default_fragment(unit, node)?.value
                             } else {
-                                self.expr(&inner, e)?
+                                self.unit(&inner, e)?
                             },
                             at,
                         )
@@ -680,18 +680,22 @@ impl<'c> Eval<'c> {
         let Some(body) = body else {
             return Err(self.bug(at.file, at.span, "a function has no body"));
         };
-        let mut env = Env::default();
-        for (&id, value) in sig.binds.iter().zip(args) {
-            env = bind(&env, id, Slot::Ready(value));
-        }
         self.calls.push((global.name.clone(), at));
-        let cx = Cx {
+        let mut cx = Cx {
             unit,
             file,
-            env,
+            env: Env::default(),
             frames: &[],
         };
-        let result = self.expr(&cx, body);
+        let result = match self.function_unit(&cx, body, &sig.binds, &args) {
+            Some(result) => result,
+            None => {
+                for (&id, value) in sig.binds.iter().zip(args) {
+                    cx.env = bind(&cx.env, id, Slot::Ready(value));
+                }
+                self.expr(&cx, body)
+            }
+        };
         self.calls.pop();
         let value = match result {
             Ok(value) => value,
@@ -861,7 +865,7 @@ impl<'c> Eval<'c> {
                     env: inner,
                     frames: &[],
                 };
-                let result = self.expr(&cx, body);
+                let result = self.unit(&cx, body);
                 self.calls.pop();
                 let value = match result {
                     Ok(value) => value,
@@ -1101,7 +1105,7 @@ impl<'c> Eval<'c> {
                         env: Env::default(),
                         frames: &frames,
                     };
-                    self.expr(&cx, e)?
+                    self.unit(&cx, e)?
                 } else {
                     self.complete_default(id, field)?
                 }
