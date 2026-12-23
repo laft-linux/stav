@@ -355,10 +355,32 @@ fn an_output_costs_a_step_for_each_part() {
 
 #[test]
 fn an_output_counts_bytes_for_each_part() {
+    let plain = "struct Root { r: Int }\nr = len([{v}])\n";
+    let built = bytes(6, plain) - bytes(5, plain);
     for output in OUTPUTS {
-        let part = (bytes(6, output) - bytes(5, output)) / (parts(6) - parts(5));
+        let part = (bytes(6, output) - bytes(5, output) - built) / (parts(6) - parts(5));
         assert!((256..320).contains(&part), "{part} bytes for {output}");
     }
+}
+
+#[test]
+fn small_nested_collections_count_more_than_their_elements() {
+    let program = |element: &str| {
+        checked(&format!(
+            "struct Root {{ r: Int }}\nr = len([for i in range(0, 1000) -> {element}])\n"
+        ))
+    };
+    let nested = program("[[[i]]]");
+    let mut limits = Limits::default();
+    // The range, the outer list and three lists for each number have 5000 elements.
+    limits.value_bytes = 2 * 5000 * 16;
+    assert!(program("i").eval(&limits).is_ok());
+    let errors = nested.eval(&limits).unwrap_err();
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0612");
+    assert_eq!(
+        fewest_bytes(&nested) - fewest_bytes(&program("i")),
+        3000 * (128 + 16)
+    );
 }
 
 #[test]

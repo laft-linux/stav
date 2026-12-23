@@ -335,7 +335,7 @@ impl Cost {
         self.add(
             eval,
             len.saturating_add(len / 4),
-            len.saturating_mul(16),
+            super::collection_bytes(len),
             at,
         )
     }

@@ -10,6 +10,9 @@ use stav::{
 /// The bytes that a part of a copied value counts, beside its text.
 const PART: u64 = 256;
 
+/// The bytes that a collection counts beside its elements.
+const COLLECTION: u64 = 128;
+
 struct InvalidBytes;
 
 impl StavType for InvalidBytes {
@@ -178,23 +181,18 @@ fn exact_storage_is_charged_once_for_arguments_and_host_results() {
         .unwrap();
     let fetch = program.function::<(), i64>("fetch").unwrap();
     let args = || (Some(vec![vec![0; 64].into_boxed_slice(); 4]),);
-    // Four slots, four payloads and one part returned to the caller.
-    assert_eq!(take.call(&options(11, 320 + PART), args()).unwrap(), 1);
-    assert_eq!(fetch.call(&options(13, 320 + PART), ()).unwrap(), 4);
+    // A collection of four slots, four payloads and one part returned to the caller.
+    let exact = COLLECTION + 320 + PART;
+    assert_eq!(take.call(&options(11, exact), args()).unwrap(), 1);
+    assert_eq!(fetch.call(&options(13, exact), ()).unwrap(), 4);
+    assert_error(take.call(&options(10, exact), args()).unwrap_err(), "E0611");
+    assert_error(fetch.call(&options(12, exact), ()).unwrap_err(), "E0611");
     assert_error(
-        take.call(&options(10, 320 + PART), args()).unwrap_err(),
-        "E0611",
-    );
-    assert_error(
-        fetch.call(&options(12, 320 + PART), ()).unwrap_err(),
-        "E0611",
-    );
-    assert_error(
-        take.call(&options(11, 319 + PART), args()).unwrap_err(),
+        take.call(&options(11, exact - 1), args()).unwrap_err(),
         "E0612",
     );
     assert_error(
-        fetch.call(&options(13, 319 + PART), ()).unwrap_err(),
+        fetch.call(&options(13, exact - 1), ()).unwrap_err(),
         "E0612",
     );
 }
@@ -273,16 +271,17 @@ fn dynamic_nested_maps_check_slots_before_keys_and_share_payload_costs() {
         );
     }
     // Returning the scalar takes one part and evaluating the body takes a step.
+    let exact = 2 * COLLECTION + 176 + PART;
     assert_eq!(
-        take.call(&options(7, 176 + PART), args("b")).unwrap(),
+        take.call(&options(7, exact), args("b")).unwrap(),
         Value::Int(1)
     );
     assert_error(
-        take.call(&options(6, 176 + PART), args("b")).unwrap_err(),
+        take.call(&options(6, exact), args("b")).unwrap_err(),
         "E0611",
     );
     assert_error(
-        take.call(&options(7, 175 + PART), args("b")).unwrap_err(),
+        take.call(&options(7, exact - 1), args("b")).unwrap_err(),
         "E0612",
     );
 }
@@ -361,8 +360,11 @@ fn dynamic_record_and_variant_check_surplus_names_before_scanning_them() {
     }
     // Each input stores one slot and one byte. The result is one part.
     assert_eq!(
-        take.call(&options(131, 34 + PART), args(false, false))
-            .unwrap(),
+        take.call(
+            &options(131, 2 * COLLECTION + 34 + PART),
+            args(false, false)
+        )
+        .unwrap(),
         Value::Int(1)
     );
 }
@@ -381,7 +383,7 @@ fn dynamic_data_fields_keep_the_declared_slot_budget_for_duplicate_names() {
                 .returns(Param::Dynamic),
         )
         .unwrap();
-    let mut opts = options(3, 16 + PART);
+    let mut opts = options(3, COLLECTION + 16 + PART);
     opts.limits.collection_len = 1;
     let mut fields = vec![("data".to_owned(), Value::Int(1)); 64];
     assert_eq!(
@@ -468,8 +470,15 @@ fn nested_data_maps_check_slots_and_byte_payloads_before_late_duplicates() {
         );
         assert_error(errors, "E0824");
     }
+    // The record, the list, the variant wrapper, its payload and the inner map.
+    let exact = 5 * COLLECTION + bytes + PART;
+    assert_error(
+        take.call(&options(steps + 2, exact - 1), packet(entries(false)))
+            .unwrap_err(),
+        "E0612",
+    );
     assert_eq!(
-        take.call(&options(steps + 2, bytes + PART), packet(entries(false)))
+        take.call(&options(steps + 2, exact), packet(entries(false)))
             .unwrap(),
         Value::Int(1)
     );
@@ -506,8 +515,11 @@ fn nested_data_sets_bound_the_supplied_length_and_store_only_distinct_elements()
     }
     items[4095] = Value::None;
     assert_eq!(
-        take.call(&options(5, 49 + PART), packet(Value::Set(items)))
-            .unwrap(),
+        take.call(
+            &options(5, 2 * COLLECTION + 49 + PART),
+            packet(Value::Set(items))
+        )
+        .unwrap(),
         Value::Int(1)
     );
 }

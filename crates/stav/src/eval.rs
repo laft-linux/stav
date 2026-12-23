@@ -67,42 +67,40 @@ use crate::value::{AttrPath, Key, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The number of evaluation steps. Evaluation counts one per
-    /// expression and per statement evaluated, one per element of every
-    /// collection it builds, one per 64 bytes of the strings, byte sequences
-    /// and collections it builds, one per key it checks for duplicates in a map literal or comprehension,
-    /// one per entry of the `Data` maps and one per element of the lists and
-    /// sets it merges, one per part of a value
-    /// that it splits into contributions or checks against a type with a
-    /// refinement, or that leaves it as output, as a host argument, as the
-    /// result of a call from the host or as the text of `toJson`, one per part of the
-    /// result of a call whose type names an instantiation of a generic type,
-    /// one per `include` from
-    /// one body to another that it follows to find the `default(...)`
-    /// winners that an including body overrides, one per byte of every
-    /// regular expression it compiles and one per 64 bytes of every string
-    /// that it gives to a built-in function, checks against a refinement,
-    /// sorts, orders or looks up in a map. Comparing two values costs a step
-    /// per pair of parts and one per 64 bytes of two strings, keys or byte
-    /// sequences of one length. A part that a value
-    /// repeats counts at each place.
-    /// Crossing the limit is `E0611`.
+    /// The number of evaluation steps. Evaluation counts one per expression and
+    /// per statement evaluated, one per element of every collection it builds,
+    /// one per 64 bytes of the strings, byte sequences and collections it
+    /// builds, one per key it checks for duplicates in a map literal or
+    /// comprehension, one per entry of the `Data` maps and one per element of
+    /// the lists and sets it merges, one per part of a value that it splits
+    /// into contributions or checks against a type with a refinement, or that
+    /// leaves it as output, as a host argument, as the result of a call from
+    /// the host or as the text of `toJson`, one per part of the result of a
+    /// call whose type names an instantiation of a generic type, one per
+    /// `include` from one body to another that it follows to find the
+    /// `default(...)` winners that an including body overrides, one per byte of
+    /// every regular expression it compiles and one per 64 bytes of every
+    /// string that it gives to a built-in function, checks against a
+    /// refinement, sorts, orders or looks up in a map. Comparing two values
+    /// costs a step per pair of parts and one per 64 bytes of two strings, keys
+    /// or byte sequences of one length. A part that a value repeats counts at
+    /// each place. Crossing the limit is `E0611`.
     pub steps: u64,
     /// The total size in bytes of the strings, byte sequences and collections
-    /// evaluation builds, counting intermediate values. An element of a
-    /// collection counts 16 bytes.
+    /// evaluation builds, counting intermediate values. A collection counts 128
+    /// bytes and 16 for each element.
     ///
     /// A value that leaves the evaluation, as output, as a host argument, as
-    /// the result of a call, as a prepared value or for the text of
-    /// `toJson`, and the result of a call whose type names an instantiation of
-    /// a generic type, counts 256 bytes for each part, hidden fields included, and
-    /// the bytes of its strings, byte sequences and keys and of the names of
-    /// its types, fields and variants. The name of an instantiation spells
-    /// out its arguments. A part that the value repeats counts at each place.
+    /// the result of a call, as a prepared value or for the text of `toJson`,
+    /// and the result of a call whose type names an instantiation of a generic
+    /// type, counts 256 bytes for each part, hidden fields included, and the
+    /// bytes of its strings, byte sequences and keys and of the names of its
+    /// types, fields and variants. The name of an instantiation spells out its
+    /// arguments. A part that the value repeats counts at each place.
     ///
     /// A value that is contributed to an attribute splits into contributions
-    /// for its fields and map entries. Each counts 768 bytes, 24 for each
-    /// step of its path and the bytes of its key, also when it loses.
+    /// for its fields and map entries. Each counts 768 bytes, 24 for each step
+    /// of its path and the bytes of its key, also when it loses.
     ///
     /// This bounds the memory that an evaluation can take. Crossing it is
     /// `E0612`.
@@ -1153,6 +1151,13 @@ fn sorted(mut items: Vec<FileDiagnostic>) -> Vec<FileDiagnostic> {
     items
 }
 
+/// Returns the bytes that `value_bytes` counts for a collection of `len`
+/// elements, beside what is inside them. A list of one element took 90 bytes
+/// and a struct with one field 180.
+pub(crate) fn collection_bytes(len: u64) -> u64 {
+    len.saturating_mul(16).saturating_add(128)
+}
+
 /// The steps and bytes that a piece of work was charged.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Spent {
@@ -1652,8 +1657,8 @@ impl<'c> Eval<'c> {
     fn collection(&mut self, len: usize, depth: u32, at: SourceSpan) -> R<()> {
         self.check_collection(len, depth, at)?;
         let len = u64::try_from(len).unwrap_or(u64::MAX);
-        self.charge(len, at)?;
-        self.allocate(len.saturating_mul(16), at)
+        self.charge(len.saturating_add(len / 4), at)?;
+        self.hold(collection_bytes(len), at)
     }
 
     /// Checks that a collection of `len` elements may be built, before

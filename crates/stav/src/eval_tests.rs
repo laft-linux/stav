@@ -298,10 +298,10 @@ struct Root { list: List<Bytes>, map: Map<Str, Bytes>, record: Four, choice: Cho
     .unwrap();
     let root = checked.types.structure(checked.root.unwrap());
     for (steps, bytes, expected) in [
-        (5, 63, Some("E0612")),
-        (4, 63, Some("E0612")),
-        (4, 64, Some("E0611")),
-        (5, 64, None),
+        (5, 191, Some("E0612")),
+        (4, 191, Some("E0612")),
+        (4, 192, Some("E0611")),
+        (5, 192, None),
     ] {
         let mut items = vec![Value::Bytes(Vec::new()); 4];
         if expected.is_some() {
@@ -342,7 +342,7 @@ struct Root { list: List<Bytes>, map: Map<Str, Bytes>, record: Four, choice: Cho
             let wrapper = u64::from(field == "data" && matches!(value, Value::Variant { .. }));
             let limits = Limits {
                 steps: steps + wrapper,
-                value_bytes: bytes + wrapper * 16,
+                value_bytes: bytes + wrapper * 144,
                 ..Limits::default()
             };
             let mut eval = super::Eval::new(&checked, limits, None, None, None);
@@ -378,7 +378,7 @@ fn inbound_sets_charge_slots_for_distinct_values() {
         };
         let limits = Limits {
             steps: 1,
-            value_bytes: 16,
+            value_bytes: 144,
             ..Limits::default()
         };
         let mut eval = super::Eval::new(&checked, limits, None, None, None);
@@ -464,10 +464,10 @@ fn inbound_field_limits_precede_unknown_field_diagnostics() {
             span: def.span,
         };
         for (steps, value_bytes, cancelled, expected) in [
-            (2, 31, false, Some("E0612")),
-            (1, 32, false, Some("E0611")),
-            (2, 32, true, Some("E0616")),
-            (2, 32, false, None),
+            (2, 159, false, Some("E0612")),
+            (1, 160, false, Some("E0611")),
+            (2, 160, true, Some("E0616")),
+            (2, 160, false, None),
         ] {
             let limits = Limits {
                 steps,
@@ -519,14 +519,14 @@ fn inbound_record_slots_are_held_during_defaults_refinements_and_checks() {
             file: root.file,
             span: field.span,
         };
-        for value_bytes in [15, 64, 79, 80] {
+        for value_bytes in [143, 192, 207, 208] {
             let limits = Limits {
                 value_bytes,
                 ..Limits::default()
             };
             let mut eval = super::Eval::new(&checked, limits, None, None, None);
             let result = eval.host_argument(field.ty, &Value::Map(vec![]), at);
-            if value_bytes == 80 {
+            if value_bytes == 208 {
                 assert!(result.is_ok(), "{declaration}");
                 assert_eq!(eval.value_budget(), 0);
             } else {
@@ -534,7 +534,7 @@ fn inbound_record_slots_are_held_during_defaults_refinements_and_checks() {
                     panic!("expected a size limit for {declaration} with {value_bytes} bytes")
                 };
                 assert_eq!(error.diagnostic.code, "E0612");
-                if value_bytes < 16 {
+                if value_bytes < 144 {
                     assert_eq!(error.diagnostic.span, at.span);
                 } else {
                     assert_eq!(&source[error.diagnostic.span.range()], literal);
@@ -583,7 +583,7 @@ fn inbound_surplus_fields_charge_scan_steps_and_keep_the_first_value() {
             };
             let limits = Limits {
                 steps,
-                value_bytes: 17,
+                value_bytes: 145,
                 collection_len,
                 ..Limits::default()
             };
@@ -635,7 +635,7 @@ struct Root { record: Record }",
     ]);
     let limits = Limits {
         steps: 1,
-        value_bytes: 16,
+        value_bytes: 144,
         collection_len: 1,
         ..Limits::default()
     };

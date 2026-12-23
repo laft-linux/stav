@@ -485,8 +485,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns what [`Eval::retype`] makes of `value`, counted as a copy.
-    /// Without an instantiation in `ty` the value
-    /// has its type already.
+    /// Without an instantiation in `ty` the value has its type already.
     fn instantiate(&mut self, value: Val, ty: TypeId, at: SourceSpan) -> R<Val> {
         if !self.is_instantiated(ty) {
             return Ok(value);

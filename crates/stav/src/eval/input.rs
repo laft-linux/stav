@@ -439,8 +439,8 @@ impl Eval<'_> {
         self.check_cancelled(at).map_err(Stopped)?;
         self.check_collection(len, 1, at).map_err(Stopped)?;
         let slots = len as u64;
-        let bytes = slots.saturating_mul(16);
-        let steps = slots.saturating_add(bytes / 64);
+        let bytes = super::collection_bytes(slots);
+        let steps = slots.saturating_add(slots / 4);
         // The constructor checks element steps, then storage, then allocation steps.
         self.check_budget(slots, bytes, at).map_err(Stopped)?;
         self.check_budget(steps, 0, at).map_err(Stopped)?;

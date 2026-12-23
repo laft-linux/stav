@@ -11,6 +11,9 @@ use stav::{
 /// The bytes that a part of a copied value counts, beside its text.
 const PART: u64 = 256;
 
+/// The bytes that a collection counts beside its elements.
+const COLLECTION: u64 = 128;
+
 fn checked(source: &str, register: impl FnOnce(&mut HostBuilder)) -> Checked {
     let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
     register(&mut builder);
@@ -48,7 +51,7 @@ fn budget_error(errors: Diagnostics) {
 #[test]
 fn absent_byte_arguments_charge_each_callback_copy() {
     let source = "import \"ns/host\" as h\nstruct Root {}\nfn run(xs: List<Option<Bytes>>) -> Int = h.count(xs)";
-    let slots = 1024 * 16;
+    let slots = COLLECTION + 1024 * 16;
     let copy = 1025 * PART;
     for custom in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -94,8 +97,8 @@ fn absent_byte_arguments_charge_each_callback_copy() {
 #[test]
 fn prepared_lists_of_absent_bytes_charge_for_freezing_and_returning() {
     let source = "struct Root {}\nlet saved: List<Option<Bytes>> = [none, none]\nfn read() -> List<Option<Bytes>> = saved";
-    // Two slots for construction or thawing, then three nodes for the owned tree.
-    let exact = 2 * 16 + 3 * PART;
+    // A list of two slots for construction or thawing, then three nodes for the owned tree.
+    let exact = COLLECTION + 2 * 16 + 3 * PART;
     budget_error(
         checked(source, |_| {})
             .prepare(&options(exact - 1).limits)
@@ -130,7 +133,7 @@ fn selected_fields_charge_only_the_visible_copies() {
     // the 15 bytes of its names. A selection returns the root as a part of its own.
     // The default of `count` is a value that makes one contribution.
     for (paths, base, nodes, contributions) in [
-        (vec![AttrPath::root()], 32 + 15, 3, 1),
+        (vec![AttrPath::root()], COLLECTION + 32 + 15, 3, 1),
         (vec![packet.clone(), inner.clone()], 4, 2, 0),
         (vec![inner.clone(), inner], 4, 2, 0),
         (vec![AttrPath::new(["count"]), packet], 4, 3, 1),
