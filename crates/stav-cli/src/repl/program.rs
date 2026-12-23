@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use stav::ast::{Item, Stmt};
-use stav::{Diagnostic, Diagnostics, FileDiagnostic, FileId, Severity, Span, TokenKind, lex};
+use stav::{
+    Checked, Diagnostic, Diagnostics, FileDiagnostic, FileId, Severity, Span, TokenKind, lex,
+};
 
 use super::SESSION;
 
@@ -20,6 +22,8 @@ pub(super) struct Text {
     /// The name that diagnostics give it.
     name: String,
     text: String,
+    /// Where the declarations or the expression start, after a command.
+    from: usize,
 }
 
 impl Text {
@@ -28,7 +32,19 @@ impl Text {
         Self {
             name: name.into(),
             text: text.into(),
+            from: 0,
         }
+    }
+
+    /// Returns the text with its first `from` bytes, a command, left out of
+    /// every program.
+    pub(super) fn after_command(self, from: usize) -> Self {
+        Self { from, ..self }
+    }
+
+    /// Returns the part that belongs to a program.
+    fn code(&self) -> &str {
+        &self.text[self.from..]
     }
 
     /// Returns the text as it was typed.
@@ -51,7 +67,7 @@ impl Text {
     ///
     /// Returns the syntax errors, or an error at what follows the expression.
     pub(super) fn parse_expression(&self) -> Result<(), Diagnostics> {
-        let source = format!("{BINDING}{}", self.text);
+        let source = format!("{BINDING}{}", self.code());
         let parsed = stav::parse(&source);
         let mut errors = parsed.diagnostics.clone();
         let mut items = parsed.file().items();
@@ -69,9 +85,10 @@ impl Text {
                 "expected the end of the expression, found `,`",
             ));
         }
+        let place = |offset: usize| offset.saturating_sub(BINDING.len()) + self.from;
         let typed = |span: Span| Span {
-            start: span.start.saturating_sub(BINDING.len()),
-            end: span.end.saturating_sub(BINDING.len()),
+            start: place(span.start),
+            end: place(span.end),
         };
         for error in &mut errors {
             error.span = typed(error.span);
@@ -109,6 +126,8 @@ pub(super) struct Program<'a> {
     /// The texts with the offset in `source` of each, in order. The last one
     /// is the text that was typed or loaded now.
     texts: Vec<(usize, &'a Text)>,
+    /// The binding of the expression, when the last text is one.
+    binding: Option<String>,
     /// The function that returns the value that the program asks for.
     result: Option<String>,
 }
@@ -127,12 +146,24 @@ impl<'a> Program<'a> {
 
     /// Returns a program that asks for the value of the expression `text`.
     pub(super) fn evaluating(session: &'a [Text], text: &'a Text) -> Self {
-        let mut names = Self::new(session, text, "").source;
-        names.insert_str(0, BINDING);
-        let [binding, result] = free_names(&names);
-        let mut program = Self::new(session, text, &format!("let {binding} = "));
-        program.ask(result, &binding);
+        let (mut program, result) = Self::with_expression(session, text);
+        if let Some(binding) = program.binding.clone() {
+            program.ask(result, &binding);
+        }
         program
+    }
+
+    /// Returns a program that binds the expression `text`, for its type.
+    pub(super) fn typing(session: &'a [Text], text: &'a Text) -> Self {
+        Self::with_expression(session, text).0
+    }
+
+    /// Returns a program that binds the expression `text`, with a free name.
+    fn with_expression(session: &'a [Text], text: &'a Text) -> (Self, String) {
+        let [binding, result] = free_names(&Self::new(session, text, BINDING).source);
+        let mut program = Self::new(session, text, &format!("let {binding} = "));
+        program.binding = Some(binding);
+        (program, result)
     }
 
     /// Returns the program of `session` and `text`, with `before` directly
@@ -142,16 +173,17 @@ impl<'a> Program<'a> {
         let mut texts = Vec::with_capacity(session.len() + 1);
         for text in session {
             texts.push((source.len(), text));
-            source.push_str(&text.text);
+            source.push_str(text.code());
             source.push('\n');
         }
         source.push_str(before);
         texts.push((source.len(), text));
-        source.push_str(&text.text);
+        source.push_str(text.code());
         source.push('\n');
         Self {
             source,
             texts,
+            binding: None,
             result: None,
         }
     }
@@ -173,12 +205,24 @@ impl<'a> Program<'a> {
         self.result.as_deref()
     }
 
+    /// Returns the type of the expression, as Stav writes it.
+    pub(super) fn type_of(&self, checked: &Checked) -> Option<String> {
+        let binding = self.binding.as_deref()?;
+        let (file, _) = checked.files().find(|(_, name)| *name == SESSION)?;
+        let (at, _) = self.texts.last()?;
+        let equals = at.checked_sub("= ".len())?;
+        let node = checked.syntax(file)?.cover(equals)?;
+        let declaration = checked.describe(node)?.detail;
+        let ty = declaration.strip_prefix(&format!("let {binding}: "))?;
+        Some(ty.to_owned())
+    }
+
     /// Returns whether the only errors are that the value has no data form.
     pub(super) fn lacks_data_form(&self, diagnostics: &Diagnostics) -> bool {
         let end = self
             .texts
             .last()
-            .map_or(0, |(at, text)| at + text.text.len());
+            .map_or(0, |(at, text)| at + text.code().len());
         let mut errors = diagnostics
             .iter()
             .filter(|found| found.diagnostic.severity == Severity::Error);
@@ -241,15 +285,16 @@ impl<'a> Program<'a> {
         let index = self.texts.partition_point(|(at, _)| *at <= span.start);
         if let Some(index) = index.checked_sub(1) {
             let (at, text) = self.texts[index];
-            let (start, len) = (span.start - at, text.text.len());
+            let (start, len) = (span.start - at, text.code().len());
             if start <= len {
                 let end = (span.end - at).min(len);
+                let (start, end) = (start + text.from, end + text.from);
                 return (index, Span { start, end });
             }
         }
-        let text = &self.texts[last].1.text;
-        let start = text.len() - text.trim_start().len();
-        let end = text.trim_end().len().max(start);
+        let text = self.texts[last].1;
+        let start = text.text.len() - text.code().trim_start().len();
+        let end = text.text.trim_end().len().max(start);
         (last, Span { start, end })
     }
 }

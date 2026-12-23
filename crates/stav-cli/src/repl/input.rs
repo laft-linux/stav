@@ -16,6 +16,9 @@ const DECLARATIONS: [&str; 6] = ["struct", "type", "fn", "import", "include", "l
 pub(super) enum Input {
     /// A command, with its colon.
     Command(String),
+    /// The command that prints the type of an expression, which starts at
+    /// this offset.
+    Type(String, usize),
     /// A declaration for the session.
     Declaration(String),
     /// An expression to evaluate.
@@ -92,8 +95,10 @@ impl<R: BufRead> Reader<R> {
         if text.ends_with('\n') {
             text.pop();
         }
+        let expression = typed_expression(&text);
         Ok(Some(match invalid {
             Some((line, column)) => Input::Invalid(line, column),
+            None if let Some(at) = expression => Input::Type(text, at),
             None if text.starts_with(':') => Input::Command(text),
             None if is_declaration(&text) => Input::Declaration(text),
             None => Input::Expression(text),
@@ -103,7 +108,9 @@ impl<R: BufRead> Reader<R> {
 
 /// Returns how `text` ends as the kind of input that it is.
 fn end_of(text: &str) -> Ending {
-    if text.starts_with(':') {
+    if let Some(at) = typed_expression(text) {
+        ending(&format!("{BINDING}{}", &text[at..]))
+    } else if text.starts_with(':') {
         Ending::Complete
     } else if is_declaration(text) {
         ending(text)
@@ -116,4 +123,12 @@ fn end_of(text: &str) -> Ending {
 fn is_declaration(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or("");
     DECLARATIONS.contains(&first)
+}
+
+/// Returns where the expression after the command `:type` starts, if there
+/// is one.
+fn typed_expression(text: &str) -> Option<usize> {
+    let rest = text.strip_prefix(":type")?;
+    let found = rest.starts_with(char::is_whitespace) && !rest.trim().is_empty();
+    found.then_some(text.len() - rest.len())
 }

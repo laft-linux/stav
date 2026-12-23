@@ -32,7 +32,7 @@ use crate::watch::Asked;
 const SESSION: &str = "<repl>";
 
 /// What `:help` prints.
-const HELP: &str = "  <declaration>  struct, type, fn, import or let, kept for later lines\n  <expression>   checked and evaluated, and its value printed\n  # comment      a line whose first character is `#` is skipped\n  <blank line>   ends a construct that is not finished\n  :help          this list\n  :load <path>   adds the text of a file to the session, under the root directory\n  :quit          ends the session, as the end of the input does\n  :reset         forgets every declaration\n  :show          prints the session";
+const HELP: &str = "  <declaration>  struct, type, fn, import or let, kept for later lines\n  <expression>   checked and evaluated, and its value printed\n  # comment      a line whose first character is `#` is skipped\n  <blank line>   ends a construct that is not finished\n  :help          this list\n  :load <path>   adds the text of a file to the session, under the root directory\n  :quit          ends the session, as the end of the input does\n  :reset         forgets every declaration\n  :show          prints the session\n  :type <expr>   prints the type of an expression, which is not evaluated";
 
 /// The arguments of `repl`.
 #[derive(Debug, clap::Args)]
@@ -176,6 +176,9 @@ impl Session {
     fn run(&mut self, input: Input, emitter: &Emitter) -> io::Result<Flow> {
         match input {
             Input::Command(line) => return self.command(line[1..].trim_end(), emitter),
+            Input::Type(text, at) => {
+                self.type_of(&Text::new(SESSION, text).after_command(at), emitter)?;
+            }
             Input::Declaration(text) if text.split_whitespace().next() == Some("include") => {
                 self.report(
                     "an `include` adds attributes to a root, and a session has no root; declare the value instead",
@@ -237,6 +240,10 @@ impl Session {
                 self.report("`load` needs the path of a file")?;
                 Ok(Flow::Continue)
             }
+            "type" => {
+                self.report("`type` needs an expression")?;
+                Ok(Flow::Continue)
+            }
             other => {
                 self.report(&format!(
                     "`:{other}` is not a command, and `:help` lists the commands"
@@ -292,6 +299,26 @@ impl Session {
         match checked.and_then(|checked| self.evaluate(*checked, &program)) {
             Ok(Some(value)) => self.print(&value, false),
             Ok(None) => Ok(()),
+            Err(failure) => {
+                self.failed = true;
+                failure.report(&program, emitter)
+            }
+        }
+    }
+
+    /// Checks `text` as an expression, and prints its type.
+    fn type_of(&mut self, text: &Text, emitter: &Emitter) -> io::Result<()> {
+        if let Err(errors) = text.parse_expression() {
+            return self.refuse(&errors, emitter);
+        }
+        let program = Program::typing(&self.texts, text);
+        match self.check(&program, emitter)? {
+            Ok(checked) => {
+                let ty = program
+                    .type_of(&checked)
+                    .expect("a checked binding has a type");
+                writeln!(io::stdout().lock(), "{ty}")
+            }
             Err(failure) => {
                 self.failed = true;
                 failure.report(&program, emitter)

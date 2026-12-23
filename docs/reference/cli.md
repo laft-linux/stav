@@ -595,6 +595,7 @@ error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
 | `:quit` | Ends the session, as the end of the input does. |
 | `:reset` | Forgets every declaration. |
 | `:show` | Prints the session. |
+| `:type <EXPRESSION>` | Prints the type of an expression without evaluating it. |
 
 | Option | Meaning |
 |---|---|
@@ -605,6 +606,15 @@ error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
 | `--profile <NAME>` | The profile the session is checked under. The default is `script`, which allows recursion between named functions. |
 | `--root-dir <DIR>` | The directory that imports and includes cannot leave. The default is the current directory. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
+
+`:type` prints the type that the checker infers for an expression, also for a value that has no data form. The expression may take several lines, as any other construct:
+
+```text
+stav> :type 1 / 0
+Int
+stav> :type fn(n: Int) -> Int = n + 1
+Fn(Int) -> Int
+```
 
 An expression is checked as a top-level binding of the session, so its type is inferred as it is in a file. Its value is printed as a `Data` value, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later construct uses it. Each construct evaluates the bindings of the session again, so they count towards its limits. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
 

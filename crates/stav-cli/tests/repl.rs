@@ -246,6 +246,7 @@ fn repl_lists_its_commands() {
       :quit          ends the session, as the end of the input does
       :reset         forgets every declaration
       :show          prints the session
+      :type <expr>   prints the type of an expression, which is not evaluated
     --- stderr
     "
     );
@@ -660,4 +661,26 @@ fn repl_goes_on_after_text_that_is_not_utf_8() {
          error: the input is not UTF-8 at 2:4\n\
          error: the input is not UTF-8 at 1:3\n"
     );
+}
+
+#[test]
+fn repl_prints_a_type_without_evaluating() {
+    assert_snapshot!(run(
+        "repl_prints_a_type_without_evaluating",
+        &[("lib.stav", "struct Point { x: Int where 0.. }\n")],
+        &["--fuel", "1"],
+        "import \"./lib.stav\" as lib\nfn half(n: Int) -> Option<Int> = none\ntype Level = low | high(n: Int)\n\
+         :type 1 / 0\n:type half\n:type { a = [1.5] }\n:type lib.Point { x = 1 }\n:type Level.low\n\
+         :type [\n  half(1),\n]\n:type fold(range(0, 1000000), 0, fn(a: Int, n: Int) -> Int = a + n)\n:show\n",
+    ));
+}
+
+#[test]
+fn repl_reports_an_expression_without_a_type() {
+    assert_snapshot!(run(
+        "repl_reports_an_expression_without_a_type",
+        &[],
+        &[],
+        ":type\n:type none\n:type 1 +\n  \"x\"\n:type (1 2\n:type 1, 2\n:types 1\n:type 1 # one\n",
+    ));
 }

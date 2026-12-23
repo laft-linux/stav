@@ -1,0 +1,36 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_reports_an_expression_without_a_type\", &[], &[],\n\":type\\n:type none\\n:type 1 +\\n  \\\"x\\\"\\n:type (1 2\\n:type 1, 2\\n:types 1\\n:type 1 # one\\n\",)"
+---
+status: 1
+--- stdout
+Int
+--- stderr
+error: `type` needs an expression
+error[E0430]: cannot infer the type of `none`
+  ┌─ <repl>:1:7
+  │
+1 │ :type none
+  │       ^^^^
+  │
+  = help: add a type annotation
+
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+  ┌─ <repl>:1:9
+  │
+1 │ :type 1 +
+  │         ^
+
+error[E0210]: expected `)`, found `2`
+  ┌─ <repl>:1:10
+  │
+1 │ :type (1 2
+  │          ^
+
+error[E0210]: expected a declaration or a statement, found `2`
+  ┌─ <repl>:1:10
+  │
+1 │ :type 1, 2
+  │          ^
+
+error: `:types` is not a command, and `:help` lists the commands

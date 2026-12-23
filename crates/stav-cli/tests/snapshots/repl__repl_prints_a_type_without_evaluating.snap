@@ -1,0 +1,17 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_prints_a_type_without_evaluating\",\n&[(\"lib.stav\", \"struct Point { x: Int where 0.. }\\n\")], &[\"--fuel\", \"1\"],\n\"import \\\"./lib.stav\\\" as lib\\nfn half(n: Int) -> Option<Int> = none\\ntype Level = low | high(n: Int)\\n\\\n         :type 1 / 0\\n:type half\\n:type { a = [1.5] }\\n:type lib.Point { x = 1 }\\n:type Level.low\\n\\\n         :type [\\n  half(1),\\n]\\n:type fold(range(0, 1000000), 0, fn(a: Int, n: Int) -> Int = a + n)\\n:show\\n\",)"
+---
+status: 0
+--- stdout
+Int
+Fn(Int) -> Option<Int>
+Map<Str, List<Float>>
+Point
+Level
+List<Option<Int>>
+Int
+import "./lib.stav" as lib
+fn half(n: Int) -> Option<Int> = none
+type Level = low | high(n: Int)
+--- stderr
