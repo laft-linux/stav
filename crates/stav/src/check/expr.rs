@@ -1924,7 +1924,7 @@ impl<'p> Checker<'p> {
         let Some(field) = self.held_by_struct(s) else {
             return false;
         };
-        let name = self.types.structure(s).name.clone();
+        let name = self.types.structure(s).name.to_string();
         self.read(cx, span, field, ReadKind::Construction(name));
         true
     }

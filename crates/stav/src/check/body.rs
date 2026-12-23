@@ -98,7 +98,7 @@ impl<'p> Checker<'p> {
 
     fn target_name(&self, target: Target) -> String {
         match target {
-            Target::Struct(s) => self.types.structure(s).name.clone(),
+            Target::Struct(s) => self.types.structure(s).name.to_string(),
             Target::Variant { sum, variant } => {
                 let sum = self.types.sum(sum);
                 format!("{}.{}", sum.name, sum.variants[variant].name)

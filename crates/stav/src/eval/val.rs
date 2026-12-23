@@ -648,7 +648,7 @@ impl Val {
                 Val::Struct(s) => {
                     let def = types.structure(s.id);
                     Value::Struct {
-                        name: def.name.clone(),
+                        name: def.name.to_string(),
                         fields: def
                             .fields
                             .iter()
@@ -662,7 +662,7 @@ impl Val {
                 Val::Tag(sum, _, _) => {
                     let def = types.sum(*sum);
                     Value::Variant {
-                        ty: def.name.clone(),
+                        ty: def.name.to_string(),
                         name: self.text(types),
                         fields: None,
                     }
@@ -675,7 +675,7 @@ impl Val {
                         .map(|f| f.iter().map(|p| p.name.as_str()).collect())
                         .unwrap_or_default();
                     Value::Variant {
-                        ty: def.name.clone(),
+                        ty: def.name.to_string(),
                         name: variant.map_or_else(String::new, |v| v.name.clone()),
                         fields: Some(fields(names, &v.fields)),
                     }

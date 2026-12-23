@@ -127,7 +127,7 @@ impl Eval<'_> {
                         _ => Vec::new(),
                     };
                     *value = Value::Variant {
-                        ty: types.sum(s).name.clone(),
+                        ty: types.sum(s).name.to_string(),
                         name,
                         fields: Some(fields),
                     };

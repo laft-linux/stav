@@ -108,7 +108,7 @@ impl Checked {
                 .iter()
                 .filter(|s| s.decl.is_none())
                 .map(|s| SchemaStruct {
-                    name: s.name.clone(),
+                    name: s.name.to_string(),
                     file: s.file,
                     doc: s.doc.clone(),
                     fields: s.fields.iter().map(|f| field(s.file, f)).collect(),
@@ -120,7 +120,7 @@ impl Checked {
                 .iter()
                 .filter(|s| s.decl.is_none() && !s.builtin)
                 .map(|s| SchemaSum {
-                    name: s.name.clone(),
+                    name: s.name.to_string(),
                     file: s.file,
                     doc: s.doc.clone(),
                     variants: s

@@ -245,14 +245,13 @@ impl FieldKeys {
             .structs
             .iter()
             .filter(annotated)
-            .map(|s| s.name.as_str())
+            .map(|s| &*s.name)
             .collect();
         let mut table = Self::default();
-        for s in types
-            .structs
-            .iter()
-            .filter(|s| names.contains(s.name.as_str()))
-        {
+        if names.is_empty() {
+            return table;
+        }
+        for s in types.structs.iter().filter(|s| names.contains(&*s.name)) {
             let fields: BTreeMap<String, Option<String>> = s
                 .fields
                 .iter()
@@ -265,7 +264,7 @@ impl FieldKeys {
                     (f.name.clone(), key)
                 })
                 .collect();
-            let sources = table.by_key.entry(s.name.clone()).or_default();
+            let sources = table.by_key.entry(s.name.to_string()).or_default();
             for (field, key) in &fields {
                 if let Some(key) = key {
                     let source = sources
@@ -276,7 +275,7 @@ impl FieldKeys {
                     }
                 }
             }
-            match table.by_field.entry(s.name.clone()) {
+            match table.by_field.entry(s.name.to_string()) {
                 Entry::Vacant(e) => {
                     e.insert(fields);
                 }

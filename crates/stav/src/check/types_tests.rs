@@ -20,7 +20,7 @@ fn repeated_fields_share_the_byte_classification_of_their_payload() {
         .types
         .structs
         .iter()
-        .find(|d| d.name == "Root")
+        .find(|d| &*d.name == "Root")
         .unwrap();
     let limits = Limits {
         steps: 0,
@@ -54,7 +54,7 @@ fn recursive_payloads_reach_bytes_from_both_sides_of_a_cycle() {
         .types
         .structs
         .iter()
-        .find(|d| d.name == "Root")
+        .find(|d| &*d.name == "Root")
         .unwrap();
     for field in &record.fields {
         assert!(checked.byte_types.may_hold_bytes(field.ty, false));
@@ -166,4 +166,25 @@ fn a_part_that_a_type_repeats_is_checked_once() {
         let (_, long) = checked(doubled(12, rest));
         assert!(long <= 30 * short.max(10), "{short} then {long} for {rest}");
     }
+}
+
+#[test]
+fn a_type_with_a_long_name_costs_no_more_than_its_levels() {
+    let (errors, _) = checked(doubled(
+        200,
+        "fn f{i}(x: T{i}) -> Int = 1\nlet v{i} = two(v{below}, v{below})\n",
+    ));
+    assert_eq!(errors, []);
+}
+
+#[test]
+fn the_name_of_an_instantiation_spells_out_its_arguments() {
+    let source = "struct Two<A, B> { a: A, b: B }
+         type Deep = Two<Map<Str, List<Int where 1..=9>>, Two<Option<Bool>, Set<Str>>>
+         struct Root { value: Deep }";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    let checked = check(&host, &root).unwrap();
+    let names: Vec<&str> = checked.types.structs.iter().map(|s| &*s.name).collect();
+    assert!(names.contains(&"Two<Map<Str, List<Int where ...>>, Two<Option<Bool>, Set<Str>>>"));
 }

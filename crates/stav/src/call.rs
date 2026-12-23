@@ -1351,7 +1351,7 @@ fn declared_struct(checked: &Checked, ty: Type) -> Option<(String, String)> {
         _ => None?,
     };
     match &checked.program.file(file).origin {
-        Origin::HostModule(path) => Some((path.clone(), name)),
+        Origin::HostModule(path) => Some((path.clone(), name.to_string())),
         _ => None,
     }
 }

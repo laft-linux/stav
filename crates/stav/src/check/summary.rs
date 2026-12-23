@@ -180,7 +180,7 @@ impl Checked {
 
     fn target(&self, target: Target) -> String {
         match target {
-            Target::Struct(s) => self.types.structure(s).name.clone(),
+            Target::Struct(s) => self.types.structure(s).name.to_string(),
             Target::Map { key, value } => format!(
                 "Map<{}, {}>",
                 self.types.render_plain(key),

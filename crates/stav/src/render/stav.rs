@@ -396,7 +396,7 @@ impl Checked {
                 "pass a struct value of the checked root type",
             ));
         };
-        if name != &def.name {
+        if **name != *def.name {
             return Err(self.render_error(
                 Some(at),
                 format!("struct `{name}` does not match root `{}`", def.name),
@@ -454,7 +454,7 @@ impl Checked {
                 span: field.span,
             });
             let label = field.map_or_else(
-                || def.name.clone(),
+                || def.name.to_string(),
                 |field| format!("{}.{}", def.name, field.name),
             );
             return Err(self.render_error(
@@ -1042,7 +1042,7 @@ impl Writer<'_> {
     ) -> Result<bool, Refusal> {
         match (field.block.as_deref(), self.types.get(ty), value) {
             (None, Type::Struct(id), Value::Struct { name, fields })
-                if name == &self.types.structure(*id).name =>
+                if **name == *self.types.structure(*id).name =>
             {
                 self.unquoted("block field", &field.name)?;
                 self.source.push_str(&field.name);
@@ -1050,7 +1050,7 @@ impl Writer<'_> {
             }
             (Some(kind), Type::Sum(id), Value::Variant { ty, name, fields }) => {
                 let sum = self.types.sum(*id);
-                let Some((_, variant)) = sum.variant(name).filter(|_| *ty == sum.name) else {
+                let Some((_, variant)) = sum.variant(name).filter(|_| **ty == *sum.name) else {
                     return Ok(false);
                 };
                 self.unquoted("the block kind", kind)?;
@@ -1076,7 +1076,7 @@ impl Writer<'_> {
                             "supply a struct of the declared type",
                         ));
                     };
-                    if name != &self.types.structure(id).name {
+                    if **name != *self.types.structure(id).name {
                         return Err(Refusal::new(
                             format!("struct `{name}` does not match block `{kind}`"),
                             "supply a struct of the declared type",
@@ -1137,7 +1137,7 @@ impl Writer<'_> {
                 && let Some(id) = self
                     .types
                     .as_struct(self.types.unwrap_option(param.ty).unwrap_or(param.ty))
-                && name == &self.types.structure(id).name
+                && **name == *self.types.structure(id).name
             {
                 self.unquoted("payload field", &param.name)?;
                 self.source.push_str(&param.name);
@@ -1472,7 +1472,7 @@ impl Writer<'_> {
                 }
                 (Value::Struct { name, fields }, Type::Struct(id)) => {
                     let expected = &self.types.structure(*id).name;
-                    if name != expected {
+                    if **name != **expected {
                         return Err(Refusal::new(
                             format!("struct `{name}` does not match `{expected}`"),
                             "supply a struct of the declared type",
@@ -1484,7 +1484,7 @@ impl Writer<'_> {
                 }
                 (Value::Variant { ty, name, fields }, Type::Sum(id)) => {
                     let sum = self.types.sum(*id);
-                    let Some((_, variant)) = sum.variant(name).filter(|_| *ty == sum.name) else {
+                    let Some((_, variant)) = sum.variant(name).filter(|_| **ty == *sum.name) else {
                         return Err(Refusal::new(
                             format!("variant `{ty}.{name}` does not belong to `{}`", sum.name),
                             "use a variant of the declared sum type",
@@ -1492,7 +1492,7 @@ impl Writer<'_> {
                     };
                     if self.checked.qualifies_variant(variant, attribute) {
                         let qualifier = &self.types.sum(sum.decl.unwrap_or(*id)).name;
-                        if self.checked.prelude.values.contains_key(qualifier) {
+                        if self.checked.prelude.values.contains_key(&**qualifier) {
                             return Err(Refusal::new(
                                 format!("the variant qualifier `{qualifier}` is shadowed"),
                                 "rename the binding that shadows the variant qualifier",

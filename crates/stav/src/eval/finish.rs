@@ -163,7 +163,7 @@ impl<'c> Eval<'c> {
             }
         }
         Value::Struct {
-            name: def.name.clone(),
+            name: def.name.to_string(),
             fields,
         }
     }
@@ -891,7 +891,7 @@ impl<'c> Eval<'c> {
     /// the struct.
     fn target_kind(&self, target: StructId) -> (String, String) {
         let name = self.c.types.structure(target).name.clone();
-        let mut kind = name.clone();
+        let mut kind = name.to_string();
         if let Some(steps) = self.c.ref_targets.get(&target) {
             let mut current = self.root;
             for step in steps {
@@ -908,7 +908,7 @@ impl<'c> Eval<'c> {
                 current = self.c.types.as_struct(inner);
             }
         }
-        (kind, name)
+        (kind, name.to_string())
     }
 
     /// Collects the references inside `value` with the attribute path of

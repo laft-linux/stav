@@ -508,7 +508,7 @@ impl Builder<'_> {
         let checked = self.checked;
         let types = &checked.types;
         let declaration = |id: SumId| types.sum(id).decl.unwrap_or(id);
-        let name = types.sum(declaration(id)).name.as_str();
+        let name = &*types.sum(declaration(id)).name;
         let found =
             match checked.prelude.types.get(name) {
                 Some(TypeItem::Sum(found)) => Some(*found),

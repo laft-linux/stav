@@ -22,6 +22,7 @@ mod host_fns;
 mod interface;
 pub(crate) mod load;
 pub(crate) mod model;
+pub(crate) mod name;
 mod opaque;
 mod pattern;
 mod references;
@@ -1200,7 +1201,7 @@ impl<'p> Checker<'p> {
             .map(|implicit| {
                 let mut found: Vec<StructId> = (0..self.types.structs.len())
                     .map(StructId::new)
-                    .filter(|&s| self.types.structure(s).name == implicit.target)
+                    .filter(|&s| *self.types.structure(s).name == *implicit.target)
                     .collect();
                 for (i, alias) in self.aliases.iter().enumerate() {
                     if alias.name == implicit.target

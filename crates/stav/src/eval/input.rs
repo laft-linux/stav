@@ -685,12 +685,12 @@ impl Eval<'_> {
                         },
                     )?;
                     Value::Struct {
-                        name: def.name.clone(),
+                        name: def.name.to_string(),
                         fields: out,
                     }
                 }
                 (Type::Sum(s), Val::Tag(..)) => Value::Variant {
-                    ty: self.c.types.sum(s).name.clone(),
+                    ty: self.c.types.sum(s).name.to_string(),
                     name: value.text(&self.c.types),
                     fields: None,
                 },
@@ -712,7 +712,7 @@ impl Eval<'_> {
                         },
                     )?;
                     Value::Variant {
-                        ty: def.name.clone(),
+                        ty: def.name.to_string(),
                         name: variant.map_or_else(String::new, |v| v.name.clone()),
                         fields: Some(out),
                     }

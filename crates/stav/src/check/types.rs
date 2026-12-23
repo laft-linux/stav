@@ -4,6 +4,7 @@ use std::any::TypeId as RustTypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::load::FileId;
+use super::name::Name;
 use crate::span::Span;
 
 macro_rules! id {
@@ -162,7 +163,7 @@ pub(crate) struct CheckDef {
 /// A struct declaration.
 #[derive(Debug, Clone)]
 pub(crate) struct StructDef {
-    pub(crate) name: String,
+    pub(crate) name: Name,
     pub(crate) file: FileId,
     pub(crate) span: Span,
     pub(crate) fields: Vec<FieldDef>,
@@ -214,7 +215,7 @@ pub(crate) struct VariantDef {
 /// A sum type declaration.
 #[derive(Debug, Clone)]
 pub(crate) struct SumDef {
-    pub(crate) name: String,
+    pub(crate) name: Name,
     pub(crate) file: FileId,
     pub(crate) span: Span,
     pub(crate) variants: Vec<VariantDef>,
@@ -611,7 +612,7 @@ impl Types {
         let span = Span { start: 0, end: 0 };
         let result = SumId::new(types.sums.len());
         types.sums.push(SumDef {
-            name: "Result".to_owned(),
+            name: "Result".into(),
             file: FileId::new(0),
             span,
             variants: vec![
@@ -1148,8 +1149,8 @@ impl Types {
                 format!("Fn({}) -> {}", params.join(", "), self.render(*ret))
             }
             Type::FnName(f) => format!("FnName<{}>", self.render(*f)),
-            Type::Struct(s) => self.structure(*s).name.clone(),
-            Type::Sum(s) => self.sum(*s).name.clone(),
+            Type::Struct(s) => self.structure(*s).name.to_string(),
+            Type::Sum(s) => self.sum(*s).name.to_string(),
             Type::Symbol(s) => self.symbols[s.index()].name.clone(),
             Type::Opaque(o) => self
                 .opaques
@@ -1159,6 +1160,43 @@ impl Types {
             Type::Var(_) => "_".to_owned(),
             Type::Refined(base, _) => format!("{} where ...", self.render(*base)),
         }
+    }
+
+    /// Returns [`Types::render`] of the type as a name to join.
+    pub(crate) fn name_of(&self, id: TypeId) -> Name {
+        let around = |before: &str, id: TypeId, after: &str| {
+            Name::join(vec![before.into(), self.name_of(id), after.into()])
+        };
+        match self.get(id) {
+            Type::List(t) => around("List<", *t, ">"),
+            Type::Set(t) => around("Set<", *t, ">"),
+            Type::Option(t) => around("Option<", *t, ">"),
+            Type::FnName(f) => around("FnName<", *f, ">"),
+            Type::Refined(base, _) => around("", *base, " where ..."),
+            Type::Map(k, v) => Name::join(vec![
+                "Map<".into(),
+                self.name_of(*k),
+                ", ".into(),
+                self.name_of(*v),
+                ">".into(),
+            ]),
+            Type::Struct(s) => self.structure(*s).name.clone(),
+            Type::Sum(s) => self.sum(*s).name.clone(),
+            _ => self.render(id).as_str().into(),
+        }
+    }
+
+    /// Returns the name of an instantiation of the declaration `base`.
+    pub(crate) fn instance_name(&self, base: &Name, args: &[TypeId]) -> Name {
+        let mut parts = vec![base.clone(), "<".into()];
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                parts.push(", ".into());
+            }
+            parts.push(self.name_of(*arg));
+        }
+        parts.push(">".into());
+        Name::join(parts)
     }
 
     /// Returns the type as it is written, without its refinements.

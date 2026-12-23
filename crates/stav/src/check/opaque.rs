@@ -53,8 +53,12 @@ impl Checker<'_> {
                     .or_default()
                     .push(name.field().to_owned()),
                 None => {
-                    let structs: Vec<String> =
-                        self.types.structs.iter().map(|s| s.name.clone()).collect();
+                    let structs: Vec<String> = self
+                        .types
+                        .structs
+                        .iter()
+                        .map(|s| s.name.to_string())
+                        .collect();
                     let help =
                         self.did_you_mean(name.structure(), structs.iter().map(String::as_str));
                     let file = self.program.entries.first().copied();

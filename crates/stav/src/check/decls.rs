@@ -368,7 +368,7 @@ impl<'p> Checker<'p> {
                     let sid = StructId::new(self.types.structs.len());
                     let params = self.decl_type_params(id, decl.type_params());
                     self.types.structs.push(StructDef {
-                        name: name.clone(),
+                        name: name.as_str().into(),
                         file: id,
                         span,
                         fields: Vec::new(),
@@ -407,7 +407,7 @@ impl<'p> Checker<'p> {
                     let sid = SumId::new(self.types.sums.len());
                     let params = self.decl_type_params(id, decl.type_params());
                     self.types.sums.push(SumDef {
-                        name: name.clone(),
+                        name: name.as_str().into(),
                         file: id,
                         span,
                         variants: Vec::new(),
@@ -1299,10 +1299,10 @@ impl<'p> Checker<'p> {
             self.check_type_args(args, arg_spans, file);
         }
         let base = self.types.structs[decl.index()].clone();
-        let rendered: Vec<String> = args.iter().map(|a| self.types.render(*a)).collect();
+        let name = self.types.instance_name(&base.name, args);
         let id = StructId::new(self.types.structs.len());
         self.types.structs.push(StructDef {
-            name: format!("{}<{}>", base.name, rendered.join(", ")),
+            name,
             file: base.file,
             span: base.span,
             fields: Vec::new(),
@@ -1374,10 +1374,10 @@ impl<'p> Checker<'p> {
             self.check_type_args(args, arg_spans, file);
         }
         let base = self.types.sums[decl.index()].clone();
-        let rendered: Vec<String> = args.iter().map(|a| self.types.render(*a)).collect();
+        let name = self.types.instance_name(&base.name, args);
         let id = SumId::new(self.types.sums.len());
         self.types.sums.push(SumDef {
-            name: format!("{}<{}>", base.name, rendered.join(", ")),
+            name,
             file: base.file,
             span: base.span,
             variants: Vec::new(),
@@ -2659,8 +2659,8 @@ impl<'p> Checker<'p> {
             let Some(&(file, span)) = spans.get(&(first, next)) else {
                 continue;
             };
-            let mut chain: Vec<String> = cycle.iter().map(|&i| name(i)).collect();
-            chain.push(name(first));
+            let mut chain: Vec<String> = cycle.iter().map(|&i| name(i).to_string()).collect();
+            chain.push(name(first).to_string());
             let mut diagnostic = Diagnostic::error(
                 "E0410",
                 span,
