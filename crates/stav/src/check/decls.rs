@@ -18,6 +18,7 @@ use super::unread::LetKey;
 use super::{Checker, Cx, SelfMode, graph};
 use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
 use crate::diagnostic::Diagnostic;
+use crate::eval::grow;
 use crate::lexer::{parse_float, parse_int};
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
@@ -1094,7 +1095,7 @@ impl<'p> Checker<'p> {
         ty: ast::Type<'p>,
         owner: Option<Node>,
     ) -> TypeId {
-        match ty {
+        grow(|| match ty {
             ast::Type::Named(named) => self.resolve_named(file, named, owner),
             ast::Type::Fn(f) => {
                 let params: Vec<TypeId> = f
@@ -1127,7 +1128,7 @@ impl<'p> Checker<'p> {
                 self.types.refinements[id.index()].predicates = predicates;
                 self.types.intern(Type::Refined(base, id))
             }
-        }
+        })
     }
 
     fn resolve_named(

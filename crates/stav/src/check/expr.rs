@@ -17,6 +17,7 @@ use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, DollarBinding, DollarName, Frame, SelfMode};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrKind, StrPart, UnaryOp};
 use crate::diagnostic::Diagnostic;
+use crate::eval::grow;
 use crate::lexer::{is_ident_char, single_token};
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
@@ -92,7 +93,7 @@ impl<'p> Checker<'p> {
             return TypeId::ERROR;
         }
         let start = cx.reads.len();
-        let (ty, meaning) = crate::eval::grow(|| self.expr_kind(cx, e, context));
+        let (ty, meaning) = grow(|| self.expr_kind(cx, e, context));
         let reads = cx.reads[start..].to_vec();
         self.coerce(cx, e, ty, meaning, context.required(), reads)
     }
@@ -2220,7 +2221,7 @@ impl<'p> Checker<'p> {
                 let base = field.base()?;
                 let member = field.field()?;
                 let text = member.text();
-                match self.static_path(cx, base)? {
+                match grow(|| self.static_path(cx, base))? {
                     PathItem::Module(None) | PathItem::Error => Some(PathItem::Error),
                     PathItem::Module(Some(m)) => {
                         let scope = &self.scopes[m.index()];

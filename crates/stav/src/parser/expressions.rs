@@ -2,6 +2,7 @@
 
 use super::items::Keyed;
 use super::{MINIMUM_INT_HELP, Parser, is_name, is_string_start};
+use crate::eval::grow;
 use crate::span::Span;
 use crate::syntax::NodeKind;
 use crate::token::TokenKind as T;
@@ -43,14 +44,14 @@ impl Parser<'_> {
             return;
         }
         let start = self.next;
-        match self.current() {
+        grow(|| match self.current() {
             T::LetKw => self.let_expr(no_struct),
             T::FnKw => self.lambda(no_struct),
             T::IfKw => self.if_expr(),
             T::MatchKw => self.match_expr(),
             T::PartKw => self.part_expr(),
             _ => self.binary(0, no_struct),
-        }
+        });
         self.last_expr = Some((start, self.pos));
         self.leave();
     }
@@ -82,7 +83,7 @@ impl Parser<'_> {
             // `??` is right associative, every other operator is left
             // associative.
             let next = if prec == COALESCE { prec } else { prec + 1 };
-            self.binary(next, no_struct);
+            grow(|| self.binary(next, no_struct));
             self.finish_node();
         }
         self.depth = depth;
@@ -97,7 +98,7 @@ impl Parser<'_> {
             }
             self.start_node(NodeKind::TryExpr);
             self.bump();
-            self.unary(no_struct);
+            grow(|| self.unary(no_struct));
             self.finish_node();
             self.leave();
             return true;
@@ -112,7 +113,7 @@ impl Parser<'_> {
         let minus = self.at(T::Minus);
         self.bump();
         let operand = self.next;
-        self.unary(no_struct);
+        grow(|| self.unary(no_struct));
         if minus && self.pos == operand + 1 && self.text(operand) == "9223372036854775808" {
             let start = self.tokens.start(operand);
             self.lexical_help.push((start, MINIMUM_INT_HELP.to_owned()));
@@ -456,7 +457,7 @@ impl Parser<'_> {
         if self.eat(T::ElseKw) {
             if self.at(T::IfKw) {
                 if self.enter() {
-                    self.if_expr();
+                    grow(|| self.if_expr());
                     self.leave();
                 }
             } else {
@@ -565,10 +566,10 @@ impl Parser<'_> {
             return;
         }
         let checkpoint = self.checkpoint();
-        if self.alternative() && self.at(T::Pipe) {
+        if grow(|| self.alternative()) && self.at(T::Pipe) {
             self.start_node_at(checkpoint, NodeKind::OrPat);
             while self.eat(T::Pipe) {
-                self.alternative();
+                grow(|| self.alternative());
             }
             self.finish_node();
         }

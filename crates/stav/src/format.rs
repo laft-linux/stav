@@ -19,8 +19,9 @@ use doc::{Doc, column, flat_width, group, if_break, if_flat, indent};
 
 use crate::ast::TypeDecl;
 use crate::diagnostic::Diagnostic;
+use crate::eval::grow;
 use crate::parser::parse;
-use crate::syntax::{NodeKind as N, SyntaxElement, SyntaxNode, SyntaxToken};
+use crate::syntax::{NodeKind as N, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};
 use crate::token::TokenKind as T;
 
 /// The longest key that a run of attributes, fields, entries, bindings or
@@ -96,7 +97,7 @@ pub(crate) fn format_bounded(
         }
     }
     if copied == 0 {
-        return Ok(doc::print(&file(parsed.tree.root()), limit));
+        return Ok(printed(&parsed.tree, limit));
     }
     drop(parsed);
     canonical.push_str(&source[copied..]);
@@ -104,7 +105,11 @@ pub(crate) fn format_bounded(
     if !parsed.diagnostics.is_empty() {
         return Err(parsed.diagnostics);
     }
-    Ok(doc::print(&file(parsed.tree.root()), limit))
+    Ok(printed(&parsed.tree, limit))
+}
+
+fn printed(tree: &SyntaxTree, limit: usize) -> Option<String> {
+    grow(|| doc::print(&file(tree.root()), limit))
 }
 
 /// A child of a node that the layout cares about. Whitespace and line feeds
@@ -144,7 +149,7 @@ fn is_token(part: Part<'_>, kind: T) -> bool {
 
 /// Formats any node.
 fn any(node: SyntaxNode<'_>) -> Doc<'_> {
-    match node.kind() {
+    grow(|| match node.kind() {
         N::File => file(node),
         N::Str => Doc::Text(node.text()),
         N::Struct => struct_decl(node),
@@ -165,7 +170,7 @@ fn any(node: SyntaxNode<'_>) -> Doc<'_> {
             item(node).doc(0)
         }
         _ => inline(node),
-    }
+    })
 }
 
 /// Formats a node whose parts all go on one line, separated by single
@@ -838,7 +843,7 @@ fn if_chain<'a>(node: SyntaxNode<'a>, docs: &mut Vec<Doc<'a>>) {
             (Part::Node(child), None) => {
                 gap(docs, &mut after_comment);
                 if child.kind() == N::IfExpr {
-                    if_chain(child, docs);
+                    grow(|| if_chain(child, docs));
                 } else {
                     docs.push(any(child));
                 }

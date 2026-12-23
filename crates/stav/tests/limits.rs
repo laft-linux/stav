@@ -5,7 +5,7 @@ use std::path::Path;
 
 use stav::{
     Edition, Host, HostBuilder, HostModule, HostValues, ImportRoot, Limits, LoadError, Loader,
-    MemoryLoader, RelPath, RootSpec, Value, check,
+    MAX_DEPTH, MemoryLoader, RelPath, RootSpec, Value, check,
 };
 
 /// Returns a program whose root reads the host module's `Data` value.
@@ -385,4 +385,77 @@ fn an_interface_keeps_its_own_limit_beside_the_limit_of_the_files() {
         .map(|e| e.diagnostic.message.as_str())
         .collect();
     assert_eq!(messages, ["`app/main.stav` is larger than 15 bytes"]);
+}
+
+#[test]
+fn source_nested_to_the_limit_is_checked_and_formatted_on_a_small_stack() {
+    let nested = |open: &str, inner: &str, close: &str| {
+        let levels = MAX_DEPTH - 10;
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    };
+    let programs = [
+        ("calls", format!("r = {}", nested("f(", "1", ")"))),
+        ("parentheses", format!("r = {}", nested("(", "1", ")"))),
+        ("lists", format!("let g = {}", nested("[", "1", "]"))),
+        (
+            "functions",
+            format!("let g = {}", nested("fn() = ", "1", "")),
+        ),
+        (
+            "branches",
+            format!("r = {}", nested("if true { ", "1", " } else { 0 }")),
+        ),
+        (
+            "types",
+            format!("fn h(x: {}) -> Int = 1", nested("List<", "Int", ">")),
+        ),
+        ("minus", format!("r = {}", nested("- ", "1", ""))),
+        ("try", format!("r = {}", nested("try ", "1", ""))),
+        (
+            "coalesce",
+            format!("r = {}1", "none ?? ".repeat(MAX_DEPTH - 10)),
+        ),
+        ("sums", format!("r = 1{}", " + 1".repeat(MAX_DEPTH - 10))),
+        (
+            "else",
+            format!(
+                "r = {}1 }}",
+                "if false { 1 } else ".repeat(MAX_DEPTH - 10) + "if true { 1 } else { "
+            ),
+        ),
+        ("maps", format!("let g = {}", nested("{ a = ", "1", " }"))),
+        (
+            "matches",
+            format!("r = {}", nested("match 1 { _ => ", "1", " }")),
+        ),
+        ("texts", format!("let g = {}", nested("\"#{", "1", "}\""))),
+        (
+            "fields",
+            format!("let g = f{}", ".a".repeat(MAX_DEPTH - 10)),
+        ),
+        (
+            "patterns",
+            format!(
+                "let g = match none {{ {} => 1, _ => 2 }}",
+                nested("some(", "x", ")")
+            ),
+        ),
+        ("statements", nested("if true {\n", "r = 1\n", "}\n")),
+    ];
+    for (name, program) in programs {
+        let source = format!("struct Root {{ r: Int = 0 }}\nfn f(x: Int) -> Int = x\n{program}\n");
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let loader = MemoryLoader::new().with_file("app/main.stav", source.as_str());
+                let host = Host::new(loader);
+                let entries = vec!["app/main.stav".into()];
+                let root = RootSpec::new("Root", entries, vec![ImportRoot::new("app")]);
+                drop(check(&host, &root));
+                drop(stav::format(&source));
+            })
+            .expect("the thread starts")
+            .join()
+            .unwrap_or_else(|_| panic!("{name} overflow the stack"));
+    }
 }

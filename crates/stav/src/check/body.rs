@@ -16,6 +16,7 @@ use super::types::{StructId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, Frame, SelfMode};
 use crate::ast::{self, Expr, Item, Key, Stmt};
 use crate::diagnostic::Diagnostic;
+use crate::eval::grow;
 use crate::span::Span;
 use crate::syntax::NodeKind;
 
@@ -153,7 +154,7 @@ impl<'p> Checker<'p> {
         target: Target,
         included: &mut BTreeMap<FileId, Span>,
     ) {
-        match statement {
+        grow(|| match statement {
             Stmt::Let(l) => self.let_statement(cx, l),
             Stmt::Attr(attr) => self.attr(cx, attr, target),
             Stmt::Block(block) => self.block(cx, block, target),
@@ -185,7 +186,7 @@ impl<'p> Checker<'p> {
                 }
                 cx.scope.truncate(mark);
             }
-        }
+        })
     }
 
     /// Checks an `if` statement. Each branch starts from the part files
@@ -581,7 +582,9 @@ impl<'p> Checker<'p> {
     /// attribute of type `ty`.
     fn splits(&self, e: Expr<'p>, ty: TypeId) -> bool {
         match e {
-            Expr::Paren(paren) => paren.expr().is_some_and(|inner| self.splits(inner, ty)),
+            Expr::Paren(paren) => paren
+                .expr()
+                .is_some_and(|inner| grow(|| self.splits(inner, ty))),
             Expr::StructLit(_) => true,
             Expr::Map(_) => self.look_through(Some(ty)).is_some_and(|want| {
                 matches!(self.types.get(want), Type::Struct(_) | Type::Map(..))

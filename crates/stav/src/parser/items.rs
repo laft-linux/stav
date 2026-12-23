@@ -1,6 +1,7 @@
 //! Files, declarations, statements and types.
 
 use super::{Parser, is_closer, is_name, is_string_start};
+use crate::eval::grow;
 use crate::lexer::lex;
 use crate::span::Span;
 use crate::syntax::NodeKind;
@@ -62,7 +63,7 @@ impl Parser<'_> {
         if !self.enter() {
             return;
         }
-        match self.current() {
+        grow(|| match self.current() {
             T::LetKw => self.let_decl(),
             T::IncludeKw => {
                 self.start_node(NodeKind::Include);
@@ -83,7 +84,7 @@ impl Parser<'_> {
                 };
                 self.expected_with(what, self.comment_hint());
             }
-        }
+        });
         self.leave();
     }
 
@@ -533,7 +534,7 @@ impl Parser<'_> {
         if self.eat(T::ElseKw) {
             if self.at(T::IfKw) {
                 if self.enter() {
-                    self.if_stmt();
+                    grow(|| self.if_stmt());
                     self.leave();
                 }
             } else {
@@ -709,7 +710,7 @@ impl Parser<'_> {
             return;
         }
         let checkpoint = self.checkpoint();
-        if self.base_type() && self.at(T::WhereKw) {
+        if grow(|| self.base_type()) && self.at(T::WhereKw) {
             self.start_node_at(checkpoint, NodeKind::RefinedType);
             self.bump();
             self.predicate();
