@@ -229,6 +229,25 @@ struct Root { a: Int = 1, b: Inner = { a = { \"y\" = 2 } }, c: Inner = {}, d: Bo
 }
 
 #[test]
+fn a_document_that_omits_fields_searches_each_field_once() {
+    let work = |count: usize| {
+        let fields: String = (0..count)
+            .map(|i| format!("a{i}: Int = 0, b{i}: Int, "))
+            .collect();
+        let text: String = (0..count).map(|i| format!("b{i} = {i}\n")).collect();
+        let reader = reader(&format!("struct Root {{ {fields}}}"));
+        let (read, work) = crate::work::measured(|| reader.read::<Seen>(&text));
+        let Seen::Map(entries) = read.unwrap() else {
+            panic!("the root is a struct");
+        };
+        assert_eq!(entries.len(), 2 * count);
+        work
+    };
+    let (short, long) = (work(100), work(400));
+    assert!(long <= 5 * short, "{short} then {long}");
+}
+
+#[test]
 fn what_is_not_plain_data_is_refused() {
     for (text, place) in [
         ("# comment\nfirst = 2", "#"),

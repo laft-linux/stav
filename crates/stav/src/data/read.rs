@@ -721,17 +721,22 @@ impl<'r, 'de> Fields<'r, 'de> {
             self.found = Some(self.next);
         } else {
             let key = scan.key(self.frame != Frame::Parens)?;
-            let is_key = |field: &Field| field.written.as_deref() == Some(key);
-            let Some(index) = self.fields.iter().position(is_key) else {
-                return scan.fail_from(start, format!("there is no field `{key}` here"));
+            let is_key = |field: &Field| {
+                #[cfg(test)]
+                crate::work::count();
+                field.written.as_deref() == Some(key)
             };
-            if index < self.next {
-                return scan.fail_from(
-                    start,
-                    format!("`{key}` is given twice, or after a field that is declared later"),
-                );
-            }
-            self.found = Some(index);
+            let (before, after) = self.fields.split_at(self.next);
+            let Some(index) = after.iter().position(is_key) else {
+                let message = match before.iter().any(is_key) {
+                    true => {
+                        format!("`{key}` is given twice, or after a field that is declared later")
+                    }
+                    false => format!("there is no field `{key}` here"),
+                };
+                return scan.fail_from(start, message);
+            };
+            self.found = Some(self.next + index);
         }
         match self.found.is_some_and(|i| self.fields[i].key.is_none()) {
             true => scan.fail_from(start, "a data document cannot assign a hidden field"),
