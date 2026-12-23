@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -116,10 +116,6 @@ pub(crate) enum Kind {
     /// A contribution that an evaluation may or may not make, because it
     /// depends on an unknown value. The merge never uses its value.
     Possible(Possible),
-    /// A value of the given type that would split into more contributions
-    /// than the evaluation has steps left. The merge splits it only when the
-    /// value may lose, because merging it would cross the step limit.
-    Undivided(TypeId, Val),
 }
 
 impl Kind {
@@ -255,12 +251,6 @@ pub(crate) struct DefaultFragment {
 }
 
 impl Contrib {
-    /// Returns whether the contribution only makes its attribute present and
-    /// replaces nothing of a lower priority.
-    pub(crate) fn is_mark(&self) -> bool {
-        !self.complete && matches!(self.kind, Kind::Present)
-    }
-
     pub(crate) fn with(&self, kind: Kind) -> Self {
         Self {
             kind,
@@ -342,11 +332,6 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// Returns whether the merge has still to split the value.
-    pub(crate) fn is_undivided(&self) -> bool {
-        matches!(self.contrib.kind, Kind::Undivided(..))
-    }
-
     /// Makes the contribution one that an evaluation may not make.
     fn make_possible(&mut self) {
         let possible = Possible::of(&self.contrib.kind, self.contrib.prio);
@@ -838,8 +823,7 @@ impl<'c> Eval<'c> {
             let meaning = match self.fact(cx.unit, e.syntax().index()) {
                 Fact::Expr(f) => Some(&f.meaning),
                 Fact::Unchecked(_) if self.validation.is_some() => {
-                    self.decompose(path, ty, Val::Unknown, template, out, usize::MAX);
-                    return Ok(());
+                    return self.decompose(path, ty, Val::Unknown, template, out);
                 }
                 Fact::Unchecked(read) => {
                     out.push(Pending {
@@ -1005,8 +989,7 @@ impl<'c> Eval<'c> {
                         parts,
                         ..template.clone()
                     };
-                    self.split(path, ty, value, &template, out);
-                    Ok(())
+                    self.decompose(path, ty, value, &template, out)
                 }
             }
         })
@@ -1173,12 +1156,73 @@ impl<'c> Eval<'c> {
         Ok(out)
     }
 
-    /// Contributes a value at `path` like [`Eval::decompose`], or undivided
-    /// when it splits into more contributions than there are steps left. A
-    /// value that others share can have far more parts than were built.
+    /// Contributes a value at `path`: a struct or map one contribution per
+    /// field or key, anything else as a whole. When the template records
+    /// where the parts of the value were written, the contribution of
+    /// each field or key is placed at the entry that wrote it.
     ///
-    /// Merging a value alone costs at least a step for each of its parts. A
-    /// value with an unknown part may cost less, so it is always split.
+    /// Each part that this visits costs a step, charged before the first
+    /// contribution, because a value that others share can have far more
+    /// parts than were built.
+    pub(crate) fn decompose(
+        &mut self,
+        path: Vec<Seg>,
+        ty: TypeId,
+        value: Val,
+        template: &Contrib,
+        out: &mut Vec<Pending>,
+    ) -> R<()> {
+        let parts = self.split_size(ty, &value, template.complete, &mut HashMap::new());
+        self.charge(parts, template.at())?;
+        self.split(path, ty, value, template, out);
+        Ok(())
+    }
+
+    /// Returns the number of parts that [`Eval::split`] visits. `seen` holds
+    /// the number for each value that others share, by its address and type.
+    fn split_size(
+        &self,
+        ty: TypeId,
+        value: &Val,
+        complete: bool,
+        seen: &mut HashMap<(usize, TypeId), u64>,
+    ) -> u64 {
+        if !matches!(value, Val::Struct(_) | Val::Map(_)) {
+            return 1;
+        }
+        let types = &self.c.types;
+        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+        let shared = value.shared_address().map(|address| (address, inner));
+        if let Some(&parts) = shared.and_then(|key| seen.get(&key)) {
+            return parts;
+        }
+        #[cfg(test)]
+        crate::work::count();
+        let mut parts = 1u64;
+        grow(|| match (value, types.get(inner)) {
+            (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
+                let fields = types.structure(*s).fields.iter().zip(&v.fields);
+                for ((field, value), &set) in fields.zip(&v.set) {
+                    parts = parts.saturating_add(match complete || set {
+                        true => self.split_size(field.ty, value, complete, seen),
+                        false => 1,
+                    });
+                }
+            }
+            (Val::Map(m), Type::Map(_, ty)) => {
+                for (_, value) in &m.entries {
+                    parts = parts.saturating_add(self.split_size(*ty, value, complete, seen));
+                }
+            }
+            _ => {}
+        });
+        if let Some(key) = shared {
+            seen.insert(key, parts);
+        }
+        parts
+    }
+
+    /// Adds the contributions that [`Eval::decompose`] makes.
     fn split(
         &self,
         path: Vec<Seg>,
@@ -1186,36 +1230,6 @@ impl<'c> Eval<'c> {
         value: Val,
         template: &Contrib,
         out: &mut Vec<Pending>,
-    ) {
-        if value.holds_unknown() || self.is_possible() {
-            self.decompose(path, ty, value, template, out, usize::MAX);
-            return;
-        }
-        let start = out.len();
-        let left = self.limits.steps.saturating_sub(self.steps);
-        let end = usize::try_from(left)
-            .unwrap_or(usize::MAX)
-            .saturating_add(start + 1);
-        self.decompose(path, ty, value.clone(), template, out, end);
-        if out.len() > end {
-            out.truncate(start + 1);
-            out[start].contrib = template.with(Kind::Undivided(ty, value));
-        }
-    }
-
-    /// Contributes a value at `path`: a struct or map one contribution per
-    /// field or key, anything else as a whole. It stops once `out` holds more
-    /// than `end` contributions. When the template records
-    /// where the parts of the value were written, the contribution of
-    /// each field or key is placed at the entry that wrote it.
-    pub(crate) fn decompose(
-        &self,
-        path: Vec<Seg>,
-        ty: TypeId,
-        value: Val,
-        template: &Contrib,
-        out: &mut Vec<Pending>,
-        end: usize,
     ) {
         #[cfg(test)]
         crate::work::count();
@@ -1232,9 +1246,6 @@ impl<'c> Eval<'c> {
                     let template = &template.inside();
                     let def = types.structure(*s);
                     for (i, (field, val)) in def.fields.iter().zip(&v.fields).enumerate() {
-                        if out.len() > end {
-                            return;
-                        }
                         if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
                             continue;
                         }
@@ -1242,7 +1253,7 @@ impl<'c> Eval<'c> {
                         sub.push(Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
                         let part = template.parts.as_ref().map(|_| template.part(&field.name));
                         let template = part.as_ref().unwrap_or(template);
-                        self.decompose(sub, field.ty, val.clone(), template, out, end);
+                        self.split(sub, field.ty, val.clone(), template, out);
                     }
                 }
                 (Val::Map(m), Type::Map(_, value_ty)) => {
@@ -1252,15 +1263,12 @@ impl<'c> Eval<'c> {
                     });
                     let template = &template.inside();
                     for (key, val) in &m.entries {
-                        if out.len() > end {
-                            return;
-                        }
                         let text = key.text(types);
                         let part = template.parts.as_ref().map(|_| template.part(&text));
                         let template = part.as_ref().unwrap_or(template);
                         let mut sub = path.clone();
                         sub.push(Seg::Key(text.into()));
-                        self.decompose(sub, *value_ty, val.clone(), template, out, end);
+                        self.split(sub, *value_ty, val.clone(), template, out);
                     }
                 }
                 (Val::Unknown, shape) => {
@@ -1548,12 +1556,8 @@ impl<'c> Eval<'c> {
                             ));
                         }
                     };
-                    let undivided = part.contributions.iter().any(Pending::is_undivided);
-                    let size = match undivided {
-                        true => u64::MAX,
-                        false => u64::try_from(part.contributions.len() + part.nested.len())
-                            .unwrap_or(u64::MAX),
-                    };
+                    let size = u64::try_from(part.contributions.len() + part.nested.len())
+                        .unwrap_or(u64::MAX);
                     self.charge(size, site)?;
                     if self.is_possible() {
                         if self.is_included(&body.base, PartId::Value(part.id)) {
@@ -1888,7 +1892,7 @@ impl<'c> Eval<'c> {
             complete: deferred.is_late(),
             ..template.clone()
         };
-        self.split(Vec::new(), deferred.ty, value, &template, &mut out);
+        self.decompose(Vec::new(), deferred.ty, value, &template, &mut out)?;
         Ok(out)
     }
 }

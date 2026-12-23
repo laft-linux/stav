@@ -71,12 +71,14 @@ pub struct Limits {
     /// expression and per statement evaluated, one per element of every
     /// collection it builds and per 64 bytes that `value_bytes` counts, one
     /// per key it checks for duplicates in a map literal or comprehension,
-    /// one per entry of the `Data` maps it merges, one per `include` from
+    /// one per entry of the `Data` maps it merges, one per part of a value
+    /// that it splits into contributions, one per `include` from
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
     /// matched against one. Comparing byte sequences costs a step per
-    /// 64 bytes examined. Crossing the limit is `E0611`.
+    /// 64 bytes examined. A part that a value repeats counts at each place.
+    /// Crossing the limit is `E0611`.
     pub steps: u64,
     /// The total size in bytes of the strings, byte sequences and collections evaluation
     /// builds, counting intermediate values and owned copies of byte

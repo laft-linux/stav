@@ -66,7 +66,7 @@ fn the_step_limit_bounds_the_merge_of_a_shared_value() {
 
 #[test]
 fn a_shared_value_is_merged_with_exactly_the_steps_it_needs() {
-    for (place, steps) in PLACES.into_iter().zip([91, 90, 93, 157, 92]) {
+    for (place, steps) in PLACES.into_iter().zip([154, 153, 156, 220, 155]) {
         let program = doubled(5, place);
         let whole = eval(&program, 100_000).unwrap();
         assert_eq!(eval(&program, steps), Ok(whole), "{place}");
@@ -79,15 +79,19 @@ fn a_shared_value_is_merged_with_exactly_the_steps_it_needs() {
 }
 
 #[test]
-fn a_shared_value_that_loses_does_not_cross_the_step_limit() {
+fn a_shared_value_that_loses_is_split_within_the_step_limit() {
     for rest in [
         "struct Root { r: Option<{T}>, n: Int = 1 }\nr = {v}\nr = force(none)\n",
-        "struct Root { r: Option<{T}> = {v}, n: Int = 1 }\nr = none\n",
         "struct Root { r: Map<Str, {T}>, n: Int = 1 }\nr.x = {v}\nr.x = force(absent)\n",
     ] {
         let program = doubled(8, rest);
-        assert!(eval(&program, 100).is_ok(), "{rest}");
+        assert!(eval(&program, 1000).is_ok(), "{rest}");
+        let (result, work) = measured(|| eval(&program, 500));
+        assert_eq!(result, Err("E0611".to_owned()), "{rest}");
+        assert!(work < 100, "{work} parts for {rest}");
     }
+    let unused = "struct Root { r: Option<{T}> = {v}, n: Int = 1 }\nr = none\n";
+    assert!(eval(&doubled(8, unused), 100).is_ok());
 }
 
 #[test]
@@ -157,17 +161,17 @@ fn the_string_limit_bounds_the_json_text_of_a_shared_value() {
 }
 
 #[test]
-fn a_value_that_an_exact_block_replaces_does_not_cross_the_step_limit() {
+fn a_value_that_an_exact_block_replaces_costs_the_steps_of_its_split() {
     let types = "struct Root { m: Map<Str, Map<Str, Int>>";
     let value = "{ x = { a = 1, b = 2 } }";
     for (source, steps) in [
         (
             format!("let v = {value}\n{types} }}\nm.x = exact({{}})\nm = v\n"),
-            17,
+            22,
         ),
         (
             format!("let v = {value}\n{types} = v }}\nm.x = exact({{}})\n"),
-            16,
+            21,
         ),
     ] {
         let program = doubled(0, &source);

@@ -818,13 +818,13 @@ fn every_include_followed_to_override_defaults_costs_a_step() {
     let fixture = fixture(&text);
     let checked = check(&fixture.host, &fixture.root).expect("the program checks");
     let mut limits = Limits::default();
-    limits.steps = 103_000;
+    limits.steps = 104_000;
     let evaluated = checked.eval(&limits).expect("the program fits the steps");
     let value: serde_json::Value =
         serde_json::from_str(&evaluated.to_canonical_json().expect("the value renders"))
             .expect("canonical JSON parses");
     assert_eq!(value["m"]["k0"], 39);
-    limits.steps = 102_000;
+    limits.steps = 103_000;
     let error = checked
         .eval(&limits)
         .expect_err("following the includes of each body costs a step per include");
@@ -854,7 +854,7 @@ fn overriding_defaults_follows_includes_once_and_tests_bodies_per_path() {
     let fixture = fixture(text);
     let checked = check(&fixture.host, &fixture.root).expect("the program checks");
     let mut limits = Limits::default();
-    limits.steps = 88_500;
+    limits.steps = 92_500;
     let evaluated = checked
         .eval(&limits)
         .expect("each include is followed once for all the paths");
@@ -863,7 +863,7 @@ fn overriding_defaults_follows_includes_once_and_tests_bodies_per_path() {
             .expect("canonical JSON parses");
     assert_eq!(value["m"]["k0"], 1);
     assert_eq!(value["m"]["k1999"], 1);
-    limits.steps = 88_000;
+    limits.steps = 92_000;
     let error = checked
         .eval(&limits)
         .expect_err("testing the bodies of the winners at each path costs steps");
