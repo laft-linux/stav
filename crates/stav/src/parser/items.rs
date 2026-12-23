@@ -89,7 +89,7 @@ impl Parser<'_> {
 
     /// Returns a hint when two slashes stand where a statement starts.
     fn comment_hint(&self) -> Option<String> {
-        let slash = self.nth_index(0);
+        let slash = self.next;
         self.tokens[slash..]
             .iter()
             .take(2)
@@ -105,7 +105,7 @@ impl Parser<'_> {
         if !self.at(T::Colon) {
             return None;
         }
-        let colon = self.nth_index(0);
+        let colon = self.next;
         let first = self.nth_index(1);
         let last = self.tokens.len() - 1;
         let end = self.layout.ends[first].max(first + 1).min(last);
@@ -507,7 +507,7 @@ impl Parser<'_> {
             }
             return;
         }
-        let colon = self.nth_index(0);
+        let colon = self.next;
         let before = self.tokens[colon.saturating_sub(1)];
         let after = self.tokens[colon + 1];
         if colon > 0 && is_name(before.kind) && is_name(after.kind) {
@@ -582,7 +582,7 @@ impl Parser<'_> {
     /// or a block in a body, or an entry in a literal.
     pub(super) fn keyed(&mut self, context: Keyed) {
         let checkpoint = self.checkpoint();
-        let first = self.nth_index(0);
+        let first = self.next;
         let named = is_name(self.current());
         let interpolation = if named { None } else { self.string() };
         if named {
@@ -686,7 +686,7 @@ impl Parser<'_> {
 
     /// Returns whether a `{` follows the label at the current position.
     fn brace_after_label(&self) -> bool {
-        let label = self.nth_index(0);
+        let label = self.next;
         let after = if is_string_start(self.tokens[label].kind) {
             self.layout.ends[label]
         } else {

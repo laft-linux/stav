@@ -127,8 +127,13 @@ pub(crate) struct Parser<'s> {
     /// The tokens of the lexer, ending with [`TokenKind::Eof`].
     tokens: Vec<Token>,
     layout: Layout,
-    /// The index of the first token not yet in the tree.
+    /// The index of the first token not yet in the tree. Only
+    /// [`Parser::seek`] moves it, apart from [`Parser::flush`].
     pos: usize,
+    /// The index of the first token at or after `pos` that the grammar sees.
+    next: usize,
+    /// The kind of the token at `next`, or [`TokenKind::Eof`] at the limit.
+    current: TokenKind,
     /// Tokens at this index and later are hidden, so that the contents of
     /// an interpolation cannot run past its end.
     limit: usize,
@@ -172,12 +177,14 @@ impl<'s> Parser<'s> {
     fn new(source: &'s str, tokens: Vec<Token>) -> Self {
         let layout = Layout::new(&tokens);
         let limit = tokens.len() - 1;
-        Self {
+        let mut parser = Self {
             source,
             builder: Builder::new(tokens.len()),
             tokens,
             layout,
             pos: 0,
+            next: 0,
+            current: TokenKind::Eof,
             limit,
             diagnostics: Vec::new(),
             recovering: false,
@@ -189,7 +196,21 @@ impl<'s> Parser<'s> {
             bare_not: None,
             bound_words: [false; OPERATOR_WORDS.len()],
             lexical_help: Vec::new(),
-        }
+        };
+        parser.seek(0);
+        parser
+    }
+
+    /// Moves to the token at `pos`, and reads the current token again, which
+    /// a change of the limit needs as well.
+    fn seek(&mut self, pos: usize) {
+        self.pos = pos;
+        self.next = self.next_index(pos);
+        self.current = if self.next >= self.limit {
+            TokenKind::Eof
+        } else {
+            self.tokens[self.next].kind
+        };
     }
 
     fn is_skipped(&self, index: usize) -> bool {
@@ -216,7 +237,7 @@ impl<'s> Parser<'s> {
     }
 
     fn nth_index(&self, n: usize) -> usize {
-        let mut index = self.next_index(self.pos);
+        let mut index = self.next;
         for _ in 0..n {
             if index >= self.limit {
                 break;
@@ -237,7 +258,7 @@ impl<'s> Parser<'s> {
     }
 
     fn current(&self) -> TokenKind {
-        self.nth(0)
+        self.current
     }
 
     fn at(&self, kind: TokenKind) -> bool {
@@ -245,7 +266,7 @@ impl<'s> Parser<'s> {
     }
 
     fn current_text(&self) -> &'s str {
-        self.text(self.nth_index(0))
+        self.text(self.next)
     }
 
     fn text(&self, index: usize) -> &'s str {
@@ -255,16 +276,15 @@ impl<'s> Parser<'s> {
     }
 
     fn current_span(&self) -> Span {
-        self.tokens[self.nth_index(0)].span
+        self.tokens[self.next].span
     }
 
     /// Adds the skipped tokens before the next visible token to the tree.
     fn flush(&mut self) {
-        let next = self.next_index(self.pos);
-        for index in self.pos..next {
+        for index in self.pos..self.next {
             self.builder.token(index);
         }
-        self.pos = next;
+        self.pos = self.next;
     }
 
     /// Adds the next visible token to the tree. A string start adds the
@@ -274,23 +294,22 @@ impl<'s> Parser<'s> {
         if self.pos >= self.limit {
             return;
         }
-        if is_string_start(self.tokens[self.pos].kind) {
-            let end = self.end_of_string();
-            while self.pos < end {
-                self.builder.token(self.pos);
-                self.pos += 1;
-            }
+        let end = if is_string_start(self.current) {
+            self.end_of_string()
         } else {
-            self.builder.token(self.pos);
-            self.pos += 1;
+            self.pos + 1
+        };
+        for index in self.pos..end {
+            self.builder.token(index);
         }
+        self.seek(end);
     }
 
     /// Adds the token at `pos` to the tree, whatever its kind.
     fn bump_raw(&mut self) {
         if self.pos < self.limit {
             self.builder.token(self.pos);
-            self.pos += 1;
+            self.seek(self.pos + 1);
         }
     }
 
@@ -324,7 +343,7 @@ impl<'s> Parser<'s> {
     /// Bumps the opening delimiter at the current position and returns its
     /// token index.
     fn open(&mut self) -> usize {
-        let index = self.nth_index(0);
+        let index = self.next;
         self.bump();
         self.delims.push(index);
         index
@@ -497,9 +516,9 @@ impl<'s> Parser<'s> {
     /// Parses one element of a sequence, and skips a token when the element
     /// consumed nothing, so that every sequence makes progress.
     fn element(&mut self, element: &mut impl FnMut(&mut Self)) {
-        let start = self.next_index(self.pos);
+        let start = self.next;
         element(self);
-        if self.next_index(self.pos) == start {
+        if self.next == start {
             self.bump_error();
         }
     }
@@ -527,7 +546,7 @@ impl<'s> Parser<'s> {
 
     /// Bumps line feeds when the first token after them is one of `kinds`.
     fn skip_newlines_before(&mut self, kinds: &[TokenKind]) {
-        let mut index = self.next_index(self.pos);
+        let mut index = self.next;
         let mut count = 0;
         while index < self.limit && self.tokens[index].kind == TokenKind::Newline {
             index = self.next_index(index + 1);
@@ -703,7 +722,7 @@ impl<'s> Parser<'s> {
     /// the limit, for describing what was found.
     fn real_next(&self) -> usize {
         let last = self.tokens.len() - 1;
-        let mut index = self.next_index(self.pos);
+        let mut index = self.next;
         while index < last && self.is_skipped(index) {
             index += 1;
         }

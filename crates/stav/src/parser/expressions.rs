@@ -42,7 +42,7 @@ impl Parser<'_> {
         if !self.enter() {
             return;
         }
-        let start = self.nth_index(0);
+        let start = self.next;
         match self.current() {
             T::LetKw => self.let_expr(no_struct),
             T::FnKw => self.lambda(no_struct),
@@ -111,7 +111,7 @@ impl Parser<'_> {
         self.start_node(NodeKind::UnaryExpr);
         let minus = self.at(T::Minus);
         self.bump();
-        let operand = self.nth_index(0);
+        let operand = self.next;
         self.unary(no_struct);
         if minus && self.pos == operand + 1 && self.text(operand) == "9223372036854775808" {
             let start = self.tokens[operand].span.start;
@@ -310,6 +310,7 @@ impl Parser<'_> {
         let limit = self.limit;
         let delims = std::mem::take(&mut self.delims);
         self.limit = end;
+        self.seek(self.pos);
         self.expr();
         if !self.at(T::Eof) {
             self.expected("`}`");
@@ -321,6 +322,7 @@ impl Parser<'_> {
         }
         self.flush();
         self.limit = limit;
+        self.seek(self.pos);
         self.delims = delims;
         if terminated {
             self.bump_raw();
