@@ -79,3 +79,52 @@ fn deeply_chained_inference_variables_use_their_final_binding() {
         assert!(bytes.may_hold_bytes(ty, false));
     }
 }
+
+/// Checks a library of the given declarations and returns the codes of its
+/// errors with the units of work counted.
+fn checked(source: String) -> (Vec<(&'static str, usize)>, u64) {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    crate::work::measured(|| match check(&host, &root) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors
+            .iter()
+            .map(|e| (e.diagnostic.code, e.diagnostic.span.start))
+            .collect(),
+    })
+}
+
+/// Returns `count` structs that each hold the one declared before.
+fn chain(count: usize, first: &str) -> Vec<String> {
+    let mut lines = vec![first.to_owned()];
+    lines.extend((1..count).map(|i| format!("struct S{i} {{ a: Option<S{}> }}\n", i - 1)));
+    lines
+}
+
+#[test]
+fn the_check_of_a_chain_of_structs_grows_with_its_length() {
+    for first in [
+        "struct S0 { x: Int }\n",
+        "struct S0 { x: Fn(Int) -> Int }\n",
+    ] {
+        let (_, short) = checked(chain(100, first).concat());
+        let (_, long) = checked(chain(400, first).concat());
+        assert!(long <= 5 * short, "{short} then {long} for {first}");
+    }
+}
+
+#[test]
+fn a_function_deep_inside_a_declared_type_is_reported_where_it_is_held() {
+    let code = "struct S0 { x: Fn(Int) -> Int }\n";
+    let (errors, _) = checked(chain(4, code).concat());
+    assert_eq!(errors.len(), 4);
+    assert!(errors.iter().all(|(code, _)| *code == "E0412"));
+
+    let mut lines = chain(4, code);
+    lines.reverse();
+    lines.push("struct Last { a: List<S3>, b: S1 }\n".to_owned());
+    let source = lines.concat();
+    let (errors, _) = checked(source.clone());
+    let at: Vec<&str> = errors.iter().map(|(_, at)| &source[*at..][..4]).collect();
+    assert_eq!(at, ["Fn(I", "List", "S1 }"]);
+}

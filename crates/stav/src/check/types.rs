@@ -1,7 +1,7 @@
 //! Types, declarations of structs and sum types, and refinements.
 
 use std::any::TypeId as RustTypeId;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::load::FileId;
 use crate::span::Span;
@@ -375,11 +375,43 @@ pub(crate) struct Types {
     /// The binding of each inference variable, or `None` while unbound.
     pub(crate) vars: Vec<Option<TypeId>>,
     /// The instantiations of generic structs, by declaration and arguments.
-    pub(crate) struct_specs: std::collections::BTreeMap<(StructId, Vec<TypeId>), StructId>,
+    pub(crate) struct_specs: BTreeMap<(StructId, Vec<TypeId>), StructId>,
     /// The instantiations of generic sums, by declaration and arguments.
-    pub(crate) sum_specs: std::collections::BTreeMap<(SumId, Vec<TypeId>), SumId>,
+    pub(crate) sum_specs: BTreeMap<(SumId, Vec<TypeId>), SumId>,
     /// The built-in `Result` sum, which no file declares.
     pub(crate) result_sum: SumId,
+    code: Code,
+}
+
+/// A declaration of a struct or a sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Nominal {
+    Struct(StructId),
+    Sum(SumId),
+}
+
+/// The declarations known so far to hold a function, a part or a capability.
+/// A chain of declarations is followed once, not once for each field.
+#[derive(Debug, Clone, Default)]
+struct Code {
+    marked: BTreeSet<Nominal>,
+    /// For each declaration, those with a field that holds it.
+    holders: BTreeMap<Nominal, Vec<Nominal>>,
+}
+
+impl Code {
+    fn holds(&self, nominal: Nominal) -> bool {
+        self.marked.contains(&nominal)
+    }
+
+    fn mark(&mut self, nominal: Nominal) {
+        let mut work = vec![nominal];
+        while let Some(nominal) = work.pop() {
+            if self.marked.insert(nominal) {
+                work.extend(self.holders.get(&nominal).into_iter().flatten());
+            }
+        }
+    }
 }
 
 /// Whether the stored fields of a type can contain bytes.
@@ -546,9 +578,10 @@ impl Types {
             refinements: Vec::new(),
             params: Vec::new(),
             vars: Vec::new(),
-            struct_specs: std::collections::BTreeMap::new(),
-            sum_specs: std::collections::BTreeMap::new(),
+            struct_specs: BTreeMap::new(),
+            sum_specs: BTreeMap::new(),
             result_sum: SumId::new(0),
+            code: Code::default(),
         };
         for ty in [
             Type::Error,
@@ -813,14 +846,23 @@ impl Types {
 
     /// Returns whether the type holds a function, a part or a capability
     /// outside the type arguments of an instantiation, which report their
-    /// own `E0412`.
+    /// own `E0412`. A declaration holds only what [`Types::hold`] recorded.
     pub(crate) fn has_code_outside_args(&self, id: TypeId) -> bool {
+        self.nominals_outside_args(id)
+            .is_none_or(|held| held.iter().any(|nominal| self.code.holds(*nominal)))
+    }
+
+    /// Returns the declarations that values of the type hold outside those of
+    /// other declarations and outside the type arguments of an instantiation,
+    /// or `None` when they hold code there.
+    fn nominals_outside_args(&self, id: TypeId) -> Option<Vec<Nominal>> {
         let mut work = vec![id];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut found = Vec::new();
         while let Some(id) = work.pop() {
-            let id = self.resolve(id);
-            match self.get(self.peel(id)) {
-                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => return true,
+            #[cfg(test)]
+            crate::work::count();
+            match self.get(self.peel(self.resolve(id))) {
+                Type::Fn(..) | Type::Part(_) | Type::Opaque(_) => return None,
                 Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
                     work.push(*t);
                 }
@@ -828,29 +870,41 @@ impl Types {
                     work.push(*k);
                     work.push(*v);
                 }
-                Type::FnName(_) => {}
-                Type::Struct(s) if self.structs[s.index()].decl.is_some() => {}
-                Type::Sum(s) if self.sums[s.index()].decl.is_some() => {}
-                Type::Struct(s) if seen.insert((true, s.index())) => {
-                    work.extend(self.structs[s.index()].fields.iter().map(|field| field.ty));
+                Type::Struct(s) if self.structs[s.index()].decl.is_none() => {
+                    found.push(Nominal::Struct(*s));
                 }
-                Type::Sum(s) if seen.insert((false, s.index())) => {
-                    for variant in &self.sums[s.index()].variants {
-                        if let Some(fields) = &variant.fields {
-                            work.extend(fields.iter().map(|field| field.ty));
-                        }
-                    }
+                Type::Sum(s) if self.sums[s.index()].decl.is_none() => {
+                    found.push(Nominal::Sum(*s));
                 }
                 _ => {}
             }
         }
-        false
+        Some(found)
+    }
+
+    /// Records the types of the fields of a declaration, which decide whether
+    /// it and the declarations that hold it hold code.
+    pub(crate) fn hold(&mut self, holder: Nominal, fields: impl IntoIterator<Item = TypeId>) {
+        let mut holds = false;
+        for ty in fields {
+            let Some(held) = self.nominals_outside_args(ty) else {
+                holds = true;
+                continue;
+            };
+            for nominal in held {
+                holds |= self.code.holds(nominal);
+                self.code.holders.entry(nominal).or_default().push(holder);
+            }
+        }
+        if holds {
+            self.code.mark(holder);
+        }
     }
 
     /// Returns whether the type contains an inference variable.
     pub(crate) fn contains_var(&self, id: TypeId) -> bool {
         let mut work = vec![id];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(id) = work.pop() {
             let id = self.resolve(id);
             match self.get(self.peel(id)) {
@@ -889,7 +943,7 @@ impl Types {
     /// generic type's arguments.
     pub(crate) fn has_param(&self, id: TypeId) -> bool {
         let mut work = vec![id];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(id) = work.pop() {
             match self.get(self.peel(self.resolve(id))) {
                 Type::Param(_) => return true,
@@ -955,7 +1009,7 @@ impl Types {
     /// makes its values impossible to render.
     pub(crate) fn has_code(&self, id: TypeId) -> bool {
         let mut work = vec![id];
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(id) = work.pop() {
             let id = self.resolve(id);
             match self.get(self.peel(id)) {

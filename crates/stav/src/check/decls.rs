@@ -10,7 +10,7 @@ use super::load::{FileId, Origin, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
 use super::totality::Node;
 use super::types::{
-    AliasId, CheckDef, FieldDef, GlobalId, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
+    AliasId, CheckDef, FieldDef, GlobalId, Nominal, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
     Predicate, Refinement, RefinementId, StructDef, StructId, SumDef, SumId, SymbolDef, SymbolId,
     Type, TypeId, VarId, VariantDef,
 };
@@ -878,6 +878,8 @@ impl<'p> Checker<'p> {
                 })
             })
             .collect();
+        self.types
+            .hold(Nominal::Struct(sid), fields.iter().map(|field| field.ty));
         self.types.structs[sid.index()].fields = fields;
         self.types.structs[sid.index()].checks = checks;
         self.types.structs[sid.index()].filled = true;
@@ -952,6 +954,11 @@ impl<'p> Checker<'p> {
                 doc: ast::doc_comment(variant.syntax()),
             });
         }
+        let payloads = variants
+            .iter()
+            .filter_map(|variant| variant.fields.as_ref());
+        self.types
+            .hold(Nominal::Sum(sid), payloads.flatten().map(|field| field.ty));
         self.types.sums[sid.index()].variants = variants;
         self.types.sums[sid.index()].filled = true;
         self.decl_stack.pop();
