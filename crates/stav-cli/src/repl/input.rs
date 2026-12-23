@@ -116,12 +116,12 @@ impl<R: Read> Reader<R> {
             text.pop();
         }
         let expression = typed_expression(&text);
-        Ok(Some(match invalid {
-            Some((line, column)) => Input::Invalid(line, column),
-            None if let Some(at) = expression => Input::Type(text, at),
-            None if text.starts_with(':') => Input::Command(text),
-            None if is_declaration(&text) => Input::Declaration(text),
-            None => Input::Expression(text),
+        Ok(Some(match (invalid, expression) {
+            (Some((line, column)), _) => Input::Invalid(line, column),
+            (None, Some(at)) => Input::Type(text, at),
+            (None, None) if text.starts_with(':') => Input::Command(text),
+            (None, None) if is_declaration(&text) => Input::Declaration(text),
+            (None, None) => Input::Expression(text),
         }))
     }
 
