@@ -1168,6 +1168,75 @@ fn a_thousand_calls_from_four_threads_are_identical_and_charged_the_same() {
 }
 
 #[test]
+fn first_calls_that_start_together_give_what_a_later_call_gives() {
+    let loader = MemoryLoader::new().with_file(
+        "app/first.stav",
+        "let step = fn(x: Int) = x * 3\n\
+         fn small(n: Int) -> Int where ..=90 = if n > 2 { step(n) } else { n + 1 }\n\
+         fn all(n: Int) -> Int =\n  \
+         fold([for i in range(0, n) -> small(i)], 0, fn(a, x) = a + x) + len(\"#{n}-#{small(n)}\")\n",
+    );
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/first.stav".into()], vec![ImportRoot::new("app")]);
+    let prepared = || {
+        check(&host, &root)
+            .expect("the program checks")
+            .prepare(&Limits::default())
+            .expect("it prepares")
+    };
+    let call = |program: &stav::Program, steps, token: Option<&stav::CancelToken>| {
+        let mut opts = CallOptions::default();
+        opts.limits.steps = steps;
+        opts.cancel = token;
+        program
+            .function::<(i64,), i64>("all")
+            .expect("`all` takes an `Int`")
+            .call(&opts, (9,))
+            .map_err(|errors| errors.to_string())
+    };
+    let program = prepared();
+    let limits: Vec<u64> = (0..250).collect();
+    let later: Vec<_> = limits
+        .iter()
+        .map(|&steps| call(&program, steps, None))
+        .collect();
+    assert!(
+        later[0].is_err() && later[249].is_ok(),
+        "the limits must reach from a stop to a result: {:?}",
+        later[249]
+    );
+
+    for round in 0..8 {
+        let program = prepared();
+        let start = std::sync::Barrier::new(4);
+        let token = stav::CancelToken::new();
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let (program, start, token) = (&program, &start, &token);
+                let (call, limits, later) = (&call, &limits, &later);
+                scope.spawn(move || {
+                    start.wait();
+                    if thread == 0 {
+                        let cancelled = call(program, 249, Some(token));
+                        assert!(
+                            cancelled == later[249]
+                                || cancelled.as_ref().is_err_and(|e| e.contains("E0616")),
+                            "{cancelled:?}"
+                        );
+                    } else if thread == 1 {
+                        token.cancel();
+                    }
+                    for i in 0..limits.len() {
+                        let i = (i + 249 + thread * round) % limits.len();
+                        assert_eq!(call(program, limits[i], None), later[i]);
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[test]
 fn a_failing_function_typed_binding_fails_prepare() {
     let loader = MemoryLoader::new().with_file(
         "app/fail.stav",
