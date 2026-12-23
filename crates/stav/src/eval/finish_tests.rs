@@ -22,6 +22,7 @@ fn a_value_that_holds_a_capability_is_e0821() {
     let value = Val::List(Rc::new(Seq {
         items: vec![Val::Capability(Capability::new(Mark).erase())],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     let diagnostic = capability_error(&value, at()).expect("the value holds a capability");

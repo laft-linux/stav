@@ -4,7 +4,10 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec, check};
+use stav::{
+    CallOptions, Checked, Host, HostBuilder, HostFn, ImportRoot, Limits, MemoryLoader, RootSpec,
+    Value, check,
+};
 
 /// A struct whose type shows how deep its value nests.
 const PAIR: &str = "struct Pair<T> { a: T, b: T }\n";
@@ -42,33 +45,41 @@ fn separate(levels: usize) -> String {
     format!("let w: {} = {text}\n", pairs(levels))
 }
 
-/// Returns the error codes of evaluating `source` within `steps`.
-fn eval(source: &str, steps: u64) -> Result<(), Vec<&'static str>> {
+/// Checks the root `Root` of `source`.
+fn checked(source: &str) -> Checked {
     let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    checked_with(&host, source)
+}
+
+fn checked_with(host: &Host, source: &str) -> Checked {
     let root = RootSpec::new(
         "Root",
         vec!["app/main.stav".into()],
         vec![ImportRoot::new("app")],
     );
-    let checked = check(&host, &root).unwrap_or_else(|e| panic!("{source}\n{e}"));
+    check(host, &root).unwrap_or_else(|e| panic!("{source}\n{e}"))
+}
+
+/// Returns the error codes of evaluating `program` within `steps`.
+fn eval(program: &Checked, steps: u64) -> Result<(), Vec<&'static str>> {
     let mut limits = Limits::default();
     limits.steps = steps;
-    let result = checked.eval(&limits);
+    let result = program.eval(&limits);
     result
         .map(drop)
         .map_err(|e| e.iter().map(|e| e.diagnostic.code).collect())
 }
 
-/// Returns the fewest steps that `source` evaluates with, and checks that one
-/// less is an error of the step limit.
-fn fewest(source: &str) -> u64 {
-    let (mut low, mut high) = (0, 1 << 20);
+/// Returns the fewest steps that `program` evaluates with, and checks that
+/// one less is an error of the step limit.
+fn fewest(program: &Checked) -> u64 {
+    let (mut low, mut high) = (0, 1 << 14);
     while low < high {
         let middle = u64::midpoint(low, high);
-        match eval(source, middle) {
+        match eval(program, middle) {
             Ok(()) => high = middle,
             Err(codes) => {
-                assert_eq!(codes, ["E0611"], "{source}");
+                assert_eq!(codes, ["E0611"]);
                 low = middle + 1;
             }
         }
@@ -91,7 +102,7 @@ fn fill(levels: usize, rest: &str, name: &str) -> String {
 #[track_caller]
 fn steps(levels: usize, rest: &str) -> u64 {
     let start = format!("{PAIR}{}{}", shared(levels), separate(levels));
-    let steps_of = |name: &str| fewest(&format!("{start}{}", fill(levels, rest, name)));
+    let steps_of = |name: &str| fewest(&checked(&format!("{start}{}", fill(levels, rest, name))));
     let shared = steps_of("v");
     assert_eq!(shared, steps_of("w"), "{rest}");
     shared
@@ -103,7 +114,7 @@ fn steps(levels: usize, rest: &str) -> u64 {
 fn assert_stops(rest: &str) {
     let source = format!("{PAIR}{}{}", shared(40), fill(40, rest, "v"));
     let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || send.send(eval(&source, Limits::default().steps)));
+    std::thread::spawn(move || send.send(eval(&checked(&source), Limits::default().steps)));
     let found = receive
         .recv_timeout(Duration::from_secs(20))
         .unwrap_or_else(|_| panic!("the evaluation does not end in time:\n{rest}"));
@@ -177,7 +188,7 @@ fn a_field_left_to_its_default_costs_a_step_in_a_split() {
         let rest = format!(
             "struct S {{ {fields} }}\nstruct Root {{ r: Option<S> }}\nlet s = S {{}}\nr = force(none)\n"
         );
-        fewest(&format!("{rest}r = s\n")) - fewest(&rest)
+        fewest(&checked(&format!("{rest}r = s\n"))) - fewest(&checked(&rest))
     };
     assert_eq!(program(9) - program(4), 5);
 }
@@ -254,7 +265,97 @@ fn a_check_costs_what_is_not_known_of_a_part_at_its_place() {
                   let s: Two<List<Int where slow>, List<Int>> = Two { a = l, b = SECOND }\n\
                   let t: Two<List<Int where slow && any>, List<Int where slow && any>> = s\n";
     assert_eq!(
-        fewest(&source.replace("SECOND", "l")),
-        fewest(&source.replace("SECOND", "m"))
+        fewest(&checked(&source.replace("SECOND", "l"))),
+        fewest(&checked(&source.replace("SECOND", "m")))
     );
+}
+
+/// The ways in which a value is turned into another form.
+const OUTPUTS: [&str; 2] = [
+    "struct Root { r: List<{T}> }\nr = [{v}]\n",
+    "struct Root { r: Str }\nr = toJson({v})\n",
+];
+
+#[test]
+fn an_output_costs_a_step_for_each_part() {
+    let plain = "struct Root { r: Int }\nr = len([{v}])\n";
+    let list = steps(5, OUTPUTS[0]) - steps(4, OUTPUTS[0]);
+    let without = steps(5, plain) - steps(4, plain);
+    assert_eq!(list - without, parts(5) - parts(4));
+    steps(5, OUTPUTS[1]);
+}
+
+#[test]
+fn an_output_stops_at_the_step_limit_before_it_starts() {
+    for output in OUTPUTS {
+        assert_stops(output);
+    }
+}
+
+/// Returns `levels` nested lists of `Data`, bound to `v`, in which a list
+/// holds one below it twice, or in which each is built at its place.
+fn lists(levels: usize, separate: bool) -> String {
+    if separate {
+        let text = (0..levels).fold("1".to_owned(), |below, _| format!("[{below}, {below}]"));
+        return format!("let v: Data = {text}\n");
+    }
+    let mut source = "let v0: Data = 1\n".to_owned();
+    for i in 1..=levels {
+        source.push_str(&format!("let v{i}: Data = [v{0}, v{0}]\n", i - 1));
+    }
+    source + &format!("let v: Data = v{levels}\n")
+}
+
+#[test]
+fn an_argument_of_a_host_function_costs_a_step_for_each_part() {
+    let program = |lists: &str, rest: &str| {
+        let source = format!("import \"ns/host\" as h\n{lists}{rest}");
+        let mut host =
+            HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source.as_str()));
+        host.module("ns/host")
+            .function("take", HostFn::new(|_: Value| Ok(1i64)).cost(|_| 1));
+        checked_with(&host.build().expect("the host builds"), &source)
+    };
+    let call = "struct Root { r: Int = h.take(v) }\n";
+    for separate in [false, true] {
+        let lists = lists(5, separate);
+        let without = fewest(&program(&lists, "struct Root { r: Int = 1 }\n"));
+        // The function takes the value, and so does the closure of its cost.
+        assert_eq!(fewest(&program(&lists, call)), without + 2 * parts(5) + 2);
+    }
+    let program = program(&lists(40, false), call);
+    assert_eq!(eval(&program, Limits::default().steps), Err(vec!["E0611"]));
+}
+
+#[test]
+fn a_prepared_value_and_a_result_cost_a_step_for_each_part() {
+    let library = |source: &str| {
+        let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+        let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+        check(&host, &root).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let errors = library(&lists(40, false))
+        .prepare(&Limits::default())
+        .expect_err("the value has too many parts");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0611");
+
+    let body = (1..=40).fold("let v0: Data = n in ".to_owned(), |text, i| {
+        text + &format!("let v{i}: Data = [v{0}, v{0}] in ", i - 1)
+    });
+    let program = library(&format!("fn f(n: Int) -> Data = {body} v40\n"))
+        .prepare(&Limits::default())
+        .unwrap();
+    let f = program.function::<(i64,), Value>("f").unwrap();
+    let error = f.call(&CallOptions::default(), (1,)).unwrap_err();
+    assert_eq!(error.iter().next().unwrap().diagnostic.code, "E0611");
+}
+
+#[test]
+fn a_validation_stops_at_the_step_limit() {
+    let source = format!(
+        "{}struct Root {{ r: List<Data> }}\nr = [v]\n",
+        lists(40, false)
+    );
+    let errors = checked(&source).validate(&Limits::default()).unwrap_err();
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0611");
 }

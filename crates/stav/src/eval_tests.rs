@@ -416,14 +416,10 @@ fn nested_host_views_keep_sibling_slots_reserved() {
         };
         // A typed row reserves both grandchildren. A Data row charges
         // each grandchild and its payload before copying the row.
-        let (early_steps, early_bytes, visited) = if field.name == "data" {
-            (3, 80, 3)
-        } else {
-            (4, 64, 2)
-        };
+        let early_bytes = if field.name == "data" { 80 } else { 64 };
         let exact_bytes = 7 * 16 + 4 * 32;
         for (steps, value_bytes, expected) in [
-            (early_steps, 64, Some("E0611")),
+            (6, 64, Some("E0611")),
             (7, early_bytes, Some("E0612")),
             (7, exact_bytes - 1, Some("E0612")),
             (7, exact_bytes, None),
@@ -441,7 +437,7 @@ fn nested_host_views_keep_sibling_slots_reserved() {
                     assert_eq!(error.diagnostic.code, code, "{}", field.name);
                     assert_eq!(error.diagnostic.span, at.span);
                     if steps == 7 && value_bytes == early_bytes {
-                        assert_eq!(eval.steps - start, visited);
+                        assert_eq!(eval.steps - start, steps);
                     }
                 }
                 _ => panic!("unexpected host view of {} with {steps} steps", field.name),

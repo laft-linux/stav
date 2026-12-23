@@ -589,6 +589,7 @@ impl Eval<'_> {
         at: SourceSpan,
         depth: u32,
     ) -> Result<Value, Failure> {
+        self.charge(value.size(), at).map_err(Stopped)?;
         self.host_view_inner(ty, value, at, depth, self.charges_boundary_copies(ty))
     }
 
@@ -612,7 +613,7 @@ impl Eval<'_> {
                 return self.host_view_inner(*inner, value, at, depth, charge);
             }
             if charge && ty != TypeId::DATA {
-                self.step(at).map_err(Stopped)?;
+                self.check_cancelled(at).map_err(Stopped)?;
                 self.allocate(16, at).map_err(Stopped)?;
             }
             let value = match (types.get(ty).clone(), value) {
@@ -719,7 +720,7 @@ impl Eval<'_> {
                 }
                 (Type::Data, _) => {
                     if charge {
-                        self.charge_copies(value, super::CopyTarget::Output, at)
+                        self.allocate_copies(value, super::CopyTarget::Output, at)
                             .map_err(Stopped)?;
                     }
                     value.to_value(&self.c.types, &self.c.spec.import_roots)
@@ -812,16 +813,14 @@ impl Eval<'_> {
         let len = items.len();
         if charge {
             self.check_cancelled(at).map_err(Stopped)?;
-            self.check_budget(len as u64, (len as u64).saturating_mul(16), at)
+            self.check_budget(0, (len as u64).saturating_mul(16), at)
                 .map_err(Stopped)?;
         }
         let mut out = Vec::with_capacity(len);
         for (index, item) in items.enumerate() {
             let value = if charge {
                 let siblings = (len - index - 1) as u64;
-                self.with_held_cost(siblings, siblings.saturating_mul(16), |eval| {
-                    convert(eval, item)
-                })?
+                self.with_held_cost(0, siblings.saturating_mul(16), |eval| convert(eval, item))?
             } else {
                 convert(self, item)?
             };

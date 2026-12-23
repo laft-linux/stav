@@ -140,7 +140,7 @@ fn host_result_checks_the_budget_left_after_the_call_cost() {
         );
     });
     let run = program.function::<(), i64>("run").unwrap();
-    for (steps, bytes, code) in [(100, 63, "E0612"), (18, 64, "E0611"), (19, 64, "E0618")] {
+    for (steps, bytes, code) in [(100, 63, "E0612"), (20, 64, "E0611"), (21, 64, "E0618")] {
         let errors = run.call(&options(steps, bytes), ()).unwrap_err();
         let span = errors
             .iter()
@@ -355,7 +355,7 @@ fn dynamic_data_fields_keep_the_declared_slot_budget_for_duplicate_names() {
                 .returns(Param::Dynamic),
         )
         .unwrap();
-    let mut opts = options(2, 16);
+    let mut opts = options(3, 16);
     opts.limits.collection_len = 1;
     let mut fields = vec![("data".to_owned(), Value::Int(1)); 64];
     assert_eq!(

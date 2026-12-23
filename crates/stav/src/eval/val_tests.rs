@@ -18,24 +18,28 @@ fn a_capability_is_found_anywhere_in_a_value() {
     let list = Val::List(Rc::new(Seq {
         items: vec![Val::Int(1), capability()],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     assert!(list.has_capability());
     let map = Val::Map(Rc::new(MapVal {
         entries: vec![(Val::Str("a".into()), capability())],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     assert!(map.has_capability());
     let set = Val::Set(Rc::new(Seq {
         items: vec![capability()],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     assert!(set.has_capability());
     let nested = Val::List(Rc::new(Seq {
         items: vec![Val::Int(1), capability()],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     let structure = Val::Struct(Rc::new(StructVal {
@@ -44,6 +48,7 @@ fn a_capability_is_found_anywhere_in_a_value() {
         fields: vec![Val::Int(1), nested],
         set: vec![true, true],
         depth: 2,
+        size: 4,
         holds: Holds::Known,
     }));
     assert!(structure.has_capability());
@@ -54,6 +59,7 @@ fn a_capability_is_found_anywhere_in_a_value() {
         fields: vec![capability()],
         set: vec![true],
         depth: 1,
+        size: 2,
         holds: Holds::Known,
     }));
     assert!(variant.has_capability());

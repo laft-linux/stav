@@ -211,7 +211,7 @@ impl<'c> Eval<'c> {
                 self.new_bytes(s.as_bytes(), at)
             }
             Builtin::ToJson => {
-                self.charge_byte_copies(&a, super::CopyTarget::Json, span(0))?;
+                self.charge_copy(&a, super::CopyTarget::Json, span(0))?;
                 if !self.built_bytes && a.json_exceeds(&self.c.types, self.limits.string_bytes) {
                     self.check_string(usize::MAX, at)?;
                 }

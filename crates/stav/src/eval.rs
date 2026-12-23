@@ -73,7 +73,8 @@ pub struct Limits {
     /// per key it checks for duplicates in a map literal or comprehension,
     /// one per entry of the `Data` maps it merges, one per part of a value
     /// that it splits into contributions or checks against a type with a
-    /// refinement, one per `include` from
+    /// refinement, or that leaves it as output, as a host argument, as the
+    /// result of a call or as the text of `toJson`, one per `include` from
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
@@ -1649,29 +1650,42 @@ impl<'c> Eval<'c> {
         self.built_bytes || self.may_hold_bytes(ty, false)
     }
 
-    /// Charges for the owned nodes and byte payloads at each occurrence
-    /// when expanding a tree that may contain shared byte sequences.
-    pub(crate) fn charge_byte_copies(
+    /// Charges for turning `value`, whose type is `ty`, into the form that
+    /// leaves the evaluation, before any part of it is built.
+    pub(crate) fn charge_boundary_copy(
         &mut self,
         value: &Val,
+        ty: TypeId,
         target: CopyTarget,
         at: SourceSpan,
     ) -> R<()> {
-        if !self.built_bytes {
-            return Ok(());
+        self.charge(value.size(), at)?;
+        if self.charges_boundary_copies(ty) {
+            self.allocate_copies(value, target, at)?;
         }
-        self.charge_copies(value, target, at)
+        Ok(())
     }
 
-    /// Charges every owned occurrence in an expanded copy.
-    pub(crate) fn charge_copies(
+    /// Charges for turning `value` into another form that the evaluation
+    /// reads, before any part of it is built.
+    pub(crate) fn charge_copy(&mut self, value: &Val, target: CopyTarget, at: SourceSpan) -> R<()> {
+        self.charge(value.size(), at)?;
+        if self.built_bytes {
+            self.allocate_copies(value, target, at)?;
+        }
+        Ok(())
+    }
+
+    /// Counts the size of an expanded copy of `value`, in which each part
+    /// that the value repeats is owned at every place.
+    pub(crate) fn allocate_copies(
         &mut self,
         value: &Val,
         target: CopyTarget,
         at: SourceSpan,
     ) -> R<()> {
         grow(|| {
-            self.step(at)?;
+            self.check_cancelled(at)?;
             self.allocate(16, at)?;
             match value {
                 Val::Bytes(bytes) if target != CopyTarget::Json => {
@@ -1680,26 +1694,26 @@ impl<'c> Eval<'c> {
                 Val::Str(text) | Val::FnName(text) => self.allocate(text.len() as u64, at)?,
                 Val::List(seq) | Val::Set(seq) => {
                     for child in &seq.items {
-                        self.charge_copies(child, target, at)?;
+                        self.allocate_copies(child, target, at)?;
                     }
                 }
                 Val::Map(map) => {
                     for (key, child) in &map.entries {
-                        self.charge_copies(key, target, at)?;
-                        self.charge_copies(child, target, at)?;
+                        self.allocate_copies(key, target, at)?;
+                        self.allocate_copies(child, target, at)?;
                     }
                 }
                 Val::Struct(s) => {
                     let fields = &self.c.types.structure(s.id).fields;
                     for (field, child) in fields.iter().zip(&s.fields) {
                         if target == CopyTarget::Frozen || !field.hidden {
-                            self.charge_copies(child, target, at)?;
+                            self.allocate_copies(child, target, at)?;
                         }
                     }
                 }
                 Val::Variant(v) => {
                     for child in &v.fields {
-                        self.charge_copies(child, target, at)?;
+                        self.allocate_copies(child, target, at)?;
                     }
                 }
                 _ => {}
@@ -1749,15 +1763,20 @@ impl<'c> Eval<'c> {
         self.check_string(len, at)
     }
 
-    /// Returns how deeply a collection holding `items` nests, checking the
-    /// cancellation flag as it scans.
-    fn value_depth<'a>(&self, items: impl IntoIterator<Item = &'a Val>, at: SourceSpan) -> R<u32> {
-        let mut depth = 0;
+    /// Returns how deeply a collection holding `items` nests and how many
+    /// parts it has, checking the cancellation flag as it scans.
+    fn extent<'a>(
+        &self,
+        items: impl IntoIterator<Item = &'a Val>,
+        at: SourceSpan,
+    ) -> R<(u32, u64)> {
+        let (mut depth, mut size) = (0, 1u64);
         for (i, item) in items.into_iter().enumerate() {
             self.loop_check(i, at)?;
             depth = depth.max(item.depth());
+            size = size.saturating_add(item.size());
         }
-        Ok(depth.saturating_add(1))
+        Ok((depth.saturating_add(1), size))
     }
 
     /// Returns how far a value built from `items` depends on an unknown one,
@@ -1785,12 +1804,13 @@ impl<'c> Eval<'c> {
     }
 
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let depth = self.value_depth(&items, at)?;
+        let (depth, size) = self.extent(&items, at)?;
         self.collection(items.len(), depth, at)?;
         let holds = self.holds(&items);
         Ok(Val::List(Rc::new(Seq {
             items,
             depth,
+            size,
             holds,
         })))
     }
@@ -1804,11 +1824,12 @@ impl<'c> Eval<'c> {
         }
         self.sort_by(&mut items, at, |a, b| a.order(b))?;
         self.dedup_sorted(&mut items, at)?;
-        let depth = self.value_depth(&items, at)?;
+        let (depth, size) = self.extent(&items, at)?;
         self.collection(items.len(), depth, at)?;
         Ok(Val::Set(Rc::new(Seq {
             items,
             depth,
+            size,
             holds,
         })))
     }
@@ -1816,12 +1837,13 @@ impl<'c> Eval<'c> {
     /// Builds a map from entries whose keys are distinct.
     pub(crate) fn new_map(&mut self, mut entries: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
         self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
-        let depth = self.value_depth(entries.iter().map(|(_, v)| v), at)?;
+        let (depth, size) = self.extent(entries.iter().map(|(_, v)| v), at)?;
         self.collection(entries.len(), depth, at)?;
         let holds = self.holds(entries.iter().map(|(_, v)| v));
         Ok(Val::Map(Rc::new(MapVal {
             entries,
             depth,
+            size,
             holds,
         })))
     }
@@ -1840,7 +1862,7 @@ impl<'c> Eval<'c> {
         set: Vec<bool>,
         at: SourceSpan,
     ) -> R<Val> {
-        let depth = self.value_depth(&fields, at)?;
+        let (depth, size) = self.extent(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
         let holds = self.holds(&fields);
         Ok(Val::Struct(Rc::new(StructVal {
@@ -1849,6 +1871,7 @@ impl<'c> Eval<'c> {
             fields,
             set,
             depth,
+            size,
             holds,
         })))
     }
@@ -1878,7 +1901,7 @@ impl<'c> Eval<'c> {
         let Some((fields, set)) = payload else {
             return Ok(Val::Tag(sum, decl, index));
         };
-        let depth = self.value_depth(&fields, at)?;
+        let (depth, size) = self.extent(&fields, at)?;
         self.collection(fields.len(), depth, at)?;
         let holds = self.holds(&fields);
         Ok(Val::Variant(Rc::new(VariantVal {
@@ -1888,6 +1911,7 @@ impl<'c> Eval<'c> {
             fields,
             set,
             depth,
+            size,
             holds,
         })))
     }

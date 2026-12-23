@@ -521,6 +521,7 @@ impl<'c> Eval<'c> {
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
+                        size: v.size,
                         holds: v.holds,
                     }))
                 }
@@ -550,6 +551,7 @@ impl<'c> Eval<'c> {
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
+                        size: v.size,
                         holds: v.holds,
                     }))
                 }
@@ -570,6 +572,7 @@ impl<'c> Eval<'c> {
                     Val::List(Rc::new(Seq {
                         items,
                         depth: seq.depth,
+                        size: seq.size,
                         holds: seq.holds,
                     }))
                 }
@@ -582,6 +585,7 @@ impl<'c> Eval<'c> {
                     Val::Set(Rc::new(Seq {
                         items,
                         depth: seq.depth,
+                        size: seq.size,
                         holds: seq.holds,
                     }))
                 }
@@ -594,6 +598,7 @@ impl<'c> Eval<'c> {
                     Val::Map(Rc::new(MapVal {
                         entries,
                         depth: map.depth,
+                        size: map.size,
                         holds: map.holds,
                     }))
                 }

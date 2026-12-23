@@ -101,6 +101,8 @@ pub(crate) struct RefVal {
 pub(crate) struct Seq {
     pub(crate) items: Vec<Val>,
     pub(crate) depth: u32,
+    /// See [`Val::size`].
+    pub(crate) size: u64,
     pub(crate) holds: Holds,
 }
 
@@ -108,6 +110,8 @@ pub(crate) struct Seq {
 pub(crate) struct MapVal {
     pub(crate) entries: Vec<(Val, Val)>,
     pub(crate) depth: u32,
+    /// See [`Val::size`].
+    pub(crate) size: u64,
     pub(crate) holds: Holds,
 }
 
@@ -122,6 +126,8 @@ pub(crate) struct StructVal {
     /// defaults. Contributing the value contributes only the set ones.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
+    /// See [`Val::size`].
+    pub(crate) size: u64,
     pub(crate) holds: Holds,
 }
 
@@ -136,6 +142,8 @@ pub(crate) struct VariantVal {
     /// Which payload fields were given, as opposed to defaulted.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
+    /// See [`Val::size`].
+    pub(crate) size: u64,
     pub(crate) holds: Holds,
 }
 
@@ -383,6 +391,19 @@ impl Val {
             Val::Struct(s) => s.depth,
             Val::Variant(v) => v.depth,
             _ => 0,
+        }
+    }
+
+    /// Returns the number of parts of the value, with itself. A part that the
+    /// value repeats counts at each place, so the number can be far larger
+    /// than what was built. An unknown value counts as one part.
+    pub(crate) fn size(&self) -> u64 {
+        match self {
+            Val::List(s) | Val::Set(s) => s.size,
+            Val::Map(m) => m.size,
+            Val::Struct(s) => s.size,
+            Val::Variant(v) => v.size,
+            _ => 1,
         }
     }
 

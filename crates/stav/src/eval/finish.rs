@@ -45,9 +45,7 @@ impl<'c> Eval<'c> {
             .iter()
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
-            if self.charges_boundary_copies(self.node_type(NodeId::ROOT)) {
-                self.charge_copies(root, super::CopyTarget::Output, self.node_at(NodeId::ROOT))?;
-            }
+            self.charge_output(NodeId::ROOT, root)?;
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, Some(&value));
@@ -73,11 +71,8 @@ impl<'c> Eval<'c> {
         let nodes: Vec<NodeId> = found
             .iter()
             .filter_map(|(selected, _)| match selected {
-                Selected::Node(n) => Some(*n),
-                Selected::Absent(_, n) if self.charges_boundary_copies(self.node_type(*n)) => {
-                    Some(*n)
-                }
-                _ => None,
+                Selected::Node(n) | Selected::Absent(_, n) => Some(*n),
+                Selected::Missing(..) => None,
             })
             .collect();
         // Several paths can select the same value, including the same absent
@@ -88,15 +83,13 @@ impl<'c> Eval<'c> {
             match *selected {
                 Selected::Node(n) => {
                     if copies.next_if_eq(&n).is_some() {
-                        if self.charges_boundary_copies(self.node_type(n)) {
-                            self.charge_copies(value, super::CopyTarget::Output, self.node_at(n))?;
-                        }
+                        self.charge_output(n, value)?;
+                        self.check_capabilities(value)?;
                         roots.push(n);
                     }
-                    self.check_capabilities(value)?;
                 }
                 Selected::Absent(_, n) if copies.next_if_eq(&n).is_some() => {
-                    self.charge_copies(&Val::None, super::CopyTarget::Output, self.node_at(n))?;
+                    self.charge_output(n, &Val::None)?;
                 }
                 _ => {}
             }
@@ -115,6 +108,12 @@ impl<'c> Eval<'c> {
             }
         }
         Ok((value, self.walk_spans(&roots), symbols))
+    }
+
+    /// Charges for turning the value of the attribute `n` into the output.
+    fn charge_output(&mut self, n: NodeId, value: &Val) -> R<()> {
+        let (ty, at) = (self.node_type(n), self.node_at(n));
+        self.charge_boundary_copy(value, ty, super::CopyTarget::Output, at)
     }
 
     /// Returns the struct value of type `s` with only the fields that lead
@@ -748,7 +747,7 @@ impl<'c> Eval<'c> {
         if value.holds_unknown() {
             return Ok("a value that depends on the application".to_owned());
         }
-        self.charge_byte_copies(value, super::CopyTarget::Output, at)?;
+        self.charge_copy(value, super::CopyTarget::Output, at)?;
         let value = value.to_value(&self.c.types, &self.c.spec.import_roots);
         let text = value.describe();
         value.drop_deep();

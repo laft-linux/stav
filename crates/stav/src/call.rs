@@ -538,14 +538,15 @@ impl Checked {
             let mut eval = Eval::new(&self, *limits, rooted, None, None);
             let mut frozen = BTreeMap::new();
             let result = eval.globals_in_order(true).and_then(|()| {
-                for (g, value) in eval.freeze() {
+                let values = eval.freeze();
+                for (g, value) in &values {
                     let global = &self.globals[g.index()];
                     if let GlobalKind::Let(binding) = &global.kind
                         && let crate::check::decls::LetState::Done { ty, .. } = binding.state
-                        && eval.charges_boundary_copies(ty)
                     {
-                        eval.charge_copies(
-                            &value,
+                        eval.charge_boundary_copy(
+                            value,
+                            ty,
                             crate::eval::CopyTarget::Frozen,
                             SourceSpan {
                                 file: global.file,
@@ -553,6 +554,8 @@ impl Checked {
                             },
                         )?;
                     }
+                }
+                for (g, value) in values {
                     if let Some(value) = Frozen::of(&value) {
                         frozen.insert(g, value);
                     }
@@ -1147,10 +1150,8 @@ impl FunctionDyn<'_> {
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         // The result is the value the language produces: each struct field
         // under its key, and no hidden field.
-        if eval.charges_boundary_copies(self.ret) {
-            eval.charge_copies(&raw, crate::eval::CopyTarget::Output, at)
-                .map_err(|stop| self.program.stopped(&mut eval, stop))?;
-        }
+        eval.charge_boundary_copy(&raw, self.ret, crate::eval::CopyTarget::Output, at)
+            .map_err(|stop| self.program.stopped(&mut eval, stop))?;
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
         let record = self.program.finish(&mut eval, at)?;
         Ok((value, record))

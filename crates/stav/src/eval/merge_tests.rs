@@ -66,7 +66,7 @@ fn the_step_limit_bounds_the_merge_of_a_shared_value() {
 
 #[test]
 fn a_shared_value_is_merged_with_exactly_the_steps_it_needs() {
-    for (place, steps) in PLACES.into_iter().zip([154, 153, 156, 220, 155]) {
+    for (place, steps) in PLACES.into_iter().zip([218, 217, 221, 284, 220]) {
         let program = doubled(5, place);
         let whole = eval(&program, 100_000).unwrap();
         assert_eq!(eval(&program, steps), Ok(whole), "{place}");
@@ -167,11 +167,11 @@ fn a_value_that_an_exact_block_replaces_costs_the_steps_of_its_split() {
     for (source, steps) in [
         (
             format!("let v = {value}\n{types} }}\nm.x = exact({{}})\nm = v\n"),
-            22,
+            25,
         ),
         (
             format!("let v = {value}\n{types} = v }}\nm.x = exact({{}})\n"),
-            21,
+            24,
         ),
     ] {
         let program = doubled(0, &source);
