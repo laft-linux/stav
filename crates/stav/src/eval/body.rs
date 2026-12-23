@@ -241,6 +241,35 @@ pub(crate) enum Parts {
     Payload(Written),
 }
 
+impl Parts {
+    /// Moves the parts inside each written part to `work`.
+    fn unlink(&mut self, work: &mut Vec<Rc<Parts>>) {
+        match self {
+            Self::Elements(elements) => {
+                work.extend(elements.iter_mut().filter_map(|(_, w)| w.parts.take()));
+            }
+            Self::Entries(entries) => {
+                work.extend(entries.iter_mut().filter_map(|(_, w)| w.parts.take()));
+            }
+            Self::Payload(call) => work.extend(call.parts.take()),
+        }
+    }
+}
+
+/// Literals can nest as deep as values do, so their parts are dropped
+/// without recursion.
+impl Drop for Parts {
+    fn drop(&mut self) {
+        let mut work = Vec::new();
+        self.unlink(&mut work);
+        while let Some(parts) = work.pop() {
+            if let Some(mut parts) = Rc::into_inner(parts) {
+                parts.unlink(&mut work);
+            }
+        }
+    }
+}
+
 /// A computed default fragment: its value, the literal parts that wrote it,
 /// and the record of what evaluating it read.
 #[derive(Debug, Clone)]

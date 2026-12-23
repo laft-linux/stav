@@ -168,6 +168,32 @@ fn the_places_of_a_deep_attribute_are_found_on_a_small_stack() {
 }
 
 #[test]
+fn a_literal_nested_to_the_limit_evaluates_on_a_small_stack() {
+    let levels = MAX_DEPTH - 10;
+    for (ty, open, close) in [("List<", "[", "]"), ("Map<Str, ", "{ a = ", " }")] {
+        let ty = format!("{}Int{}", ty.repeat(levels), ">".repeat(levels));
+        let literal = format!("{}1{}", open.repeat(levels), close.repeat(levels));
+        let source = format!("struct Root {{ r: {ty} }}\nr = {literal}\n");
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+                let entries = vec!["app/main.stav".into()];
+                let root = RootSpec::new("Root", entries, vec![ImportRoot::new("app")]);
+                let program = check(&host, &root).expect("the program checks");
+                drop(
+                    program
+                        .eval(&Limits::default())
+                        .expect("the program evaluates"),
+                );
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("the literal does not overflow the stack");
+    }
+}
+
+#[test]
 fn drop_deep_releases_a_value_at_the_limit_on_a_small_stack() {
     std::thread::Builder::new()
         .stack_size(64 * 1024)
