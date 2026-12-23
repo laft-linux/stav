@@ -452,6 +452,7 @@ Type checking is bidirectional. Where a position requires a type, that expected 
 - The parameters and the result of a `fn` declaration must be annotated. The result type of a lambda may be left out. The parameters of a lambda may be left without a type where a function type is expected, as an argument of a call, the value of an annotated `let` or an element of a list whose element type is a function type; each then takes the type at its position, with its refinement. Elsewhere they must be annotated.
 - A `let` binding takes the type of its value unless it is annotated.
 - A list literal has the type of its first element, and every other element is checked against it.
+- A type that is inferred from several expressions has no [refinements](#refinements).
 - `[]`, `{}` and `none` have no type of their own and need an expected type ([E0430](/reference/error-codes#e0430)). The expected type must be one the literal can be: `[]` a list, a set or `Data`, and `{}` a map, a struct or `Data`, or an `Option` of one of these. Anything else is [E0401](/reference/error-codes#e0401), as for `level: Level = {}`.
 - A brace literal without a type name is a struct literal where a struct is expected and a map literal everywhere else. A bare name in it is not a field shortcut, because only a literal that names its struct has those.
 - The branches of `if` and `match` must all have one type, the expected type when there is one, or else the type of the first branch.
@@ -741,7 +742,7 @@ labels = apply(label, [1, 2]) ++ [label(3)]
 
 ## Function names
 
-`FnName<F>` is the type of the name of a top-level function whose declared type is exactly `F`. Write the function name, bare or as `alias.name`, where an `FnName` is expected. The value can be stored in a field or in `Data` and compared. JSON, TOML and YAML write the function's address. `Checked::render_stav` refuses a schema containing `FnName` with [E0807](/reference/error-codes#e0807). Only a host program can resolve the address.
+`FnName<F>` is the type of the name of a top-level function whose declared type is `F`, compared without [refinements](#refinements). A call checks the refinements that the function itself declares. Write the function name, bare or as `alias.name`, where an `FnName` is expected. The value can be stored in a field or in `Data` and compared. JSON, TOML and YAML write the function's address. `Checked::render_stav` refuses a schema containing `FnName` with [E0807](/reference/error-codes#e0807). Only a host program can resolve the address.
 
 <!-- file: fn-names.stav -->
 
@@ -868,6 +869,7 @@ struct Root {
 - Refinements are checked on the final, merged values of struct fields, on function arguments when the function is called, on variant payloads when the variant is constructed, and on `let` values with an annotated refined type.
 - A refinement inside a collection type holds for every element of a list or a set, and for every key and every value of a map. A `Map<Str where nonEmpty, Int>` therefore has no entry with an empty key.
 - A type argument may have a refinement too. Where a `Result<Int, Str>` is used as a `Result<Int where 1.., Str>`, the number inside it is checked.
+- A refinement belongs to the place where it is written. A type that nobody wrote has none where it is the common type of several expressions, or where a call infers it for a type parameter. That holds for the branches of `if` and `match`, both sides of `??` and `++`, the elements of a list literal, the values of a map literal, the maps of `union` and the start of `fold`, in whatever order they are written. In `==` and `contains`, a literal is not checked against the refinements of the value it is compared with. A refinement in the declaration of a struct or a sum type always holds, and the value is checked wherever a written type asks for the refinement.
 - A function that is a predicate checks the value and the other arguments against the refinements of its parameters, as in any other call.
 - A failed check is [E0803](/reference/error-codes#e0803). It shows where the refinement is declared and what is wrong with the value.
 
@@ -939,6 +941,75 @@ error[E0803]: value violates a refinement
    │         ^
    │         │
    │         1.0 is not in 0.0..1.0
+```
+
+In the next program nobody wrote a type for `rules`, so its elements may have any port, although `web` is a `Rule<Port>`. The annotation of `checked` asks for ports again:
+
+<!-- file: inferred_refinements.stav -->
+
+```stav
+type Port = Int where 1..=65535
+
+struct Rule<P> {
+  port: P
+  note: Str = ""
+}
+
+struct Root {
+  ports: List<Int>
+}
+
+let web: Rule<Port> = { port = 443 }
+let rules = [web, { port = 0, note = "any port" }]
+
+ports = [for rule in rules -> rule.port]
+```
+
+<!-- run: eval inferred_refinements.stav -->
+
+```json
+{
+  "ports": [
+    443,
+    0
+  ]
+}
+```
+
+<!-- file: checked_rules.stav -->
+
+```stav
+type Port = Int where 1..=65535
+
+struct Rule<P> {
+  port: P
+  note: Str = ""
+}
+
+struct Root {
+  ports: List<Int>
+}
+
+let web: Rule<Port> = { port = 443 }
+let rules = [web, { port = 0, note = "any port" }]
+let checked: List<Rule<Port>> = rules
+
+ports = [for rule in checked -> rule.port]
+```
+
+<!-- run: eval checked_rules.stav -->
+
+```text
+error[E0803]: value violates a refinement
+   ┌─ checked_rules.stav:14:33
+   │
+ 1 │ type Port = Int where 1..=65535
+   │             ------------------- constraint declared here
+   ·
+14 │ let checked: List<Rule<Port>> = rules
+   │                                 ^^^^^
+   │                                 │
+   │                                 0 is not in 1..=65535
 ```
 
 ## Symbol types

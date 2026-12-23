@@ -404,7 +404,7 @@ impl<'p> Checker<'p> {
                                 ),
                             );
                         }
-                        Some(e)
+                        Some(self.unrefined(e))
                     }
                     Shape::Error => Some(TypeId::ERROR),
                     _ => {
@@ -468,8 +468,13 @@ impl<'p> Checker<'p> {
             Builtin::Fold => {
                 let t = arg(self, cx, 0, None);
                 let elem = self.list_elem(cx, span, &name, t).unwrap_or(TypeId::ERROR);
+                let context = match context {
+                    Expected::Check(Some(ty)) => Expected::Check(Some(self.unrefined(ty))),
+                    Expected::Check(None) | Expected::Hint(_) => context,
+                };
                 let init =
                     values[1].map_or(TypeId::ERROR, |e| self.expr_in_context(cx, e, context));
+                let init = self.unrefined(init);
                 let f = self.fn_arg(cx, &mut arg, 2, &[init, elem]);
                 let ret = self.fn_ret(cx, values[2], f, &[init, elem]);
                 if !self.types.fits(ret, init) {
@@ -606,7 +611,7 @@ impl<'p> Checker<'p> {
                         TypeId::BOOL
                     }
                     Builtin::Union => {
-                        let map = self.types.peel(t);
+                        let map = self.unrefined(t);
                         arg(self, cx, 1, Some(map));
                         map
                     }

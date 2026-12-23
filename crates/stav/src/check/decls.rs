@@ -241,6 +241,15 @@ fn token_name(token: Option<SyntaxToken<'_>>) -> Option<(String, Span)> {
     token.map(|t| (t.text().to_owned(), t.span()))
 }
 
+/// What [`Checker::changed`] does to a type.
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    /// Replaces the type parameters by the arguments at the same places.
+    Params(&'a [ParamId], &'a [TypeId]),
+    /// Removes the refinements.
+    Unrefined,
+}
+
 impl<'p> Checker<'p> {
     /// Declares the opaque types of every host module the program imports
     /// in that module's file scope, so that a program can name them.
@@ -1553,8 +1562,8 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// Unifies two types, binding inference variables, and undoes every
-    /// binding if they do not unify.
+    /// Unifies two types, binding inference variables to types without
+    /// refinements, and undoes every binding if they do not unify.
     pub(super) fn unify(&mut self, a: TypeId, b: TypeId) -> bool {
         if a == b {
             return true;
@@ -1583,13 +1592,13 @@ impl<'p> Checker<'p> {
         let ok = match (self.types.get(a).clone(), self.types.get(b).clone()) {
             (Type::Var(var), _) => {
                 let old = self.types.vars[var.index()];
-                self.types.vars[var.index()] = Some(b);
+                self.types.vars[var.index()] = Some(self.unrefined(b));
                 trail.bound.push((var, old));
                 true
             }
             (_, Type::Var(var)) => {
                 let old = self.types.vars[var.index()];
-                self.types.vars[var.index()] = Some(a);
+                self.types.vars[var.index()] = Some(self.unrefined(a));
                 trail.bound.push((var, old));
                 true
             }
@@ -1673,67 +1682,83 @@ impl<'p> Checker<'p> {
         args: &[TypeId],
         span: Span,
     ) -> TypeId {
-        self.substitute_in(ty, params, args, span, &mut BTreeMap::new())
+        let change = Change::Params(params, args);
+        self.changed(ty, change, span, &mut BTreeMap::new())
     }
 
-    /// Replaces the parameters in `ty`, whose parts `done` holds with their
-    /// replacements, so that a part which occurs often is rebuilt once.
-    fn substitute_in(
+    /// Returns `ty` without its refinements at every depth, for a type that
+    /// nobody wrote. The refinements inside a declaration stay.
+    pub(super) fn unrefined(&mut self, ty: TypeId) -> TypeId {
+        let span = Span { start: 0, end: 0 };
+        self.changed(ty, Change::Unrefined, span, &mut BTreeMap::new())
+    }
+
+    /// Applies `change` to `ty`, whose parts `done` holds with what they
+    /// became, so that a part which occurs often is rebuilt once.
+    fn changed(
         &mut self,
         ty: TypeId,
-        params: &[ParamId],
-        args: &[TypeId],
+        change: Change<'_>,
         span: Span,
         done: &mut BTreeMap<TypeId, TypeId>,
     ) -> TypeId {
         let ty = self.types.resolve(ty);
-        if !self.types.is_open(ty) {
-            return ty;
-        }
-        if let Some(&replaced) = done.get(&ty) {
+        let open = self.types.is_open(ty);
+        let known = match change {
+            Change::Params(..) if !open => return ty,
+            Change::Unrefined if !open => self.unrefined.get(&ty),
+            _ => done.get(&ty),
+        };
+        if let Some(&replaced) = known {
             return replaced;
         }
         #[cfg(test)]
         crate::work::count();
-        let replaced = match self.types.get(ty).clone() {
-            Type::Param(p) => params
-                .iter()
-                .position(|param| *param == p)
-                .and_then(|index| args.get(index).copied())
-                .map(|arg| self.types.resolve(arg))
-                .unwrap_or(ty),
+        let replaced = grow(|| match self.types.get(ty).clone() {
+            Type::Param(p) => match change {
+                Change::Params(params, args) => params
+                    .iter()
+                    .position(|param| *param == p)
+                    .and_then(|index| args.get(index).copied())
+                    .map(|arg| self.types.resolve(arg))
+                    .unwrap_or(ty),
+                Change::Unrefined => ty,
+            },
             Type::List(t) => {
-                let t = self.substitute_in(t, params, args, span, done);
+                let t = self.changed(t, change, span, done);
                 self.types.list(t)
             }
             Type::Set(t) => {
-                let t = self.substitute_in(t, params, args, span, done);
+                let t = self.changed(t, change, span, done);
                 self.types.set(t)
             }
             Type::Option(t) => {
-                let t = self.substitute_in(t, params, args, span, done);
+                let t = self.changed(t, change, span, done);
                 self.types.intern(Type::Option(t))
             }
             Type::Map(k, v) => {
-                let k = self.substitute_in(k, params, args, span, done);
-                let v = self.substitute_in(v, params, args, span, done);
+                let k = self.changed(k, change, span, done);
+                let v = self.changed(v, change, span, done);
                 self.types.map(k, v)
             }
             Type::Fn(ps, ret) => {
                 let ps: Vec<TypeId> = ps
                     .iter()
-                    .map(|p| self.substitute_in(*p, params, args, span, done))
+                    .map(|p| self.changed(*p, change, span, done))
                     .collect();
-                let ret = self.substitute_in(ret, params, args, span, done);
+                let ret = self.changed(ret, change, span, done);
                 self.types.intern(Type::Fn(ps, ret))
             }
             Type::FnName(f) => {
-                let f = self.substitute_in(f, params, args, span, done);
+                let f = self.changed(f, change, span, done);
                 self.types.intern(Type::FnName(f))
             }
             Type::Refined(base, refinement) => {
-                let base = self.substitute_in(base, params, args, span, done);
-                self.types.intern(Type::Refined(base, refinement))
+                let base = self.changed(base, change, span, done);
+                match change {
+                    Change::Params(..) => self.types.intern(Type::Refined(base, refinement)),
+                    Change::Unrefined => base,
+                }
             }
             Type::Struct(s) => {
                 let def = self.types.structs[s.index()].clone();
@@ -1741,7 +1766,7 @@ impl<'p> Checker<'p> {
                     let current = def.args.clone();
                     let next: Vec<TypeId> = current
                         .iter()
-                        .map(|arg| self.substitute_in(*arg, params, args, span, done))
+                        .map(|arg| self.changed(*arg, change, span, done))
                         .collect();
                     if next == current {
                         ty
@@ -1758,7 +1783,7 @@ impl<'p> Checker<'p> {
                     let current = def.args.clone();
                     let next: Vec<TypeId> = current
                         .iter()
-                        .map(|arg| self.substitute_in(*arg, params, args, span, done))
+                        .map(|arg| self.changed(*arg, change, span, done))
                         .collect();
                     if next == current {
                         ty
@@ -1770,8 +1795,12 @@ impl<'p> Checker<'p> {
                 }
             }
             _ => ty,
-        };
-        done.insert(ty, replaced);
+        });
+        if open {
+            done.insert(ty, replaced);
+        } else {
+            self.unrefined.insert(ty, replaced);
+        }
         replaced
     }
 

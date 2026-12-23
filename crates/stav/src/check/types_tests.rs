@@ -329,3 +329,24 @@ fn a_function_type_is_named_only_up_to_the_length_that_a_message_shows() {
     assert_eq!(errors.iter().count(), 24);
     assert!(errors.iter().all(|e| e.diagnostic.message.len() < 200));
 }
+
+#[test]
+fn removing_the_refinements_of_a_type_that_occurs_often_visits_it_once() {
+    let work = |depth: usize, uses: usize| {
+        let types: String = (1..=depth)
+            .map(|i| format!("type T{i} = Two<T{}, T{}>\n", i - 1, i - 1))
+            .collect();
+        let source = format!(
+            "type T0 = Int where 1..\nstruct Two<A, B> {{ a: A, b: B }}\n\
+             fn id<T>(x: T) -> T = x\n{types}\
+             fn f(p: T{depth}) -> Int = let x = [{}] in 1\n",
+            vec!["id(p)"; uses].join(", ")
+        );
+        let (errors, work) = checked(source.clone());
+        assert_eq!(errors, [], "{source}");
+        work
+    };
+    for (short, long) in [(work(10, 20), work(40, 20)), (work(10, 20), work(10, 80))] {
+        assert!(long <= 5 * short, "{short} then {long}");
+    }
+}

@@ -1058,6 +1058,8 @@ struct Checker<'p> {
     struct_pending: Vec<StructId>,
     /// The generic sum instantiations whose variants are not filled yet.
     sum_pending: Vec<SumId>,
+    /// What [`Checker::unrefined`] made of each closed type.
+    unrefined: BTreeMap<TypeId, TypeId>,
 }
 
 impl<'p> Checker<'p> {
@@ -1130,6 +1132,7 @@ impl<'p> Checker<'p> {
             alias_depth: 0,
             struct_pending: Vec::new(),
             sum_pending: Vec::new(),
+            unrefined: BTreeMap::new(),
         }
     }
 

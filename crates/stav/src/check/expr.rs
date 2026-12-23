@@ -1487,6 +1487,7 @@ impl<'p> Checker<'p> {
             return (self.types.list(TypeId::ERROR), Meaning::Plain);
         };
         let elem = self.expr(cx, *first, None);
+        let elem = self.unrefined(elem);
         for item in rest {
             self.expr(cx, *item, Some(elem));
         }
@@ -1732,6 +1733,7 @@ impl<'p> Checker<'p> {
             return (self.types.map(TypeId::STR, TypeId::ERROR), Meaning::Plain);
         };
         let value = self.expr(cx, first, None);
+        let value = self.unrefined(value);
         self.check_map_keys(cx, TypeId::STR, &entries);
         for entry in &entries[1..] {
             if let Some(v) = entry.value() {
@@ -2690,6 +2692,7 @@ impl<'p> Checker<'p> {
                     );
                     self.expr(cx, rhs, None);
                 } else {
+                    let l = self.unrefined(l);
                     self.expr(cx, rhs, Some(l));
                 }
                 TypeId::BOOL
@@ -2720,7 +2723,7 @@ impl<'p> Checker<'p> {
                 let l = self.expr(cx, lhs, None);
                 match self.types.get(self.types.peel(l)) {
                     Type::List(_) | Type::Str | Type::Bytes => {
-                        let l = self.types.peel(l);
+                        let l = self.unrefined(l);
                         self.expr(cx, rhs, Some(l));
                         l
                     }
@@ -2749,7 +2752,7 @@ impl<'p> Checker<'p> {
                     Some(inner) => {
                         let target = expected
                             .filter(|e| self.types.fits(inner, *e))
-                            .unwrap_or(inner);
+                            .unwrap_or_else(|| self.unrefined(inner));
                         self.expr(cx, rhs, Some(target))
                     }
                     None => {
@@ -2879,6 +2882,7 @@ impl<'p> Checker<'p> {
             }
             None => {
                 let ty = then.map_or(TypeId::ERROR, |e| self.expr_in_context(cx, e, context));
+                let ty = self.unrefined(ty);
                 if let Some(e) = otherwise {
                     self.expr(cx, e, Some(ty));
                 }

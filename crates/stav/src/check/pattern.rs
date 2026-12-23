@@ -132,6 +132,10 @@ impl<'p> Checker<'p> {
             if let Some(value) = arm.value() {
                 let target = first.map_or(context, |ty| Expected::Check(Some(ty)));
                 let ty = self.expr_in_context(cx, value, target);
+                let ty = match context.required() {
+                    Some(_) => ty,
+                    None => self.unrefined(ty),
+                };
                 first.get_or_insert(ty);
             }
             cx.scope.truncate(mark);
