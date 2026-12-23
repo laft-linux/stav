@@ -627,7 +627,8 @@ impl<'c> Eval<'c> {
         if let Some(found) = self.regexes.get(pattern) {
             return Ok(found.clone());
         }
-        self.charge(u64::try_from(pattern.len()).unwrap_or(u64::MAX), at)?;
+        let len = u64::try_from(pattern.len()).unwrap_or(u64::MAX);
+        self.keep(|eval| eval.charge(len, at))?;
         let compiled = whole_match_regex(pattern).ok().map(Rc::new);
         self.regexes.insert(pattern.to_owned(), compiled.clone());
         Ok(compiled)

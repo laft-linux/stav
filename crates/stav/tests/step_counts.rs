@@ -76,16 +76,22 @@ fn fewest(source: &str) -> u64 {
     low
 }
 
-/// Returns the steps of `rest`, in which `{v}` stands for a value of
-/// `levels` pairs and `{T}` for its type, and checks that they are the same
+/// Returns the statements `rest` for a value of `levels` pairs named `name`.
+/// `{v}` stands for its name, `{T}` for its type and `{P}` for the type whose
+/// numbers are `Pos`.
+fn fill(levels: usize, rest: &str, name: &str) -> String {
+    let ty = pairs(levels);
+    rest.replace("{P}", &ty.replace("Int", "Pos"))
+        .replace("{T}", &ty)
+        .replace("{v}", name)
+}
+
+/// Returns the steps of `rest` for a value of `levels` pairs, and checks that they are the same
 /// for a value with shared parts and for one without.
 #[track_caller]
 fn steps(levels: usize, rest: &str) -> u64 {
     let start = format!("{PAIR}{}{}", shared(levels), separate(levels));
-    let steps_of = |name: &str| {
-        let rest = rest.replace("{T}", &pairs(levels)).replace("{v}", name);
-        fewest(&format!("{start}{rest}"))
-    };
+    let steps_of = |name: &str| fewest(&format!("{start}{}", fill(levels, rest, name)));
     let shared = steps_of("v");
     assert_eq!(shared, steps_of("w"), "{rest}");
     shared
@@ -95,9 +101,7 @@ fn steps(levels: usize, rest: &str) -> u64 {
 /// parts as 40 pairs have.
 #[track_caller]
 fn assert_stops(rest: &str) {
-    let source = format!("{PAIR}{}{rest}", shared(40))
-        .replace("{T}", &pairs(40))
-        .replace("{v}", "v");
+    let source = format!("{PAIR}{}{}", shared(40), fill(40, rest, "v"));
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || send.send(eval(&source, Limits::default().steps)));
     let found = receive
@@ -176,4 +180,81 @@ fn a_field_left_to_its_default_costs_a_step_in_a_split() {
         fewest(&format!("{rest}r = s\n")) - fewest(&rest)
     };
     assert_eq!(program(9) - program(4), 5);
+}
+
+/// The ways in which a value is checked against a type with refinements.
+const CHECKS: [&str; 6] = [
+    "let x: {P} = {v}\n",
+    "let x: List<{P}> = [{v}]\n",
+    "fn f(x: {P}) -> Int = 1\nlet x = f({v})\n",
+    "fn f(x: {T}) -> {P} = x\nlet x = f({v})\n",
+    "fn f(x: {P}) -> {P} = x\nlet x = f({v})\n",
+    "fn any(x: {P}) -> Bool = true\nlet x: {T} where any = {v}\n",
+];
+
+/// Refinements that take steps of their own at each place, and some that the
+/// evaluation takes only once.
+const REFINEMENTS: [&str; 4] = [
+    "1..",
+    "p\nfn p(n: Int) -> Bool = fold(range(0, 9), true, fn(ok, i) = ok)",
+    "p\nfn p(n: Int) -> Bool = matches(\"ab\", \"[a-z]+\")",
+    "p\nstruct S { x: Int = fold(range(0, 9), 0, fn(n, i) = n) }\n\
+     fn p(n: Int) -> Bool = S {}.x == 0",
+];
+
+#[test]
+fn a_check_costs_the_same_for_shared_and_separate_parts() {
+    for refinement in REFINEMENTS {
+        let types = format!("type Pos = Int where {refinement}\nstruct Root {{ n: Int = 1 }}\n");
+        for check in CHECKS {
+            let cost = |levels| steps(levels, &format!("{types}{check}"));
+            assert!(
+                cost(5) - cost(4) >= parts(5) - parts(4),
+                "{check}{refinement}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_check_costs_a_step_for_each_part() {
+    let root = "type Pos = Int where 1..\nstruct Root { n: Int = 1 }\n";
+    let with = steps(5, &format!("{root}let x: {{P}} = {{v}}\n"));
+    let without = steps(5, &format!("{root}let x: {{T}} = {{v}}\n"));
+    assert_eq!(with - without, parts(5));
+}
+
+#[test]
+fn a_check_of_the_final_value_costs_the_same_for_shared_and_separate_parts() {
+    let pos = "type Pos = Int where 1..\n";
+    for (rest, around) in [
+        ("struct Root { r: List<{T}> }\nr = [{v}]\n", 2),
+        ("struct Root { r: {T} }\nr = {v}\n", 1),
+    ] {
+        let refined = rest.replace("{T}", "{P}");
+        let cost = steps(5, &format!("{pos}{refined}")) - steps(5, &format!("{pos}{rest}"));
+        assert_eq!(cost, parts(5) + around, "{rest}");
+    }
+}
+
+#[test]
+fn a_check_stops_at_the_step_limit() {
+    let types = "type Pos = Int where 1..\nstruct Root { n: Int = 1 }\n";
+    for check in CHECKS {
+        assert_stops(&format!("{types}{check}"));
+    }
+}
+
+#[test]
+fn a_check_costs_what_is_not_known_of_a_part_at_its_place() {
+    let source = "struct Two<A, B> { a: A, b: B }\nstruct Root { n: Int = 1 }\n\
+                  fn slow(n: Int) -> Bool = fold(range(0, 50), true, fn(ok, i) = ok)\n\
+                  fn any(n: Int) -> Bool = true\n\
+                  let l = [1, 2]\nlet m = [1, 2]\n\
+                  let s: Two<List<Int where slow>, List<Int>> = Two { a = l, b = SECOND }\n\
+                  let t: Two<List<Int where slow && any>, List<Int where slow && any>> = s\n";
+    assert_eq!(
+        fewest(&source.replace("SECOND", "l")),
+        fewest(&source.replace("SECOND", "m"))
+    );
 }

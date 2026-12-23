@@ -302,6 +302,7 @@ Evaluation counts one step for:
 - every key it checks for duplicates in a map literal or a map comprehension,
 - every entry of the `Data` maps and every element of the lists and sets it merges,
 - every part of a value that it splits into contributions to separate attributes, also when those contributions lose,
+- every part of a value that it checks against a type with a refinement, at each place that gives the value such a type,
 - every `include` from one body to another that it follows to find the `default(...)` winners that an including body overrides, once from each body however many attributes have such winners, and every body it then tests at an attribute against the bodies that another winner's body includes ([merging](/reference/merging#defaults-through-include)),
 - every byte of every regular expression it compiles, and every 64 bytes of every string matched against one.
 

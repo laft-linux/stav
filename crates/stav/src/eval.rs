@@ -72,7 +72,8 @@ pub struct Limits {
     /// collection it builds and per 64 bytes that `value_bytes` counts, one
     /// per key it checks for duplicates in a map literal or comprehension,
     /// one per entry of the `Data` maps it merges, one per part of a value
-    /// that it splits into contributions, one per `include` from
+    /// that it splits into contributions or checks against a type with a
+    /// refinement, one per `include` from
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
@@ -1107,6 +1108,23 @@ pub(crate) enum CopyTarget {
     Json,
 }
 
+/// The steps and bytes that a piece of work was charged.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Spent {
+    steps: u64,
+    bytes: u64,
+}
+
+impl Spent {
+    /// Returns what was spent after `before`.
+    pub(crate) fn since(self, before: Spent) -> Spent {
+        Spent {
+            steps: self.steps.saturating_sub(before.steps),
+            bytes: self.bytes.saturating_sub(before.bytes),
+        }
+    }
+}
+
 /// The state of one evaluation.
 pub(crate) struct Eval<'c> {
     pub(crate) c: &'c Checked,
@@ -1120,6 +1138,9 @@ pub(crate) struct Eval<'c> {
     require_determinism: bool,
     steps: u64,
     bytes: u64,
+    /// The part of `steps` and `bytes` that was charged for results that the
+    /// evaluation keeps, such as a compiled regular expression.
+    kept: Spent,
     /// Whether this evaluation has constructed or thawed a byte sequence.
     built_bytes: bool,
     pub(crate) nesting: u32,
@@ -1211,6 +1232,7 @@ impl<'c> Eval<'c> {
             require_determinism: false,
             steps: 0,
             bytes: 0,
+            kept: Spent::default(),
             built_bytes: false,
             nesting: 0,
             calls: Vec::new(),
@@ -1421,6 +1443,38 @@ impl<'c> Eval<'c> {
             ));
         }
         Ok(())
+    }
+
+    /// Runs `work`, whose result the evaluation keeps, so that doing the work
+    /// around it again does not charge for it again.
+    pub(crate) fn keep<T>(&mut self, work: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let before = self.spent();
+        let result = work(self)?;
+        self.kept = Spent {
+            steps: self.steps.saturating_sub(before.steps),
+            bytes: self.bytes.saturating_sub(before.bytes),
+        };
+        Ok(result)
+    }
+
+    /// Returns what the evaluation was charged so far, apart from the results
+    /// it keeps.
+    pub(crate) fn spent(&self) -> Spent {
+        Spent {
+            steps: self.steps,
+            bytes: self.bytes,
+        }
+        .since(self.kept)
+    }
+
+    /// Charges work that is not done again, because its result is known, as
+    /// if it was done.
+    pub(crate) fn charge_again(&mut self, spent: Spent, at: SourceSpan) -> R<()> {
+        self.bytes = self.bytes.saturating_add(spent.bytes);
+        if self.bytes > self.limits.value_bytes {
+            return Err(self.size_limit(at));
+        }
+        self.charge(spent.steps, at)
     }
 
     /// Enters one level of nesting.
@@ -1941,7 +1995,7 @@ impl<'c> Eval<'c> {
             return Err(self.bug(at.file, at.span, "a frozen binding is missing"));
         };
         frozen.check(self, at)?;
-        let value = frozen.to_val(self, at)?;
+        let value = self.keep(|eval| frozen.to_val(eval, at))?;
         if let Some(record) = self.frozen_records.and_then(|records| records.get(&g)) {
             self.record.to_cumulative(record);
         }
@@ -1966,7 +2020,7 @@ impl<'c> Eval<'c> {
             Some(GlobalSlot::Late) => {
                 let root = [merge::Frame::Node(NodeId::ROOT)];
                 let frames = if frames.is_empty() { &root[..] } else { frames };
-                let value = self.global_let(g, &frames[..1])?;
+                let value = self.keep(|eval| eval.global_let(g, &frames[..1]))?;
                 self.globals[g.index()] = GlobalSlot::Ready(value.clone());
                 Ok(value)
             }
@@ -1974,7 +2028,7 @@ impl<'c> Eval<'c> {
             _ if self.frozen.is_some_and(|values| values.contains_key(&g)) => self.thaw(g, at),
             _ if self.c.is_fn(g) => Ok(Val::Fn(Rc::new(FnVal::Global(g)))),
             _ => {
-                let value = self.global_let(g, frames)?;
+                let value = self.keep(|eval| eval.global_let(g, frames))?;
                 self.globals[g.index()] = GlobalSlot::Ready(value.clone());
                 Ok(value)
             }

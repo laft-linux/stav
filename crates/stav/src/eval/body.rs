@@ -1828,7 +1828,7 @@ impl<'c> Eval<'c> {
                 env: Env::default(),
                 frames: &[],
             };
-            self.written(&cx, e)
+            self.keep(|eval| eval.written(&cx, e))
         })();
         let record = self.record.pop_scope();
         let (value, parts) = evaluated?;

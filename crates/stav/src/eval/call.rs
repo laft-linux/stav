@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::Stop;
 use super::body::Written;
-use super::env::{Env, Slot, bind, lookup};
+use super::env::{Env, Slot, bind};
 use super::expr::Cx;
 use super::merge::Frame;
 use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
@@ -643,18 +643,8 @@ impl<'c> Eval<'c> {
             Err(Stop::Return(value)) => value,
             Err(stop) => return Err(stop),
         };
-        if self.is_refined(sig.ret) {
-            // A result that is an argument satisfies the type of its parameter.
-            let address = value.address();
-            let params = sig.binds.iter().zip(&sig.params);
-            let known = params.filter(|(id, _)| {
-                matches!(lookup(&cx.env, **id), Some(Slot::Ready(v))
-                    if address.is_some() && v.address() == address)
-            });
-            let known: Vec<TypeId> = known.map(|(_, param)| param.ty).collect();
-            self.refine_beyond(sig.ret, known, &value, cx.at(body.syntax().span()))
-                .map_err(|stop| in_call(stop, at))?;
-        }
+        self.refine(sig.ret, &value, cx.at(body.syntax().span()))
+            .map_err(|stop| in_call(stop, at))?;
         Ok(value)
     }
 

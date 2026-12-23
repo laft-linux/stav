@@ -1,14 +1,14 @@
 //! Checks on the final value: refinements, references, and the symbols the
 //! host validates.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
 use super::val::{MapVal, RefVal, Val};
-use super::{Eval, R, Stop, grow};
+use super::{Eval, R, Spent, Stop, grow};
 use crate::check::FileId;
 use crate::check::decls::GlobalKind;
 use crate::check::model::Fact;
@@ -260,8 +260,10 @@ impl<'c> Eval<'c> {
                 .types
                 .unwrap_option(ty)
                 .unwrap_or_else(|| self.c.types.peel(ty));
-            let mut checked =
-                self.refinements(ty, &mut Known::default(), &value, at, depth, &mut walk);
+            let mut checked = match self.is_refined(ty) {
+                true => self.refinements(ty, &mut Known::default(), &value, at, depth, &mut walk),
+                false => Ok(()),
+            };
             if let (Ok(()), Depth::Top, Type::Map(key, _), Val::Map(map)) =
                 (&checked, depth, self.c.types.get(inner), &value)
             {
@@ -311,9 +313,9 @@ impl<'c> Eval<'c> {
     /// at the top of `ty` establish. An unknown value is checked unless it
     /// may be `none`.
     ///
-    /// Within one `walk`, the inside of a value that others share is checked
-    /// once for each type. A value may be reached on exponentially many
-    /// paths, and no step is charged for a visit.
+    /// Each part that this visits costs a step. Within one `walk`, the inside
+    /// of a value that others share is checked once for each type, and every
+    /// further visit charges what that check took.
     fn refinements(
         &mut self,
         ty: TypeId,
@@ -323,6 +325,7 @@ impl<'c> Eval<'c> {
         depth: Depth,
         walk: &mut Walk,
     ) -> R<()> {
+        self.charge(1, at)?;
         if value.is_none() || matches!(value, Val::Unknown) && !self.c.types.excludes_none(ty) {
             return Ok(());
         }
@@ -351,14 +354,43 @@ impl<'c> Eval<'c> {
         if depth == Depth::Collections && matches!(value, Val::Struct(_) | Val::Variant(_)) {
             return Ok(());
         }
-        if !self.is_refined(current)
-            || value
-                .shared_address()
-                .is_some_and(|address| !walk.seen.insert((address, current, depth)))
-        {
+        if !self.is_refined(current) {
             return Ok(());
         }
-        match (self.c.types.get(current).clone(), value) {
+        let shared = value.shared_address();
+        let built_bytes = self.built_bytes;
+        let key = shared.map(|address| (address, current, depth, known.clone(), built_bytes));
+        let Some(key) = key else {
+            return self.refinements_inside(current, known, value, at, depth, walk);
+        };
+        if let Some(inside) = walk.seen.get(&key) {
+            walk.found.extend(inside.violation.clone());
+            return self.charge_again(inside.spent, at);
+        }
+        let before = self.spent();
+        let found = walk.found.len();
+        self.refinements_inside(current, known, value, at, depth, walk)?;
+        let inside = Inside {
+            spent: self.spent().since(before),
+            violation: walk.found.get(found).cloned(),
+        };
+        walk.seen.insert(key, inside);
+        Ok(())
+    }
+
+    /// Checks the refinements that `ty`, a type without a refinement or an
+    /// option at its top, has for the parts of `value`.
+    fn refinements_inside(
+        &mut self,
+        ty: TypeId,
+        known: &Known,
+        value: &Val,
+        at: SourceSpan,
+        depth: Depth,
+        walk: &mut Walk,
+    ) -> R<()> {
+        let deep = depth == Depth::Fields;
+        match (self.c.types.get(ty).clone(), value) {
             (Type::List(t) | Type::Set(t), Val::List(s) | Val::Set(s)) => {
                 let known = self.known_inside(known, |ty| match ty {
                     Type::List(t) | Type::Set(t) => Some(*t),
@@ -579,8 +611,12 @@ impl<'c> Eval<'c> {
                 calls = true;
                 let outer = std::mem::take(&mut walk.found);
                 self.enter(at)?;
-                let checked =
-                    grow(|| self.refinements(param.ty, known, value, at, Depth::Values, walk));
+                let checked = match self.is_refined(param.ty) {
+                    true => {
+                        grow(|| self.refinements(param.ty, known, value, at, Depth::Values, walk))
+                    }
+                    false => Ok(()),
+                };
                 self.leave();
                 let found = std::mem::replace(&mut walk.found, outer);
                 if let Err(stop) = checked {
@@ -1037,7 +1073,7 @@ pub(crate) struct Symbol {
 }
 
 /// What a value satisfies already, because it was checked for other types.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 struct Known {
     /// The refinements at the top of those types, each with how many of its
     /// predicates are known to hold, counted from the first.
@@ -1050,9 +1086,20 @@ struct Known {
 #[derive(Debug, Default)]
 struct Walk {
     found: Vec<FileDiagnostic>,
-    /// The address of each shared value whose inside was checked, with the
-    /// type and the depth it was checked for.
-    seen: HashSet<(usize, TypeId, Depth)>,
+    /// The checks of the insides of shared values, by the address of the
+    /// value, the type and the depth it was checked for, what was known of it
+    /// and whether copies of byte sequences were charged for.
+    seen: HashMap<(usize, TypeId, Depth, Known, bool), Inside>,
+}
+
+/// The check of the inside of a value that others share.
+#[derive(Debug)]
+struct Inside {
+    /// What the check took.
+    spent: Spent,
+    /// The first violation it found. One is enough for the places that hold
+    /// the value again, whose number can double with each level.
+    violation: Option<FileDiagnostic>,
 }
 
 /// How far into a value refinements are checked.
