@@ -15,6 +15,7 @@ mod call;
 mod complete;
 pub(crate) mod decls;
 mod expr;
+mod fixes;
 pub(crate) mod graph;
 mod highlight;
 pub(crate) mod host;
@@ -41,6 +42,7 @@ use std::path::{Path, PathBuf};
 
 pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
+pub use fixes::Fix;
 pub use highlight::{Highlight, HighlightKind};
 pub use host::{
     FieldName, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LIMIT,
@@ -57,10 +59,11 @@ use self::decls::{AliasDef, AliasState, FileScope, Global};
 use self::host_fns::HostFns;
 use self::load::{Origin, Program, Role, file_kind};
 use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
+use self::suggest::Suggestion;
 use self::totality::{CallGraph, Node};
 use self::types::{StructId, SumId, TypeId, Types};
 use crate::diagnostic::{
-    Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, NamedSource, Severity,
+    Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, NamedSource, Proposal, Severity,
 };
 use crate::edition::Edition;
 use crate::span::Span;
@@ -98,6 +101,11 @@ pub struct Checked {
     /// The errors, with the warnings, of a program that does not check.
     /// Nothing evaluates a program with errors.
     errors: Option<Diagnostics>,
+    /// What the checker found in a program that does not load or parse,
+    /// which is no part of its errors.
+    withheld: Vec<FileDiagnostic>,
+    /// The edits proposed for the diagnostics of the checker.
+    proposals: Vec<(FileId, Proposal)>,
     inputs: Vec<(PathBuf, InputText)>,
     /// The type aliases, by alias identifier.
     pub(crate) aliases: Vec<AliasDef>,
@@ -735,9 +743,13 @@ fn check_loaded(
         }
         checker.finish()
     };
-    if loaded {
-        found.extend(checked);
-    }
+    let withheld = match loaded {
+        true => {
+            found.extend(checked);
+            Vec::new()
+        }
+        false => checked,
+    };
     let diagnostics = diagnostics(&program, found);
     let errors = diagnostics.has_errors().then(|| diagnostics.clone());
     let warnings = Diagnostics {
@@ -771,6 +783,8 @@ fn check_loaded(
         target_maps: parts.target_maps,
         warnings,
         errors,
+        withheld,
+        proposals: parts.proposals,
         inputs,
         registry: host.registry.clone(),
         max_source_len: host::source_limit(host.max_source_len),
@@ -795,6 +809,7 @@ fn check_loaded(
 
 /// What a run of the checker produced.
 struct Parts {
+    proposals: Vec<(FileId, Proposal)>,
     types: Types,
     globals: Vec<Global>,
     units: Vec<Unit>,
@@ -1009,6 +1024,8 @@ struct Checker<'p> {
     /// The profile the root is checked under.
     profile: crate::check::host::Profile,
     diagnostics: Vec<FileDiagnostic>,
+    /// The edits proposed for the diagnostics.
+    proposals: Vec<(FileId, Proposal)>,
     seen: BTreeSet<(Option<FileId>, &'static str, Span, String)>,
     types: Types,
     scopes: Vec<FileScope>,
@@ -1075,15 +1092,15 @@ struct Checker<'p> {
 }
 
 impl<'p> Checker<'p> {
-    /// Returns a help line suggesting the candidates closest to `name`,
+    /// Returns a suggestion of the candidates closest to `name`,
     /// while the check has suggestions left.
     fn did_you_mean<'a>(
         &self,
         name: &str,
         candidates: impl IntoIterator<Item = &'a str>,
-    ) -> Option<String> {
+    ) -> Option<Suggestion> {
         self.take_suggestion()?;
-        suggest::did_you_mean(name, candidates)
+        Suggestion::closest(name, candidates)
     }
 
     /// Uses up one of the suggestions of the check, or returns `None` when
@@ -1106,6 +1123,7 @@ impl<'p> Checker<'p> {
             host,
             profile,
             diagnostics: Vec::new(),
+            proposals: Vec::new(),
             seen: BTreeSet::new(),
             types: Types::new(),
             scopes: (0..program.files.len())
@@ -1258,6 +1276,7 @@ impl<'p> Checker<'p> {
             })
             .collect();
         let parts = Parts {
+            proposals: self.proposals,
             types: self.types,
             globals: self.globals,
             units: self.units,

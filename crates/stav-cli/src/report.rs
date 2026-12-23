@@ -17,7 +17,8 @@ use codespan_reporting::term::{self, Config};
 use serde::Serialize;
 use stav::packages::in_package_cache;
 use stav::{
-    Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Marks, Severity, Span,
+    Checked, Contribution, Diagnostic, Diagnostics, Edit, FileDiagnostic, FileId, Fix,
+    InterfaceSection, Marks, Severity, Span,
 };
 
 use crate::cache::Cache;
@@ -122,6 +123,11 @@ impl Emitter {
         )
     }
 
+    /// Returns whether the diagnostics are for programs.
+    pub(crate) fn is_json(&self) -> bool {
+        self.format == MessageFormat::Json
+    }
+
     /// Returns an emitter for a command that takes `--max-source-size`.
     pub(crate) fn with_size_option(&self) -> Self {
         Self {
@@ -145,7 +151,7 @@ impl Emitter {
     ///
     /// Returns an error when standard error cannot be written.
     pub(crate) fn diagnostic(&self, diagnostic: &Diagnostic) -> io::Result<()> {
-        self.emit(&Sources::default(), None, diagnostic)
+        self.emit(&Sources::default(), None, diagnostic, &[])
     }
 
     /// Reports a package document selected as program source.
@@ -175,8 +181,46 @@ impl Emitter {
     ///
     /// Returns an error when standard error cannot be written.
     pub(crate) fn diagnostics(&self, diagnostics: &Diagnostics) -> io::Result<()> {
-        let sources = Sources::of(diagnostics, self.interface.as_ref());
-        for item in diagnostics.iter() {
+        self.write(diagnostics, |_| true, &[])
+    }
+
+    /// Writes the diagnostics of `checked` that `shown` selects, in order.
+    /// Programs get the fixes with them, and people do not wait for those.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard error cannot be written.
+    pub(crate) fn checked(
+        &self,
+        checked: &Checked,
+        shown: impl Fn(&FileDiagnostic) -> bool,
+    ) -> io::Result<()> {
+        let fixes = match self.format {
+            MessageFormat::Human => Vec::new(),
+            MessageFormat::Json => checked.fixes(),
+        };
+        let diagnostics = checked.errors().unwrap_or(checked.warnings());
+        self.write(diagnostics, shown, &fixes)
+    }
+
+    fn write(
+        &self,
+        diagnostics: &Diagnostics,
+        shown: impl Fn(&FileDiagnostic) -> bool,
+        fixes: &[Fix],
+    ) -> io::Result<()> {
+        let mut sources = Sources::of(diagnostics, self.interface.as_ref());
+        for fix in fixes {
+            for edit in &fix.edits {
+                sources.add(diagnostics, edit.file, self.interface.as_ref());
+            }
+        }
+        for (index, item) in diagnostics.iter().enumerate() {
+            if !shown(item) {
+                continue;
+            }
+            let fixes = fixes.iter().filter(|fix| fix.diagnostic == index);
+            let fixes: Vec<&Fix> = fixes.collect();
             let file = item.file.map(FileId::index);
             // The library names the setting of a host, which a command either
             // offers as an option or not at all.
@@ -189,10 +233,10 @@ impl Emitter {
                     false => "split the file",
                 };
                 let diagnostic = item.diagnostic.clone().with_help(help);
-                self.emit(&sources, file, &diagnostic)?;
+                self.emit(&sources, file, &diagnostic, &fixes)?;
                 continue;
             }
-            self.emit(&sources, file, &item.diagnostic)?;
+            self.emit(&sources, file, &item.diagnostic, &fixes)?;
         }
         Ok(())
     }
@@ -209,7 +253,7 @@ impl Emitter {
         for item in diagnostics.iter() {
             let file = item.file.map(FileId::index);
             if !item.diagnostic.is_limit() {
-                self.emit(&sources, file, &item.diagnostic)?;
+                self.emit(&sources, file, &item.diagnostic, &[])?;
                 continue;
             }
             let note = Diagnostic {
@@ -218,7 +262,7 @@ impl Emitter {
                 ..item.diagnostic.clone()
             }
             .with_note("the application evaluates the file in full, under its own limits");
-            self.emit_as(cs::Severity::Note, &sources, file, &note)?;
+            self.emit_as(cs::Severity::Note, &sources, file, &note, &[])?;
         }
         Ok(())
     }
@@ -284,7 +328,7 @@ impl Emitter {
     ) -> io::Result<()> {
         let sources = Sources(BTreeMap::from([(0, Shown::new(name, text))]));
         for diagnostic in diagnostics {
-            self.emit(&sources, Some(0), diagnostic)?;
+            self.emit(&sources, Some(0), diagnostic, &[])?;
         }
         Ok(())
     }
@@ -294,12 +338,13 @@ impl Emitter {
         sources: &Sources<'_>,
         file: Option<usize>,
         diagnostic: &Diagnostic,
+        fixes: &[&Fix],
     ) -> io::Result<()> {
         let severity = match diagnostic.severity {
             Severity::Error => cs::Severity::Error,
             Severity::Warning => cs::Severity::Warning,
         };
-        self.emit_as(severity, sources, file, diagnostic)
+        self.emit_as(severity, sources, file, diagnostic, fixes)
     }
 
     fn emit_as(
@@ -308,6 +353,7 @@ impl Emitter {
         sources: &Sources<'_>,
         file: Option<usize>,
         diagnostic: &Diagnostic,
+        fixes: &[&Fix],
     ) -> io::Result<()> {
         if severity == cs::Severity::Error && self.format == MessageFormat::Human {
             let errors = self.errors.get() + 1;
@@ -333,8 +379,8 @@ impl Emitter {
                 stream.print(&out)
             }
             MessageFormat::Json => {
-                let mut line = serde_json::to_string(&json(severity, sources, file, diagnostic))
-                    .map_err(io::Error::other)?;
+                let json = json(severity, sources, file, diagnostic, fixes);
+                let mut line = serde_json::to_string(&json).map_err(io::Error::other)?;
                 line.push('\n');
                 io::stderr().lock().write_all(line.as_bytes())
             }
@@ -541,6 +587,24 @@ struct JsonDiagnostic<'a> {
     labels: Vec<JsonLabel<'a>>,
     notes: Vec<&'a str>,
     help: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fixes: Vec<JsonFix<'a>>,
+}
+
+/// Edits that remove the diagnostic when all of them are applied.
+#[derive(Serialize)]
+struct JsonFix<'a> {
+    title: &'a str,
+    edits: Vec<JsonEdit<'a>>,
+}
+
+/// The text that takes the place of a range of a file.
+#[derive(Serialize)]
+struct JsonEdit<'a> {
+    file: &'a str,
+    start: Position,
+    end: Position,
+    text: &'a str,
 }
 
 /// A location of a [`JsonDiagnostic`]. The primary label marks the span
@@ -567,9 +631,11 @@ fn json<'a>(
     sources: &'a Sources<'a>,
     file: Option<usize>,
     diagnostic: &'a Diagnostic,
+    fixes: &[&'a Fix],
 ) -> JsonDiagnostic<'a> {
+    let name = |file: usize| sources.0.get(&file).map_or("", |shown| *shown.file.name());
     let label = |file: usize, span: Span, message: String, primary: bool| JsonLabel {
-        file: sources.0.get(&file).map_or("", |shown| shown.file.name()),
+        file: name(file),
         start: sources.position(file, span.start),
         end: sources.position(file, span.end),
         message,
@@ -581,6 +647,12 @@ fn json<'a>(
         let at = label_file(sources, file, l)?;
         Some(label(at, l.span, sources.label_message(file, at, l), false))
     });
+    let edit = |edit: &'a Edit| JsonEdit {
+        file: name(edit.file.index()),
+        start: sources.position(edit.file.index(), edit.span.start),
+        end: sources.position(edit.file.index(), edit.span.end),
+        text: &edit.text,
+    };
     JsonDiagnostic {
         code: diagnostic.code,
         severity: match severity {
@@ -592,5 +664,12 @@ fn json<'a>(
         labels: primary.into_iter().chain(secondary).collect(),
         notes: notes(sources, file, diagnostic),
         help: diagnostic.help.as_deref(),
+        fixes: fixes
+            .iter()
+            .map(|fix| JsonFix {
+                title: &fix.title,
+                edits: fix.edits.iter().map(edit).collect(),
+            })
+            .collect(),
     }
 }

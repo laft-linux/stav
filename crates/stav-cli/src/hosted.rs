@@ -7,14 +7,14 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use stav::{Checked, Diagnostic, Diagnostics, Host, ImportRoot, Limits, RootSpec, Span};
+use stav::{Checked, Diagnostic, FileDiagnostic, Host, ImportRoot, Limits, RootSpec, Span};
 use stav_caps::DiskLoader;
 use stav_lsp::interface::{self, Named, NamingError, Reference, Site, Store};
 
 use crate::Status;
 use crate::entry::Entry;
 use crate::report::{Emitter, InterfaceFile};
-use crate::run::{CheckArgs, SourceArgs, check_root_within, enable_packages, source_of};
+use crate::run::{CheckArgs, SourceArgs, check_with_fixes, enable_packages, source_of};
 use crate::watch::Asked;
 
 /// Returns the interface that the entry file names, `Some(Err(()))` after
@@ -157,10 +157,10 @@ pub(crate) fn check(
         return Ok(Status::Failure);
     };
     let emitter = &emitter.with_interface(interface);
-    let Some(checked) = check_root_within(host, root, entry.max_len, emitter)? else {
+    let checked = check_with_fixes(host, root, entry.max_len, emitter, is_own)?;
+    let Some(checked) = checked else {
         return Ok(Status::Failure);
     };
-    emitter.diagnostics(&own_warnings(&checked))?;
     let Err(found) = checked.validate(&Limits::default()) else {
         return Ok(Status::Success);
     };
@@ -171,16 +171,13 @@ pub(crate) fn check(
     })
 }
 
-/// Returns the warnings of a program that names a host interface, without
-/// those about code of the interface that does nothing. The author of the
-/// program cannot change that code, and a check of the interface itself
-/// reports them.
-fn own_warnings(checked: &Checked) -> Diagnostics {
-    let own = checked.warnings().iter().filter(|item| {
-        let in_interface = |file| checked.interface_section(file).is_some();
-        !matches!(item.diagnostic.code, "W0116" | "W0303") || !item.file.is_some_and(in_interface)
-    });
-    checked.diagnostics(own.cloned())
+/// Returns whether a program that names a host interface reports `warning`.
+/// One about code of the interface that does nothing is left out: the author
+/// of the program cannot change that code, and a check of the interface
+/// itself reports it.
+fn is_own(checked: &Checked, warning: &FileDiagnostic) -> bool {
+    let in_interface = |file| checked.interface_section(file).is_some();
+    !matches!(warning.diagnostic.code, "W0116" | "W0303") || !warning.file.is_some_and(in_interface)
 }
 
 /// Returns the host that the interface `named` describes, the root of the

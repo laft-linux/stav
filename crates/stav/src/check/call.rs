@@ -6,6 +6,7 @@ use super::builtins::{self, Builtin, PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::decls::{GlobalKind, ValueItem};
 use super::expr::{Expected, PathItem};
 use super::model::{CallFact, Callee, ExprFact, Fact, Meaning, ReadKind};
+use super::suggest::Suggestion;
 use super::totality::Node;
 use super::types::{GlobalId, HostId, ParamDef, SumId, SymbolId, Type, TypeId, Types};
 use super::{Checker, Cx};
@@ -550,14 +551,16 @@ impl<'p> Checker<'p> {
                     candidates.extend(self.types.sum(s).variants.iter().map(|v| v.name.clone()));
                 }
                 let help = if marker {
-                    Some(format!("`{text}` is reserved for a priority marker"))
+                    let help = format!("`{text}` is reserved for a priority marker");
+                    Some(Suggestion::only_help(help))
                 } else {
                     self.did_you_mean(text, candidates.iter().map(String::as_str))
                 };
-                self.error(
+                self.suggest(
                     cx.file,
-                    Diagnostic::error("E0302", span, format!("unknown function `{text}`"))
-                        .with_optional_help(help),
+                    Diagnostic::error("E0302", span, format!("unknown function `{text}`")),
+                    span,
+                    help,
                 );
                 return (CallTarget::Error, None);
             }
@@ -736,13 +739,13 @@ impl<'p> Checker<'p> {
             .and_then(ast::Call::args)
             .is_some_and(|list| list.args().next().is_none());
         let help = if matches!(found, Some(ValueItem::Module(_))) {
-            Some(format!(
+            Some(Suggestion::only_help(format!(
                 "`{text}` is an import, and a method call names a top-level `fn` or a built-in"
-            ))
+            )))
         } else if found.is_some() || cx.lookup(text).is_some() {
-            Some(format!(
+            Some(Suggestion::only_help(format!(
                 "`{text}` is a binding in scope, and a method call names a top-level `fn` or a built-in"
-            ))
+            )))
         } else {
             let mut candidates: Vec<String> = self
                 .value_names(cx.file)
@@ -759,7 +762,7 @@ impl<'p> Checker<'p> {
                         && matches!(text, "length" | "size" | "count")
                         && self.has_len(ty)
                         && !names_a_fn("len"))
-                    .then(|| "the built-in is `len`".to_owned())
+                    .then(|| Suggestion::replace("the built-in is `len`", "len"))
                 })
         };
         let noun = if opaque.is_some() {
@@ -767,8 +770,7 @@ impl<'p> Checker<'p> {
         } else {
             "function"
         };
-        let mut diagnostic = Diagnostic::error("E0302", span, format!("unknown {noun} `{text}`"))
-            .with_optional_help(help);
+        let mut diagnostic = Diagnostic::error("E0302", span, format!("unknown {noun} `{text}`"));
         if self.types.as_struct(ty).is_some_and(|s| {
             self.types
                 .structure(s)
@@ -781,7 +783,7 @@ impl<'p> Checker<'p> {
                 base.syntax().text()
             ));
         }
-        self.error(cx.file, diagnostic);
+        self.suggest(cx.file, diagnostic, span, help);
     }
 
     fn expr_kind_name_callee(
@@ -879,14 +881,15 @@ impl<'p> Checker<'p> {
                     None => {
                         let help =
                             self.did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
-                        self.error(
+                        self.suggest(
                             cx.file,
                             Diagnostic::error(
                                 "E0302",
                                 name.span(),
                                 format!("`{what}` has no parameter `{}`", name.text()),
-                            )
-                            .with_optional_help(help),
+                            ),
+                            name.span(),
+                            help,
                         );
                         None
                     }

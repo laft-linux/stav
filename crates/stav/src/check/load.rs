@@ -8,10 +8,10 @@ use std::path::{Component, Path};
 use super::graph;
 use super::host::{Host, ImportRoot, LOADER_LIMIT, LoadError, RelPath, RootSpec, source_limit};
 use crate::ast::{Expr, FileKind, FnDecl, Item};
-use crate::diagnostic::{Diagnostic, FileDiagnostic, InterfaceSection};
+use crate::diagnostic::{Diagnostic, FileDiagnostic, InterfaceSection, Proposal};
 use crate::edition::{self, Edition};
 use crate::packages::{Packages, legacy_advice, reserved_document};
-use crate::parser::{Parsed, parse};
+use crate::parser::{Parsed, parse_proposing};
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
 use crate::token::TokenKind;
@@ -92,6 +92,8 @@ pub(crate) struct File {
     pub(crate) origin: Origin,
     pub(crate) role: Role,
     pub(crate) parsed: Parsed,
+    /// The edits proposed for the syntax errors of a file that a loader read.
+    pub(crate) proposals: Vec<Proposal>,
     pub(crate) imports: Vec<ImportLink>,
     /// The part file of every `include "path"` node, by node index.
     pub(crate) includes: BTreeMap<usize, FileId>,
@@ -551,9 +553,10 @@ impl Loader<'_> {
         display_path: Option<&Path>,
     ) -> Result<File, Box<Diagnostic>> {
         let span = Span { start: 0, end: 0 };
-        let file = |name, parsed| File {
+        let file = |name, parsed, proposals| File {
             name,
             parsed,
+            proposals,
             origin: origin.clone(),
             role,
             imports: Vec::new(),
@@ -562,7 +565,7 @@ impl Loader<'_> {
         if let Some(captured) = &self.captured {
             return captured
                 .get(&(origin.clone(), role))
-                .map(|f| file(f.name.clone(), f.parsed.clone()))
+                .map(|f| file(f.name.clone(), f.parsed.clone(), Vec::new()))
                 .ok_or_else(|| {
                     let name = match origin {
                         Origin::Path { rel, .. } => rel.to_string(),
@@ -654,7 +657,8 @@ impl Loader<'_> {
         if text.len() > limit {
             return Err(Box::new(oversized(&name)));
         }
-        Ok(file(name, parse(&text)))
+        let (parsed, proposals) = parse_proposing(&text);
+        Ok(file(name, parsed, proposals))
     }
 
     /// Resolves the imports and part file includes of `file` and queues the

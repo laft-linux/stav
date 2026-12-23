@@ -313,7 +313,7 @@ impl<'p> Checker<'p> {
                         let help =
                             self.did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
                         let name = sum.name.clone();
-                        self.error(
+                        self.suggest(
                             cx.file,
                             Diagnostic::error(
                                 "E0302",
@@ -322,8 +322,9 @@ impl<'p> Checker<'p> {
                                     "`{text}` is not a variant of `{name}`",
                                     name = name.show()
                                 ),
-                            )
-                            .with_optional_help(help),
+                            ),
+                            self.unquoted(cx.file, key.span()),
+                            help,
                         );
                         break None;
                     }
@@ -338,14 +339,15 @@ impl<'p> Checker<'p> {
                         let help =
                             self.did_you_mean(&text, self.body_names(t).map(|(name, _)| name));
                         let name = self.target_name(t);
-                        self.error(
+                        self.suggest(
                             cx.file,
                             Diagnostic::error(
                                 "E0302",
                                 key.span(),
                                 format!("`{name}` has no field `{text}`"),
-                            )
-                            .with_optional_help(help),
+                            ),
+                            self.unquoted(cx.file, key.span()),
+                            help,
                         );
                         break None;
                     };
@@ -954,14 +956,15 @@ impl<'p> Checker<'p> {
             None => {
                 let help = self.did_you_mean(&text, sum.variants.iter().map(|v| v.name.as_str()));
                 let name = sum.name.clone();
-                self.error(
+                self.suggest(
                     cx.file,
                     Diagnostic::error(
                         "E0439",
                         span,
                         format!("`{text}` is not a variant of `{name}`", name = name.show()),
-                    )
-                    .with_optional_help(help),
+                    ),
+                    self.unquoted(cx.file, span),
+                    help,
                 );
                 None
             }
@@ -993,10 +996,11 @@ impl<'p> Checker<'p> {
             .flatten();
         let help = self.did_you_mean(kind, candidates);
         let name = self.target_name(target);
-        self.error(
+        self.suggest(
             cx.file,
-            Diagnostic::error("E0440", span, format!("`{name}` has no block `{kind}`"))
-                .with_optional_help(help),
+            Diagnostic::error("E0440", span, format!("`{name}` has no block `{kind}`")),
+            span,
+            help,
         );
     }
 

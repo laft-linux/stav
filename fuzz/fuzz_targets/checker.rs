@@ -4,7 +4,8 @@
 //! panics, that every diagnostic points into its file, that checking
 //! twice gives the same result, that highlighting gives tokens of the
 //! file in order without overlap, that every name belongs to a
-//! declaration in a file, and that the edits of a rename point into their files.
+//! declaration in a file, that the edits of a rename point into their files,
+//! and that the edits of a fix can be applied to them.
 //!
 //! The input is split at lines `#-` into the entry file, a file that the
 //! entry may import or include as `./lib.stav`, the module `std/lib` and
@@ -132,6 +133,16 @@ fuzz_target!(|input: &str| {
                 let edited = analyzed.source(edit.file).expect("the file has a source");
                 assert!(edited.get(edit.span.range()).is_some());
             }
+        }
+    }
+    // A fix checks the program again too.
+    for fix in analyzed.fixes_of(0..4) {
+        let mut last = None;
+        for edit in &fix.edits {
+            let edited = analyzed.source(edit.file).expect("the file has a source");
+            assert!(edited.get(edit.span.range()).is_some());
+            assert!(last.is_none_or(|last| last <= (edit.file, edit.span.start)));
+            last = Some((edit.file, edit.span.end));
         }
     }
 });

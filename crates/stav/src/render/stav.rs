@@ -472,6 +472,7 @@ impl Checked {
             origin: Origin::Path { root, rel },
             role: Role::Entry,
             parsed: crate::parse(&source),
+            proposals: Vec::new(),
             imports: Vec::new(),
             includes: Default::default(),
         };
@@ -850,6 +851,7 @@ impl Writer<'_> {
             },
             role: Role::Entry,
             parsed: crate::parse(&self.source),
+            proposals: Vec::new(),
             imports: Vec::new(),
             includes: Default::default(),
         };

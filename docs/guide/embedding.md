@@ -547,6 +547,8 @@ From there a tool reads what the checker found. `syntax(file)` gives the syntax 
 
 `highlight(file)` returns what each token of a file is, in source order: a keyword, a comment, a string, a number or an operator, and for a name what the checker resolved it to, such as a module, a struct, a sum type, a variant, a function, a parameter, a binding or a field. It marks the names that declarations declare and the ones the language or the host provides. An editor colors a file with it, and it works as far as the parser recovered a file that does not parse.
 
+`fixes()` returns edits that remove a diagnostic, for a misspelled name with one close candidate, a help that says all of what to write and a `let` that nothing reads. Each `Fix` names its diagnostic by its index in `errors()`, or in `warnings()` for a program without errors. Its edits apply together, and several fixes of one diagnostic are alternatives. Every fix is tried before it is returned, which takes a check of the whole program, so `fixes()` stops after some megabytes of source. `fixes_of(diagnostics)` returns the fixes of the given diagnostics alone.
+
 ## Reading files from disk
 
 `MemoryLoader` suits tests and programs that embed their sources. To read from disk, use `stav_caps::DiskLoader`, and set its `std_dir` to serve `std/<name>` from `<name>.stav` files. A host with other sources implements `Loader` itself. It has two methods: `std_module` returns the source of `std/<name>`, and `read` returns a file inside an import root.

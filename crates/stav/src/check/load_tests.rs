@@ -22,7 +22,8 @@ fn verification_refuses_an_import_absent_from_the_checked_program() {
             rel: RelPath::new("out.stav").unwrap(),
         },
         role: Role::Entry,
-        parsed: parse("import \"./extra.stav\" as extra"),
+        parsed: crate::parse("import \"./extra.stav\" as extra"),
+        proposals: Vec::new(),
         imports: Vec::new(),
         includes: BTreeMap::new(),
     };

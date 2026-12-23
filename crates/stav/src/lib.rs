@@ -98,7 +98,7 @@ pub use call::{
     Program, Signature,
 };
 pub use check::{
-    Checked, Completion, CompletionKind, Description, Edit, FieldName, FileId, Highlight,
+    Checked, Completion, CompletionKind, Description, Edit, FieldName, FileId, Fix, Highlight,
     HighlightKind, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN,
     MAX_SOURCE_LIMIT, MemoryLoader, Occurrence, Profile, RelPath, RenameError, RootSpec,
     SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, SignatureHelp, Source,

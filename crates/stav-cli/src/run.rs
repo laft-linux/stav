@@ -155,15 +155,17 @@ pub(crate) fn check(args: &CheckArgs, emitter: &Emitter) -> io::Result<Status> {
             return hosted::check(args, &entry, &named, emitter);
         }
         Some(Err(())) => return Ok(Status::Failure),
-        None => checked_within(&args.root, &entry, emitter)?,
+        None => match program(&args.root, &entry, emitter)? {
+            Some((host, root)) => {
+                check_with_fixes(host, root, entry.max_len, emitter, |_, _| true)?
+            }
+            None => None,
+        },
     };
-    match checked {
-        Some(checked) => {
-            emitter.diagnostics(checked.warnings())?;
-            Ok(Status::Success)
-        }
-        None => Ok(Status::Failure),
-    }
+    Ok(match checked {
+        Some(_) => Status::Success,
+        None => Status::Failure,
+    })
 }
 
 /// Returns whether `check` and `eval` read the entry `path` from standard
@@ -766,26 +768,62 @@ pub(crate) fn check_root_within(
     check_root(&host, root, &emitter.with_size_option())
 }
 
-/// Type checks the program at `root` and reports its diagnostics, in which
-/// the entries keep the names they were given.
+/// Type checks the program at `root` for `stav check`, under the limit of
+/// `--max-source-size`. Reports its errors, or the warnings that `shown`
+/// selects, with their fixes when the diagnostics are for programs.
+pub(crate) fn check_with_fixes(
+    mut host: Host,
+    mut root: RootSpec,
+    max_source_size: usize,
+    emitter: &Emitter,
+    shown: impl Fn(&Checked, &FileDiagnostic) -> bool,
+) -> io::Result<Option<Checked>> {
+    let emitter = &emitter.with_size_option();
+    let checked = if emitter.is_json() {
+        host.max_source_len = max_source_size;
+        store_entries(&mut root);
+        // Fixes are found from the analysis of a program with errors too.
+        let checked = stav::analyze(&host, &root);
+        if checked.errors().is_some() {
+            emitter.checked(&checked, |_| true)?;
+            return Ok(None);
+        }
+        checked
+    } else {
+        match check_root_within(host, root, max_source_size, emitter)? {
+            Some(checked) => checked,
+            None => return Ok(None),
+        }
+    };
+    emitter.checked(&checked, |item| shown(&checked, item))?;
+    Ok(Some(checked))
+}
+
+/// Type checks the program at `root` and reports its errors.
 pub(crate) fn check_root(
     host: &Host,
     mut root: RootSpec,
     emitter: &Emitter,
 ) -> io::Result<Option<Checked>> {
+    store_entries(&mut root);
+    match stav::check(host, &root) {
+        Ok(checked) => Ok(Some(checked)),
+        Err(diagnostics) => {
+            emitter.diagnostics(&diagnostics)?;
+            Ok(None)
+        }
+    }
+}
+
+/// Lets the loader find each entry of `root` under its stored name, while
+/// diagnostics keep the name it was given.
+fn store_entries(root: &mut RootSpec) {
     for entry in &mut root.entries {
         let stored = stored_entry(entry);
         if stored != *entry {
             root.entry_display_paths
                 .insert(stored.clone(), entry.clone());
             *entry = stored;
-        }
-    }
-    match stav::check(host, &root) {
-        Ok(checked) => Ok(Some(checked)),
-        Err(diagnostics) => {
-            emitter.diagnostics(&diagnostics)?;
-            Ok(None)
         }
     }
 }

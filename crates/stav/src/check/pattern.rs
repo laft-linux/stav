@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::decls::{TypeItem, ValueItem};
 use super::expr::Expected;
 use super::model::{Fact, LocalId, Meaning, PatternFact};
-use super::suggest::closest;
+use super::suggest::{Suggestion, closest};
 use super::types::{SumId, Type, TypeId};
 use super::{Binding, Checker, Cx};
 use crate::ast::{self, Expr, LiteralKind, UnaryOp};
@@ -308,7 +308,7 @@ impl<'p> Checker<'p> {
                                     sum.variants.iter().map(|v| v.name.as_str()),
                                 );
                                 let name = sum.name.clone();
-                                self.error(
+                                self.suggest(
                                     cx.file,
                                     Diagnostic::error(
                                         "E0302",
@@ -318,8 +318,9 @@ impl<'p> Checker<'p> {
                                             token.text(),
                                             name = name.show()
                                         ),
-                                    )
-                                    .with_optional_help(help),
+                                    ),
+                                    token.span(),
+                                    help,
                                 );
                                 None
                             }
@@ -401,18 +402,22 @@ impl<'p> Checker<'p> {
             return false;
         };
         let sum = self.types.sum(s);
-        let Some(variant) = closest(name, sum.variants.iter().map(|v| v.name.as_str()))
-            .first()
-            .map(|v| (*v).to_owned())
-        else {
+        let close = closest(name, sum.variants.iter().map(|v| v.name.as_str()));
+        let Some(variant) = close.first() else {
             return false;
         };
-        self.error(
+        let help = format!(
+            "did you mean the variant `{variant}`? Write `_{name}` for a binder that matches every value"
+        );
+        let suggestion = match close.len() {
+            1 => Suggestion::replace(help, *variant),
+            _ => Suggestion::only_help(help),
+        };
+        self.suggest(
             cx.file,
-            Diagnostic::error("E0448", token.span(), format!("`{name}` binds every value"))
-                .with_help(format!(
-                    "did you mean the variant `{variant}`? Write `_{name}` for a binder that matches every value"
-                )),
+            Diagnostic::error("E0448", token.span(), format!("`{name}` binds every value")),
+            token.span(),
+            Some(suggestion),
         );
         true
     }
@@ -511,7 +516,7 @@ impl<'p> Checker<'p> {
                 let help =
                     self.did_you_mean(variant.text(), sum.variants.iter().map(|v| v.name.as_str()));
                 let name = sum.name.clone();
-                self.error(
+                self.suggest(
                     cx.file,
                     Diagnostic::error(
                         "E0302",
@@ -521,8 +526,9 @@ impl<'p> Checker<'p> {
                             variant.text(),
                             name = name.show()
                         ),
-                    )
-                    .with_optional_help(help),
+                    ),
+                    variant.span(),
+                    help,
                 );
                 None
             }
@@ -558,14 +564,15 @@ impl<'p> Checker<'p> {
             let Some(name) = field.name() else { continue };
             let Some(field_index) = params.iter().position(|p| p.name == name.text()) else {
                 let help = self.did_you_mean(name.text(), params.iter().map(|p| p.name.as_str()));
-                self.error(
+                self.suggest(
                     cx.file,
                     Diagnostic::error(
                         "E0302",
                         name.span(),
                         format!("the variant `{}` has no field `{}`", def.name, name.text()),
-                    )
-                    .with_optional_help(help),
+                    ),
+                    name.span(),
+                    help,
                 );
                 continue;
             };

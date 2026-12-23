@@ -1,15 +1,109 @@
 //! "Did you mean" suggestions for misspelled names.
 
+use crate::diagnostic::{Diagnostic, Proposal};
+use crate::span::Span;
+use crate::syntax::SyntaxToken;
+
+/// The help of a diagnostic, with the text that takes the place of the
+/// wrong one when the help leaves no choice.
+pub(super) struct Suggestion {
+    help: String,
+    replacement: Option<String>,
+}
+
+impl Suggestion {
+    /// Returns a suggestion of the candidates closest to `name`, or `None`
+    /// when none is close.
+    pub(super) fn closest<'a>(
+        name: &str,
+        candidates: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let close = closest(name, candidates);
+        let replacement = match close.as_slice() {
+            [one] => Some((*one).to_owned()),
+            _ => None,
+        };
+        help_line(&close).map(|help| Self { help, replacement })
+    }
+
+    /// Returns the help `help`, which asks for `replacement` in place of
+    /// the wrong text.
+    pub(super) fn replace(help: impl Into<String>, replacement: impl Into<String>) -> Self {
+        Self {
+            help: help.into(),
+            replacement: Some(replacement.into()),
+        }
+    }
+
+    /// Returns a help that names no replacement.
+    pub(super) fn only_help(help: impl Into<String>) -> Self {
+        Self {
+            help: help.into(),
+            replacement: None,
+        }
+    }
+
+    /// Returns the text of the help.
+    pub(super) fn into_help(self) -> String {
+        self.help
+    }
+}
+
+impl super::Checker<'_> {
+    /// Reports `diagnostic` with the help of `suggestion`, whose
+    /// replacement takes the place of the text at `place`.
+    pub(super) fn suggest(
+        &mut self,
+        file: super::FileId,
+        diagnostic: Diagnostic,
+        place: Span,
+        suggestion: Option<Suggestion>,
+    ) {
+        let Some(Suggestion { help, replacement }) = suggestion else {
+            return self.error(file, diagnostic);
+        };
+        let diagnostic = diagnostic.with_help(help);
+        if let Some(new) = replacement {
+            let title = format!("write `{new}`");
+            let proposal = Proposal::new(&diagnostic, title, vec![(place, new)]);
+            self.proposals.push((file, proposal));
+        }
+        self.error(file, diagnostic);
+    }
+
+    /// Returns the span of the text between the quotes of the string at
+    /// `span`, or `span` when no string is there.
+    pub(super) fn unquoted(&self, file: super::FileId, span: Span) -> Span {
+        let text = self.program.file(file).parsed.tree.root().text();
+        let text = text.get(span.range()).unwrap_or_default();
+        match text.len() > 1 && text.starts_with('"') && text.ends_with('"') {
+            true => Span {
+                start: span.start + 1,
+                end: span.end - 1,
+            },
+            false => span,
+        }
+    }
+}
+
+/// Returns the span of the last of the names of a path, or `path` for a
+/// path without names.
+pub(super) fn last_span(names: &[SyntaxToken<'_>], path: Span) -> Span {
+    names.last().map_or(path, |name| name.span())
+}
+
 /// Returns a help line suggesting the candidates closest to `name`, or
 /// `None` when none is close.
 pub(crate) fn did_you_mean<'a>(
     name: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    let names: Vec<String> = closest(name, candidates)
-        .iter()
-        .map(|c| format!("`{c}`"))
-        .collect();
+    help_line(&closest(name, candidates))
+}
+
+/// Returns a help line suggesting `close`, or `None` when it is empty.
+fn help_line(close: &[&str]) -> Option<String> {
+    let names: Vec<String> = close.iter().map(|c| format!("`{c}`")).collect();
     match names.as_slice() {
         [] => None,
         [one] => Some(format!("did you mean {one}?")),

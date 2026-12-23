@@ -294,6 +294,53 @@ fn check_writes_json_diagnostics_one_per_line() {
     assert_snapshot!(output);
 }
 
+#[test]
+fn check_writes_the_fixes_of_a_diagnostic_as_json() {
+    let main = "import \"./lib.stav\" as lib\nstruct Root { s: Str = \"\", port: Int = lib.base }\n\
+                let a = 1\n";
+    let lib =
+        "struct Web { port: Int = 1 }\nlet base = Web { prot = \"𝕊\".len(), port = 2 }.port\n";
+    let fixes = |name: &str, command: &str, main: &str, lib: &str| {
+        let files = [("app.stav", main), ("lib.stav", lib)];
+        let output = run(
+            name,
+            &files,
+            &[command, "--message-format", "json", "app.stav"],
+        );
+        let lines = output.lines().filter(|line| line.starts_with("{\"code"));
+        let fixes = lines.map(|line| {
+            let mut found: serde_json::Value = serde_json::from_str(line).expect("JSON");
+            found["fixes"].take()
+        });
+        fixes.collect::<Vec<_>>()
+    };
+    let absent = serde_json::Value::Null;
+    // The struct literal has the field already.
+    assert_eq!(
+        fixes("json_no_fix", "check", main, lib),
+        std::slice::from_ref(&absent)
+    );
+    let lib = lib
+        .replace(", port = 2", "")
+        .replace("prot = \"𝕊\".len()", "port = \"𝕊\".lne()");
+    let fix = |title: &str, file: &str, line: u32, start: u32, end: u32, text: &str| {
+        serde_json::json!([{"title": title, "edits": [{
+            "file": file,
+            "start": {"line": line, "col": start},
+            "end": {"line": line, "col": end},
+            "text": text,
+        }]}])
+    };
+    assert_eq!(
+        fixes("json_fix", "check", main, &lib),
+        [fix("write `len`", "lib.stav", 2, 29, 32, "len")]
+    );
+    let good = lib.replace("lne", "len");
+    let unread = fix("rename `a` to `_a`", "app.stav", 3, 5, 6, "_a");
+    assert_eq!(fixes("json_fix_warning", "check", main, &good), [unread]);
+    assert_eq!(fixes("json_eval", "eval", main, &good), [absent]);
+}
+
 /// Returns `n` elements of a list on one line, each followed by a space.
 fn ones(n: usize) -> String {
     "1, ".repeat(n)
@@ -5515,7 +5562,7 @@ fn a_warning_about_idle_code_of_an_interface_goes_to_its_author() {
     status: 0
     --- stdout
     --- stderr
-    {"code":"W0303","severity":"warning","message":"nothing reads `unused`","labels":[{"file":"repo/main.stav","start":{"line":4,"col":5},"end":{"line":4,"col":11},"message":"","primary":true}],"notes":[],"help":"remove it, or rename it to `_unused` to keep it"}
+    {"code":"W0303","severity":"warning","message":"nothing reads `unused`","labels":[{"file":"repo/main.stav","start":{"line":4,"col":5},"end":{"line":4,"col":11},"message":"","primary":true}],"notes":[],"help":"remove it, or rename it to `_unused` to keep it","fixes":[{"title":"rename `unused` to `_unused`","edits":[{"file":"repo/main.stav","start":{"line":4,"col":5},"end":{"line":4,"col":11},"text":"_unused"}]}]}
     {"code":"W0116","severity":"warning","message":"`${mine}` is plain text and does not insert `mine`","labels":[{"file":"repo/main.stav","start":{"line":5,"col":15},"end":{"line":5,"col":22},"message":"","primary":true}],"notes":[],"help":"write `#{mine}` to insert the value"}
     "##);
     assert_snapshot!(check("repo/app.stav"), @r##"

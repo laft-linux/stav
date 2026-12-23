@@ -116,7 +116,7 @@ impl Parser<'_> {
         grow(|| self.unary(no_struct));
         if minus && self.pos == operand + 1 && self.text(operand) == "9223372036854775808" {
             let start = self.tokens.start(operand);
-            self.lexical_help.push((start, MINIMUM_INT_HELP.to_owned()));
+            self.lexical_help.push((start, MINIMUM_INT_HELP.into()));
         }
         self.finish_node();
         self.leave();
@@ -467,7 +467,7 @@ impl Parser<'_> {
             self.unexpected(
                 "E0210",
                 |found| format!("expected `else`, found {found}"),
-                Some("an `if` expression needs an `else` branch".to_owned()),
+                Some("an `if` expression needs an `else` branch".into()),
             );
         }
         self.finish_node();

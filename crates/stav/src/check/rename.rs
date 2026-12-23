@@ -59,7 +59,7 @@ fn refuse<T>(message: impl Into<String>, place: Option<SourceSpan>) -> Result<T,
 
 /// What a renamed name declares, as far as the rules for renaming differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// A binding or a parameter.
     Binding,
     Function,
@@ -69,7 +69,7 @@ enum Kind {
 }
 
 /// The edits of a rename, by the name that each one renames.
-type Edits = BTreeMap<(FileId, Span), Edit>;
+pub(super) type Edits = BTreeMap<(FileId, Span), Edit>;
 
 impl Checked {
     /// Returns the declaration that a rename of the name at the byte
@@ -151,10 +151,22 @@ impl Checked {
     /// ```
     pub fn rename(&self, declaration: SourceSpan, name: &str) -> Result<Vec<Edit>, RenameError> {
         let kind = self.renamed_kind(declaration)?;
-        let old = self.text_at(declaration);
-        if old == name {
+        if self.text_at(declaration) == name {
             return Ok(Vec::new());
         }
+        let (edits, _) = self.renamed(kind, declaration, name)?;
+        Ok(edits.into_values().collect())
+    }
+
+    /// Returns the edits that rename the `kind` that `declaration` declares
+    /// to `name`, which is another name, with the edited program.
+    pub(super) fn renamed(
+        &self,
+        kind: Kind,
+        declaration: SourceSpan,
+        name: &str,
+    ) -> Result<(Edits, Checked), RenameError> {
+        let old = self.text_at(declaration);
         let mut chars = name.chars();
         if !chars.next().is_some_and(crate::lexer::is_ident_start)
             || !name.bytes().all(crate::lexer::is_ident_char)
@@ -185,11 +197,11 @@ impl Checked {
                 return refuse(format!("`{name}` is a keyword"), Some(place));
             }
         }
-        self.verify(declaration, name, &edits)?;
-        Ok(edits.into_values().collect())
+        let after = self.verify(declaration, name, &edits)?;
+        Ok((edits, after))
     }
 
-    fn text_at(&self, at: SourceSpan) -> &str {
+    pub(super) fn text_at(&self, at: SourceSpan) -> &str {
         self.source(at.file)
             .and_then(|text| text.get(at.span.range()))
             .unwrap_or_default()
@@ -197,20 +209,20 @@ impl Checked {
 
     /// Returns the first of the files that were read from where `file` was,
     /// which are its roles.
-    fn first_file(&self, file: FileId) -> FileId {
+    pub(super) fn first_file(&self, file: FileId) -> FileId {
         let files = &self.program.files;
         let origin = &files[file.index()].origin;
         let first = files.iter().position(|other| other.origin == *origin);
         first.map_or(file, FileId::new)
     }
 
-    fn same_declaration(&self, a: SourceSpan, b: SourceSpan) -> bool {
+    pub(super) fn same_declaration(&self, a: SourceSpan, b: SourceSpan) -> bool {
         a.span == b.span && self.first_file(a.file) == self.first_file(b.file)
     }
 
     /// Returns what the name at `declaration` declares, or why it cannot be
     /// renamed to anything.
-    fn renamed_kind(&self, declaration: SourceSpan) -> Result<Kind, RenameError> {
+    pub(super) fn renamed_kind(&self, declaration: SourceSpan) -> Result<Kind, RenameError> {
         let SourceSpan { file, span } = declaration;
         let Some(declaring) = self.program.files.get(file.index()) else {
             return refuse("the program has no such file", None);
@@ -439,39 +451,24 @@ impl Checked {
         })
     }
 
-    /// Checks the edited program, and compares what each name of it belongs
+    /// Checks the edited program and returns it, once it has compared what each name of it belongs
     /// to with what the name belonged to before.
     fn verify(
         &self,
         declaration: SourceSpan,
         name: &str,
         edits: &Edits,
-    ) -> Result<(), RenameError> {
-        let moved = Moved::new(edits);
-        let first: Vec<FileId> = self
-            .files()
-            .map(|(file, _)| self.first_file(file))
-            .collect();
-        let mut program = self.program.clone();
-        for (file, &first) in self.files().map(|(file, _)| file).zip(&first) {
-            if moved.of(first).is_empty() {
-                continue;
-            }
-            let text = moved.text(first, self.source(file).unwrap_or_default());
-            if text.len() > self.max_source_len {
-                let place = SourceSpan {
-                    file,
-                    span: Span { start: 0, end: 0 },
-                };
-                return refuse("the file would grow past its largest size", Some(place));
-            }
-            program.files[file.index()].parsed = parse(&text);
-        }
-        let host = self.captured_host();
-        let (program, found) = load::reload(&host, &self.spec, &program);
-        let after = check_loaded(&host, &self.spec, program, found, false, |_| {});
+    ) -> Result<Checked, RenameError> {
+        let moved = self.moved(edits);
+        let after = self.edited(&moved, false).or_else(|file| {
+            let span = Span { start: 0, end: 0 };
+            refuse(
+                "the file would grow past its largest size",
+                Some(SourceSpan { file, span }),
+            )
+        })?;
         let place = |file: FileId, offset: usize| {
-            let start = moved.before(first[file.index()], offset);
+            let start = moved.before(file, offset);
             SourceSpan {
                 file,
                 span: Span { start, end: start },
@@ -495,17 +492,7 @@ impl Checked {
                 .into_iter()
                 .map(|found| {
                     let renamed = self.same_declaration(found.declaration, declaration);
-                    let to = |at: SourceSpan| moved.after(first[at.file.index()], at.span, renamed);
-                    Occurrence {
-                        span: to(SourceSpan {
-                            file,
-                            span: found.span,
-                        }),
-                        declaration: SourceSpan {
-                            file: found.declaration.file,
-                            span: to(found.declaration),
-                        },
-                    }
+                    moved.occurrence(file, found, renamed)
                 })
                 .collect();
             let found: BTreeSet<Occurrence> = after.occurrences(file).into_iter().collect();
@@ -516,28 +503,85 @@ impl Checked {
                 );
             }
         }
-        Ok(())
+        Ok(after)
     }
-}
 
-/// Where the edits move the text of the files, which are named by their
-/// first roles: the edits of each file in order, each with the place of its
-/// new text in the edited file.
-struct Moved<'e>(BTreeMap<FileId, Vec<(&'e Edit, usize)>>);
-
-impl<'e> Moved<'e> {
-    fn new(edits: &'e Edits) -> Self {
+    pub(super) fn moved<'e>(&self, edits: &'e Edits) -> Moved<'e> {
         let mut files: BTreeMap<FileId, Vec<(&Edit, usize)>> = BTreeMap::new();
         for edit in edits.values() {
             let placed = files.entry(edit.file).or_default();
             let start = shifted(placed.last(), edit.span.start);
             placed.push((edit, start));
         }
-        Self(files)
+        let first = self.files().map(|(file, _)| self.first_file(file));
+        Moved {
+            first: first.collect(),
+            files,
+        }
     }
 
+    /// Checks the program again with the edits of `moved`, from the sources
+    /// that it was checked with. `tolerant` checks a program that does not
+    /// parse too. Returns the file that would grow past its largest size, if
+    /// there is one.
+    pub(super) fn edited(&self, moved: &Moved<'_>, tolerant: bool) -> Result<Checked, FileId> {
+        let mut program = self.program.clone();
+        for (file, _) in self.files() {
+            if moved.of(file).is_empty() {
+                continue;
+            }
+            let text = moved.text(file, self.source(file).unwrap_or_default());
+            if text.len() > self.max_source_len {
+                return Err(file);
+            }
+            program.files[file.index()].parsed = parse(&text);
+        }
+        let host = self.captured_host();
+        let (program, found) = load::reload(&host, &self.spec, &program);
+        Ok(check_loaded(
+            &host,
+            &self.spec,
+            program,
+            found,
+            tolerant,
+            |_| {},
+        ))
+    }
+}
+
+/// Where edits move the text of the files of a program.
+pub(super) struct Moved<'e> {
+    /// The first role of each file, by which the edits name it.
+    first: Vec<FileId>,
+    /// The edits of each file in order, each with the place of its new text
+    /// in the edited file.
+    files: BTreeMap<FileId, Vec<(&'e Edit, usize)>>,
+}
+
+impl<'e> Moved<'e> {
     fn of(&self, file: FileId) -> &[(&'e Edit, usize)] {
-        self.0.get(&file).map_or(&[], Vec::as_slice)
+        let edits = self.files.get(&self.first[file.index()]);
+        edits.map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns whether an edit replaces exactly the text at `at`.
+    pub(super) fn replaces(&self, at: SourceSpan) -> bool {
+        self.of(at.file)
+            .iter()
+            .any(|(edit, _)| edit.span == at.span)
+    }
+
+    /// Returns `found`, a name of `file`, as the edited program has it.
+    /// `renamed` says whether the edits rename its declaration.
+    pub(super) fn occurrence(&self, file: FileId, found: Occurrence, renamed: bool) -> Occurrence {
+        let declared = found.declaration;
+        Occurrence {
+            span: self.after(file, found.span, renamed),
+            declaration: SourceSpan {
+                file: declared.file,
+                span: self.after(declared.file, declared.span, renamed),
+            },
+        }
     }
 
     fn text(&self, file: FileId, source: &str) -> String {
@@ -576,7 +620,7 @@ impl<'e> Moved<'e> {
 
     /// Returns the byte of the text before the edits that the byte `offset`
     /// of the edited text comes from.
-    fn before(&self, file: FileId, offset: usize) -> usize {
+    pub(super) fn before(&self, file: FileId, offset: usize) -> usize {
         let edits = self.of(file);
         let next = edits.partition_point(|(_, start)| *start <= offset);
         match edits[..next].last() {

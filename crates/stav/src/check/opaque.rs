@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use super::host::FieldName;
 use super::model::{Priority, Read, ReadKind};
+use super::suggest::Suggestion;
 use super::types::{StructId, Type, TypeId};
 use super::{Checker, Cx, SelfMode};
 use crate::ast::Expr;
@@ -72,7 +73,7 @@ impl Checker<'_> {
                                 name.structure()
                             ),
                         )
-                        .with_optional_help(help),
+                        .with_optional_help(help.map(Suggestion::into_help)),
                     );
                 }
             }
@@ -107,7 +108,7 @@ impl Checker<'_> {
                             def.name.show()
                         ),
                     )
-                    .with_optional_help(help),
+                    .with_optional_help(help.map(Suggestion::into_help)),
                 ));
             }
         }

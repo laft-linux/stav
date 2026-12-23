@@ -1460,11 +1460,24 @@ fn has_leading_zero(text: &str) -> bool {
 /// the same in every kind of string, and a control character cannot be
 /// written as it is in all of them, so text with one is not repeated.
 fn single_quotes_help(text: &str) -> String {
-    if text.contains(|c: char| c == '\\' || c.is_control()) {
-        "strings use double quotes".to_owned()
-    } else {
+    if means_the_same_quoted(text) {
         format!("strings use double quotes: `\"{text}\"`")
+    } else {
+        "strings use double quotes".to_owned()
     }
+}
+
+fn means_the_same_quoted(text: &str) -> bool {
+    !text.contains(|c: char| c == '\\' || c.is_control())
+}
+
+/// Returns whether `text` is in single quotes and is a string when its
+/// quotes are double.
+pub(crate) fn needs_double_quotes(text: &str) -> bool {
+    let inner = text
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''));
+    inner.is_some_and(means_the_same_quoted)
 }
 
 fn leading_zero_help(text: &str, is_float: bool) -> String {

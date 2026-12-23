@@ -8,6 +8,7 @@ use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::host::Profile;
 use super::load::{FileId, Origin, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, TargetMaps};
+use super::suggest::{Suggestion, last_span};
 use super::totality::Node;
 use super::types::{
     AliasId, CheckDef, FieldDef, GlobalId, Nominal, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
@@ -1184,14 +1185,15 @@ impl<'p> Checker<'p> {
                 }
                 Some(ValueItem::Module(None)) => return TypeId::ERROR,
                 _ => {
-                    self.error(
+                    self.suggest(
                         file,
                         Diagnostic::error(
                             "E0302",
                             alias.span(),
                             format!("unknown module `{}`", alias.text()),
-                        )
-                        .with_optional_help(self.suggest_module(file, alias.text())),
+                        ),
+                        alias.span(),
+                        self.suggest_module(file, alias.text()),
                     );
                     return TypeId::ERROR;
                 }
@@ -1204,10 +1206,11 @@ impl<'p> Checker<'p> {
         let Some(item) = item else {
             let name = segments.last().map_or("", |t| t.text());
             let help = self.suggest_type(file, &segments);
-            self.error(
+            self.suggest(
                 file,
-                Diagnostic::error("E0302", span, format!("unknown type `{name}`"))
-                    .with_optional_help(help),
+                Diagnostic::error("E0302", span, format!("unknown type `{name}`")),
+                last_span(&segments, span),
+                help,
             );
             return TypeId::ERROR;
         };
@@ -1895,7 +1898,7 @@ impl<'p> Checker<'p> {
             .or_else(|| (name == "Result").then_some(TypeItem::Sum(self.types.result_sum)))
     }
 
-    fn suggest_type(&self, file: FileId, segments: &[SyntaxToken<'_>]) -> Option<String> {
+    fn suggest_type(&self, file: FileId, segments: &[SyntaxToken<'_>]) -> Option<Suggestion> {
         if !self.may_suggest() {
             return None;
         }
@@ -1923,7 +1926,7 @@ impl<'p> Checker<'p> {
         self.did_you_mean(name, candidates)
     }
 
-    fn suggest_module(&self, file: FileId, name: &str) -> Option<String> {
+    fn suggest_module(&self, file: FileId, name: &str) -> Option<Suggestion> {
         if !self.may_suggest() {
             return None;
         }
@@ -2312,10 +2315,11 @@ impl<'p> Checker<'p> {
                     .map(String::as_str)
                     .chain(["nonEmpty", "matches"]),
             );
-            self.error(
+            self.suggest(
                 file,
-                Diagnostic::error("E0302", span, format!("unknown predicate `{name}`"))
-                    .with_optional_help(help),
+                Diagnostic::error("E0302", span, format!("unknown predicate `{name}`")),
+                last_span(&segments, span),
+                help,
             );
             return None;
         };

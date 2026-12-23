@@ -1,6 +1,6 @@
 //! Files, declarations, statements and types.
 
-use super::{Parser, is_closer, is_name, is_string_start};
+use super::{Hint, Parser, is_closer, is_name, is_string_start};
 use crate::eval::grow;
 use crate::lexer::lex;
 use crate::span::Span;
@@ -35,7 +35,7 @@ impl Parser<'_> {
                     Some(
                         "a file is a list of statements, without braces around it, \
                          and `stav import` converts JSON"
-                            .to_owned(),
+                            .into(),
                     ),
                 );
             }
@@ -93,20 +93,30 @@ impl Parser<'_> {
     }
 
     /// Returns a hint when two slashes stand where a statement starts.
-    fn comment_hint(&self) -> Option<String> {
+    fn comment_hint(&self) -> Option<Hint> {
         let slash = self.next;
+        let start = self.tokens.start(slash);
         self.tokens.kinds()[slash..]
             .iter()
             .take(2)
             .all(|&kind| kind == T::Slash)
-            .then(|| "comments start with `#`".to_owned())
+            .then(|| Hint {
+                help: "comments start with `#`".to_owned(),
+                edits: vec![(
+                    Span {
+                        start,
+                        end: start + 2,
+                    },
+                    "#".to_owned(),
+                )],
+            })
     }
 
     /// Returns a hint when a `:` stands where the `=` of the attribute that
     /// starts at the token `key` belongs. The hint has the whole statement
     /// when the key is `plain`, without interpolation, and the rest of the
     /// line is one literal.
-    fn colon_hint(&self, key: usize, plain: bool) -> Option<String> {
+    fn colon_hint(&self, key: usize, plain: bool) -> Option<Hint> {
         if !self.at(T::Colon) {
             return None;
         }
@@ -115,14 +125,21 @@ impl Parser<'_> {
         let last = self.tokens.len() - 1;
         let end = self.layout.ends.get(first).max(first + 1).min(last);
         let next = self.next_index(end);
-        let key = &self.source[self.tokens.start(key)..self.tokens.start(colon)];
+        let whole_key = &self.source[self.tokens.start(key)..self.tokens.start(colon)];
         let value = &self.source[self.tokens.span(colon).end..self.tokens.span(end - 1).end];
         let ends_line = matches!(self.tokens.kind(next), T::Newline | T::Eof);
         if plain && ends_line && !value.contains('\n') && is_literal(value.trim_start()) {
-            let (key, value) = (key.trim_end(), value.trim_start());
-            Some(format!("write `{key} = {value}`"))
+            let (key, value) = (whole_key.trim_end(), value.trim_start());
+            let gap = Span {
+                start: self.tokens.start(colon) - (whole_key.len() - key.len()),
+                end: self.tokens.start(first),
+            };
+            Some(Hint {
+                help: format!("write `{key} = {value}`"),
+                edits: vec![(gap, " = ".to_owned())],
+            })
         } else {
-            Some("attributes are set with `=`".to_owned())
+            Some("attributes are set with `=`".into())
         }
     }
 
@@ -655,9 +672,12 @@ impl Parser<'_> {
                     self.unexpected(
                         "E0201",
                         |found| format!("expected `{{` after the block label, found {found}"),
-                        Some(format!(
-                            "add a body in braces, or write `{block} = ...` to set an attribute"
-                        )),
+                        Some(
+                            format!(
+                                "add a body in braces, or write `{block} = ...` to set an attribute"
+                            )
+                            .into(),
+                        ),
                     );
                 }
                 if self.at(T::LBrace) {

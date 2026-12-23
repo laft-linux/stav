@@ -119,6 +119,36 @@ impl Diagnostic {
     }
 }
 
+/// Edits of the file of a diagnostic that carry out its help. Whether they
+/// work is not known yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Proposal {
+    code: &'static str,
+    message: String,
+    pub(crate) span: Span,
+    pub(crate) title: String,
+    /// The bytes to replace and the text for each, in source order.
+    pub(crate) edits: Vec<(Span, String)>,
+}
+
+impl Proposal {
+    pub(crate) fn new(diagnostic: &Diagnostic, title: String, edits: Vec<(Span, String)>) -> Self {
+        Self {
+            code: diagnostic.code,
+            message: diagnostic.message.clone(),
+            span: diagnostic.span,
+            title,
+            edits,
+        }
+    }
+
+    pub(crate) fn is_for(&self, diagnostic: &Diagnostic) -> bool {
+        self.code == diagnostic.code
+            && self.span == diagnostic.span
+            && self.message == diagnostic.message
+    }
+}
+
 /// A [`Diagnostic`] together with the file it is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiagnostic {

@@ -37,8 +37,8 @@ mod expressions;
 mod items;
 
 use crate::ast::SourceFile;
-use crate::diagnostic::Diagnostic;
-use crate::lexer::lex_file;
+use crate::diagnostic::{Diagnostic, Proposal};
+use crate::lexer::{lex_file, needs_double_quotes};
 use crate::numbers::Numbers;
 use crate::span::Span;
 use crate::syntax::{Builder, NodeKind, SyntaxTree};
@@ -96,6 +96,12 @@ impl Parsed {
 /// assert_eq!(block.kind().map(|t| t.text()), Some("service"));
 /// ```
 pub fn parse(source: &str) -> Parsed {
+    parse_proposing(source).0
+}
+
+/// Parses `source` as [`parse`] does, and returns the edits proposed for its
+/// errors too.
+pub(crate) fn parse_proposing(source: &str) -> (Parsed, Vec<Proposal>) {
     let (tokens, mut diagnostics, edition) = lex_file(source);
     let mut parser = Parser::new(source, tokens);
     parser.file();
@@ -104,6 +110,7 @@ pub fn parse(source: &str) -> Parsed {
         mut tokens,
         builder,
         diagnostics: syntax_diagnostics,
+        mut proposals,
         lexical_help,
         ..
     } = parser;
@@ -112,14 +119,62 @@ pub fn parse(source: &str) -> Parsed {
     for diagnostic in &mut diagnostics {
         let start = diagnostic.span.start;
         if let Ok(i) = lexical_help.binary_search_by_key(&start, |(at, _)| *at) {
-            diagnostic.help = Some(lexical_help[i].1.clone());
+            let hint = lexical_help[i].1.clone();
+            proposals.extend(hint.proposal(diagnostic));
+            diagnostic.help = Some(hint.help);
+        } else if let Some(help) = &diagnostic.help
+            && diagnostic.code == "E0113"
+            && needs_double_quotes(&source[diagnostic.span.range()])
+        {
+            let Span { start, end } = diagnostic.span;
+            let quote = |start| {
+                (
+                    Span {
+                        start,
+                        end: start + 1,
+                    },
+                    "\"".to_owned(),
+                )
+            };
+            let edits = vec![quote(start), quote(end - 1)];
+            proposals.push(Proposal::new(diagnostic, help.clone(), edits));
         }
     }
     if edition.is_some() {
         diagnostics.extend(syntax_diagnostics);
     }
     diagnostics.sort_by_key(|d| d.span.start);
-    Parsed { tree, diagnostics }
+    (Parsed { tree, diagnostics }, proposals)
+}
+
+/// A help, with the edits that carry it out when it says all of what to
+/// write.
+#[derive(Clone)]
+struct Hint {
+    help: String,
+    edits: Vec<(Span, String)>,
+}
+
+impl Hint {
+    fn proposal(&self, diagnostic: &Diagnostic) -> Option<Proposal> {
+        (!self.edits.is_empty())
+            .then(|| Proposal::new(diagnostic, self.help.clone(), self.edits.clone()))
+    }
+}
+
+impl From<&str> for Hint {
+    fn from(help: &str) -> Self {
+        help.to_owned().into()
+    }
+}
+
+impl From<String> for Hint {
+    fn from(help: String) -> Self {
+        Self {
+            help,
+            edits: Vec::new(),
+        }
+    }
 }
 
 pub(crate) struct Parser<'s> {
@@ -139,6 +194,8 @@ pub(crate) struct Parser<'s> {
     limit: usize,
     builder: Builder,
     diagnostics: Vec<Diagnostic>,
+    /// The edits proposed for the diagnostics.
+    proposals: Vec<Proposal>,
     /// Whether an error was reported since the last separator.
     recovering: bool,
     depth: usize,
@@ -159,18 +216,18 @@ pub(crate) struct Parser<'s> {
     bound_words: [bool; OPERATOR_WORDS.len()],
     /// The help that the parser found for errors of the lexer, by where the
     /// error starts, in source order.
-    lexical_help: Vec<(usize, String)>,
+    lexical_help: Vec<(usize, Hint)>,
 }
 
 const MINIMUM_INT_HELP: &str =
     "replace the minus sign and the number by `(-9223372036854775807 - 1)`";
 
-/// Words written as operators, with the hint for each. The parser gives no
-/// other help with these texts.
-const OPERATOR_WORDS: [(&str, &str); 3] = [
-    ("and", "write `&&`"),
-    ("or", "write `||`"),
-    ("not", "write `!`"),
+/// Words written as operators, with the operator and the hint for each. The
+/// parser gives no other help with these texts.
+const OPERATOR_WORDS: [(&str, &str, &str); 3] = [
+    ("and", "&&", "write `&&`"),
+    ("or", "||", "write `||`"),
+    ("not", "!", "write `!`"),
 ];
 
 impl<'s> Parser<'s> {
@@ -187,6 +244,7 @@ impl<'s> Parser<'s> {
             current: TokenKind::Eof,
             limit,
             diagnostics: Vec::new(),
+            proposals: Vec::new(),
             recovering: false,
             depth: 0,
             delims: Vec::new(),
@@ -582,7 +640,7 @@ impl<'s> Parser<'s> {
         self.expected_with(what, self.operator_hint());
     }
 
-    fn expected_with(&mut self, what: &str, help: Option<String>) {
+    fn expected_with(&mut self, what: &str, help: Option<Hint>) {
         self.unexpected(
             "E0210",
             |found| format!("expected {what}, found {found}"),
@@ -592,27 +650,36 @@ impl<'s> Parser<'s> {
 
     /// Returns a hint when an operand ends before the current token and the
     /// two tokens around that place read as an operator written as a word.
-    fn operator_hint(&self) -> Option<String> {
+    fn operator_hint(&self) -> Option<Hint> {
         let end = self.operand_end.filter(|&end| end == self.pos)?;
         let current = self.current_text();
-        let word = if matches!(current, "and" | "or") && self.nth(1).starts_expression() {
-            current
+        let (word, place) = if matches!(current, "and" | "or") && self.nth(1).starts_expression() {
+            (current, self.current_span())
         } else if self.bare_not == Some(end) && self.current().starts_expression() {
-            "not"
+            let place = Span {
+                start: self.tokens.start(end - 1),
+                end: self.current_span().start,
+            };
+            ("not", place)
         } else {
             return None;
         };
-        OPERATOR_WORDS
-            .iter()
-            .find(|(name, _)| *name == word)
-            .map(|(_, hint)| (*hint).to_owned())
+        let (_, operator, help) = OPERATOR_WORDS.iter().find(|(name, ..)| *name == word)?;
+        let (help, operator) = ((*help).to_owned(), (*operator).to_owned());
+        let between = &self.source[self.tokens.span(end - 1).end..self.current_span().start];
+        let edits = match between.trim().is_empty() {
+            true => vec![(place, operator)],
+            false => Vec::new(),
+        };
+        Some(Hint { help, edits })
     }
 
     /// Removes the hints about words written as operators when the file
     /// binds the word, because the word is a name there.
     fn drop_hints_for_bound_words(&mut self) {
-        for ((_, hint), bound) in OPERATOR_WORDS.into_iter().zip(self.bound_words) {
+        for ((.., hint), bound) in OPERATOR_WORDS.into_iter().zip(self.bound_words) {
             if bound {
+                self.proposals.retain(|proposal| proposal.title != hint);
                 for diagnostic in &mut self.diagnostics {
                     if diagnostic.help.as_deref() == Some(hint) {
                         diagnostic.help = None;
@@ -626,7 +693,7 @@ impl<'s> Parser<'s> {
     /// name is a word that others write as an operator.
     fn note_binding(&mut self) {
         let name = self.current_text();
-        if let Some(i) = OPERATOR_WORDS.iter().position(|(word, _)| *word == name) {
+        if let Some(i) = OPERATOR_WORDS.iter().position(|(word, ..)| *word == name) {
             self.bound_words[i] = true;
         }
     }
@@ -634,7 +701,7 @@ impl<'s> Parser<'s> {
     /// Returns what to write in place of the conditional `a ? b : c` whose
     /// `?` is the current token. The hint has the whole expression when each
     /// of its three parts is one token and nothing else belongs to them.
-    fn conditional_hint(&self) -> Option<String> {
+    fn conditional_hint(&self) -> Option<Hint> {
         use TokenKind as T;
         let (start, end) = self.last_expr.filter(|&(_, end)| end == self.pos)?;
         let first = self.nth(1);
@@ -665,15 +732,32 @@ impl<'s> Parser<'s> {
                 self.nth(4),
                 T::Newline | T::Eof | T::Comma | T::RParen | T::RBracket | T::RBrace
             );
-        Some(if whole {
-            format!(
-                "write `if {} {{ {} }} else {{ {} }}`",
-                self.text(start),
-                self.text(self.nth_index(1)),
-                self.text(self.nth_index(3))
-            )
-        } else {
-            "write `if ... { ... } else { ... }`".to_owned()
+        if !whole {
+            return Some("write `if ... { ... } else { ... }`".into());
+        }
+        let (then, other) = (self.nth_index(1), self.nth_index(3));
+        let help = format!(
+            "write `if {} {{ {} }} else {{ {} }}`",
+            self.text(start),
+            self.text(then),
+            self.text(other)
+        );
+        let [condition, then, other] = [start, then, other].map(|index| self.tokens.span(index));
+        let gap = |from: usize, to: usize| Span {
+            start: from,
+            end: to,
+        };
+        let edits = vec![
+            (gap(condition.start, condition.start), "if ".to_owned()),
+            (gap(condition.end, then.start), " { ".to_owned()),
+            (gap(then.end, other.start), " } else { ".to_owned()),
+            (gap(other.end, other.end), " }".to_owned()),
+        ];
+        // A comment between the parts would be lost.
+        let kept = |(span, _): &(Span, String)| !self.source[span.range()].contains('#');
+        Some(match edits.iter().all(kept) {
+            true => Hint { help, edits },
+            false => help.into(),
         })
     }
 
@@ -684,7 +768,7 @@ impl<'s> Parser<'s> {
         &mut self,
         code: &'static str,
         message: impl FnOnce(String) -> String,
-        help: Option<String>,
+        help: Option<Hint>,
     ) {
         let index = self.real_next();
         let span = self.tokens.span(index);
@@ -699,7 +783,18 @@ impl<'s> Parser<'s> {
             return;
         }
         let found = self.describe(index);
-        self.error(code, span, message(found), help);
+        let hint = help.filter(|_| !self.recovering);
+        self.error(
+            code,
+            span,
+            message(found),
+            hint.as_ref().map(|hint| hint.help.clone()),
+        );
+        if let Some(hint) = hint
+            && let Some(diagnostic) = self.diagnostics.last()
+        {
+            self.proposals.extend(hint.proposal(diagnostic));
+        }
     }
 
     /// Bumps a name, or reports that `what` was expected.

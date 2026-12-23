@@ -162,7 +162,7 @@ When a name, field, variant, block kind or label is unknown, the help suggests t
 <!-- run: --message-format json check server.stav -->
 
 ```text
-{"code":"E0302","severity":"error","message":"unknown name `wran`, which is not a variant of `Level`","labels":[{"file":"server.stav","start":{"line":13,"col":11},"end":{"line":13,"col":15},"message":"","primary":true}],"notes":[],"help":"did you mean `warn`?"}
+{"code":"E0302","severity":"error","message":"unknown name `wran`, which is not a variant of `Level`","labels":[{"file":"server.stav","start":{"line":13,"col":11},"end":{"line":13,"col":15},"message":"","primary":true}],"notes":[],"help":"did you mean `warn`?","fixes":[{"title":"write `warn`","edits":[{"file":"server.stav","start":{"line":13,"col":11},"end":{"line":13,"col":15},"text":"warn"}]}]}
 {"code":"E0440","severity":"error","message":"`Root` has no block `servre`","labels":[{"file":"server.stav","start":{"line":16,"col":1},"end":{"line":16,"col":7},"message":"","primary":true}],"notes":[],"help":"did you mean `server` or `servers`?"}
 ```
 
@@ -183,7 +183,20 @@ Laid out for reading, the first object is:
     }
   ],
   "notes": [],
-  "help": "did you mean `warn`?"
+  "help": "did you mean `warn`?",
+  "fixes": [
+    {
+      "title": "write `warn`",
+      "edits": [
+        {
+          "file": "server.stav",
+          "start": { "line": 13, "col": 11 },
+          "end": { "line": 13, "col": 15 },
+          "text": "warn"
+        }
+      ]
+    }
+  ]
 }
 ```
 
@@ -196,6 +209,11 @@ Laid out for reading, the first object is:
 | `start`, `end` | The span of a label, as one-based lines and columns. `end` is the position just after the last character. |
 | `notes` | Further explanations, possibly empty. |
 | `help` | A suggested fix, or `null`. |
+| `fixes` | The edits that carry out the help. Only `stav check` writes the field, and only for a diagnostic that has a fix. |
+
+A fix has a `title` and a list of `edits`. Apply all edits of a fix or none of them, and when a diagnostic has several fixes, choose one. An edit replaces the text from `start` to `end` in `file` by `text`. Its positions are counted as those of a label, in the text that was checked.
+
+`stav check` finds a fix for a name with exactly one close candidate, for a help that says all of what to write, such as ``write `n = 8080` ``, and for a `let` that nothing reads, which gets a `_` before its name. It tries every fix before it writes it: it checks the program again with the edits, and the diagnostic must be gone, no other may appear, and every name must keep its meaning. No fix edits a package, a standard module or a host interface. Because every fix takes a check of the whole program, only the first diagnostics of a large program with many mistakes have fixes.
 
 A problem that belongs to no place in the source has no labels. Here the attribute that `--path` names does not exist.
 

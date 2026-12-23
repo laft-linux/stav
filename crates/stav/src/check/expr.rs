@@ -12,6 +12,7 @@ use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
 use super::load::FileId;
 use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
+use super::suggest::{Suggestion, last_span};
 use super::totality::Node;
 use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, Type, TypeId};
 use super::{Binding, BodyCx, Checker, Cx, DollarBinding, DollarName, Frame, SelfMode};
@@ -158,9 +159,11 @@ impl<'p> Checker<'p> {
 
     /// Returns a hint for a string whose text would be a value of the type
     /// `want` without its quotes.
-    fn quoted_literal_help(&self, cx: &Cx, e: Expr<'p>, want: TypeId) -> Option<String> {
+    fn quoted_literal_help(&self, cx: &Cx, e: Expr<'p>, want: TypeId) -> Option<Suggestion> {
         let Expr::Str(string) = e else { return None };
         let text = string.value()?;
+        let without_quotes =
+            |text: String| Suggestion::replace(format!("write `{text}`, without quotes"), text);
         let unquoted = match self.types.get(want) {
             Type::Int => single_token(&text) == Some(TokenKind::Int),
             Type::Float => single_token(&text) == Some(TokenKind::Float),
@@ -180,13 +183,14 @@ impl<'p> Checker<'p> {
                     let named = !bound(&sum.name)
                         && matches!(self.expand_alias(item), TypeItem::Sum(found) if found == *s);
                     return named
-                        .then(|| format!("write `{}.{text}`, without quotes", sum.name.show()));
+                        .then(|| format!("{}.{text}", sum.name.show()))
+                        .map(without_quotes);
                 }
                 true
             }
             _ => false,
         };
-        unquoted.then(|| format!("write `{text}`, without quotes"))
+        unquoted.then(|| without_quotes(text))
     }
 
     /// Reports that a value of type `found` is not accepted where
@@ -207,7 +211,7 @@ impl<'p> Checker<'p> {
         span: Span,
         expected: TypeId,
         found: TypeId,
-        help: Option<String>,
+        help: Option<Suggestion>,
     ) {
         if self.types.has_error(expected) || self.types.has_error(found) {
             return;
@@ -217,8 +221,7 @@ impl<'p> Checker<'p> {
             self.types.show_plain(self.types.resolve(found)),
         );
         let mut diagnostic =
-            Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"))
-                .with_optional_help(help);
+            Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"));
         if let Some((at, note)) = &self.signature_note
             && *at == span
         {
@@ -238,7 +241,7 @@ impl<'p> Checker<'p> {
         } else if found == TypeId::INT && self.types.peel(expected) == TypeId::FLOAT {
             diagnostic = diagnostic.with_help("convert it with `toFloat(...)`");
         }
-        self.error(file, diagnostic);
+        self.suggest(file, diagnostic, span, help);
     }
 
     /// Returns the type that literals and names are resolved against: the
@@ -847,7 +850,7 @@ impl<'p> Checker<'p> {
                 None => {
                     let candidates = self.value_names(cx.file);
                     let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
-                    self.error(
+                    self.suggest(
                         cx.file,
                         Diagnostic::error(
                             "E0445",
@@ -856,8 +859,9 @@ impl<'p> Checker<'p> {
                                 "`{name}` names no top-level function of type `{}`",
                                 self.types.show(f)
                             ),
-                        )
-                        .with_optional_help(help),
+                        ),
+                        span,
+                        help,
                     );
                     return (TypeId::ERROR, Meaning::Plain);
                 }
@@ -1067,14 +1071,15 @@ impl<'p> Checker<'p> {
         }
         let name = def.name.clone();
         let help = self.did_you_mean(text, def.values.iter().map(String::as_str));
-        self.error(
+        self.suggest(
             file,
             Diagnostic::error(
                 "E0450",
                 span,
                 format!("`{text}` is not one of the values of `{name}`"),
-            )
-            .with_optional_help(help),
+            ),
+            self.unquoted(file, span),
+            help,
         );
     }
 
@@ -1157,11 +1162,13 @@ impl<'p> Checker<'p> {
             .or_else(|| {
                 (matches!(name, "null" | "nil")
                     && expected.is_some_and(|e| self.types.unwrap_option(e).is_some()))
-                .then(|| "the absent value is `none`".to_owned())
+                .then(|| Suggestion::replace("the absent value is `none`", "none"))
             });
-        self.error(
+        self.suggest(
             cx.file,
-            Diagnostic::error("E0302", span, message).with_optional_help(help),
+            Diagnostic::error("E0302", span, message),
+            span,
+            help,
         );
     }
 
@@ -1789,14 +1796,15 @@ impl<'p> Checker<'p> {
                 let def = self.types.sum(s);
                 let help = self.did_you_mean(&text, def.variants.iter().map(|v| v.name.as_str()));
                 let name = def.name.clone();
-                self.error(
+                self.suggest(
                     cx.file,
                     Diagnostic::error(
                         "E0302",
                         k.span(),
                         format!("`{text}` is not a variant of `{name}`", name = name.show()),
-                    )
-                    .with_optional_help(help),
+                    ),
+                    self.unquoted(cx.file, k.span()),
+                    help,
                 );
             }
             if let Some(&first) = seen.get(&text) {
@@ -1875,7 +1883,7 @@ impl<'p> Checker<'p> {
                 None => {
                     let help = self.did_you_mean(&name, def.fields.iter().map(|f| f.name.as_str()));
                     let struct_name = def.name.clone();
-                    self.error(
+                    self.suggest(
                         cx.file,
                         Diagnostic::error(
                             "E0302",
@@ -1884,8 +1892,9 @@ impl<'p> Checker<'p> {
                                 "`{struct_name}` has no field `{name}`",
                                 struct_name = struct_name.show()
                             ),
-                        )
-                        .with_optional_help(help),
+                        ),
+                        self.unquoted(cx.file, key.span()),
+                        help,
                     );
                     None
                 }
@@ -2191,10 +2200,11 @@ impl<'p> Checker<'p> {
                 false => Vec::new(),
             };
             let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
-            self.error(
+            self.suggest(
                 cx.file,
-                Diagnostic::error("E0302", span, format!("unknown type `{name}`"))
-                    .with_optional_help(help),
+                Diagnostic::error("E0302", span, format!("unknown type `{name}`")),
+                last_span(segments, span),
+                help,
             );
         }
         found
@@ -2252,14 +2262,15 @@ impl<'p> Checker<'p> {
                             .collect();
                         let help = self.did_you_mean(text, candidates.iter().map(String::as_str));
                         let module = base.syntax().text().to_owned();
-                        self.error(
+                        self.suggest(
                             cx.file,
                             Diagnostic::error(
                                 "E0302",
                                 member.span(),
                                 format!("module `{module}` has no declaration `{text}`"),
-                            )
-                            .with_optional_help(help),
+                            ),
+                            member.span(),
+                            help,
                         );
                         Some(PathItem::Error)
                     }
@@ -2271,14 +2282,15 @@ impl<'p> Checker<'p> {
                         let help =
                             self.did_you_mean(text, sum.variants.iter().map(|v| v.name.as_str()));
                         let name = sum.name.clone();
-                        self.error(
+                        self.suggest(
                             cx.file,
                             Diagnostic::error(
                                 "E0302",
                                 member.span(),
                                 format!("`{name}` has no variant `{text}`", name = name.show()),
-                            )
-                            .with_optional_help(help),
+                            ),
+                            member.span(),
+                            help,
                         );
                         Some(PathItem::Error)
                     }
@@ -2386,7 +2398,7 @@ impl<'p> Checker<'p> {
         let Some((index, f)) = def.field(name) else {
             let help = self.did_you_mean(name, def.fields.iter().map(|f| f.name.as_str()));
             let struct_name = def.name.clone();
-            self.error(
+            self.suggest(
                 cx.file,
                 Diagnostic::error(
                     "E0302",
@@ -2395,8 +2407,9 @@ impl<'p> Checker<'p> {
                         "`{struct_name}` has no field `{name}`",
                         struct_name = struct_name.show()
                     ),
-                )
-                .with_optional_help(help),
+                ),
+                member.span(),
+                help,
             );
             return (TypeId::ERROR, Meaning::Plain);
         };
@@ -2576,14 +2589,15 @@ impl<'p> Checker<'p> {
                 SelfMode::Forbidden(_) => Vec::new(),
             };
             let help = self.did_you_mean(name, candidates.iter().map(String::as_str));
-            self.error(
+            self.suggest(
                 cx.file,
                 Diagnostic::error(
                     "E0303",
                     member.span(),
                     format!("no enclosing block has a field `{name}`"),
-                )
-                .with_optional_help(help),
+                ),
+                member.span(),
+                help,
             );
             return (TypeId::ERROR, Meaning::Plain);
         };
@@ -2813,16 +2827,17 @@ impl<'p> Checker<'p> {
                     "two `Int` or two `Float` values"
                 };
                 let help = (op == BinaryOp::Add && pl == TypeId::STR && pr == TypeId::STR)
-                    .then(|| "join strings with `++`".to_owned());
+                    .then(|| Suggestion::replace("join strings with `++`", "++"));
                 let (l, r) = (self.types.show_plain(l), self.types.show_plain(r));
-                self.error(
+                self.suggest(
                     cx.file,
                     Diagnostic::error(
                         "E0401",
                         span,
                         format!("`{symbol}` needs {what}, found `{l}` and `{r}`"),
-                    )
-                    .with_optional_help(help),
+                    ),
+                    span,
+                    help,
                 );
                 TypeId::ERROR
             }
