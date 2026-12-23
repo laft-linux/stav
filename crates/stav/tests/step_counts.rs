@@ -6,8 +6,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use stav::{
-    CallOptions, Checked, Host, HostBuilder, HostFn, ImportRoot, Limits, MemoryLoader, RootSpec,
-    Value, check,
+    AttrPath, CallOptions, Checked, Host, HostBuilder, HostFn, HostValues, ImportRoot, Limits,
+    MemoryLoader, RootSpec, Value, check,
 };
 
 /// A struct whose type shows how deep its value nests.
@@ -540,4 +540,49 @@ fn a_check_that_builds_bytes_costs_the_same_for_a_repeated_part() {
         fewest(&checked(&source.replace("SECOND", "a"))),
         fewest(&checked(&source.replace("SECOND", "b")))
     );
+}
+
+/// Returns a type `A{levels}` whose name doubles with each level, and `rest`.
+fn long_name(levels: usize, rest: &str) -> Checked {
+    let mut source = "struct Two<A, B> { a: Option<A>, b: Option<B> }\ntype A0 = Int\n".to_owned();
+    for i in 1..=levels {
+        source.push_str(&format!("type A{i} = Two<A{0}, A{0}>\n", i - 1));
+    }
+    checked(&(source + &rest.replace("{T}", &format!("A{levels}"))))
+}
+
+#[test]
+fn an_output_counts_the_names_of_its_types_and_fields() {
+    let cost = |ty: &str, field: &str| {
+        fewest_bytes(&checked(&format!(
+            "struct {ty} {{ {field}: Int = 1 }}\nlet v = {ty} {{}}\nstruct Root {{ r: List<{ty}> }}\nr = [v, v, v]\n"
+        )))
+    };
+    let long = "x".repeat(100);
+    let plain = cost("S", "f");
+    assert_eq!(cost(&format!("S{long}"), "f"), plain + 300);
+    assert_eq!(cost("S", &format!("f{long}")), plain + 300);
+
+    let list = "struct Root { r: List<{T}> }\nr = [{}, {}]\n";
+    let cost = |levels| fewest_bytes(&long_name(levels, list));
+    // The name of level `n` has `2^n` times the 3 of `Int`, and 7 for each
+    // pair of brackets with `Two`, a comma and a space.
+    let name = |levels: u32| 3 * 2u64.pow(levels) + 7 * (2u64.pow(levels) - 1);
+    assert_eq!(cost(6) - cost(5), 2 * (name(6) - name(5)));
+}
+
+#[test]
+fn a_type_name_that_doubles_stops_at_the_byte_limit() {
+    let list = "struct Root { r: List<{T}> }\nr = [{}]\n";
+    let text = "struct Root { r: Str }\nlet v: {T} = Two {}\nr = toJson(v)\n";
+    let field = "struct Root { r: {T} }\nr { a = {} }\n";
+    for rest in [list, text, field] {
+        let found = eval(&long_name(40, rest), Limits::default().steps);
+        assert_eq!(found, Err(vec!["E0612"]), "{rest}");
+    }
+    let paths = [AttrPath::new(["r", "a", "a", "b"])];
+    let errors = long_name(40, field)
+        .eval_selected(&Limits::default(), &HostValues::new(), &paths)
+        .unwrap_err();
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0612");
 }

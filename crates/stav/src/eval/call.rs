@@ -78,9 +78,9 @@ impl<'c> Eval<'c> {
                 let value = if fact.body_ret == TypeId::ERROR || fact.body_ret == fact.ret {
                     value
                 } else {
-                    self.retype(&value, fact.body_ret, &mut HashMap::new())
+                    self.retype(&value, fact.body_ret, &mut HashMap::new(), at)?
                 };
-                Ok(self.retype(&value, fact.ret, &mut HashMap::new()))
+                self.retype(&value, fact.ret, &mut HashMap::new(), at)
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -488,7 +488,13 @@ impl<'c> Eval<'c> {
     /// that a value a generic function built has the caller's concrete
     /// type. `seen` holds what a shared value became for each type, so that
     /// the result shares what `value` does.
-    fn retype(&mut self, value: &Val, ty: TypeId, seen: &mut HashMap<(usize, TypeId), Val>) -> Val {
+    fn retype(
+        &self,
+        value: &Val,
+        ty: TypeId,
+        seen: &mut HashMap<(usize, TypeId), Val>,
+        at: SourceSpan,
+    ) -> R<Val> {
         grow(|| {
             let ty = self.c.types.resolve(ty);
             let inner = self
@@ -498,37 +504,38 @@ impl<'c> Eval<'c> {
                 .unwrap_or_else(|| self.c.types.peel(ty));
             let shared = value.shared_address().map(|address| (address, inner));
             if let Some(done) = shared.and_then(|key| seen.get(&key)) {
-                return done.clone();
+                return Ok(done.clone());
             }
             let retyped = match (value, self.c.types.get(inner).clone()) {
                 (Val::Struct(v), Type::Struct(s)) => {
                     let decl = self.c.types.structs[s.index()].decl.unwrap_or(s);
                     if v.decl != decl {
-                        return value.clone();
+                        return Ok(value.clone());
                     }
-                    let fields: Vec<Val> = self
+                    let fields = self
                         .c
                         .types
                         .structure(s)
                         .fields
                         .iter()
                         .zip(&v.fields)
-                        .map(|(field, item)| self.retype(item, field.ty, seen))
-                        .collect();
+                        .map(|(field, item)| self.retype(item, field.ty, seen, at))
+                        .collect::<R<Vec<Val>>>()?;
+                    let (_, size) = self.extent(&fields, self.c.types.struct_text(s), at)?;
                     Val::Struct(Rc::new(StructVal {
                         id: s,
                         decl,
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
-                        size: v.size,
+                        size,
                         holds: v.holds,
                     }))
                 }
                 (Val::Variant(v), Type::Sum(s)) => {
                     let decl = self.c.types.sums[s.index()].decl.unwrap_or(s);
                     if v.decl != decl {
-                        return value.clone();
+                        return Ok(value.clone());
                     }
                     let fields: Vec<Val> = self
                         .c
@@ -540,10 +547,13 @@ impl<'c> Eval<'c> {
                         .map(|defs| {
                             defs.iter()
                                 .zip(&v.fields)
-                                .map(|(field, item)| self.retype(item, field.ty, seen))
-                                .collect()
+                                .map(|(field, item)| self.retype(item, field.ty, seen, at))
+                                .collect::<R<_>>()
                         })
+                        .transpose()?
                         .unwrap_or_default();
+                    let names = self.c.types.variant_text(s, v.index);
+                    let (_, size) = self.extent(&fields, names, at)?;
                     Val::Variant(Rc::new(VariantVal {
                         sum: s,
                         decl,
@@ -551,7 +561,7 @@ impl<'c> Eval<'c> {
                         fields,
                         set: v.set.clone(),
                         depth: v.depth,
-                        size: v.size,
+                        size,
                         holds: v.holds,
                     }))
                 }
@@ -567,12 +577,13 @@ impl<'c> Eval<'c> {
                     let items = seq
                         .items
                         .iter()
-                        .map(|value| self.retype(value, item, seen))
-                        .collect();
+                        .map(|value| self.retype(value, item, seen, at))
+                        .collect::<R<Vec<Val>>>()?;
+                    let (_, size) = self.extent(&items, 0, at)?;
                     Val::List(Rc::new(Seq {
                         items,
                         depth: seq.depth,
-                        size: seq.size,
+                        size,
                         holds: seq.holds,
                     }))
                 }
@@ -580,12 +591,13 @@ impl<'c> Eval<'c> {
                     let items = seq
                         .items
                         .iter()
-                        .map(|value| self.retype(value, item, seen))
-                        .collect();
+                        .map(|value| self.retype(value, item, seen, at))
+                        .collect::<R<Vec<Val>>>()?;
+                    let (_, size) = self.extent(&items, 0, at)?;
                     Val::Set(Rc::new(Seq {
                         items,
                         depth: seq.depth,
-                        size: seq.size,
+                        size,
                         holds: seq.holds,
                     }))
                 }
@@ -593,12 +605,18 @@ impl<'c> Eval<'c> {
                     let entries = map
                         .entries
                         .iter()
-                        .map(|(k, v)| (self.retype(k, key, seen), self.retype(v, item, seen)))
-                        .collect();
+                        .map(|(k, v)| {
+                            Ok((
+                                self.retype(k, key, seen, at)?,
+                                self.retype(v, item, seen, at)?,
+                            ))
+                        })
+                        .collect::<R<Vec<_>>>()?;
+                    let (_, size) = self.map_extent(&entries, at)?;
                     Val::Map(Rc::new(MapVal {
                         entries,
                         depth: map.depth,
-                        size: map.size,
+                        size,
                         holds: map.holds,
                     }))
                 }
@@ -607,7 +625,7 @@ impl<'c> Eval<'c> {
             if let Some(key) = shared {
                 seen.insert(key, retyped.clone());
             }
-            retyped
+            Ok(retyped)
         })
     }
 

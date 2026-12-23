@@ -126,14 +126,15 @@ fn selected_fields_charge_only_the_visible_copies() {
     let plain = checked(&source.replace("Bytes", "Int"), |_| {});
     let packet = AttrPath::new(["packet"]);
     let inner = packet.join("blob");
-    // Building the root stores two fields. Its owned copy has three parts.
+    // Building the root stores two fields. Its owned copy has three parts and
+    // the 15 bytes of its names. A selection returns the root as a part of its own.
     // The default of `count` is a value that makes one contribution.
     for (paths, base, nodes, contributions) in [
-        (vec![AttrPath::root()], 32, 3, 1),
-        (vec![packet.clone(), inner.clone()], 0, 1, 0),
-        (vec![inner.clone(), inner], 0, 1, 0),
-        (vec![AttrPath::new(["count"]), packet], 0, 2, 1),
-        (vec![AttrPath::new(["count"])], 0, 1, 1),
+        (vec![AttrPath::root()], 32 + 15, 3, 1),
+        (vec![packet.clone(), inner.clone()], 4, 2, 0),
+        (vec![inner.clone(), inner], 4, 2, 0),
+        (vec![AttrPath::new(["count"]), packet], 4, 3, 1),
+        (vec![AttrPath::new(["count"])], 4, 2, 1),
     ] {
         let select = |program: &Checked, budget| {
             program.eval_selected(&options(budget).limits, &HostValues::new(), &paths)

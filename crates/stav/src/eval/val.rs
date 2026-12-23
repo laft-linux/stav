@@ -63,7 +63,8 @@ pub(crate) enum Val {
 pub(crate) struct Size {
     /// The number of parts of the value, with itself.
     pub(crate) parts: u64,
-    /// The bytes of its strings, byte sequences and keys.
+    /// The bytes of its strings, byte sequences and keys, and of the names of
+    /// its types, fields and variants.
     pub(crate) text: u64,
 }
 
@@ -74,11 +75,8 @@ impl Size {
     const PART: u64 = 256;
 
     /// Returns the size of a value without parts.
-    fn scalar(text: usize) -> Self {
-        Self {
-            parts: 1,
-            text: text as u64,
-        }
+    pub(crate) fn scalar(text: u64) -> Self {
+        Self { parts: 1, text }
     }
 
     /// Returns the bytes that `value_bytes` counts for the value in another
@@ -425,22 +423,27 @@ impl Val {
 
     /// Returns the size of the value, without looking inside a collection. An
     /// unknown value counts as one part.
-    pub(crate) fn size(&self, roots: &[ImportRoot]) -> Size {
-        match self {
-            Val::List(s) | Val::Set(s) => s.size,
-            Val::Map(m) => m.size,
-            Val::Struct(s) => s.size,
-            Val::Variant(v) => v.size,
-            Val::Str(text) | Val::FnName(text) => Size::scalar(text.len()),
-            Val::Bytes(bytes) => Size::scalar(bytes.len()),
+    pub(crate) fn size(&self, types: &Types, roots: &[ImportRoot]) -> Size {
+        let text = match self {
+            Val::List(s) | Val::Set(s) => return s.size,
+            Val::Map(m) => return m.size,
+            Val::Struct(s) => return s.size,
+            Val::Variant(v) => return v.size,
+            &Val::Tag(sum, _, index) => return Size::scalar(types.variant_text(sum, index)),
+            Val::Str(text) | Val::FnName(text) => text.len(),
+            Val::Bytes(bytes) => bytes.len(),
             Val::Path(p) => {
                 let root = roots.get(p.root).map_or(0, |r| r.path().as_os_str().len());
-                Size::scalar(root + p.rel.len())
+                root + p.rel.len()
             }
-            Val::Symbol(s) => Size::scalar(s.text.len()),
-            Val::Ref(r) => Size::scalar(r.label.len()),
-            _ => Size::scalar(0),
-        }
+            Val::Symbol(s) => {
+                let name = types.symbols.get(s.ty.index()).map_or(0, |d| d.name.len());
+                name + s.text.len()
+            }
+            Val::Ref(r) => r.label.len(),
+            _ => 0,
+        };
+        Size::scalar(text as u64)
     }
 
     /// Returns how far the value depends on an unknown one.

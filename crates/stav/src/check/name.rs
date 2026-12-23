@@ -16,6 +16,7 @@ pub(crate) enum Name {
 /// A name made of others.
 pub(crate) struct Joined {
     parts: Vec<Name>,
+    len: usize,
     text: OnceLock<String>,
 }
 
@@ -23,9 +24,18 @@ impl Name {
     /// Returns the name that the texts of `parts` make in their order.
     pub(crate) fn join(parts: Vec<Name>) -> Self {
         Self::Joined(Arc::new(Joined {
+            len: parts.iter().map(Name::len).fold(0, usize::saturating_add),
             parts,
             text: OnceLock::new(),
         }))
+    }
+
+    /// Returns the length of the name in bytes, without putting it together.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Plain(text) => text.len(),
+            Self::Joined(joined) => joined.len,
+        }
     }
 }
 

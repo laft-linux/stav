@@ -171,6 +171,8 @@ pub(crate) struct StructDef {
     pub(crate) order: Vec<u32>,
     /// The indexes of the fields with a block kind, in the order of the kinds.
     pub(crate) blocks: Vec<u32>,
+    /// The length in bytes of the names and keys of the fields.
+    pub(crate) text: u64,
     pub(crate) checks: Vec<CheckDef>,
     pub(crate) doc: Option<String>,
     /// The type parameters of the declaration, empty for a non-generic
@@ -196,6 +198,8 @@ impl StructDef {
             .map(|(index, _)| index)
             .collect();
         self.blocks.sort_by_key(|&i| &fields[i as usize].block);
+        let text = |field: &FieldDef| field.name.len() + field.key.as_ref().map_or(0, String::len);
+        self.text = fields.iter().map(|field| text(field) as u64).sum();
         self.fields = fields;
         self.filled = true;
     }
@@ -1204,6 +1208,25 @@ impl Types {
                 (self.structs[a.index()].decl, self.structs[b.index()].decl),
                 (Some(x), Some(y)) if x == y
             )
+    }
+
+    /// Returns the length in bytes of the names that a value of the struct
+    /// `id` carries in its other forms: its own and those of its fields.
+    pub(crate) fn struct_text(&self, id: StructId) -> u64 {
+        let def = self.structure(id);
+        def.text.saturating_add(def.name.len() as u64)
+    }
+
+    /// Returns the length in bytes of the names that a variant of the sum
+    /// `id` carries, as [`Types::struct_text`] does for a struct.
+    pub(crate) fn variant_text(&self, id: SumId, index: u32) -> u64 {
+        let def = self.sum(id);
+        let variant = def.variants.get(index as usize);
+        let fields = variant.into_iter().flat_map(|v| v.fields.iter().flatten());
+        fields
+            .map(|field| field.name.len())
+            .chain(variant.map(|v| v.name.len()))
+            .fold(def.name.len(), usize::saturating_add) as u64
     }
 
     pub(crate) fn sum(&self, id: SumId) -> &SumDef {

@@ -91,8 +91,9 @@ pub struct Limits {
     /// A value that leaves the evaluation, as output, as a host argument, as
     /// the result of a call, as a prepared value or for the text of
     /// `toJson`, counts 256 bytes for each part, hidden fields included, and
-    /// the bytes of its strings, byte sequences and keys. A part that the
-    /// value repeats counts at each place.
+    /// the bytes of its strings, byte sequences and keys and of the names of
+    /// its types, fields and variants. The name of an instantiation spells
+    /// out its arguments. A part that the value repeats counts at each place.
     ///
     /// A value that is contributed to an attribute splits into contributions
     /// for its fields and map entries. Each counts 768 bytes, 24 for each
@@ -1646,7 +1647,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the size of `value`.
     pub(crate) fn size(&self, value: &Val) -> Size {
-        value.size(&self.c.spec.import_roots)
+        value.size(&self.c.types, &self.c.spec.import_roots)
     }
 
     /// Charges for turning `value` into another form, such as the output, an
@@ -1697,14 +1698,15 @@ impl<'c> Eval<'c> {
         self.check_string(len, at)
     }
 
-    /// Returns how deeply a collection holding `items` nests and its size,
-    /// checking the cancellation flag as it scans.
-    fn extent<'a>(
+    /// Returns how deeply a collection holding `items` nests and its size, with
+    /// `text` bytes of names, checking the cancellation flag as it scans.
+    pub(crate) fn extent<'a>(
         &self,
         items: impl IntoIterator<Item = &'a Val>,
+        text: u64,
         at: SourceSpan,
     ) -> R<(u32, Size)> {
-        let (mut depth, mut size) = (0, Size { parts: 1, text: 0 });
+        let (mut depth, mut size) = (0, Size::scalar(text));
         for (i, item) in items.into_iter().enumerate() {
             self.loop_check(i, at)?;
             depth = depth.max(item.depth());
@@ -1713,6 +1715,13 @@ impl<'c> Eval<'c> {
             size.text = size.text.saturating_add(inner.text);
         }
         Ok((depth.saturating_add(1), size))
+    }
+
+    /// Returns what [`Eval::extent`] does for a map with `entries`.
+    pub(crate) fn map_extent(&self, entries: &[(Val, Val)], at: SourceSpan) -> R<(u32, Size)> {
+        let keys = entries.iter().map(|(key, _)| self.size(key).text);
+        let keys = keys.fold(0, u64::saturating_add);
+        self.extent(entries.iter().map(|(_, v)| v), keys, at)
     }
 
     /// Returns how far a value built from `items` depends on an unknown one,
@@ -1740,7 +1749,7 @@ impl<'c> Eval<'c> {
     }
 
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let (depth, size) = self.extent(&items, at)?;
+        let (depth, size) = self.extent(&items, 0, at)?;
         self.collection(items.len(), depth, at)?;
         let holds = self.holds(&items);
         Ok(Val::List(Rc::new(Seq {
@@ -1760,7 +1769,7 @@ impl<'c> Eval<'c> {
         }
         self.sort_by(&mut items, at, |a, b| a.order(b))?;
         self.dedup_sorted(&mut items, at)?;
-        let (depth, size) = self.extent(&items, at)?;
+        let (depth, size) = self.extent(&items, 0, at)?;
         self.collection(items.len(), depth, at)?;
         Ok(Val::Set(Rc::new(Seq {
             items,
@@ -1773,10 +1782,7 @@ impl<'c> Eval<'c> {
     /// Builds a map from entries whose keys are distinct.
     pub(crate) fn new_map(&mut self, mut entries: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
         self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
-        let (depth, mut size) = self.extent(entries.iter().map(|(_, v)| v), at)?;
-        for (key, _) in &entries {
-            size.text = size.text.saturating_add(self.size(key).text);
-        }
+        let (depth, size) = self.map_extent(&entries, at)?;
         self.collection(entries.len(), depth, at)?;
         let holds = self.holds(entries.iter().map(|(_, v)| v));
         Ok(Val::Map(Rc::new(MapVal {
@@ -1801,7 +1807,7 @@ impl<'c> Eval<'c> {
         set: Vec<bool>,
         at: SourceSpan,
     ) -> R<Val> {
-        let (depth, size) = self.extent(&fields, at)?;
+        let (depth, size) = self.extent(&fields, self.c.types.struct_text(id), at)?;
         self.collection(fields.len(), depth, at)?;
         let holds = self.holds(&fields);
         Ok(Val::Struct(Rc::new(StructVal {
@@ -1840,7 +1846,8 @@ impl<'c> Eval<'c> {
         let Some((fields, set)) = payload else {
             return Ok(Val::Tag(sum, decl, index));
         };
-        let (depth, size) = self.extent(&fields, at)?;
+        let names = self.c.types.variant_text(sum, index);
+        let (depth, size) = self.extent(&fields, names, at)?;
         self.collection(fields.len(), depth, at)?;
         let holds = self.holds(&fields);
         Ok(Val::Variant(Rc::new(VariantVal {

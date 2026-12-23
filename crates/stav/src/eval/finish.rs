@@ -7,7 +7,7 @@ use super::builtins::length;
 use super::env::Env;
 use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg, Selected, SpanTree};
-use super::val::{MapVal, RefVal, Val};
+use super::val::{MapVal, RefVal, Size, Val};
 use super::{Eval, R, Spent, Stop, grow};
 use crate::check::FileId;
 use crate::check::decls::GlobalKind;
@@ -94,7 +94,7 @@ impl<'c> Eval<'c> {
                 _ => {}
             }
         }
-        let value = self.partial(root, &ends);
+        let value = self.partial(root, &ends)?;
         let mut roots: Vec<(Vec<u32>, NodeId)> = roots
             .into_iter()
             .map(|n| (self.field_indexes(n), n))
@@ -113,8 +113,10 @@ impl<'c> Eval<'c> {
     /// Returns the struct value of type `s` with only the fields that lead
     /// to the ends of the selected paths, relative to it, each under its
     /// key.
-    fn partial(&self, s: StructId, ends: &[(&[Seg], End<'_>)]) -> Value {
+    fn partial(&mut self, s: StructId, ends: &[(&[Seg], End<'_>)]) -> R<Value> {
         let def = self.c.types.structure(s);
+        let size = Size::scalar(def.name.len() as u64);
+        self.hold(size.bytes(), self.root_span())?;
         let mut fields = Vec::new();
         for (i, field) in def.fields.iter().enumerate() {
             let Some(key) = field.output_key() else {
@@ -152,13 +154,13 @@ impl<'c> Eval<'c> {
                 .unwrap_option(field.ty)
                 .unwrap_or_else(|| types.peel(field.ty));
             if let (false, Some(next)) = (inner.is_empty(), types.as_struct(ty)) {
-                fields.push((key, grow(|| self.partial(next, &inner))));
+                fields.push((key, grow(|| self.partial(next, &inner))?));
             }
         }
-        Value::Struct {
+        Ok(Value::Struct {
             name: def.name.to_string(),
             fields,
-        }
+        })
     }
 
     /// Checks the refinements of a value against `ty` and stops at the

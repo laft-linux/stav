@@ -246,8 +246,8 @@ let data: List<Data> = [blob, blob]
         ("items", 6),
         ("numbers", 0),
         ("entries", 8),
-        ("record", 3),
-        ("choice", 3),
+        ("record", 9),
+        ("choice", 15),
         ("options", 3),
         ("data", 6),
     ] {
