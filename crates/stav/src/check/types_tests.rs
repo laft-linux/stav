@@ -151,6 +151,32 @@ fn the_lookup_of_every_field_and_variant_grows_with_their_number() {
 }
 
 #[test]
+fn the_check_of_a_body_grows_with_its_statements() {
+    let part = |count: usize, field: &str, statement: &str| {
+        let lines = |line: &str| -> String {
+            (0..count)
+                .map(|i| line.replace("{i}", &i.to_string()))
+                .collect()
+        };
+        let (fields, statements) = (lines(field), lines(statement));
+        format!(
+            "struct A {{ x: Int }}\nstruct S {{\n{fields}}}\nlet p: Part<S> = part {{\n{statements}}}\n"
+        )
+    };
+    for (field, statement) in [
+        ("f{i}: Int\n", "f{i} = 1\n"),
+        ("f{i}: A\n", "f{i} { x = 1 }\n"),
+        ("f{i}: Map<Str, A> block b{i}\n", "b{i} \"k\" { x = 1 }\n"),
+    ] {
+        let (errors, short) = checked(part(400, field, statement));
+        assert_eq!(errors, []);
+        let (errors, long) = checked(part(1600, field, statement));
+        assert_eq!(errors, []);
+        assert!(long <= 5 * short, "{short} then {long} for {statement}");
+    }
+}
+
+#[test]
 fn a_long_declaration_reports_repeated_and_unknown_fields() {
     let mut declared: String = (0..40).map(|i| format!("f{i}: Int\n")).collect();
     declared.push_str("f7: Str\n");

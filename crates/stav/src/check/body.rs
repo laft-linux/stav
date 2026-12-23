@@ -61,39 +61,45 @@ struct BodyField {
     index: usize,
     name: String,
     ty: TypeId,
-    block: Option<String>,
 }
 
 impl<'p> Checker<'p> {
-    fn body_fields(&self, target: Target) -> Vec<BodyField> {
-        match target {
-            Target::Struct(s) => self
-                .types
-                .structure(s)
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(index, f)| BodyField {
-                    index,
-                    name: f.name.clone(),
-                    ty: f.ty,
-                    block: f.block.clone(),
-                })
-                .collect(),
-            Target::Variant { sum, variant } => self.types.sum(sum).variants[variant]
-                .fields
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(index, f)| BodyField {
-                    index,
-                    name: f.name.clone(),
-                    ty: f.ty,
-                    block: None,
-                })
-                .collect(),
-            Target::Map { .. } => Vec::new(),
-        }
+    /// Returns the field `name` of a body of `target`.
+    fn body_field(&self, target: Target, name: &str) -> Option<BodyField> {
+        let (index, name, ty) = match target {
+            Target::Struct(s) => {
+                let (index, field) = self.types.structure(s).field(name)?;
+                (index, &field.name, field.ty)
+            }
+            Target::Variant { sum, variant } => {
+                let fields = self.types.sum(sum).variants[variant].fields.as_ref()?;
+                let index = fields.iter().position(|field| field.name == name)?;
+                (index, &fields[index].name, fields[index].ty)
+            }
+            Target::Map { .. } => return None,
+        };
+        Some(BodyField {
+            index,
+            name: name.clone(),
+            ty,
+        })
+    }
+
+    /// Returns the names of the fields of a body of `target`, each with the
+    /// block kind of its field.
+    fn body_names(&self, target: Target) -> impl Iterator<Item = (&str, Option<&str>)> {
+        let (fields, payload) = match target {
+            Target::Struct(s) => (Some(&self.types.structure(s).fields), None),
+            Target::Variant { sum, variant } => {
+                (None, self.types.sum(sum).variants[variant].fields.as_ref())
+            }
+            Target::Map { .. } => (None, None),
+        };
+        let fields = fields.into_iter().flatten();
+        let payload = payload.into_iter().flatten();
+        fields
+            .map(|field| (field.name.as_str(), field.block.as_deref()))
+            .chain(payload.map(|field| (field.name.as_str(), None)))
     }
 
     fn target_name(&self, target: Target) -> String {
@@ -324,9 +330,9 @@ impl<'p> Checker<'p> {
                     i += 1;
                 }
                 Place::Target(t) => {
-                    let fields = self.body_fields(t);
-                    let Some(field) = fields.iter().find(|f| f.name == text) else {
-                        let help = self.did_you_mean(&text, fields.iter().map(|f| f.name.as_str()));
+                    let Some(field) = self.body_field(t, &text) else {
+                        let help =
+                            self.did_you_mean(&text, self.body_names(t).map(|(name, _)| name));
                         let name = self.target_name(t);
                         self.error(
                             cx.file,
@@ -717,13 +723,19 @@ impl<'p> Checker<'p> {
             Some(text) => LabelFact::Static(text),
             None => LabelFact::Dynamic,
         });
-        let fields = self.body_fields(target);
         let clause = match target {
-            Target::Struct(_) => fields.iter().find(|f| f.block.as_deref() == Some(kind)),
+            Target::Struct(s) => {
+                let def = self.types.structure(s);
+                def.block_field(kind).map(|index| BodyField {
+                    index,
+                    name: def.fields[index].name.clone(),
+                    ty: def.fields[index].ty,
+                })
+            }
             _ => None,
         };
-        let named = fields.iter().find(|f| f.name == kind);
-        if let (Target::Struct(s), Some(field)) = (target, clause.or(named))
+        let named = self.body_field(target, kind);
+        if let (Target::Struct(s), Some(field)) = (target, clause.as_ref().or(named.as_ref()))
             && self.is_opaque(s, field.index)
         {
             let read = Read {
@@ -757,7 +769,7 @@ impl<'p> Checker<'p> {
             _ => format!("#{}", block.syntax().index()),
         };
         let mut keyed_by_sum = false;
-        let mapped = match (clause, named) {
+        let mapped = match (&clause, &named) {
             (Some(field), _) => {
                 let ty = self.types.peel(field.ty);
                 match self.types.get(ty).clone() {
@@ -812,13 +824,13 @@ impl<'p> Checker<'p> {
                     Type::Sum(_) => self.tagged(cx, field, kind, label_fact.as_ref(), label_span),
                     Type::Error => None,
                     _ => {
-                        self.unknown_block(cx, target, &fields, kind, kind_span);
+                        self.unknown_block(cx, target, kind, kind_span);
                         None
                     }
                 }
             }
             (None, None) => {
-                self.unknown_block(cx, target, &fields, kind, kind_span);
+                self.unknown_block(cx, target, kind, kind_span);
                 None
             }
         };
@@ -965,19 +977,11 @@ impl<'p> Checker<'p> {
         }
     }
 
-    fn unknown_block(
-        &mut self,
-        cx: &Cx,
-        target: Target,
-        fields: &[BodyField],
-        kind: &str,
-        span: Span,
-    ) {
-        let candidates: Vec<&str> = fields
-            .iter()
-            .flat_map(|f| [Some(f.name.as_str()), f.block.as_deref()])
-            .flatten()
-            .collect();
+    fn unknown_block(&mut self, cx: &Cx, target: Target, kind: &str, span: Span) {
+        let candidates = self
+            .body_names(target)
+            .flat_map(|(name, block)| [Some(name), block])
+            .flatten();
         let help = self.did_you_mean(kind, candidates);
         let name = self.target_name(target);
         self.error(

@@ -169,6 +169,8 @@ pub(crate) struct StructDef {
     pub(crate) fields: Vec<FieldDef>,
     /// The [`name_order`] of the fields.
     pub(crate) order: Vec<u32>,
+    /// The indexes of the fields with a block kind, in the order of the kinds.
+    pub(crate) blocks: Vec<u32>,
     pub(crate) checks: Vec<CheckDef>,
     pub(crate) doc: Option<String>,
     /// The type parameters of the declaration, empty for a non-generic
@@ -188,12 +190,30 @@ impl StructDef {
     /// Sets the fields, once their types are resolved.
     pub(crate) fn fill(&mut self, fields: Vec<FieldDef>) {
         self.order = name_order(&fields, |field| &field.name);
+        self.blocks = (0..)
+            .zip(&fields)
+            .filter(|(_, field)| field.block.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        self.blocks.sort_by_key(|&i| &fields[i as usize].block);
         self.fields = fields;
         self.filled = true;
     }
 
     pub(crate) fn field(&self, name: &str) -> Option<(usize, &FieldDef)> {
         named(&self.fields, &self.order, |field| &field.name, name)
+    }
+
+    /// Returns the index of the first field with the block kind `kind`.
+    pub(crate) fn block_field(&self, kind: &str) -> Option<usize> {
+        let block = |&i: &u32| self.fields[i as usize].block.as_deref();
+        let at = self.blocks.partition_point(|i| {
+            #[cfg(test)]
+            crate::work::count();
+            block(i) < Some(kind)
+        });
+        let index = self.blocks.get(at)?;
+        (block(index) == Some(kind)).then_some(*index as usize)
     }
 }
 
