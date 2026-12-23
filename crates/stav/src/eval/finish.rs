@@ -684,9 +684,13 @@ impl<'c> Eval<'c> {
             }
             let e = self.expr_at(unit, check.message)?;
             let failure = |message: String| {
-                Diagnostic::error("E0806", at.span, format!("a check of `{name}` fails"))
-                    .with_label(Some(at.file), at.span, message)
-                    .with_label(Some(file), check.span, "check declared here")
+                Diagnostic::error(
+                    "E0806",
+                    at.span,
+                    format!("a check of `{name}` fails", name = name.show()),
+                )
+                .with_label(Some(at.file), at.span, message)
+                .with_label(Some(file), check.span, "check declared here")
             };
             let message = match self.expr(&cx, e) {
                 Ok(Val::Str(message)) => message.to_string(),
@@ -923,10 +927,10 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the block kind of the target map of a struct and the name of
-    /// the struct.
+    /// the struct, as a message shows them.
     fn target_kind(&self, target: StructId) -> (String, String) {
-        let name = self.c.types.structure(target).name.clone();
-        let mut kind = name.to_string();
+        let name = self.c.types.structure(target).name.show();
+        let mut kind = name.clone();
         if let Some(steps) = self.c.ref_targets.get(&target) {
             let mut current = self.root;
             for step in steps {
@@ -943,7 +947,7 @@ impl<'c> Eval<'c> {
                 current = self.c.types.as_struct(inner);
             }
         }
-        (kind, name.to_string())
+        (kind, name)
     }
 
     /// Collects the references inside `value` with the attribute path of

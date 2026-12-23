@@ -324,7 +324,7 @@ impl<'p> Checker<'p> {
             Builtin::ToStr => {
                 let t = arg(self, cx, 0, None);
                 if !self.types.is_text(t) {
-                    let ty = self.types.render_plain(t);
+                    let ty = self.types.show_plain(t);
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -499,7 +499,7 @@ impl<'p> Checker<'p> {
                 let f = self.fn_arg(cx, &mut arg, 1, &[elem]);
                 let key = self.fn_ret(cx, values[1], f, &[elem]);
                 if !self.types.is_ordered(key) {
-                    let ty = self.types.render_plain(key);
+                    let ty = self.types.show_plain(key);
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -522,7 +522,7 @@ impl<'p> Checker<'p> {
                     _ => (true, ""),
                 };
                 if !ok {
-                    let ty = self.types.render_plain(elem);
+                    let ty = self.types.show_plain(elem);
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -682,7 +682,7 @@ impl<'p> Checker<'p> {
             .filter(|(_, error)| self.types.fits(TypeId::STR, *error));
         let Some((parsed, _)) = parts else {
             let found = expected.map_or_else(String::new, |e| {
-                format!(", found `{}`", self.types.render_plain(e))
+                format!(", found `{}`", self.types.show_plain(e))
             });
             self.error(
                 cx.file,
@@ -699,7 +699,7 @@ impl<'p> Checker<'p> {
             return TypeId::ERROR;
         };
         if self.types.has_code(parsed) {
-            let ty = self.types.render(parsed);
+            let ty = self.types.show(parsed);
             self.error(
                 cx.file,
                 Diagnostic::error("E0412", span, format!("{name} cannot give a `{ty}`"))
@@ -708,7 +708,7 @@ impl<'p> Checker<'p> {
             return TypeId::ERROR;
         }
         if self.types.has_param(parsed) {
-            let ty = self.types.render_plain(parsed);
+            let ty = self.types.show_plain(parsed);
             self.error(
                 cx.file,
                 Diagnostic::error(
@@ -721,7 +721,7 @@ impl<'p> Checker<'p> {
             return TypeId::ERROR;
         }
         if let Some(field) = self.held(parsed) {
-            let name = self.types.render_plain(parsed);
+            let name = self.types.show_plain(parsed);
             self.read(cx, span, field, ReadKind::Construction(name));
             return TypeId::ERROR;
         }
@@ -742,7 +742,7 @@ impl<'p> Checker<'p> {
         if self.types.has_error(found) {
             return;
         }
-        let ty = self.types.render_plain(found);
+        let ty = self.types.show_plain(found);
         self.error(
             cx.file,
             Diagnostic::error("E0401", span, format!("{name} needs {what}, found `{ty}`")),
@@ -802,8 +802,8 @@ impl<'p> Checker<'p> {
             Type::Error => TypeId::ERROR,
             _ => {
                 let params: Vec<String> =
-                    params.iter().map(|p| self.types.render_plain(*p)).collect();
-                let found = self.types.render_plain(f);
+                    params.iter().map(|p| self.types.show_plain(*p)).collect();
+                let found = self.types.show_plain(f);
                 let span = value.map_or(Span { start: 0, end: 0 }, |v| v.syntax().span());
                 self.error(
                     cx.file,
@@ -824,7 +824,7 @@ impl<'p> Checker<'p> {
     fn bool_ret(&mut self, cx: &Cx, value: Option<Expr<'p>>, ret: TypeId) {
         if !self.types.fits(ret, TypeId::BOOL) {
             let span = value.map_or(Span { start: 0, end: 0 }, |v| v.syntax().span());
-            let found = self.types.render_plain(ret);
+            let found = self.types.show_plain(ret);
             self.error(
                 cx.file,
                 Diagnostic::error(

@@ -859,7 +859,7 @@ impl<'c> Eval<'c> {
             None => Err(self.fail(
                 at,
                 "E0604",
-                format!("`{text}` is not a variant of `{}`", def.name),
+                format!("`{text}` is not a variant of `{}`", def.name.show()),
             )),
         }
     }

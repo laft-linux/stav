@@ -1054,7 +1054,7 @@ impl Checked {
                 return Err(opaque::no_field(
                     format!(
                         "`{path}` names no field: `{}` has no field `{key}`",
-                        def.name
+                        def.name.show()
                     ),
                     help,
                 ));
@@ -1072,7 +1072,10 @@ impl Checked {
             let here = prefix.join(key.clone());
             if field.opaque {
                 return Err(opaque::no_field(
-                    format!("`{path}` lies inside the opaque field `{}.{key}`", def.name),
+                    format!(
+                        "`{path}` lies inside the opaque field `{}.{key}`",
+                        def.name.show()
+                    ),
                     Some(format!("select `{here}`, or an attribute outside it")),
                 ));
             }
@@ -1085,7 +1088,7 @@ impl Checked {
                     return Err(opaque::no_field(
                         format!(
                             "`{path}` names no field: `{here}` is a `{}`, and only fields can be selected",
-                            types.render_plain(field.ty)
+                            types.show_plain(field.ty)
                         ),
                         Some(format!("select `{here}`")),
                     ));

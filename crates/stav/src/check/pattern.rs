@@ -244,7 +244,7 @@ impl<'p> Checker<'p> {
                 };
                 if ctor == Ctor::None {
                     if option.is_none() && !self.types.has_error(ty) {
-                        let rendered = self.types.render_plain(ty);
+                        let rendered = self.types.show_plain(ty);
                         self.error(
                             cx.file,
                             Diagnostic::error(
@@ -309,7 +309,11 @@ impl<'p> Checker<'p> {
                                     Diagnostic::error(
                                         "E0302",
                                         token.span(),
-                                        format!("`{name}` has no variant `{}`", token.text()),
+                                        format!(
+                                            "`{name}` has no variant `{}`",
+                                            token.text(),
+                                            name = name.show()
+                                        ),
                                     )
                                     .with_optional_help(help),
                                 );
@@ -318,7 +322,7 @@ impl<'p> Checker<'p> {
                         },
                         None => {
                             if !self.types.has_error(inner) {
-                                let rendered = self.types.render_plain(inner);
+                                let rendered = self.types.show_plain(inner);
                                 self.error(
                                     cx.file,
                                     Diagnostic::error(
@@ -481,14 +485,17 @@ impl<'p> Checker<'p> {
             return None;
         };
         if self.types.as_sum(inner) != Some(s) && !self.types.has_error(inner) {
-            let expected = self.types.render_plain(inner);
+            let expected = self.types.show_plain(inner);
             let found = self.types.sum(s).name.clone();
             self.error(
                 cx.file,
                 Diagnostic::error(
                     "E0401",
                     span,
-                    format!("expected a pattern of type `{expected}`, found `{found}`"),
+                    format!(
+                        "expected a pattern of type `{expected}`, found `{found}`",
+                        found = found.show()
+                    ),
                 ),
             );
             return None;
@@ -505,7 +512,11 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0302",
                         variant.span(),
-                        format!("`{name}` has no variant `{}`", variant.text()),
+                        format!(
+                            "`{name}` has no variant `{}`",
+                            variant.text(),
+                            name = name.show()
+                        ),
                     )
                     .with_optional_help(help),
                 );
@@ -645,7 +656,7 @@ impl<'p> Checker<'p> {
         match complete {
             Some(true) => {}
             Some(false) => {
-                let ty_name = self.types.render_plain(ty);
+                let ty_name = self.types.show_plain(ty);
                 let mut diagnostic = Diagnostic::error(
                     "E0434",
                     span,

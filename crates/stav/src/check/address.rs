@@ -119,6 +119,6 @@ pub(crate) fn fn_sig_matches(types: &Types, sig: &FnSig, f: TypeId) -> bool {
 
 /// Returns the declared signature of a function as Stav writes it.
 pub(crate) fn fn_sig_text(types: &Types, sig: &FnSig) -> String {
-    let params: Vec<String> = sig.params.iter().map(|p| types.render(p.ty)).collect();
-    format!("Fn({}) -> {}", params.join(", "), types.render(sig.ret))
+    let params: Vec<String> = sig.params.iter().map(|p| types.show(p.ty)).collect();
+    format!("Fn({}) -> {}", params.join(", "), types.show(sig.ret))
 }

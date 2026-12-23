@@ -142,7 +142,7 @@ impl<'p> Checker<'p> {
                                 format!(
                                     "the type argument `{}` of `{name}` cannot be `{}`",
                                     self.types.param_name(*param),
-                                    self.types.render(ty)
+                                    self.types.show(ty)
                                 ),
                             )
                             .with_help("a type argument is a data type"),
@@ -188,7 +188,7 @@ impl<'p> Checker<'p> {
                     return (self.types.intern(Type::Sum(s)), Meaning::Plain);
                 };
                 if let Some(field) = fields.iter().find_map(|f| self.held(f.ty)) {
-                    let name = format!("{}.{}", self.types.sum(s).name, variant.name);
+                    let name = format!("{}.{}", self.types.sum(s).name.show(), variant.name);
                     self.read(cx, span, field, ReadKind::Construction(name));
                     return (TypeId::ERROR, Meaning::Plain);
                 }
@@ -222,7 +222,7 @@ impl<'p> Checker<'p> {
                     |c| c.syntax().text().to_owned(),
                 );
                 let signature = self.types.intern(Type::Fn(params.clone(), ret));
-                let signature = self.types.render_plain(signature);
+                let signature = self.types.show_plain(signature);
                 let note = format!("`{spelling}` has the signature `{signature}`");
                 let what = format!("`{spelling}`");
                 let saved = self.signature_note.replace((span, note.clone()));
@@ -300,7 +300,7 @@ impl<'p> Checker<'p> {
                         return (TypeId::ERROR, Meaning::Plain);
                     }
                     _ => {
-                        let rendered = self.types.render_plain(ty);
+                        let rendered = self.types.show_plain(ty);
                         self.error(
                             cx.file,
                             Diagnostic::error(
@@ -623,7 +623,10 @@ impl<'p> Checker<'p> {
                         Diagnostic::error(
                             "E0430",
                             span,
-                            format!("cannot infer the type arguments of `{name}`"),
+                            format!(
+                                "cannot infer the type arguments of `{name}`",
+                                name = name.show()
+                            ),
                         )
                         .with_help("annotate the value with the instantiated type"),
                     );

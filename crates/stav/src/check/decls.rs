@@ -937,7 +937,7 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0412",
                     span,
-                    format!("a field cannot hold `{}`", self.types.render(ty)),
+                    format!("a field cannot hold `{}`", self.types.show(ty)),
                 )
                 .with_help(
                     "functions, parts and capabilities are not data, so pass them as parameters instead",
@@ -1269,7 +1269,7 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0412",
                         *at,
-                        format!("a type argument cannot be `{}`", self.types.render(*arg)),
+                        format!("a type argument cannot be `{}`", self.types.show(*arg)),
                     )
                     .with_help("functions, parts and capabilities are not data"),
                 );
@@ -1302,7 +1302,10 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0410",
                     span,
-                    format!("`{name}` refers to itself with other type arguments"),
+                    format!(
+                        "`{name}` refers to itself with other type arguments",
+                        name = name.show()
+                    ),
                 )
                 .with_help(
                     "a generic declaration may refer to itself only with its own type parameters",
@@ -1379,7 +1382,10 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0410",
                     span,
-                    format!("`{name}` refers to itself with other type arguments"),
+                    format!(
+                        "`{name}` refers to itself with other type arguments",
+                        name = name.show()
+                    ),
                 )
                 .with_help(
                     "a generic declaration may refer to itself only with its own type parameters",
@@ -1985,7 +1991,7 @@ impl<'p> Checker<'p> {
                                 arg_span(0),
                                 format!(
                                     "`{name}` needs a struct type, found `{}`",
-                                    self.types.render(resolved[0])
+                                    self.types.show(resolved[0])
                                 ),
                             ),
                         );
@@ -2011,7 +2017,7 @@ impl<'p> Checker<'p> {
                             arg_span(0),
                             format!(
                                 "`FnName` needs a function type, found `{}`",
-                                self.types.render(resolved[0])
+                                self.types.show(resolved[0])
                             ),
                         )
                         .with_help("write `FnName<Fn(A) -> R>`"),
@@ -2038,7 +2044,7 @@ impl<'p> Checker<'p> {
             Diagnostic::error(
                 "E0411",
                 span,
-                format!("`{}` cannot be {what}", self.types.render(ty)),
+                format!("`{}` cannot be {what}", self.types.show(ty)),
             )
             .with_help(help),
         );
@@ -2073,7 +2079,7 @@ impl<'p> Checker<'p> {
                             span,
                             format!(
                                 "a range applies to numbers, strings and collections, not `{}`",
-                                self.types.render(base)
+                                self.types.show(base)
                             ),
                         ),
                     );
@@ -2102,7 +2108,7 @@ impl<'p> Checker<'p> {
                                     span,
                                     format!(
                                         "`nonEmpty` applies to strings and collections, not `{}`",
-                                        self.types.render(base)
+                                        self.types.show(base)
                                     ),
                                 ),
                             );
@@ -2119,7 +2125,7 @@ impl<'p> Checker<'p> {
                                     span,
                                     format!(
                                         "`matches` applies to strings, not `{}`",
-                                        self.types.render(base)
+                                        self.types.show(base)
                                     ),
                                 ),
                             );
@@ -2289,7 +2295,7 @@ impl<'p> Checker<'p> {
             return None;
         };
         let sig = sig.clone();
-        let base = self.types.render_plain(p.base);
+        let base = self.types.show_plain(p.base);
         let args: Vec<ast::Arg<'p>> = p
             .node
             .args()
@@ -2661,7 +2667,7 @@ impl<'p> Checker<'p> {
                 } else {
                     self.types.sums[unvalued - structs].file
                 };
-                let shown = self.types.render_plain(ty);
+                let shown = self.types.show_plain(ty);
                 let note = match variant {
                     Some(variant) => format!(
                         "the field `{field}` of the variant `{variant}` has type `{shown}`, which has no value either, and every variant needs a value"
@@ -2673,7 +2679,7 @@ impl<'p> Checker<'p> {
                 let mut diagnostic = Diagnostic::error(
                     "E0410",
                     span,
-                    format!("`{owner}` has no value that stops the recursion"),
+                    format!("`{owner}` has no value that stops the recursion", owner = owner.show()),
                 )
                 .with_note(note)
                 .with_note(
@@ -2696,7 +2702,7 @@ impl<'p> Checker<'p> {
             let mut diagnostic = Diagnostic::error(
                 "E0410",
                 span,
-                format!("`{}` contains itself", name(first)),
+                format!("`{}` contains itself", name(first).show()),
             )
             .with_note(format!("cycle: {}", chain.join(" -> ")))
             .with_help(
@@ -2843,7 +2849,7 @@ impl<'p> Checker<'p> {
                                 field.span,
                                 format!(
                                     "block name `{kind}` is used by more than one field in `{}`",
-                                    s.name
+                                    s.name.show()
                                 ),
                             )
                             .with_label(None, first, "first field using this name")
@@ -2873,7 +2879,7 @@ impl<'p> Checker<'p> {
                             field.span,
                             format!(
                                 "a `block` clause needs a map of structs, a sum or an optional sum, not `{}`",
-                                self.types.render(field.ty)
+                                self.types.show(field.ty)
                             ),
                         )
                         .with_help("declare the field as a map of structs, a sum or an optional sum"),
@@ -2942,12 +2948,16 @@ impl<'p> Checker<'p> {
                 found => {
                     let name = &self.types.structure(target).name;
                     let message = if found.is_some() {
-                        format!("`Ref<{name}>` has more than one target map")
+                        format!(
+                            "`Ref<{name}>` has more than one target map",
+                            name = name.show()
+                        )
                     } else {
-                        format!("`Ref<{name}>` has no target map")
+                        format!("`Ref<{name}>` has no target map", name = name.show())
                     };
                     let help = format!(
-                        "declare exactly one field `Map<Str, {name}>` with a `block` clause reachable from the root struct"
+                        "declare exactly one field `Map<Str, {name}>` with a `block` clause reachable from the root struct",
+                        name = name.show()
                     );
                     errors.push((
                         file,

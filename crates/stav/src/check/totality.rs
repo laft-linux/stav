@@ -90,9 +90,9 @@ impl Checker<'_> {
         match node {
             Node::Global(g) => format!("`{}`", self.globals[g.index()].name),
             Node::StructDefaults(s) => {
-                format!("the defaults of `{}`", self.types.structure(s).name)
+                format!("the defaults of `{}`", self.types.structure(s).name.show())
             }
-            Node::SumDefaults(s) => format!("the defaults of `{}`", self.types.sum(s).name),
+            Node::SumDefaults(s) => format!("the defaults of `{}`", self.types.sum(s).name.show()),
             Node::Alias(a) => format!("the refinements of `{}`", self.aliases[a.index()].name),
         }
     }

@@ -1234,7 +1234,7 @@ impl FunctionDyn<'_> {
                 };
             }
         };
-        let shown = self.program.checked.types.render_plain(ty);
+        let shown = self.program.checked.types.show_plain(ty);
         Diagnostics {
             files: files.to_vec(),
             items: vec![FileDiagnostic {

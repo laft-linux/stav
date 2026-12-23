@@ -329,7 +329,7 @@ impl Builder<'_> {
                     at,
                     format!(
                         "a data reader does not support the type `{}`",
-                        types.render(ty)
+                        types.show(ty)
                     ),
                     "use a type whose values are plain data",
                 );
@@ -399,7 +399,7 @@ impl Builder<'_> {
                 },
                 format!(
                     "a data reader cannot evaluate the `check` of `{}`",
-                    def.name
+                    def.name.show()
                 ),
                 "express the condition with a refinement of ranges, `nonEmpty` or `matches`, or check it in the application",
             );
@@ -459,7 +459,8 @@ impl Builder<'_> {
                         at(variant.span),
                         format!(
                             "a data document cannot write the variant `{}`, because its name and the name `{}` both mean something else there",
-                            variant.name, declared.name
+                            variant.name,
+                            declared.name.show()
                         ),
                         "rename the declaration that takes the name of the type or of the variant",
                     ),

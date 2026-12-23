@@ -4,7 +4,7 @@ use std::any::TypeId as RustTypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::load::FileId;
-use super::name::Name;
+use super::name::{Cut, Name, SHOWN};
 use crate::span::Span;
 
 macro_rules! id {
@@ -1229,37 +1229,101 @@ impl Types {
 
     /// Returns the type as it is written in source text.
     pub(crate) fn render(&self, id: TypeId) -> String {
-        match self.get(id) {
-            Type::Error => "{unknown}".to_owned(),
-            Type::Bool => "Bool".to_owned(),
-            Type::Int => "Int".to_owned(),
-            Type::Float => "Float".to_owned(),
-            Type::Str => "Str".to_owned(),
-            Type::Bytes => "Bytes".to_owned(),
-            Type::Path => "Path".to_owned(),
-            Type::Data => "Data".to_owned(),
-            Type::List(t) => format!("List<{}>", self.render(*t)),
-            Type::Set(t) => format!("Set<{}>", self.render(*t)),
-            Type::Map(k, v) => format!("Map<{}, {}>", self.render(*k), self.render(*v)),
-            Type::Option(t) => format!("Option<{}>", self.render(*t)),
-            Type::Ref(s) => format!("Ref<{}>", self.structure(*s).name),
-            Type::Part(s) => format!("Part<{}>", self.structure(*s).name),
-            Type::Fn(params, ret) => {
-                let params: Vec<String> = params.iter().map(|p| self.render(*p)).collect();
-                format!("Fn({}) -> {}", params.join(", "), self.render(*ret))
-            }
-            Type::FnName(f) => format!("FnName<{}>", self.render(*f)),
-            Type::Struct(s) => self.structure(*s).name.to_string(),
-            Type::Sum(s) => self.sum(*s).name.to_string(),
-            Type::Symbol(s) => self.symbols[s.index()].name.clone(),
-            Type::Opaque(o) => self
-                .opaques
-                .get(o.index())
-                .map_or_else(|| "{unknown}".to_owned(), |def| def.name.clone()),
-            Type::Param(p) => self.param_name(*p).to_owned(),
-            Type::Var(_) => "_".to_owned(),
-            Type::Refined(base, _) => format!("{} where ...", self.render(*base)),
+        self.written(id, false, usize::MAX)
+    }
+
+    /// Returns [`Types::render`] of the type for a message, cut to a length
+    /// that a reader can take in.
+    pub(crate) fn show(&self, id: TypeId) -> String {
+        self.written(id, false, SHOWN)
+    }
+
+    /// Returns [`Types::render_plain`] of the type for a message, cut to a
+    /// length that a reader can take in.
+    pub(crate) fn show_plain(&self, id: TypeId) -> String {
+        self.written(id, true, SHOWN)
+    }
+
+    /// Writes the type up to about `limit` bytes, and leaves out its
+    /// refinements if `plain` is set. Names of types can be far longer than
+    /// the program, so nothing past the limit is put together.
+    fn written(&self, id: TypeId, plain: bool, limit: usize) -> String {
+        enum Piece<'t> {
+            Text(&'t str),
+            Name(&'t Name),
+            Type(TypeId, bool),
         }
+        use Piece::{Name as Named, Text};
+        let mut out = Cut::new(limit);
+        let mut work = vec![Piece::Type(id, plain)];
+        while let Some(piece) = work.pop() {
+            let (id, plain) = match piece {
+                Text(text) => {
+                    if !out.push(text) {
+                        break;
+                    }
+                    continue;
+                }
+                Named(name) => {
+                    if !name.write(&mut out) {
+                        break;
+                    }
+                    continue;
+                }
+                Piece::Type(id, plain) => (id, plain),
+            };
+            let of = |id: TypeId| Piece::Type(id, plain);
+            let start = work.len();
+            match self.get(id) {
+                Type::Error => work.push(Text("{unknown}")),
+                Type::Bool => work.push(Text("Bool")),
+                Type::Int => work.push(Text("Int")),
+                Type::Float => work.push(Text("Float")),
+                Type::Str => work.push(Text("Str")),
+                Type::Bytes => work.push(Text("Bytes")),
+                Type::Path => work.push(Text("Path")),
+                Type::Data => work.push(Text("Data")),
+                Type::List(t) => work.extend([Text("List<"), of(*t), Text(">")]),
+                Type::Set(t) => work.extend([Text("Set<"), of(*t), Text(">")]),
+                Type::Map(k, v) => {
+                    work.extend([Text("Map<"), of(*k), Text(", "), of(*v), Text(">")]);
+                }
+                Type::Option(t) => work.extend([Text("Option<"), of(*t), Text(">")]),
+                Type::Ref(s) => {
+                    work.extend([Text("Ref<"), Named(&self.structure(*s).name), Text(">")]);
+                }
+                Type::Part(s) => {
+                    work.extend([Text("Part<"), Named(&self.structure(*s).name), Text(">")]);
+                }
+                Type::Fn(params, ret) => {
+                    work.push(Text("Fn("));
+                    for (i, param) in params.iter().enumerate() {
+                        if i > 0 {
+                            work.push(Text(", "));
+                        }
+                        work.push(of(*param));
+                    }
+                    work.extend([Text(") -> "), of(*ret)]);
+                }
+                Type::FnName(f) => {
+                    work.extend([Text("FnName<"), Piece::Type(*f, false), Text(">")]);
+                }
+                Type::Struct(s) => work.push(Named(&self.structure(*s).name)),
+                Type::Sum(s) => work.push(Named(&self.sum(*s).name)),
+                Type::Symbol(s) => work.push(Text(&self.symbols[s.index()].name)),
+                Type::Opaque(o) => work.push(Text(
+                    self.opaques
+                        .get(o.index())
+                        .map_or("{unknown}", |def| def.name.as_str()),
+                )),
+                Type::Param(p) => work.push(Text(self.param_name(*p))),
+                Type::Var(_) => work.push(Text("_")),
+                Type::Refined(base, _) if plain => work.push(of(*base)),
+                Type::Refined(base, _) => work.extend([of(*base), Text(" where ...")]),
+            }
+            work[start..].reverse();
+        }
+        out.finish()
     }
 
     /// Returns [`Types::render`] of the type as a name to join.
@@ -1278,6 +1342,27 @@ impl Types {
                 self.name_of(*k),
                 ", ".into(),
                 self.name_of(*v),
+                ">".into(),
+            ]),
+            Type::Fn(params, ret) => {
+                let mut parts = vec!["Fn(".into()];
+                for (i, param) in params.iter().enumerate() {
+                    if i > 0 {
+                        parts.push(", ".into());
+                    }
+                    parts.push(self.name_of(*param));
+                }
+                parts.extend([") -> ".into(), self.name_of(*ret)]);
+                Name::join(parts)
+            }
+            Type::Ref(s) => Name::join(vec![
+                "Ref<".into(),
+                self.structure(*s).name.clone(),
+                ">".into(),
+            ]),
+            Type::Part(s) => Name::join(vec![
+                "Part<".into(),
+                self.structure(*s).name.clone(),
                 ">".into(),
             ]),
             Type::Struct(s) => self.structure(*s).name.clone(),
@@ -1301,18 +1386,7 @@ impl Types {
 
     /// Returns the type as it is written, without its refinements.
     pub(crate) fn render_plain(&self, id: TypeId) -> String {
-        match self.get(id) {
-            Type::Refined(base, _) => self.render_plain(*base),
-            Type::List(t) => format!("List<{}>", self.render_plain(*t)),
-            Type::Set(t) => format!("Set<{}>", self.render_plain(*t)),
-            Type::Map(k, v) => format!("Map<{}, {}>", self.render_plain(*k), self.render_plain(*v)),
-            Type::Option(t) => format!("Option<{}>", self.render_plain(*t)),
-            Type::Fn(params, ret) => {
-                let params: Vec<String> = params.iter().map(|p| self.render_plain(*p)).collect();
-                format!("Fn({}) -> {}", params.join(", "), self.render_plain(*ret))
-            }
-            _ => self.render(id),
-        }
+        self.written(id, true, usize::MAX)
     }
 
     /// Returns the declaring file of a nominal type, for telling apart two

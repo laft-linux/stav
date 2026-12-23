@@ -399,7 +399,7 @@ impl Checked {
         if **name != *def.name {
             return Err(self.render_error(
                 Some(at),
-                format!("struct `{name}` does not match root `{}`", def.name),
+                format!("struct `{name}` does not match root `{}`", def.name.show()),
                 "pass a value of the checked root type",
             ));
         }
@@ -455,7 +455,7 @@ impl Checked {
             });
             let label = field.map_or_else(
                 || def.name.to_string(),
-                |field| format!("{}.{}", def.name, field.name),
+                |field| format!("{}.{}", def.name.show(), field.name),
             );
             return Err(self.render_error(
                 Some(location),
@@ -553,7 +553,9 @@ impl Checked {
                 diagnostic.code = "E0807";
                 diagnostic.message = format!(
                     "field `{}.{}`: {}",
-                    root.name, field.name, diagnostic.message
+                    root.name.show(),
+                    field.name,
+                    diagnostic.message
                 );
             }
         }
@@ -712,14 +714,22 @@ fn validate_schema(
                     if field.hidden && field.is_required(types) {
                         return Err((
                             at,
-                            format!("hidden field `{}.{}` has no default", def.name, field.name),
-                            format!("give `{}.{}` a default", def.name, field.name),
+                            format!(
+                                "hidden field `{}.{}` has no default",
+                                def.name.show(),
+                                field.name
+                            ),
+                            format!("give `{}.{}` a default", def.name.show(), field.name),
                         ));
                     }
                     if field.opaque {
                         return Err((
                             at,
-                            format!("field `{}.{}` has an opaque type", def.name, field.name),
+                            format!(
+                                "field `{}.{}` has an opaque type",
+                                def.name.show(),
+                                field.name
+                            ),
                             "declare the field with a renderable data type".into(),
                         ));
                     }
@@ -757,7 +767,7 @@ fn validate_schema(
                 let why = match other {
                     Type::Ref(id) => format!(
                         "a reference to `{}` requires a target",
-                        types.structure(*id).name
+                        types.structure(*id).name.show()
                     ),
                     Type::FnName(_) => "a function name requires a function declaration".into(),
                     _ => "the field type has no data literal".into(),
@@ -970,7 +980,7 @@ impl Writer<'_> {
                 return Err(Refusal::new(
                     format!(
                         "field `{key}` does not match the declared fields of `{}`",
-                        def.name
+                        def.name.show()
                     ),
                     "supply the visible output keys in declaration order",
                 ));
@@ -1000,7 +1010,8 @@ impl Writer<'_> {
                     return Err(Refusal::new(
                         format!(
                             "field `{}.{}` cannot be written because the priority marker `exact` is shadowed",
-                            def.name, field.name
+                            def.name.show(),
+                            field.name
                         ),
                         "rename the binding that shadows `exact`",
                     ));
@@ -1010,7 +1021,7 @@ impl Writer<'_> {
             self.value(value, field.ty, depth + 1, statements)
                 .map_err(|why| match why {
                     Refusal::Invalid { message, help } => Refusal::new(
-                        format!("field `{}.{}`: {}", def.name, field.name, message),
+                        format!("field `{}.{}`: {}", def.name.show(), field.name, message),
                         help,
                     ),
                     Refusal::SizeLimit => Refusal::SizeLimit,
@@ -1026,7 +1037,7 @@ impl Writer<'_> {
             && let Some((key, _)) = visible.next()
         {
             return Err(Refusal::new(
-                format!("struct `{}` is missing field `{key}`", def.name),
+                format!("struct `{}` is missing field `{key}`", def.name.show()),
                 "supply every visible struct field",
             ));
         }
@@ -1222,7 +1233,7 @@ impl Writer<'_> {
         Err(Refusal::new(
             format!(
                 "set element at index {index} must have type `{}`, found {}",
-                self.types.render(element),
+                self.types.show(element),
                 kind(item)
             ),
             "supply a set element of the expected type",
@@ -1474,7 +1485,10 @@ impl Writer<'_> {
                     let expected = &self.types.structure(*id).name;
                     if **name != **expected {
                         return Err(Refusal::new(
-                            format!("struct `{name}` does not match `{expected}`"),
+                            format!(
+                                "struct `{name}` does not match `{expected}`",
+                                expected = expected.show()
+                            ),
                             "supply a struct of the declared type",
                         ));
                     }
@@ -1486,7 +1500,10 @@ impl Writer<'_> {
                     let sum = self.types.sum(*id);
                     let Some((_, variant)) = sum.variant(name).filter(|_| **ty == *sum.name) else {
                         return Err(Refusal::new(
-                            format!("variant `{ty}.{name}` does not belong to `{}`", sum.name),
+                            format!(
+                                "variant `{ty}.{name}` does not belong to `{}`",
+                                sum.name.show()
+                            ),
                             "use a variant of the declared sum type",
                         ));
                     };
@@ -1494,7 +1511,10 @@ impl Writer<'_> {
                         let qualifier = &self.types.sum(sum.decl.unwrap_or(*id)).name;
                         if self.checked.prelude.values.contains_key(&**qualifier) {
                             return Err(Refusal::new(
-                                format!("the variant qualifier `{qualifier}` is shadowed"),
+                                format!(
+                                    "the variant qualifier `{qualifier}` is shadowed",
+                                    qualifier = qualifier.show()
+                                ),
                                 "rename the binding that shadows the variant qualifier",
                             ));
                         }

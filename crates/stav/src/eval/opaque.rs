@@ -269,7 +269,7 @@ impl Eval<'_> {
     pub(crate) fn field_name(&self, (s, field): (StructId, usize)) -> String {
         let def = self.c.types.structure(s);
         let name = def.fields.get(field).map_or("", |f| f.name.as_str());
-        format!("{}.{name}", def.name)
+        format!("{}.{name}", def.name.show())
     }
 
     /// Returns what the first contribution to an opaque field other than

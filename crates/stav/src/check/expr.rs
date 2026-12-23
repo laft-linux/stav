@@ -126,7 +126,7 @@ impl<'p> Checker<'p> {
                                 e.syntax().span(),
                                 format!(
                                     "a `Data` value cannot hold `{}`",
-                                    self.types.render_plain(ty)
+                                    self.types.show_plain(ty)
                                 ),
                             )
                             .with_help("functions, parts and capabilities are not data"),
@@ -178,7 +178,8 @@ impl<'p> Checker<'p> {
                     let item = self.lookup_type(cx.file, &sum.name)?;
                     let named = !bound(&sum.name)
                         && matches!(self.expand_alias(item), TypeItem::Sum(found) if found == *s);
-                    return named.then(|| format!("write `{}.{text}`, without quotes", sum.name));
+                    return named
+                        .then(|| format!("write `{}.{text}`, without quotes", sum.name.show()));
                 }
                 true
             }
@@ -211,8 +212,8 @@ impl<'p> Checker<'p> {
             return;
         }
         let (e, f) = (
-            self.types.render_plain(self.types.resolve(expected)),
-            self.types.render_plain(self.types.resolve(found)),
+            self.types.show_plain(self.types.resolve(expected)),
+            self.types.show_plain(self.types.resolve(found)),
         );
         let mut diagnostic =
             Diagnostic::error("E0401", span, format!("expected `{e}`, found `{f}`"))
@@ -383,8 +384,8 @@ impl<'p> Checker<'p> {
                         t.syntax().span(),
                         format!(
                             "`try` returns `{}`, but the enclosing function returns `{}`",
-                            self.types.render_plain(error),
-                            self.types.render_plain(returned)
+                            self.types.show_plain(error),
+                            self.types.show_plain(returned)
                         ),
                     )
                     .with_help("make the error types the same"),
@@ -399,7 +400,7 @@ impl<'p> Checker<'p> {
                 t.syntax().span(),
                 format!(
                     "`try` needs an `Option` or a `Result`, found `{}`",
-                    self.types.render_plain(ty)
+                    self.types.show_plain(ty)
                 ),
             )
             .with_help("wrap the value in an `Option` or return the built-in `Result`"),
@@ -450,7 +451,7 @@ impl<'p> Checker<'p> {
                 }
                 Some(exp) => {
                     if !self.types.has_error(exp) {
-                        let ty = self.types.render_plain(exp);
+                        let ty = self.types.show_plain(exp);
                         self.error(
                             cx.file,
                             Diagnostic::error(
@@ -647,7 +648,7 @@ impl<'p> Checker<'p> {
             let Some(e) = interp.expr() else { continue };
             let ty = self.expr(cx, e, None);
             if !self.types.is_text(ty) {
-                let rendered = self.types.render_plain(ty);
+                let rendered = self.types.show_plain(ty);
                 let help = match self.types.get(self.types.peel(ty)) {
                     Type::List(_) => "join the elements with `join(...)`",
                     Type::Option(_) => "unwrap the value with `??` or a `match`",
@@ -852,7 +853,7 @@ impl<'p> Checker<'p> {
                             span,
                             format!(
                                 "`{name}` names no top-level function of type `{}`",
-                                self.types.render(f)
+                                self.types.show(f)
                             ),
                         )
                         .with_optional_help(help),
@@ -971,7 +972,7 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0445",
                     span,
-                    format!("`{name}` is `{found}`, not `{}`", self.types.render(f)),
+                    format!("`{name}` is `{found}`, not `{}`", self.types.show(f)),
                 )
                 .with_help("name a top-level function of exactly this type"),
             );
@@ -1014,7 +1015,7 @@ impl<'p> Checker<'p> {
                 if variant.fields.is_some() {
                     return None;
                 }
-                let what = format!("the variant of `{}`", self.types.sum(s).name);
+                let what = format!("the variant of `{}`", self.types.sum(s).name.show());
                 (
                     what,
                     Meaning::Variant {
@@ -1040,9 +1041,9 @@ impl<'p> Checker<'p> {
         let (what, meaning) = literal;
         let binding = match binding {
             Some(ty) if matches!(self.types.get(ty), Type::Fn(..)) => {
-                format!("the function of type `{}`", self.types.render_plain(ty))
+                format!("the function of type `{}`", self.types.show_plain(ty))
             }
-            Some(ty) => format!("the binding of type `{}`", self.types.render_plain(ty)),
+            Some(ty) => format!("the binding of type `{}`", self.types.show_plain(ty)),
             None => "the module".to_owned(),
         };
         self.report(
@@ -1147,7 +1148,7 @@ impl<'p> Checker<'p> {
             candidates.extend(sum.variants.iter().map(|v| v.name.clone()));
             message = format!(
                 "unknown name `{name}`, which is not a variant of `{}`",
-                sum.name
+                sum.name.show()
             );
         }
         let help = self
@@ -1183,10 +1184,14 @@ impl<'p> Checker<'p> {
             Diagnostic::warning(
                 "W0302",
                 span,
-                format!("`{name}` refers to a binding, not to the variant of `{sum}`"),
+                format!(
+                    "`{name}` refers to a binding, not to the variant of `{sum}`",
+                    sum = sum.show()
+                ),
             )
             .with_help(format!(
-                "rename the binding, or write `{sum}.{name}` for the variant"
+                "rename the binding, or write `{sum}.{name}` for the variant",
+                sum = sum.show()
             )),
         );
     }
@@ -1374,7 +1379,7 @@ impl<'p> Checker<'p> {
         if let (true, Some(annotation), Some(ty)) = (host, annotation, decl.and_then(ast::Let::ty))
             && let Some(field) = self.held(annotation)
         {
-            let name = self.types.render_plain(annotation);
+            let name = self.types.show_plain(annotation);
             self.read(&mut cx, ty.syntax().span(), field, ReadKind::HostType(name));
         }
         let ty = match (value, annotation) {
@@ -1503,7 +1508,7 @@ impl<'p> Checker<'p> {
             Type::Map(k, v) => (true, vec![k, v]),
             Type::Error => (false, vec![TypeId::ERROR; names.len()]),
             _ => {
-                let ty = self.types.render_plain(source);
+                let ty = self.types.show_plain(source);
                 self.error(
                     cx.file,
                     Diagnostic::error("E0401", span, format!("cannot iterate over `{ty}`"))
@@ -1609,7 +1614,7 @@ impl<'p> Checker<'p> {
         };
         let key_span = comp.key().map_or(comp.syntax().span(), Key::span);
         if !self.types.is_map_key(key_ty) {
-            let ty = self.types.render_plain(key_ty);
+            let ty = self.types.show_plain(key_ty);
             self.error(
                 cx.file,
                 Diagnostic::error("E0411", key_span, format!("`{ty}` cannot be a map key"))
@@ -1647,7 +1652,7 @@ impl<'p> Checker<'p> {
         if self.types.has_error(want) {
             return;
         }
-        let expected = self.types.render_plain(want);
+        let expected = self.types.show_plain(want);
         self.error(
             cx.file,
             Diagnostic::error(
@@ -1786,7 +1791,7 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0302",
                         k.span(),
-                        format!("`{text}` is not a variant of `{name}`"),
+                        format!("`{text}` is not a variant of `{name}`", name = name.show()),
                     )
                     .with_optional_help(help),
                 );
@@ -1872,7 +1877,10 @@ impl<'p> Checker<'p> {
                         Diagnostic::error(
                             "E0302",
                             key.span(),
-                            format!("`{struct_name}` has no field `{name}`"),
+                            format!(
+                                "`{struct_name}` has no field `{name}`",
+                                struct_name = struct_name.show()
+                            ),
                         )
                         .with_optional_help(help),
                     );
@@ -1911,7 +1919,10 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0801",
                     span,
-                    format!("the `{name}` value is missing the required fields {fields}"),
+                    format!(
+                        "the `{name}` value is missing the required fields {fields}",
+                        name = name.show()
+                    ),
                 )
                 .with_help("set them, or give the fields defaults"),
             );
@@ -1924,7 +1935,7 @@ impl<'p> Checker<'p> {
         let Some(field) = self.held_by_struct(s) else {
             return false;
         };
-        let name = self.types.structure(s).name.to_string();
+        let name = self.types.structure(s).name.show();
         self.read(cx, span, field, ReadKind::Construction(name));
         true
     }
@@ -1948,7 +1959,7 @@ impl<'p> Checker<'p> {
             return (TypeId::ERROR, Meaning::Plain);
         }
         let Type::Struct(s) = self.types.get(peeled).clone() else {
-            let shown = self.types.render_plain(ty);
+            let shown = self.types.show_plain(ty);
             self.error(
                 cx.file,
                 Diagnostic::error(
@@ -2023,7 +2034,10 @@ impl<'p> Checker<'p> {
                                 Diagnostic::error(
                                     "E0430",
                                     span,
-                                    format!("cannot infer the type arguments of `{name}`"),
+                                    format!(
+                                        "cannot infer the type arguments of `{name}`",
+                                        name = name.show()
+                                    ),
                                 )
                                 .with_help("annotate the value with the instantiated type"),
                             );
@@ -2259,7 +2273,7 @@ impl<'p> Checker<'p> {
                             Diagnostic::error(
                                 "E0302",
                                 member.span(),
-                                format!("`{name}` has no variant `{text}`"),
+                                format!("`{name}` has no variant `{text}`", name = name.show()),
                             )
                             .with_optional_help(help),
                         );
@@ -2322,7 +2336,7 @@ impl<'p> Checker<'p> {
             Type::Error => return (TypeId::ERROR, Meaning::Plain),
             Type::Option(inner) if optional => (inner, true),
             Type::Option(_) => {
-                let ty = self.types.render_plain(base_ty);
+                let ty = self.types.show_plain(base_ty);
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2337,7 +2351,7 @@ impl<'p> Checker<'p> {
                 return (TypeId::ERROR, Meaning::Plain);
             }
             _ if optional => {
-                let ty = self.types.render_plain(base_ty);
+                let ty = self.types.show_plain(base_ty);
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2353,7 +2367,7 @@ impl<'p> Checker<'p> {
         };
         let Some(s) = self.types.as_struct(struct_ty) else {
             if !self.types.has_error(struct_ty) {
-                let ty = self.types.render_plain(struct_ty);
+                let ty = self.types.show_plain(struct_ty);
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2374,7 +2388,10 @@ impl<'p> Checker<'p> {
                 Diagnostic::error(
                     "E0302",
                     member.span(),
-                    format!("`{struct_name}` has no field `{name}`"),
+                    format!(
+                        "`{struct_name}` has no field `{name}`",
+                        struct_name = struct_name.show()
+                    ),
                 )
                 .with_optional_help(help),
             );
@@ -2430,7 +2447,10 @@ impl<'p> Checker<'p> {
                         Diagnostic::error(
                             "E0430",
                             span,
-                            format!("cannot infer the type arguments of `{name}`"),
+                            format!(
+                                "cannot infer the type arguments of `{name}`",
+                                name = name.show()
+                            ),
                         )
                         .with_help("annotate the value with the instantiated type"),
                     );
@@ -2590,7 +2610,7 @@ impl<'p> Checker<'p> {
             Type::Map(k, v) => (k, v),
             Type::Error => (TypeId::ERROR, TypeId::ERROR),
             _ => {
-                let ty = self.types.render_plain(base);
+                let ty = self.types.show_plain(base);
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2620,7 +2640,7 @@ impl<'p> Checker<'p> {
             Type::List(_) | Type::Str | Type::Bytes => self.types.peel(base),
             Type::Error => TypeId::ERROR,
             _ => {
-                let ty = self.types.render_plain(base);
+                let ty = self.types.show_plain(base);
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2677,7 +2697,7 @@ impl<'p> Checker<'p> {
                 let l = self.expr(cx, lhs, None);
                 self.expr(cx, rhs, Some(l));
                 if !self.types.is_ordered(l) {
-                    let ty = self.types.render_plain(l);
+                    let ty = self.types.show_plain(l);
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -2709,7 +2729,7 @@ impl<'p> Checker<'p> {
                     }
                     _ => {
                         self.expr(cx, rhs, None);
-                        let ty = self.types.render_plain(l);
+                        let ty = self.types.show_plain(l);
                         self.error(
                             cx.file,
                             Diagnostic::error(
@@ -2734,7 +2754,7 @@ impl<'p> Checker<'p> {
                     None => {
                         self.expr(cx, rhs, None);
                         if !self.types.has_error(l) {
-                            let ty = self.types.render_plain(l);
+                            let ty = self.types.show_plain(l);
                             self.error(
                                 cx.file,
                                 Diagnostic::error(
@@ -2790,7 +2810,7 @@ impl<'p> Checker<'p> {
                 };
                 let help = (op == BinaryOp::Add && pl == TypeId::STR && pr == TypeId::STR)
                     .then(|| "join strings with `++`".to_owned());
-                let (l, r) = (self.types.render_plain(l), self.types.render_plain(r));
+                let (l, r) = (self.types.show_plain(l), self.types.show_plain(r));
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -2821,7 +2841,7 @@ impl<'p> Checker<'p> {
                 let ty = self.expr(cx, operand, numeric);
                 let peeled = self.types.peel(ty);
                 if !matches!(peeled, TypeId::INT | TypeId::FLOAT | TypeId::ERROR) {
-                    let rendered = self.types.render_plain(ty);
+                    let rendered = self.types.show_plain(ty);
                     self.error(
                         cx.file,
                         Diagnostic::error(
@@ -2993,12 +3013,12 @@ impl<'p> Checker<'p> {
         {
             let names: Vec<String> = want_params
                 .iter()
-                .map(|p| self.types.render_plain(*p))
+                .map(|p| self.types.show_plain(*p))
                 .collect();
             let ret = if self.types.has_error(*want_ret) {
                 "...".to_owned()
             } else {
-                self.types.render_plain(*want_ret)
+                self.types.show_plain(*want_ret)
             };
             let plural = |n: usize| if n == 1 { "" } else { "s" };
             self.error(

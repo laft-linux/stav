@@ -270,3 +270,62 @@ fn calls_with_a_type_that_holds_many_others_share_the_walk_over_it() {
     let (_, long) = checked(source(400));
     assert!(long <= 5 * short, "{short} then {long}");
 }
+
+/// Returns the message of the one error of `source`.
+fn message(source: &str) -> String {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).unwrap_err();
+    let mut messages = errors.iter().map(|e| e.diagnostic.message.clone());
+    let message = messages.next().unwrap();
+    assert_eq!(messages.next(), None);
+    message
+}
+
+/// Returns an alias `A` of a type whose name doubles at each level.
+fn doubling(levels: usize, of: &str) -> String {
+    let mut source = "struct Two<A, B> { a: Option<A>, b: Option<B> }\ntype A0 = Int\n".to_owned();
+    for i in 1..=levels {
+        let below = format!("A{}", i - 1);
+        source.push_str(&format!("type A{i} = {}\n", of.replace('_', &below)));
+    }
+    source + &format!("type A = A{levels}\n")
+}
+
+#[test]
+fn a_message_shows_a_long_type_up_to_the_end_of_a_part() {
+    let one = "Two<Int, Int>";
+    let two = format!("Two<{one}, {one}>");
+    assert_eq!(
+        message(&format!("{}let x: A = 1\n", doubling(2, "Two<_, _>"))),
+        format!("expected `{two}`, found `Int`")
+    );
+    let shown = message(&format!("{}let x: A = 1\n", doubling(40, "Two<_, _>")));
+    let long = "Two<".repeat(30);
+    assert_eq!(shown, format!("expected `{long}...`, found `Int`"));
+}
+
+#[test]
+fn a_message_shows_a_long_type_wherever_it_names_one() {
+    for (of, rest) in [
+        ("Two<_, _>", "fn f(x: A) -> Int = x.missing\n"),
+        ("Two<_, _>", "fn f(x: A) -> A = x with { missing = 1 }\n"),
+        ("Two<_, _>", "let x: A = { missing = 1 }\n"),
+        ("Two<_, _>", "fn f(x: A) -> Bool = x < x\n"),
+        ("Two<_, _>", "fn f(x: A, y: Fn(A, A) -> A) -> Int = y\n"),
+        ("Map<Str, _>", "let x: A = 1\n"),
+    ] {
+        let shown = message(&format!("{}{rest}", doubling(40, of)));
+        assert!(shown.contains("...`") && shown.len() < 300, "{rest}{shown}");
+    }
+}
+
+#[test]
+fn a_function_type_is_named_only_up_to_the_length_that_a_message_shows() {
+    let source = doubling(24, "Two<Str, Fn(_) -> _>");
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    let errors = check(&host, &root).unwrap_err();
+    assert_eq!(errors.iter().count(), 24);
+    assert!(errors.iter().all(|e| e.diagnostic.message.len() < 200));
+}

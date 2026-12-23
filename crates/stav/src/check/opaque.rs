@@ -104,7 +104,7 @@ impl Checker<'_> {
                         def.span,
                         format!(
                             "`{}` has no field `{name}`, which the root leaves opaque",
-                            def.name
+                            def.name.show()
                         ),
                     )
                     .with_optional_help(help),

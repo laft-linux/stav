@@ -26,7 +26,7 @@ impl Checked {
         let mut out = self.program.listing();
         match self.root {
             Some(root) => {
-                let _ = writeln!(out, "root {}", self.types.structure(root).name);
+                let _ = writeln!(out, "root {}", &*self.types.structure(root).name);
             }
             None => {
                 let _ = writeln!(out, "library root");
@@ -102,7 +102,7 @@ impl Checked {
             let _ = writeln!(
                 out,
                 "ref {} -> {}",
-                self.types.structure(*target).name,
+                &*self.types.structure(*target).name,
                 names.join(".")
             );
         }
@@ -142,7 +142,7 @@ impl Checked {
             }
             let target = unit
                 .target
-                .map(|s| format!(" as {}", self.types.structure(s).name))
+                .map(|s| format!(" as {}", &*self.types.structure(s).name))
                 .unwrap_or_default();
             let _ = writeln!(out, "unit {i} {}{target}", file.name);
             for line in lines {
@@ -155,8 +155,10 @@ impl Checked {
     fn node_name(&self, node: Node) -> String {
         match node {
             Node::Global(g) => self.globals[g.index()].name.clone(),
-            Node::StructDefaults(s) => format!("{} defaults", self.types.structure(s).name),
-            Node::SumDefaults(s) => format!("{} defaults", self.types.sum(s).name),
+            Node::StructDefaults(s) => {
+                format!("{} defaults", &*self.types.structure(s).name)
+            }
+            Node::SumDefaults(s) => format!("{} defaults", &*self.types.sum(s).name),
             Node::Alias(a) => format!("{} refinements", self.alias_names[a.index()]),
         }
     }
@@ -170,7 +172,7 @@ impl Checked {
             .map(|r| {
                 let s = self.types.structure(r.structure);
                 let field = s.fields.get(r.field).map_or("?", |f| f.name.as_str());
-                format!("{}.{field}@{}", s.name, r.depth)
+                format!("{}.{field}@{}", &*s.name, r.depth)
             })
             .collect();
         names.sort();
@@ -188,7 +190,7 @@ impl Checked {
             ),
             Target::Variant { sum, variant } => {
                 let sum = self.types.sum(sum);
-                format!("{}.{}", sum.name, sum.variants[variant].name)
+                format!("{}.{}", &*sum.name, sum.variants[variant].name)
             }
         }
     }
@@ -299,7 +301,7 @@ impl Checked {
     fn field_label(&self, (s, field): (super::types::StructId, usize)) -> String {
         let def = self.types.structure(s);
         let name = def.fields.get(field).map_or("", |f| f.name.as_str());
-        format!("{}.{name}", def.name)
+        format!("{}.{name}", &*def.name)
     }
 }
 

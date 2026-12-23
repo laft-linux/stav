@@ -104,17 +104,17 @@ impl<'p> Checker<'p> {
 
     fn target_name(&self, target: Target) -> String {
         match target {
-            Target::Struct(s) => self.types.structure(s).name.to_string(),
+            Target::Struct(s) => self.types.structure(s).name.show(),
             Target::Variant { sum, variant } => {
                 let sum = self.types.sum(sum);
-                format!("{}.{}", sum.name, sum.variants[variant].name)
+                format!("{}.{}", sum.name.show(), sum.variants[variant].name)
             }
             Target::Map { key, value } => match self.types.get(self.types.peel(key)) {
                 Type::Error => "a map".to_owned(),
                 _ => format!(
                     "Map<{}, {}>",
-                    self.types.render_plain(key),
-                    self.types.render_plain(value)
+                    self.types.show_plain(key),
+                    self.types.show_plain(value)
                 ),
             },
         }
@@ -317,7 +317,10 @@ impl<'p> Checker<'p> {
                             Diagnostic::error(
                                 "E0302",
                                 key.span(),
-                                format!("`{text}` is not a variant of `{name}`"),
+                                format!(
+                                    "`{text}` is not a variant of `{name}`",
+                                    name = name.show()
+                                ),
                             )
                             .with_optional_help(help),
                         );
@@ -389,7 +392,7 @@ impl<'p> Checker<'p> {
                         Type::Error => break None,
                         _ => {
                             let prefix: Vec<String> = names.clone();
-                            let rendered = self.types.render_plain(ty);
+                            let rendered = self.types.show_plain(ty);
                             self.error(
                                 cx.file,
                                 Diagnostic::error(
@@ -490,7 +493,7 @@ impl<'p> Checker<'p> {
             self.types.get(self.types.peel(ty)),
             Type::List(_) | Type::Set(_)
         ) {
-            let rendered = self.types.render_plain(ty);
+            let rendered = self.types.show_plain(ty);
             self.error(
                 cx.file,
                 Diagnostic::error(
@@ -662,7 +665,7 @@ impl<'p> Checker<'p> {
             let Some(f) = def.fields.get(read.field) else {
                 continue;
             };
-            let label = format!("{}.{}", def.name, f.name);
+            let label = format!("{}.{}", def.name.show(), f.name);
             let to = body.graph.node(frame.path.clone(), f.name.clone(), label);
             body.graph.edges.push((from, to, span));
         }
@@ -933,7 +936,10 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0439",
                         span,
-                        format!("the label must name a variant of `{name}`"),
+                        format!(
+                            "the label must name a variant of `{name}`",
+                            name = name.show()
+                        ),
                     )
                     .with_help("write the variant name without interpolation"),
                 );
@@ -950,7 +956,7 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0439",
                         span,
-                        format!("`{text}` is not a variant of `{name}`"),
+                        format!("`{text}` is not a variant of `{name}`", name = name.show()),
                     )
                     .with_optional_help(help),
                 );
@@ -1065,10 +1071,16 @@ impl<'p> Checker<'p> {
                     Diagnostic::error(
                         "E0442",
                         value.syntax().span(),
-                        format!("cannot include a `Part<{a}>` into a body of `{b}`"),
+                        format!(
+                            "cannot include a `Part<{a}>` into a body of `{b}`",
+                            a = a.show(),
+                            b = b.show()
+                        ),
                     )
                     .with_help(format!(
-                        "include it into a `{a}` block, or make it a `Part<{b}>`"
+                        "include it into a `{a}` block, or make it a `Part<{b}>`",
+                        a = a.show(),
+                        b = b.show()
                     )),
                 );
             }

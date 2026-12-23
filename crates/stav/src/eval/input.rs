@@ -193,7 +193,7 @@ impl Eval<'_> {
         let converted = match self.convert(ty, value, at, 0, Input::Host) {
             Ok(v) => v,
             Err(Mismatch(detail)) => {
-                let shown = self.c.types.render_plain(ty);
+                let shown = self.c.types.show_plain(ty);
                 return Err(self.fail(
                     at,
                     "E0614",
@@ -232,7 +232,7 @@ impl Eval<'_> {
         }
         grow(|| {
             let types = &self.c.types;
-            let shown = || types.render_plain(ty);
+            let shown = || types.show_plain(ty);
             let wrong = |what: &str| Mismatch(format!("expected `{}`, found {what}", shown()));
             let found = kind(value);
             let val = match (types.get(ty).clone(), value) {
@@ -266,7 +266,7 @@ impl Eval<'_> {
                                 return Err(Mismatch(format!(
                                     "`{address}` is `{}`, not `{}`",
                                     crate::check::address::fn_sig_text(&self.c.types, sig),
-                                    types.render(f)
+                                    types.show(f)
                                 )));
                             }
                             let canonical = self
@@ -364,7 +364,7 @@ impl Eval<'_> {
                         _ => {
                             return Err(Mismatch(format!(
                                 "`{name}` is no variant without fields of `{}`",
-                                sum.name
+                                sum.name.show()
                             )));
                         }
                     }
@@ -374,7 +374,7 @@ impl Eval<'_> {
                     let Some((index, variant)) = sum.variant(name) else {
                         return Err(Mismatch(format!(
                             "`{name}` is no variant of `{}`",
-                            sum.name
+                            sum.name.show()
                         )));
                     };
                     let payload = match (&variant.fields, fields) {
@@ -728,7 +728,7 @@ impl Eval<'_> {
                 _ => {
                     return Err(Mismatch(format!(
                         "the value is not `{}`",
-                        types.render_plain(ty)
+                        types.show_plain(ty)
                     )));
                 }
             };
@@ -845,7 +845,7 @@ impl Eval<'_> {
                     )),
                     _ => Err(Mismatch(format!(
                         "the key `{key}` is no variant of `{}`",
-                        sum.name
+                        sum.name.show()
                     ))),
                 }
             }

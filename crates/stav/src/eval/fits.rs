@@ -143,7 +143,7 @@ impl Eval<'_> {
                                     format!(
                                         "`{address}` is `{}`, not `{}`",
                                         crate::check::address::fn_sig_text(&self.c.types, sig),
-                                        types.render(f)
+                                        types.show(f)
                                     ),
                                 ))
                             }
@@ -212,7 +212,10 @@ impl Eval<'_> {
                                 _ => {
                                     return Err(misfit(
                                         path,
-                                        format!("the key `{name}` is no variant of `{}`", sum.name),
+                                        format!(
+                                            "the key `{name}` is no variant of `{}`",
+                                            sum.name.show()
+                                        ),
                                     ));
                                 }
                             }
@@ -250,7 +253,8 @@ impl Eval<'_> {
                                 path,
                                 format!(
                                     "the hidden field `{}` of `{}` has no default",
-                                    field.name, def.name
+                                    field.name,
+                                    def.name.show()
                                 ),
                             ));
                         };
@@ -273,7 +277,10 @@ impl Eval<'_> {
                         Some((_, variant)) if variant.fields.is_none() => Ok(()),
                         _ => Err(misfit(
                             path,
-                            format!("`{name}` is no variant without fields of `{}`", sum.name),
+                            format!(
+                                "`{name}` is no variant without fields of `{}`",
+                                sum.name.show()
+                            ),
                         )),
                     }
                 }
@@ -282,7 +289,7 @@ impl Eval<'_> {
                     let Some((_, variant)) = sum.variant(name) else {
                         return Err(misfit(
                             path,
-                            format!("`{name}` is no variant of `{}`", sum.name),
+                            format!("`{name}` is no variant of `{}`", sum.name.show()),
                         ));
                     };
                     match (&variant.fields, fields) {
@@ -330,11 +337,7 @@ impl Eval<'_> {
                 (Type::Data, _) => self.fits_data(value, path, at, depth, false, storage),
                 _ => Err(misfit(
                     path,
-                    format!(
-                        "expected `{}`, found {}",
-                        types.render_plain(ty),
-                        kind(value)
-                    ),
+                    format!("expected `{}`, found {}", types.show_plain(ty), kind(value)),
                 )),
             }
         })

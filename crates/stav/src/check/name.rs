@@ -35,6 +35,70 @@ impl From<&str> for Name {
     }
 }
 
+/// The length in bytes up to which a message shows a type.
+pub(crate) const SHOWN: usize = 120;
+
+/// A text that ends in `...` once a piece would take it over a length.
+pub(crate) struct Cut {
+    text: String,
+    limit: usize,
+}
+
+impl Cut {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            limit,
+        }
+    }
+
+    /// Appends `piece`, or ends the text and returns `false`. The first piece
+    /// always fits, so that a text is never only dots.
+    pub(crate) fn push(&mut self, piece: &str) -> bool {
+        let fits =
+            self.text.is_empty() || self.text.len().saturating_add(piece.len()) <= self.limit;
+        self.text.push_str(if fits { piece } else { "..." });
+        fits
+    }
+
+    pub(crate) fn finish(self) -> String {
+        self.text
+    }
+}
+
+impl Name {
+    /// Appends the name to `out`, and returns `false` if it does not fit.
+    pub(crate) fn write(&self, out: &mut Cut) -> bool {
+        let mut work = vec![self];
+        while let Some(name) = work.pop() {
+            let fits = match name {
+                Self::Plain(part) => out.push(part),
+                Self::Joined(joined) => match joined.text.get() {
+                    Some(text) if out.text.len().saturating_add(text.len()) <= out.limit => {
+                        out.push(text)
+                    }
+                    _ => {
+                        work.extend(joined.parts.iter().rev());
+                        true
+                    }
+                },
+            };
+            if !fits {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns the name for a message, cut to a length that a reader can take
+    /// in.
+    pub(crate) fn show(&self) -> String {
+        let mut out = Cut::new(SHOWN);
+        self.write(&mut out);
+        out.finish()
+    }
+}
+
 impl Deref for Name {
     type Target = str;
 
@@ -42,26 +106,13 @@ impl Deref for Name {
         match self {
             Self::Plain(text) => text,
             Self::Joined(joined) => joined.text.get_or_init(|| {
-                let mut text = String::new();
-                let mut work: Vec<&Name> = joined.parts.iter().rev().collect();
-                while let Some(name) = work.pop() {
-                    match name {
-                        Self::Plain(part) => text.push_str(part),
-                        Self::Joined(part) => match part.text.get() {
-                            Some(part) => text.push_str(part),
-                            None => work.extend(part.parts.iter().rev()),
-                        },
-                    }
+                let mut out = Cut::new(usize::MAX);
+                for part in &joined.parts {
+                    part.write(&mut out);
                 }
-                text
+                out.finish()
             }),
         }
-    }
-}
-
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self)
     }
 }
 

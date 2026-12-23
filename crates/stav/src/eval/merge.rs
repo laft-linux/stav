@@ -2225,7 +2225,7 @@ impl<'c> Eval<'c> {
                                     "E0604",
                                     format!(
                                         "`{text}` is not a variant of `{}`",
-                                        self.c.types.sum(sum).name
+                                        self.c.types.sum(sum).name.show()
                                     ),
                                 ));
                             }

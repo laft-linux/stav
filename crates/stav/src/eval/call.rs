@@ -377,7 +377,7 @@ impl<'c> Eval<'c> {
             Ok(value) => Ok(value),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),
             Err(super::input::Failure::Mismatch(reason)) => {
-                let ty = self.c.types.render_plain(result);
+                let ty = self.c.types.show_plain(result);
                 Err(self.stop(
                     at,
                     Diagnostic::error(
@@ -935,7 +935,7 @@ impl<'c> Eval<'c> {
                     "E0607",
                     format!(
                         "the defaults of `{}` read each other through `self` in a cycle",
-                        def.name
+                        def.name.show()
                     ),
                 ));
             }
@@ -971,7 +971,8 @@ impl<'c> Eval<'c> {
                         at.span,
                         format!(
                             "the `{}` value is missing the required field `{}`",
-                            def.name, field_def.name
+                            def.name.show(),
+                            field_def.name
                         ),
                     )
                     .with_help("set the field, or give it a default"),
