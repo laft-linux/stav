@@ -1816,15 +1816,9 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
-    /// Charges a new list of `items`, and returns its depth and size.
-    pub(crate) fn charge_list(&mut self, items: &[Val], at: SourceSpan) -> R<(u32, Size)> {
-        let (depth, size) = self.extent(items, 0, at)?;
-        self.collection(items.len(), depth, at)?;
-        Ok((depth, size))
-    }
-
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let (depth, size) = self.charge_list(&items, at)?;
+        let (depth, size) = self.extent(&items, 0, at)?;
+        self.collection(items.len(), depth, at)?;
         let holds = self.holds(&items);
         Ok(Val::List(Rc::new(Seq {
             items,

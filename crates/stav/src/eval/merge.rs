@@ -2578,14 +2578,7 @@ impl<'c> Eval<'c> {
             Type::List(_) | Type::Set(_) if values.iter().all(|(v, _)| !v.is_none()) => {
                 let parts: usize = values.iter().map(|(v, _)| v.items().len()).sum();
                 self.charge(parts as u64, at)?;
-                if let [(only @ Val::List(list), _)] = &values[..]
-                    && removed.is_empty()
-                    && matches!(self.c.types.get(inner), Type::List(_))
-                {
-                    self.charge_list(&list.items, at)?;
-                    return Ok(Some(only.clone()));
-                }
-                let mut items = Vec::new();
+                let mut items = Vec::with_capacity(parts);
                 'items: for item in values.iter().flat_map(|(v, _)| v.items()) {
                     for other in &removed {
                         if item.holds_unknown() || other.holds_unknown() {

@@ -1067,6 +1067,22 @@ fn references_and_symbols_are_found_wherever_the_root_holds_them() {
 }
 
 #[test]
+fn a_list_that_two_attributes_hold_reports_each_violation_at_both() {
+    let schema = "type Port = Int where 1..\n\
+                  struct Server { ports: List<Int> = [0, -1] }\n\
+                  struct Root {\n  servers: Map<Str, Server> = {} block server\n  \
+                  a: List<Int> = []\n  b: List<Int> = []\n  all: List<List<Port>> = []\n}\n";
+    for body in [
+        "let v: List<Int> = [0, -1]\na = v\nb = v\nall = [self.a, self.b]\n",
+        "server x { }\nserver y { }\nall = [for k, s in self.servers -> s.ports]\n",
+    ] {
+        let (evaluates, report) = run_fixture(fixture(&format!("{schema}{body}")), "Root");
+        assert!(!evaluates);
+        assert_eq!(report.matches("E0803").count(), 4, "{report}");
+    }
+}
+
+#[test]
 fn spans_point_inside_variant_payloads() {
     let text = "struct Target { host: Str, port: Int = 80 }\n\
                 type Retry = never | backoff(limit: Int, delays: List<Int> = [])\n\
