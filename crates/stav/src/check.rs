@@ -91,7 +91,9 @@ pub struct Checked {
     calls: CallGraph,
     /// The names of the type aliases, which the call graph refers to.
     alias_names: Vec<String>,
-    pub(crate) ref_targets: BTreeMap<StructId, Vec<model::Step>>,
+    /// The structs that references name, each with one target map.
+    ref_targets: BTreeSet<StructId>,
+    target_maps: model::TargetMaps,
     warnings: Diagnostics,
     /// The errors, with the warnings, of a program that does not check.
     /// Nothing evaluates a program with errors.
@@ -126,6 +128,15 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Returns the positions of the fields that lead from the root struct to
+    /// the target map of the references to `target`, or `None` when no
+    /// reference names it.
+    pub(crate) fn ref_target(&self, target: StructId) -> Option<Vec<usize>> {
+        self.ref_targets
+            .contains(&target)
+            .then(|| self.target_maps.path(target))?
+    }
+
     /// Rechecks a generated entry against the original sources and host registrations.
     pub(crate) fn check_rendered_entry(&self, entry: load::File) -> Self {
         let host = self.captured_host();
@@ -757,6 +768,7 @@ fn check_loaded(
         calls: parts.calls,
         alias_names: parts.alias_names,
         ref_targets: parts.ref_targets,
+        target_maps: parts.target_maps,
         warnings,
         errors,
         inputs,
@@ -791,7 +803,8 @@ struct Parts {
     implicit_parts: Vec<UnitId>,
     let_order: Vec<types::GlobalId>,
     calls: CallGraph,
-    ref_targets: BTreeMap<StructId, Vec<model::Step>>,
+    ref_targets: BTreeSet<StructId>,
+    target_maps: model::TargetMaps,
     implicit_targets: Vec<Vec<StructId>>,
     alias_names: Vec<String>,
     host_fns: HostFns,
@@ -1010,7 +1023,7 @@ struct Checker<'p> {
     next_top: u32,
     calls: CallGraph,
     let_order: Vec<types::GlobalId>,
-    ref_targets: BTreeMap<StructId, Vec<model::Step>>,
+    ref_targets: BTreeSet<StructId>,
     ref_uses: Vec<(FileId, Span, StructId)>,
     /// Every type name that resolved, with the node of its path and what it
     /// names, for tools.
@@ -1018,9 +1031,8 @@ struct Checker<'p> {
     /// Every attribute path that ends at a field, with the node of its path
     /// and the field it sets, for tools.
     field_refs: Vec<(FileId, usize, model::FieldRef)>,
-    /// The paths of the target maps of every struct, once the declared
-    /// types are known.
-    target_maps: Option<BTreeMap<StructId, Vec<Vec<model::Step>>>>,
+    /// The target maps of every struct, once the declared types are known.
+    target_maps: Option<model::TargetMaps>,
     aliases: Vec<decls::Alias<'p>>,
     pending_predicates: Vec<decls::PendingPredicate<'p>>,
     predicate_args: Vec<decls::PredicateArgs<'p>>,
@@ -1110,7 +1122,7 @@ impl<'p> Checker<'p> {
             next_top: 0,
             calls: CallGraph::default(),
             let_order: Vec::new(),
-            ref_targets: BTreeMap::new(),
+            ref_targets: BTreeSet::new(),
             ref_uses: Vec::new(),
             type_refs: Vec::new(),
             field_refs: Vec::new(),
@@ -1257,6 +1269,7 @@ impl<'p> Checker<'p> {
             implicit_targets,
             alias_names,
             ref_targets: self.ref_targets,
+            target_maps: self.target_maps.unwrap_or_default(),
             host_fns: self.host_fns,
             nondeterministic: self.nondeterministic,
             int_divisions: self.int_divisions,

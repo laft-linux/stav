@@ -83,9 +83,14 @@ fn deeply_chained_inference_variables_use_their_final_binding() {
 /// Checks a library of the given declarations and returns the codes of its
 /// errors with the units of work counted.
 fn checked(source: String) -> (Vec<(&'static str, usize)>, u64) {
-    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
     let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
-    crate::work::measured(|| match check(&host, &root) {
+    checked_as(&root, source)
+}
+
+/// Checks a program like [`checked`] does, under the given root.
+fn checked_as(root: &RootSpec, source: String) -> (Vec<(&'static str, usize)>, u64) {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    crate::work::measured(|| match check(&host, root) {
         Ok(_) => Vec::new(),
         Err(errors) => errors
             .iter()
@@ -111,6 +116,32 @@ fn the_check_of_a_chain_of_structs_grows_with_its_length() {
         let (_, long) = checked(chain(400, first).concat());
         assert!(long <= 5 * short, "{short} then {long} for {first}");
     }
+}
+
+#[test]
+fn the_search_for_the_maps_of_references_grows_with_the_structs() {
+    let source = |count: usize| {
+        let mut source = "struct S0 { x: Int = 1 }\n".to_owned();
+        for i in 1..=count {
+            source.push_str(&format!(
+                "struct T{i} {{ x: Int }}
+                 struct S{i} {{
+                   a: Option<S{}>, m: Map<Str, T{i}> = {{}} block t{i}, r: Option<Ref<T{i}>>
+                 }}\n",
+                i - 1
+            ));
+        }
+        source + &format!("struct Root {{ top: S{count} = {{}} }}\n")
+    };
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let (errors, short) = checked_as(&root, source(100));
+    assert_eq!(errors, []);
+    let (_, long) = checked_as(&root, source(400));
+    assert!(long <= 5 * short, "{short} then {long}");
 }
 
 #[test]

@@ -22,6 +22,7 @@
 //! A parameter or payload field without default whose type is an `Option`
 //! may be left out of a call, and is then `none`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::host::RelPath;
@@ -276,6 +277,38 @@ pub(crate) enum Step {
     /// A map key: the key text, or the variant name for a map keyed by a
     /// sum type.
     Key(String),
+}
+
+/// The maps that references name, found from the root struct. A field is
+/// written as its struct and its position there.
+#[derive(Debug, Default)]
+pub(crate) struct TargetMaps {
+    /// The field that led to each struct, for every struct except the root
+    /// that was reached.
+    pub(crate) parents: Vec<Option<(StructId, usize)>>,
+    /// The field that maps labels to each struct, or `None` for a struct with
+    /// more than one such field.
+    pub(crate) maps: BTreeMap<StructId, Option<(StructId, usize)>>,
+}
+
+impl TargetMaps {
+    /// Returns the positions of the fields that lead from the root struct to
+    /// the only map of `target`.
+    ///
+    /// A path is built for each call and never kept, because the paths of all
+    /// structs in a chain are as long together as the square of its length.
+    pub(crate) fn path(&self, target: StructId) -> Option<Vec<usize>> {
+        let mut link = *self.maps.get(&target)?;
+        let mut path = Vec::new();
+        while let Some((holder, field)) = link {
+            #[cfg(test)]
+            crate::work::count();
+            path.push(field);
+            link = self.parents.get(holder.index()).copied().flatten();
+        }
+        path.reverse();
+        Some(path)
+    }
 }
 
 /// An attribute statement `path = value`.

@@ -5,9 +5,7 @@ use std::fmt::Write;
 use super::Checked;
 use super::decls::{GlobalKind, LetState};
 use super::load::{FileId, Program, Role};
-use super::model::{
-    BlockRule, Fact, IncludeFact, LabelFact, LetFact, Priority, SelfRead, Step, Target,
-};
+use super::model::{BlockRule, Fact, IncludeFact, LabelFact, LetFact, Priority, SelfRead, Target};
 use super::totality::Node;
 use super::types::Type;
 use crate::ast;
@@ -88,12 +86,12 @@ impl Checked {
             .map(|u| format!("unit {}", u.index()))
             .collect();
         let _ = writeln!(out, "bodies {}", order.join(", "));
-        for (target, steps) in &self.ref_targets {
+        for &target in &self.ref_targets {
             let mut names = Vec::new();
             let mut current = self.root;
-            for step in steps {
-                if let (Step::Field(i), Some(s)) = (step, current) {
-                    let field = &self.types.structure(s).fields[*i];
+            for i in self.ref_target(target).unwrap_or_default() {
+                if let Some(s) = current {
+                    let field = &self.types.structure(s).fields[i];
                     names.push(field.name.clone());
                     let inner = self.types.unwrap_option(field.ty).unwrap_or(field.ty);
                     current = self.types.as_struct(inner);
@@ -102,7 +100,7 @@ impl Checked {
             let _ = writeln!(
                 out,
                 "ref {} -> {}",
-                &*self.types.structure(*target).name,
+                &*self.types.structure(target).name,
                 names.join(".")
             );
         }

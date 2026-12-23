@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
 use super::host::Profile;
 use super::load::{FileId, Origin, Role};
-use super::model::{LocalDef, LocalId, Read, SelfRead, Step};
+use super::model::{LocalDef, LocalId, Read, SelfRead, TargetMaps};
 use super::totality::Node;
 use super::types::{
     AliasId, CheckDef, FieldDef, GlobalId, Nominal, Number, OpaqueDef, OpaqueId, ParamDef, ParamId,
@@ -2928,24 +2928,31 @@ impl<'p> Checker<'p> {
         let Some(root) = self.root else {
             // A library root can hold a reference too, and none of its
             // structs can have a target map.
-            self.target_maps = Some(BTreeMap::new());
+            self.target_maps = Some(TargetMaps::default());
             return;
         };
-        let mut targets: BTreeMap<StructId, Vec<Vec<Step>>> = BTreeMap::new();
+        let mut targets = TargetMaps {
+            parents: vec![None; self.types.structs.len()],
+            maps: BTreeMap::new(),
+        };
         let mut seen = vec![false; self.types.structs.len()];
-        let mut queue = vec![(root, Vec::new())];
+        let mut queue = vec![root];
         seen[root.index()] = true;
-        while let Some((s, path)) = queue.pop() {
+        while let Some(s) = queue.pop() {
             for (i, field) in self.types.structure(s).fields.iter().enumerate() {
+                #[cfg(test)]
+                crate::work::count();
                 let ty = self.types.peel(field.ty);
-                let mut step = path.clone();
-                step.push(Step::Field(i));
                 match self.types.get(ty) {
                     Type::Map(k, v)
                         if field.block.is_some() && self.types.same(*k, TypeId::STR) =>
                     {
                         if let Some(t) = self.types.as_struct(*v) {
-                            targets.entry(t).or_default().push(step);
+                            targets
+                                .maps
+                                .entry(t)
+                                .and_modify(|only| *only = None)
+                                .or_insert(Some((s, i)));
                         }
                     }
                     _ => {
@@ -2954,7 +2961,8 @@ impl<'p> Checker<'p> {
                             && !seen[next.index()]
                         {
                             seen[next.index()] = true;
-                            queue.push((next, step));
+                            targets.parents[next.index()] = Some((s, i));
+                            queue.push(next);
                         }
                     }
                 }
@@ -2973,9 +2981,9 @@ impl<'p> Checker<'p> {
         };
         let mut errors = Vec::new();
         for (file, span, target) in std::mem::take(&mut self.ref_uses) {
-            match targets.get(&target).map(Vec::as_slice) {
-                Some([path]) => {
-                    self.ref_targets.insert(target, path.clone());
+            match targets.maps.get(&target) {
+                Some(Some(_)) => {
+                    self.ref_targets.insert(target);
                 }
                 found => {
                     let name = &self.types.structure(target).name;

@@ -937,14 +937,12 @@ impl<'c> Eval<'c> {
             return None;
         }
         let mut labels = BTreeSet::new();
-        if let Some(steps) = self.c.ref_targets.get(&target) {
+        if let Some(steps) = self.c.ref_target(target) {
             let mut current = Some(root.clone());
             for step in steps {
-                current = match (current, step) {
-                    (Some(Val::Struct(s)), crate::check::model::Step::Field(i)) => {
-                        s.fields.get(*i).cloned()
-                    }
-                    (Some(Val::Unknown), _) => return None,
+                current = match current {
+                    Some(Val::Struct(s)) => s.fields.get(step).cloned(),
+                    Some(Val::Unknown) => return None,
                     _ => None,
                 };
             }
@@ -969,13 +967,13 @@ impl<'c> Eval<'c> {
     fn target_kind(&self, target: StructId) -> (String, String) {
         let name = self.c.types.structure(target).name.show();
         let mut kind = name.clone();
-        if let Some(steps) = self.c.ref_targets.get(&target) {
+        if let Some(steps) = self.c.ref_target(target) {
             let mut current = self.root;
             for step in steps {
-                let (Some(s), crate::check::model::Step::Field(i)) = (current, step) else {
+                let Some(s) = current else {
                     break;
                 };
-                let Some(field) = self.c.types.structure(s).fields.get(*i) else {
+                let Some(field) = self.c.types.structure(s).fields.get(step) else {
                     break;
                 };
                 if let Some(block) = &field.block {
