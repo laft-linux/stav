@@ -120,3 +120,97 @@ t = [{v}, {other}] == [{other}, {v}]
     assert!(fields.iter().all(|(_, value)| *value == Value::Bool(true)));
     assert!(long <= 5 * short, "{short} then {long}");
 }
+
+#[test]
+fn the_string_limit_bounds_the_json_text_of_a_shared_value() {
+    let program = doubled(16, "struct Root { r: Str }\nr = toJson({v})\n");
+    let run = |string_bytes| {
+        let limits = Limits {
+            string_bytes,
+            ..Limits::default()
+        };
+        measured(|| program.eval(&limits).map_err(|e| e.to_string()))
+    };
+    let (Ok(evaluated), _) = run(1 << 24) else {
+        panic!("the text is short enough");
+    };
+    let Value::Struct { fields, .. } = evaluated.value() else {
+        panic!("the root is a struct");
+    };
+    let Value::Str(text) = &fields[0].1 else {
+        panic!("the field is a string");
+    };
+    assert!(run(text.len() as u64).0.is_ok());
+    for limit in [text.len() as u64 - 1, 1000] {
+        let (result, work) = run(limit);
+        let error = result.unwrap_err();
+        assert!(
+            error.contains(&format!("a string is longer than {limit} bytes")),
+            "{error}"
+        );
+        assert!(
+            limit > 1000 || work < 2000,
+            "{work} parts for {limit} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_value_that_an_exact_block_replaces_does_not_cross_the_step_limit() {
+    let types = "struct Root { m: Map<Str, Map<Str, Int>>";
+    let value = "{ x = { a = 1, b = 2 } }";
+    for (source, steps) in [
+        (
+            format!("let v = {value}\n{types} }}\nm.x = exact({{}})\nm = v\n"),
+            17,
+        ),
+        (
+            format!("let v = {value}\n{types} = v }}\nm.x = exact({{}})\n"),
+            16,
+        ),
+    ] {
+        let program = doubled(0, &source);
+        assert!(eval(&program, steps).is_ok(), "{source}");
+        assert!(eval(&program, steps - 1).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn a_part_that_only_one_value_repeats_is_compared_once() {
+    let program = |levels: usize| {
+        let mut types = vec!["Int".to_owned(), "List<Int>".to_owned()];
+        let mut source = "let w0 = 1\nlet w1: List<Int> = [1, 1]\n".to_owned();
+        for i in 2..=levels {
+            let ty = format!("List<List<{}>>", types[i - 2]);
+            let below = format!("[w{0}, w{0}]", i - 2);
+            writeln!(source, "let w{i}: {ty} = [{below}, {below}]").unwrap();
+            types.push(ty);
+        }
+        let last = levels - 1;
+        doubled(
+            0,
+            &format!("{source}struct Root {{ r: Bool }}\nr = w{levels} == [w{last}, w{last}]\n"),
+        )
+    };
+    let (_, short) = measured(|| eval(&program(4), 100_000).unwrap());
+    let (_, long) = measured(|| eval(&program(16), 100_000).unwrap());
+    assert!(long <= 6 * short, "{short} then {long}");
+}
+
+#[test]
+fn the_string_limit_counts_the_strings_of_a_shared_value() {
+    let text = "x".repeat(500);
+    let program = doubled(
+        0,
+        &format!(
+            "let s = \"{text}\"\nlet a = [s, s, s, s]\nlet b = [a, a, a, a]\nstruct Root {{ r: Str }}\nr = toJson([b, b, b, b])\n"
+        ),
+    );
+    let limits = Limits {
+        string_bytes: 1000,
+        ..Limits::default()
+    };
+    let (result, work) = measured(|| program.eval(&limits).is_err());
+    assert!(result);
+    assert!(work < 60, "{work} parts");
+}

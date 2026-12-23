@@ -212,6 +212,9 @@ impl<'c> Eval<'c> {
             }
             Builtin::ToJson => {
                 self.charge_byte_copies(&a, super::CopyTarget::Json, span(0))?;
+                if !self.built_bytes && a.json_exceeds(&self.c.types, self.limits.string_bytes) {
+                    self.check_string(usize::MAX, at)?;
+                }
                 let value = a.json_value(&self.c.types, &self.c.spec.import_roots);
                 let json = value.to_canonical_json();
                 value.drop_deep();

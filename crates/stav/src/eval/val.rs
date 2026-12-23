@@ -521,6 +521,43 @@ impl Val {
         Ok(equal)
     }
 
+    /// Returns whether the canonical JSON text of the value is longer than
+    /// `len` bytes, reading at most about as many parts. Everything but a
+    /// `none` takes at least one byte, and a string at least its length.
+    pub(super) fn json_exceeds(&self, types: &Types, len: u64) -> bool {
+        let mut least = 0;
+        let mut work = vec![self];
+        while let Some(value) = work.pop() {
+            #[cfg(test)]
+            crate::work::count();
+            if value.is_none() {
+                continue;
+            }
+            least += match value {
+                Val::Str(text) => 1 + text.len() as u64,
+                Val::Map(m) => m.entries.iter().fold(1, |sum, (key, _)| match key {
+                    Val::Str(text) => sum + text.len() as u64,
+                    _ => sum,
+                }),
+                _ => 1,
+            };
+            if least > len {
+                return true;
+            }
+            match value {
+                Val::List(s) | Val::Set(s) => work.extend(&s.items),
+                Val::Map(m) => work.extend(m.entries.iter().map(|(_, item)| item)),
+                Val::Struct(s) => {
+                    let fields = types.structure(s.id).fields.iter().zip(&s.fields);
+                    work.extend(fields.filter(|(def, _)| !def.hidden).map(|(_, item)| item));
+                }
+                Val::Variant(v) => work.extend(&v.fields),
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn rank(&self) -> u8 {
         match self {
             Val::None => 0,
@@ -626,6 +663,8 @@ impl Val {
     }
 
     fn project(&self, types: &Types, roots: &[ImportRoot], bytes: fn(&[u8]) -> Vec<u8>) -> Value {
+        #[cfg(test)]
+        crate::work::count();
         grow(|| {
             let fields = |defs: Vec<&str>, values: &[Val]| -> Vec<(String, Value)> {
                 defs.into_iter()
