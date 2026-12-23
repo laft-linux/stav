@@ -71,15 +71,17 @@ pub struct Limits {
     /// expression and per statement evaluated, one per element of every
     /// collection it builds and per 64 bytes that `value_bytes` counts, one
     /// per key it checks for duplicates in a map literal or comprehension,
-    /// one per entry of the `Data` maps it merges, one per part of a value
+    /// one per entry of the `Data` maps and one per element of the lists and
+    /// sets it merges, one per part of a value
     /// that it splits into contributions or checks against a type with a
     /// refinement, or that leaves it as output, as a host argument, as the
     /// result of a call or as the text of `toJson`, one per `include` from
     /// one body to another that it follows to find the `default(...)`
     /// winners that an including body overrides, one per byte of every
     /// regular expression it compiles and one per 64 bytes of every string
-    /// matched against one. Comparing byte sequences costs a step per
-    /// 64 bytes examined. A part that a value repeats counts at each place.
+    /// matched against one. Comparing two values costs a step per pair
+    /// of parts and one per 64 bytes of a byte sequence. A part that a value
+    /// repeats counts at each place.
     /// Crossing the limit is `E0611`.
     pub steps: u64,
     /// The total size in bytes of the strings, byte sequences and collections evaluation
@@ -1179,8 +1181,8 @@ pub(crate) struct Eval<'c> {
     pub(crate) bodies: body::Bodies,
     /// The identity of every part value evaluated so far.
     pub(crate) part_ids: BTreeMap<body::PartKey, u32>,
-    /// The steps taken comparing the keys of `part_ids`, not counted yet.
-    pub(crate) work: Rc<std::cell::Cell<u64>>,
+    /// The steps that comparing the keys of `part_ids` may still take.
+    pub(crate) key_steps: Rc<std::cell::Cell<u64>>,
     /// Errors that do not stop the current phase: host values that name no
     /// input, found before evaluation starts, and merge conflicts. `run`
     /// stops after the phase that reported them.
@@ -1251,7 +1253,7 @@ impl<'c> Eval<'c> {
             included: BTreeSet::new(),
             bodies: body::Bodies::default(),
             part_ids: BTreeMap::new(),
-            work: Rc::default(),
+            key_steps: Rc::default(),
             errors: Vec::new(),
             phase: Phase::Statements,
             finalizing: Vec::new(),
@@ -1625,23 +1627,12 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Returns whether two values are equal. It charges a step for each pair
+    /// of parts it compares.
     pub(crate) fn equals(&mut self, lhs: &Val, rhs: &Val, at: SourceSpan) -> R<bool> {
-        lhs.try_equals(rhs, &mut |a, b| {
-            self.step(at)?;
-            if a.len() != b.len() {
-                return Ok(false);
-            }
-            if std::ptr::eq(a, b) {
-                return Ok(true);
-            }
-            for (x, y) in a.chunks(4096).zip(b.chunks(4096)) {
-                self.check_cancelled(at)?;
-                self.charge((x.len() as u64).div_ceil(64), at)?;
-                if x != y {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+        lhs.try_equals(rhs, &mut |steps| {
+            self.check_cancelled(at)?;
+            self.charge(steps, at)
         })
     }
 

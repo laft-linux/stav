@@ -352,22 +352,23 @@ pub(crate) struct PartFrame {
 /// The `part { }` expression and the environment of an evaluated part,
 /// which decide its contributions.
 ///
-/// Comparing two keys adds the steps it takes to `work` without charging
-/// them, so whoever compares keys must charge `work` afterwards.
+/// Comparing two keys takes its steps from `left` without charging them, and
+/// stops once none are left. Whoever compares keys must set `left` before and
+/// charge what is gone afterwards.
 #[derive(Debug)]
 pub(crate) struct PartKey {
     unit: UnitId,
     node: usize,
     env: Env,
-    /// Counts the steps of comparing keys.
-    work: Rc<Cell<u64>>,
+    /// The steps that comparing keys may still take.
+    left: Rc<Cell<u64>>,
 }
 
 impl Ord for PartKey {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.unit, self.node)
             .cmp(&(other.unit, other.node))
-            .then_with(|| identity(&self.env, &other.env, &self.work))
+            .then_with(|| identity(&self.env, &other.env, &self.left))
     }
 }
 
@@ -1795,11 +1796,14 @@ impl<'c> Eval<'c> {
             unit: cx.unit,
             node: part.syntax().index(),
             env: cx.env.clone(),
-            work: self.work.clone(),
+            left: self.key_steps.clone(),
         };
         let next = u32::try_from(self.part_ids.len()).unwrap_or(u32::MAX);
+        // One step past the limit, so that a walk that ends early is an error.
+        let steps = (self.limits.steps.saturating_sub(self.steps)).saturating_add(1);
+        self.key_steps.set(steps);
         let id = *self.part_ids.entry(key).or_insert(next);
-        self.charge(self.work.take(), cx.at(part.syntax().span()))?;
+        self.charge(steps - self.key_steps.get(), cx.at(part.syntax().span()))?;
         let holds = cx.env.holds().min(Holds::Captured);
         if let Some(validation) = &mut self.validation {
             validation.part(id, (cx.unit, part.syntax().index()), holds);

@@ -2715,13 +2715,17 @@ impl<'c> Eval<'c> {
             });
         };
         let uncertain = values.iter().any(|(v, _)| v.holds_unknown());
-        for (value, _) in values.iter().filter(|(v, _)| !v.holds_unknown()) {
-            if !self.equals(value, &first, at)? {
-                let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
-                let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
-                self.report_conflict(n, keys, &ids, Some(&shown), "E0501")?;
+        let mut agree = true;
+        for (value, _) in known {
+            agree = self.equals(value, &first, at)?;
+            if !agree {
                 break;
             }
+        }
+        if !agree {
+            let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
+            let shown: Vec<Val> = values.into_iter().map(|(v, _)| v).collect();
+            self.report_conflict(n, keys, &ids, Some(&shown), "E0501")?;
         }
         Ok(if uncertain { Val::Unknown } else { first })
     }

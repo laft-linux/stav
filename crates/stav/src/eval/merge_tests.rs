@@ -95,37 +95,6 @@ fn a_shared_value_that_loses_is_split_within_the_step_limit() {
 }
 
 #[test]
-fn a_part_that_two_values_repeat_is_compared_once() {
-    let rest = "struct Root { r: Bool, s: Bool, t: Bool }
-r = {v} == {other}
-s = [{v}] == [{other}]
-t = [{v}, {other}] == [{other}, {v}]
-";
-    let source = |levels: usize| {
-        let mut other = "let o0 = 1\n".to_owned();
-        let mut ty = "Int".to_owned();
-        for i in 1..=levels {
-            ty = format!("Pair<{ty}>");
-            writeln!(
-                other,
-                "let o{i}: {ty} = Pair {{ a = o{0}, b = o{0} }}",
-                i - 1
-            )
-            .unwrap();
-        }
-        other + &rest.replace("{other}", &format!("o{levels}"))
-    };
-    let (short, long) = (doubled(4, &source(4)), doubled(16, &source(16)));
-    let (_, short) = measured(|| eval(&short, 100_000).unwrap());
-    let (value, long) = measured(|| eval(&long, 100_000).unwrap());
-    let Value::Struct { fields, .. } = value else {
-        panic!("the root is a struct");
-    };
-    assert!(fields.iter().all(|(_, value)| *value == Value::Bool(true)));
-    assert!(long <= 5 * short, "{short} then {long}");
-}
-
-#[test]
 fn the_string_limit_bounds_the_json_text_of_a_shared_value() {
     let program = doubled(16, "struct Root { r: Str }\nr = toJson({v})\n");
     let run = |string_bytes| {
@@ -225,28 +194,6 @@ fn the_record_of_many_contributions_lists_each_place_once_in_order() {
     assert_eq!(outcomes, [plain, plain, plain, default, default]);
     let starts: Vec<usize> = many.iter().map(|c| c.at.span.start).collect();
     assert!(starts[..3].is_sorted() && starts[3..].is_sorted());
-}
-
-#[test]
-fn a_part_that_only_one_value_repeats_is_compared_once() {
-    let program = |levels: usize| {
-        let mut types = vec!["Int".to_owned(), "List<Int>".to_owned()];
-        let mut source = "let w0 = 1\nlet w1: List<Int> = [1, 1]\n".to_owned();
-        for i in 2..=levels {
-            let ty = format!("List<List<{}>>", types[i - 2]);
-            let below = format!("[w{0}, w{0}]", i - 2);
-            writeln!(source, "let w{i}: {ty} = [{below}, {below}]").unwrap();
-            types.push(ty);
-        }
-        let last = levels - 1;
-        doubled(
-            0,
-            &format!("{source}struct Root {{ r: Bool }}\nr = w{levels} == [w{last}, w{last}]\n"),
-        )
-    };
-    let (_, short) = measured(|| eval(&program(4), 100_000).unwrap());
-    let (_, long) = measured(|| eval(&program(16), 100_000).unwrap());
-    assert!(long <= 6 * short, "{short} then {long}");
 }
 
 #[test]

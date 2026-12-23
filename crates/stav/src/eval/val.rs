@@ -7,7 +7,6 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -460,40 +459,20 @@ impl Val {
     /// Returns whether two values are structurally equal. Symbols and
     /// references compare by their text, not by where they were written.
     pub(crate) fn equals(&self, other: &Val) -> bool {
-        self.try_equals(other, &mut |a, b| Ok::<_, std::convert::Infallible>(a == b))
+        self.try_equals(other, &mut |_| Ok::<_, std::convert::Infallible>(()))
             .unwrap_or_else(|never| match never {})
     }
 
-    /// Compares byte payloads through the caller so an evaluation can charge
-    /// and cancel a comparison inside a collection.
+    /// Compares as [`Val::equals`] does, and calls `charge` with the steps of
+    /// each piece of work before doing it: one for a pair of parts, and one
+    /// for each 64 bytes of two byte sequences of one length.
     pub(crate) fn try_equals<E>(
         &self,
         other: &Val,
-        bytes_equal: &mut impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<bool, E> {
-        self.equals_in(
-            other,
-            &mut Comparison {
-                bytes_equal,
-                compared_bytes: 0,
-                equal: BTreeSet::new(),
-            },
-        )
-    }
-
-    fn equals_in<E, F>(&self, other: &Val, run: &mut Comparison<'_, F>) -> Result<bool, E>
-    where
-        F: FnMut(&[u8], &[u8]) -> Result<bool, E>,
-    {
-        let shared = self.shared_address().or(other.shared_address()).is_some();
-        let pair = self.address().zip(other.address()).filter(|_| shared);
-        if pair.is_some_and(|pair| run.equal.contains(&pair)) {
-            return Ok(true);
-        }
-        #[cfg(test)]
-        crate::work::count();
-        let compared_bytes = run.compared_bytes;
-        let equal = grow(|| {
+        charge(1)?;
+        grow(|| {
             Ok(match (self, other) {
                 (Val::None, Val::None) => true,
                 (Val::Bool(a), Val::Bool(b)) => a == b,
@@ -502,44 +481,47 @@ impl Val {
                 (Val::Float(a), Val::Float(b)) => a == b,
                 (Val::Str(a), Val::Str(b)) => a == b,
                 (Val::Bytes(a), Val::Bytes(b)) => {
-                    run.compared_bytes += 1;
-                    (run.bytes_equal)(a, b)?
+                    if a.len() != b.len() {
+                        return Ok(false);
+                    }
+                    for (x, y) in a.chunks(4096).zip(b.chunks(4096)) {
+                        charge((x.len() as u64).div_ceil(64))?;
+                        if x != y {
+                            return Ok(false);
+                        }
+                    }
+                    true
                 }
                 (Val::FnName(a), Val::FnName(b)) => a == b,
                 (Val::Path(a), Val::Path(b)) => a.root == b.root && a.rel == b.rel,
                 (Val::Symbol(a), Val::Symbol(b)) => a.ty == b.ty && a.text == b.text,
                 (Val::Ref(a), Val::Ref(b)) => a.target == b.target && a.label == b.label,
                 (Val::List(a), Val::List(b)) | (Val::Set(a), Val::Set(b)) => {
-                    all_equal(&a.items, &b.items, run)?
+                    all_equal(&a.items, &b.items, charge)?
                 }
                 (Val::Map(a), Val::Map(b)) => {
                     if a.entries.len() != b.entries.len() {
                         return Ok(false);
                     }
                     for ((k1, v1), (k2, v2)) in a.entries.iter().zip(&b.entries) {
-                        if !k1.equals_in(k2, run)? || !v1.equals_in(v2, run)? {
+                        if !k1.equals(k2) || !v1.try_equals(v2, charge)? {
                             return Ok(false);
                         }
                     }
                     true
                 }
                 (Val::Struct(a), Val::Struct(b)) => {
-                    a.decl == b.decl && all_equal(&a.fields, &b.fields, run)?
+                    a.decl == b.decl && all_equal(&a.fields, &b.fields, charge)?
                 }
                 (Val::Tag(_, d1, i1), Val::Tag(_, d2, i2)) => d1 == d2 && i1 == i2,
                 (Val::Variant(a), Val::Variant(b)) => {
-                    a.decl == b.decl && a.index == b.index && all_equal(&a.fields, &b.fields, run)?
+                    a.decl == b.decl
+                        && a.index == b.index
+                        && all_equal(&a.fields, &b.fields, charge)?
                 }
                 _ => false,
             })
-        })?;
-        if let Some(pair) = pair
-            && equal
-            && run.compared_bytes == compared_bytes
-        {
-            run.equal.insert(pair);
-        }
-        Ok(equal)
+        })
     }
 
     /// Returns whether the canonical JSON text of the value is longer than
@@ -776,27 +758,16 @@ impl Val {
     }
 }
 
-/// The state of one comparison for equality.
-struct Comparison<'f, F> {
-    bytes_equal: &'f mut F,
-    /// How many pairs of byte sequences were compared. Each costs steps, so
-    /// a pair of collections that holds one is compared at every place.
-    compared_bytes: u64,
-    /// The pairs of collections found equal of which one or both are shared.
-    /// Without them, values that share their parts take twice the work for
-    /// each level.
-    equal: BTreeSet<(usize, usize)>,
-}
-
-fn all_equal<E, F>(a: &[Val], b: &[Val], run: &mut Comparison<'_, F>) -> Result<bool, E>
-where
-    F: FnMut(&[u8], &[u8]) -> Result<bool, E>,
-{
+fn all_equal<E>(
+    a: &[Val],
+    b: &[Val],
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, E> {
     if a.len() != b.len() {
         return Ok(false);
     }
     for (x, y) in a.iter().zip(b) {
-        if !x.equals_in(y, run)? {
+        if !x.try_equals(y, charge)? {
             return Ok(false);
         }
     }

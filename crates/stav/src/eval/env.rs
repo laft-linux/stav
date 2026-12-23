@@ -156,18 +156,23 @@ enum Pair<'a> {
 }
 
 /// Returns a total order of environments that holds two of them equal
-/// exactly when they bind the same locals to equal values, and adds the
-/// number of steps it took to `work`.
+/// exactly when they bind the same locals to equal values, and takes the
+/// steps of the walk, one for each pair it finds, from `left`. The walk ends once none are left, and its
+/// result then means nothing.
 ///
 /// Values compare as [`Val::order`] compares them, functions by where they
 /// were created and by the environments they captured, and parts by their
 /// identities. Bindings that read `self` compare by their expression and
 /// environment. The walk keeps its own stack, because functions can
 /// capture functions to any depth.
-pub(crate) fn identity(a: &Env, b: &Env, work: &Cell<u64>) -> Ordering {
+pub(crate) fn identity(a: &Env, b: &Env, left: &Cell<u64>) -> Ordering {
     let mut stack = vec![Pair::Env(a, b)];
+    left.set(left.get().saturating_sub(1));
     while let Some(pair) = stack.pop() {
-        work.set(work.get().saturating_add(1));
+        if left.get() == 0 {
+            break;
+        }
+        let rest = stack.len();
         let found = match pair {
             Pair::Env(x, y) => match (&x.root, &y.root) {
                 (Some(x), Some(y)) => {
@@ -223,15 +228,15 @@ pub(crate) fn identity(a: &Env, b: &Env, work: &Cell<u64>) -> Ordering {
                 if Rc::ptr_eq(x, y) {
                     Ordering::Equal
                 } else {
-                    work.set(
-                        work.get()
-                            .saturating_add((x.len().min(y.len()) as u64).div_ceil(64)),
-                    );
+                    let steps = (x.len().min(y.len()) as u64).div_ceil(64);
+                    left.set(left.get().saturating_sub(steps));
                     x.cmp(y)
                 }
             }
             Pair::Val(x, y) => compare_val(x, y, &mut stack),
         };
+        let pushed = (stack.len() - rest) as u64;
+        left.set(left.get().saturating_sub(pushed));
         if found != Ordering::Equal {
             return found;
         }

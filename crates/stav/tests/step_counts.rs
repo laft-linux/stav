@@ -359,3 +359,84 @@ fn a_validation_stops_at_the_step_limit() {
     let errors = checked(&source).validate(&Limits::default()).unwrap_err();
     assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0611");
 }
+
+/// The ways in which two values are compared for equality.
+const COMPARISONS: [&str; 4] = [
+    "struct Root { r: Bool }\nr = v == {v}\n",
+    "struct Root { r: Bool }\nr = {v} == {v}\n",
+    "struct Root { r: Bool }\nr = [{v}] != [{v}]\n",
+    "struct Root { r: Bool }\nr = contains([{v}], {v})\n",
+];
+
+#[test]
+fn a_comparison_costs_a_step_for_each_part() {
+    let plain = "struct Root { r: Bool }\nr = len([{v}, {v}]) == 0\n";
+    for comparison in COMPARISONS {
+        assert_eq!(
+            steps(5, comparison) - steps(4, comparison),
+            steps(5, plain) - steps(4, plain) + parts(5) - parts(4),
+            "{comparison}"
+        );
+    }
+}
+
+#[test]
+fn a_comparison_stops_at_the_step_limit() {
+    for comparison in COMPARISONS {
+        assert_stops(comparison);
+    }
+}
+
+#[test]
+fn a_comparison_ends_at_the_first_difference() {
+    let program = |first: i64| {
+        checked(&format!(
+            "let a = [{first}, 1, 1, 1]\nstruct Root {{ r: Bool }}\nr = a == [2, 1, 1, 1]\n"
+        ))
+    };
+    assert_eq!(fewest(&program(2)), fewest(&program(1)) + 3);
+}
+
+#[test]
+fn a_part_that_captures_a_repeated_value_stops_at_the_step_limit() {
+    assert_stops(
+        "struct Root { l: List<Int> = [] }\nfn one(x: {T}) -> Part<Root> = part { l = [1] }\ninclude one({v})\ninclude one({v})\n",
+    );
+}
+
+#[test]
+fn a_merge_of_lists_or_sets_costs_a_step_for_each_part_it_reads() {
+    for (ty, value) in [("Set", "toSet(range(0, 100))"), ("List", "range(0, 100)")] {
+        let cost = |count: usize| {
+            let rest = "xs = s\n".repeat(count);
+            fewest(&checked(&format!(
+                "struct Root {{ xs: {ty}<Int> }}\nlet s = {value}\n{rest}"
+            )))
+        };
+        assert!(cost(5) - cost(4) > 100, "{ty}");
+    }
+}
+
+#[test]
+fn a_repeated_part_that_violates_its_type_does_so_at_each_place() {
+    let codes = |value: &str| {
+        let program = checked(&format!(
+            "type Pos = Int where 1..\nfn p(xs: List<Pos>) -> Bool = fail(\"p ran\")\nlet a = [0]\n\
+             struct Root {{ x: List<List<Int> where p> }}\nx = {value}\n"
+        ));
+        eval(&program, Limits::default().steps)
+    };
+    assert_eq!(codes("[a, a]"), Err(vec!["E0803", "E0803"]));
+    assert_eq!(codes("[a, a]"), codes("[[0], [0]]"));
+}
+
+#[test]
+fn a_check_that_builds_bytes_costs_the_same_for_a_repeated_part() {
+    let source = "fn p(s: Str) -> Bool = len(encodeUtf8(toJson(s))) > 0\n\
+                  let a = [\"some text\"]\nlet b = [\"some text\"]\n\
+                  struct Root { n: Int = 1 }\nlet x: List<List<Str where p>> = [a, SECOND]\n";
+    assert_eq!(
+        fewest(&checked(&source.replace("SECOND", "a"))),
+        fewest(&checked(&source.replace("SECOND", "b")))
+    );
+}
