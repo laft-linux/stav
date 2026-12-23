@@ -126,18 +126,19 @@ fn selected_fields_charge_only_the_visible_copies() {
     let plain = checked(&source.replace("Bytes", "Int"), |_| {});
     let packet = AttrPath::new(["packet"]);
     let inner = packet.join("blob");
-    // Building the root stores two fields. Its owned copy has three nodes.
-    for (paths, base, nodes) in [
-        (vec![AttrPath::root()], 32, 3),
-        (vec![packet.clone(), inner.clone()], 0, 1),
-        (vec![inner.clone(), inner], 0, 1),
-        (vec![AttrPath::new(["count"]), packet], 0, 2),
-        (vec![AttrPath::new(["count"])], 0, 1),
+    // Building the root stores two fields. Its owned copy has three parts.
+    // The default of `count` is a value that makes one contribution.
+    for (paths, base, nodes, contributions) in [
+        (vec![AttrPath::root()], 32, 3, 1),
+        (vec![packet.clone(), inner.clone()], 0, 1, 0),
+        (vec![inner.clone(), inner], 0, 1, 0),
+        (vec![AttrPath::new(["count"]), packet], 0, 2, 1),
+        (vec![AttrPath::new(["count"])], 0, 1, 1),
     ] {
         let select = |program: &Checked, budget| {
             program.eval_selected(&options(budget).limits, &HostValues::new(), &paths)
         };
-        let exact = base + PART * nodes;
+        let exact = base + PART * nodes + 768 * contributions;
         assert_eq!(
             select(&schema, exact).unwrap().value(),
             select(&plain, exact).unwrap().value()

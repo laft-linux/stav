@@ -223,12 +223,29 @@ fn a_value_that_loses_costs_a_step_for_each_part_it_splits_into() {
 }
 
 #[test]
-fn a_split_stops_at_the_step_limit_before_it_starts() {
-    for (rest, split) in SPLITS {
-        assert_stops(&format!("{rest}{split}"));
+fn a_split_counts_bytes_for_each_contribution_and_its_path() {
+    // The steps of the path of each value. That of a payload starts at the
+    // variant.
+    for ((rest, split), outside) in SPLITS.into_iter().zip([1, 2, 2, 1, 3]) {
+        let cost = |levels| bytes(levels, &format!("{rest}{split}")) - bytes(levels, rest);
+        let deepest = parts(5) - parts(4);
+        assert_eq!(
+            cost(5) - cost(4),
+            deepest * (768 + 24 * (outside + 5)),
+            "{split}"
+        );
     }
     for rest in MERGES {
+        bytes(5, rest);
+    }
+}
+
+#[test]
+fn a_split_stops_at_a_limit_before_it_starts() {
+    let splits = SPLITS.map(|(rest, split)| format!("{rest}{split}"));
+    for rest in splits.iter().map(String::as_str).chain(MERGES) {
         assert_stops(rest);
+        assert_stops_at_bytes(rest);
     }
 }
 

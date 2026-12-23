@@ -1162,9 +1162,9 @@ impl<'c> Eval<'c> {
     /// where the parts of the value were written, the contribution of
     /// each field or key is placed at the entry that wrote it.
     ///
-    /// Each part that this visits costs a step, charged before the first
-    /// contribution, because a value that others share can have far more
-    /// parts than were built.
+    /// Each part that this visits costs a step and each contribution its
+    /// bytes, charged before the first contribution, because a value that
+    /// others share can have far more parts than were built.
     pub(crate) fn decompose(
         &mut self,
         path: Vec<Seg>,
@@ -1173,54 +1173,62 @@ impl<'c> Eval<'c> {
         template: &Contrib,
         out: &mut Vec<Pending>,
     ) -> R<()> {
-        let parts = self.split_size(ty, &value, template.complete, &mut HashMap::new());
-        self.charge(parts, template.at())?;
+        let size = self.split_size(ty, &value, template.complete, &mut HashMap::new());
+        self.charge(size.parts, template.at())?;
+        self.hold(size.bytes(path.len()), template.at())?;
+        out.reserve(usize::try_from(size.contribs).unwrap_or(0));
         self.split(path, ty, value, template, out);
         Ok(())
     }
 
-    /// Returns the number of parts that [`Eval::split`] visits. `seen` holds
-    /// the number for each value that others share, by its address and type.
+    /// Returns the size of what [`Eval::split`] makes. `seen` holds the size
+    /// for each value that others share, by its address and type.
     fn split_size(
         &self,
         ty: TypeId,
         value: &Val,
         complete: bool,
-        seen: &mut HashMap<(usize, TypeId), u64>,
-    ) -> u64 {
+        seen: &mut HashMap<(usize, TypeId), SplitSize>,
+    ) -> SplitSize {
+        let mut size = SplitSize {
+            parts: 1,
+            contribs: 1,
+            paths: 0,
+        };
         if !matches!(value, Val::Struct(_) | Val::Map(_)) {
-            return 1;
+            return size;
         }
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let shared = value.shared_address().map(|address| (address, inner));
-        if let Some(&parts) = shared.and_then(|key| seen.get(&key)) {
-            return parts;
+        if let Some(&size) = shared.and_then(|key| seen.get(&key)) {
+            return size;
         }
         #[cfg(test)]
         crate::work::count();
-        let mut parts = 1u64;
         grow(|| match (value, types.get(inner)) {
             (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
                 let fields = types.structure(*s).fields.iter().zip(&v.fields);
                 for ((field, value), &set) in fields.zip(&v.set) {
-                    parts = parts.saturating_add(match complete || set {
-                        true => self.split_size(field.ty, value, complete, seen),
-                        false => 1,
-                    });
+                    if complete || set {
+                        size.add(0, self.split_size(field.ty, value, complete, seen));
+                    } else {
+                        size.parts = size.parts.saturating_add(1);
+                    }
                 }
             }
             (Val::Map(m), Type::Map(_, ty)) => {
-                for (_, value) in &m.entries {
-                    parts = parts.saturating_add(self.split_size(*ty, value, complete, seen));
+                for (key, value) in &m.entries {
+                    let key = self.size(key).text;
+                    size.add(key, self.split_size(*ty, value, complete, seen));
                 }
             }
             _ => {}
         });
         if let Some(key) = shared {
-            seen.insert(key, parts);
+            seen.insert(key, size);
         }
-        parts
+        size
     }
 
     /// Adds the contributions that [`Eval::decompose`] makes.
@@ -1896,6 +1904,46 @@ impl<'c> Eval<'c> {
         };
         self.decompose(Vec::new(), deferred.ty, value, &template, &mut out)?;
         Ok(out)
+    }
+}
+
+/// How large the contributions are that a value splits into.
+#[derive(Clone, Copy)]
+struct SplitSize {
+    /// The number of parts that the split visits.
+    parts: u64,
+    /// The number of contributions it makes.
+    contribs: u64,
+    /// The bytes of their paths below the path of the value.
+    paths: u64,
+}
+
+impl SplitSize {
+    /// The bytes that a contribution takes with its place in the merge,
+    /// beside its path. It took 450 to 900.
+    const CONTRIB: u64 = 768;
+
+    /// The bytes that a step of a path takes in each contribution.
+    const STEP: u64 = 24;
+
+    /// Adds the size of a part under a key of `key` bytes.
+    fn add(&mut self, key: u64, part: SplitSize) {
+        self.parts = self.parts.saturating_add(part.parts);
+        self.contribs = self.contribs.saturating_add(part.contribs);
+        self.paths = self
+            .paths
+            .saturating_add(key)
+            .saturating_add(part.paths)
+            .saturating_add(part.contribs.saturating_mul(Self::STEP));
+    }
+
+    /// Returns the bytes that `value_bytes` counts for the split of a value
+    /// whose path has `depth` steps.
+    fn bytes(self, depth: usize) -> u64 {
+        let outside = Self::STEP.saturating_mul(depth as u64);
+        self.contribs
+            .saturating_mul(Self::CONTRIB.saturating_add(outside))
+            .saturating_add(self.paths)
     }
 }
 

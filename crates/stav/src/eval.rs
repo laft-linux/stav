@@ -94,6 +94,10 @@ pub struct Limits {
     /// the bytes of its strings, byte sequences and keys. A part that the
     /// value repeats counts at each place.
     ///
+    /// A value that is contributed to an attribute splits into contributions
+    /// for its fields and map entries. Each counts 768 bytes, 24 for each
+    /// step of its path and the bytes of its key, also when it loses.
+    ///
     /// This bounds the memory that an evaluation can take. Crossing it is
     /// `E0612`.
     pub value_bytes: u64,
