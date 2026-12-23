@@ -308,9 +308,19 @@ impl Diagnostics {
 /// The bytes between two marks of the number of characters before them.
 const MARKED: usize = 256;
 
-/// A text with what finds a line and a column in it without counting from
-/// the start of a line, which can hold thousands of errors.
-struct Marks<'a> {
+/// A text with what finds the line and the column of an offset in it without
+/// counting from the start of the line, which can hold thousands of errors.
+/// [`Diagnostics`] finds the locations in its text this way, and a host that
+/// writes diagnostics in a form of its own can do the same.
+///
+/// # Examples
+///
+/// ```
+/// let marks = stav::Marks::new("a = 1\né = 2\n");
+/// assert_eq!(marks.line_column(8), (2, 2));
+/// ```
+#[derive(Debug, Clone)]
+pub struct Marks<'a> {
     text: &'a str,
     /// The byte offset at which each line starts.
     lines: Vec<usize>,
@@ -319,7 +329,8 @@ struct Marks<'a> {
 }
 
 impl<'a> Marks<'a> {
-    fn new(text: &'a str) -> Self {
+    /// Returns the marks of `text`, which it reads once.
+    pub fn new(text: &'a str) -> Self {
         let mut chars = vec![0];
         let mut before = 0;
         for chunk in text.as_bytes().as_chunks::<MARKED>().0 {
@@ -335,8 +346,9 @@ impl<'a> Marks<'a> {
     }
 
     /// Returns the one-based line and column of `offset`, counting columns
-    /// in characters.
-    fn line_column(&self, offset: usize) -> (usize, usize) {
+    /// in characters. An offset that is past the end or inside a character
+    /// has the position of the end.
+    pub fn line_column(&self, offset: usize) -> (usize, usize) {
         let offset = match self.text.is_char_boundary(offset) {
             true => offset,
             false => self.text.len(),

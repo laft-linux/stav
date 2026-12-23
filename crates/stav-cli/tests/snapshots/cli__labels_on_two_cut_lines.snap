@@ -1,0 +1,17 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error[E0306]: `twice` is declared more than once
+  ┌─ app.stav:3:401
+  │
+1 │ ...a36: Int, a37: Int, a38: Int, a39: Int, twice: Int, b0: Int, b1: Int, b2: Int, b3: In...
+  │                                            ----- first declared here
+2 │   y: Int,
+3 │ ...c36: Int, c37: Int, c38: Int, c39: Int, twice: Int }
+  │                                            ^^^^^
+  │
+  = help: rename or remove one of the declarations

@@ -215,6 +215,124 @@ fn check_writes_json_diagnostics_one_per_line() {
     assert_snapshot!(output);
 }
 
+/// Returns `n` elements of a list on one line, each followed by a space.
+fn ones(n: usize) -> String {
+    "1, ".repeat(n)
+}
+
+#[test]
+fn a_long_line_is_cut_around_each_error() {
+    let ones = ones(100);
+    let program =
+        format!("struct Root {{ r: List<Int> }}\nr = [first, {ones}middle, {ones}last]\n");
+    let output = run(
+        "long_line",
+        &[("app.stav", &program)],
+        &["check", "app.stav"],
+    );
+    assert_snapshot!(output);
+}
+
+#[test]
+fn a_line_is_cut_only_when_it_is_longer_than_one_span_keeps() {
+    let shown = |padding: usize| {
+        let line = format!("a = [x, {}1]", " ".repeat(padding));
+        let program = format!("struct Root {{ a: List<Int> }}\n{line}\n");
+        let output = run(
+            "line_length",
+            &[("app.stav", &program)],
+            &["check", "app.stav"],
+        );
+        (line.len(), output.contains(&line), output.contains("..."))
+    };
+    assert_eq!(shown(150), (160, true, false));
+    assert_eq!(shown(151), (161, false, true));
+}
+
+#[test]
+fn carets_stay_under_a_cut_line_with_tabs_and_wide_characters() {
+    let texts = "\"\u{4e16}\u{754c}\",\t".repeat(50);
+    let program = format!(
+        "struct Root {{ r: List<Str> }}\nr = [{texts}tab,\t\"\u{4e16}\", \"\u{e9}\", {texts}\"\"]\n"
+    );
+    let output = run(
+        "long_line_wide",
+        &[("app.stav", &program)],
+        &["check", "app.stav"],
+    );
+    assert_snapshot!(output);
+}
+
+#[test]
+fn a_long_span_shows_both_of_its_ends() {
+    let long = "abcdefghi ".repeat(30);
+    let one = format!("struct Root {{ n: Int }}\nn = \"{long}\"\n");
+    let output = run("long_span", &[("app.stav", &one)], &["check", "app.stav"]);
+    assert_snapshot!("a_long_span_on_one_line", output);
+
+    let ones = ones(100);
+    let several = format!(
+        "struct Root {{ r: List<Int> }}\nr = [{ones}[\n  {ones}\n  2,\n  3,\n  4,\n  5,\n{ones}1], {ones}1]\n"
+    );
+    let output = run(
+        "long_span_lines",
+        &[("app.stav", &several)],
+        &["check", "app.stav"],
+    );
+    assert_snapshot!("a_long_span_over_several_lines", output);
+}
+
+#[test]
+fn a_cut_line_shows_every_label() {
+    let fields = |name: &str| -> String { (0..40).map(|i| format!("{name}{i}: Int, ")).collect() };
+    let same = format!(
+        "struct Root {{ twice: Int, {}twice: Int, {}z: Int }}\n",
+        fields("a"),
+        fields("b"),
+    );
+    let output = run("two_labels", &[("app.stav", &same)], &["check", "app.stav"]);
+    assert_snapshot!("two_labels_on_a_cut_line", output);
+
+    let other = format!(
+        "struct Root {{ {}twice: Int, {}\n  y: Int,\n  z: Int, {}twice: Int }}\n",
+        fields("a"),
+        fields("b"),
+        fields("c"),
+    );
+    let output = run(
+        "two_label_lines",
+        &[("app.stav", &other)],
+        &["check", "app.stav"],
+    );
+    assert_snapshot!("labels_on_two_cut_lines", output);
+}
+
+#[test]
+fn many_errors_on_one_line_write_no_more_than_their_surroundings() {
+    let count = 2000;
+    let program = format!(
+        "struct Root {{ r: List<Int> }}\nr = [{}1]\n",
+        "\"\u{e9}\", ".repeat(count)
+    );
+    let files = [("app.stav", program.as_str())];
+    let human = run("many_errors", &files, &["check", "app.stav"]);
+    assert_eq!(human.matches("error[").count(), count);
+    assert!(human.len() < 500 * count, "{} bytes", human.len());
+    let json = run(
+        "many_errors_json",
+        &files,
+        &["check", "--message-format", "json", "app.stav"],
+    );
+    for i in 0..count {
+        let at = format!(
+            r#""start":{{"line":2,"col":{}}},"end":{{"line":2,"col":{}}}"#,
+            6 + 5 * i,
+            9 + 5 * i
+        );
+        assert!(json.contains(&at), "{at}");
+    }
+}
+
 #[test]
 fn color_is_used_only_when_asked() {
     let files = [("app.stav", UNKNOWN_NAMES)];

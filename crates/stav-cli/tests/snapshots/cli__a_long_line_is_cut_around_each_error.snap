@@ -1,0 +1,24 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error[E0302]: unknown name `first`
+  ┌─ app.stav:2:6
+  │
+2 │ r = [first, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,...
+  │      ^^^^^
+
+error[E0302]: unknown name `middle`
+  ┌─ app.stav:2:313
+  │
+2 │ ... 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, middle, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,...
+  │                                            ^^^^^^
+
+error[E0302]: unknown name `last`
+  ┌─ app.stav:2:621
+  │
+2 │ ... 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, last]
+  │                                            ^^^^

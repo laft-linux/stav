@@ -6,15 +6,18 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
-use std::ops::Range;
 use std::path::Path;
 
 use codespan_reporting::diagnostic as cs;
-use codespan_reporting::files::{self, Files, SimpleFile};
-use codespan_reporting::term::termcolor::{BufferWriter, ColorChoice, StandardStream};
+use codespan_reporting::files::{self, SimpleFile};
+use codespan_reporting::term::termcolor::{BufferWriter, ColorChoice, StandardStream, WriteColor};
 use codespan_reporting::term::{self, Config};
 use serde::Serialize;
-use stav::{Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Severity, Span};
+use stav::{
+    Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Marks, Severity, Span,
+};
+
+use crate::excerpt::Excerpts;
 
 /// The form diagnostics are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -222,12 +225,7 @@ impl Emitter {
             let note = cs::Diagnostic::new(cs::Severity::Note)
                 .with_message(format!("{}, {outcome}", contribution.priority.name()))
                 .with_labels(labels);
-            term::emit_to_write_style(&mut out, &Config::default(), &sources, &note).map_err(
-                |error| match error {
-                    files::Error::Io(error) => error,
-                    error => io::Error::other(error.to_string()),
-                },
-            )?;
+            render(&mut out, &sources, note)?;
         }
         Ok(())
     }
@@ -278,16 +276,11 @@ impl Emitter {
                 // is written in some hundred pieces.
                 let stream = BufferWriter::stderr(self.color);
                 let mut out = stream.buffer();
-                term::emit_to_write_style(
+                render(
                     &mut out,
-                    &Config::default(),
                     sources,
-                    &human(severity, sources, file, diagnostic),
-                )
-                .map_err(|error| match error {
-                    files::Error::Io(error) => error,
-                    error => io::Error::other(error.to_string()),
-                })?;
+                    human(severity, sources, file, diagnostic),
+                )?;
                 stream.print(&out)
             }
             MessageFormat::Json => {
@@ -300,11 +293,26 @@ impl Emitter {
     }
 }
 
+/// Writes `diagnostic` with the lines of `sources` that it points at.
+fn render(
+    out: &mut impl WriteColor,
+    sources: &Sources<'_>,
+    mut diagnostic: cs::Diagnostic<usize>,
+) -> io::Result<()> {
+    let config = Config::default();
+    let excerpts = Excerpts::cut(sources, &mut diagnostic.labels, &config);
+    term::emit_to_write_style(out, &config, &excerpts, &diagnostic).map_err(|error| match error {
+        files::Error::Io(error) => error,
+        error => io::Error::other(error.to_string()),
+    })
+}
+
 /// A file that diagnostics point into.
-struct Shown<'a> {
-    file: SimpleFile<&'a str, &'a str>,
+pub(crate) struct Shown<'a> {
+    pub(crate) file: SimpleFile<&'a str, &'a str>,
+    pub(crate) marks: Marks<'a>,
     /// The lines of the file on disk before the text.
-    lines_before: usize,
+    pub(crate) lines_before: usize,
     /// The name of the section of the host interface that the text is.
     section: Option<&'a str>,
 }
@@ -313,6 +321,7 @@ impl<'a> Shown<'a> {
     fn new(name: &'a str, text: &'a str) -> Self {
         Self {
             file: SimpleFile::new(name, text),
+            marks: Marks::new(text),
             lines_before: 0,
             section: None,
         }
@@ -322,7 +331,7 @@ impl<'a> Shown<'a> {
 /// The files that diagnostics point into, keyed by the index of their
 /// [`FileId`].
 #[derive(Default)]
-struct Sources<'a>(BTreeMap<usize, Shown<'a>>);
+pub(crate) struct Sources<'a>(pub(crate) BTreeMap<usize, Shown<'a>>);
 
 impl<'a> Sources<'a> {
     /// Returns the files that `diagnostics` and their labels point into.
@@ -355,9 +364,9 @@ impl<'a> Sources<'a> {
         let shown = match interface.zip(diagnostics.interface_section(file)) {
             None => Shown::new(name, text),
             Some((interface, section)) => Shown {
-                file: SimpleFile::new(&interface.path, text),
                 lines_before: interface.lines_before,
                 section: (section != InterfaceSection::Prelude).then_some(name),
+                ..Shown::new(&interface.path, text)
             },
         };
         self.0.insert(file.index(), shown);
@@ -382,46 +391,18 @@ impl<'a> Sources<'a> {
         }
     }
 
-    fn get(&self, id: usize) -> Result<&SimpleFile<&str, &str>, files::Error> {
-        let shown = self.0.get(&id).ok_or(files::Error::FileMissing)?;
-        Ok(&shown.file)
-    }
-
     /// Returns the one-based line and column of `offset`, counting columns
     /// in characters.
     fn position(&self, id: usize, offset: usize) -> Position {
-        self.location(id, offset)
-            .map_or(Position { line: 0, col: 0 }, |location| Position {
-                line: location.line_number,
-                col: location.column_number,
+        self.0
+            .get(&id)
+            .map_or(Position { line: 0, col: 0 }, |shown| {
+                let (line, col) = shown.marks.line_column(offset);
+                Position {
+                    line: shown.lines_before + line,
+                    col,
+                }
             })
-    }
-}
-
-impl<'a> Files<'a> for Sources<'a> {
-    type FileId = usize;
-    type Name = &'a str;
-    type Source = &'a str;
-
-    fn name(&'a self, id: usize) -> Result<&'a str, files::Error> {
-        Ok(self.get(id)?.name())
-    }
-
-    fn source(&'a self, id: usize) -> Result<&'a str, files::Error> {
-        Ok(self.get(id)?.source())
-    }
-
-    fn line_index(&'a self, id: usize, byte_index: usize) -> Result<usize, files::Error> {
-        self.get(id)?.line_index((), byte_index)
-    }
-
-    fn line_number(&'a self, id: usize, line_index: usize) -> Result<usize, files::Error> {
-        let before = self.0.get(&id).map_or(0, |shown| shown.lines_before);
-        Ok(before + line_index + 1)
-    }
-
-    fn line_range(&'a self, id: usize, line_index: usize) -> Result<Range<usize>, files::Error> {
-        self.get(id)?.line_range((), line_index)
     }
 }
 
@@ -517,7 +498,7 @@ fn json<'a>(
     diagnostic: &'a Diagnostic,
 ) -> JsonDiagnostic<'a> {
     let label = |file: usize, span: Span, message: String, primary: bool| JsonLabel {
-        file: sources.get(file).map_or("", |f| f.name()),
+        file: sources.0.get(&file).map_or("", |shown| shown.file.name()),
         start: sources.position(file, span.start),
         end: sources.position(file, span.end),
         message,

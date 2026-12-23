@@ -10,6 +10,7 @@
 
 mod cache;
 mod entry;
+mod excerpt;
 mod exchange;
 mod fetch;
 mod fix;
