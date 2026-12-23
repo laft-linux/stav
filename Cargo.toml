@@ -26,12 +26,13 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 libc = { version = "0.2.191", default-features = false }
 liblzma = { version = "0.4.9", default-features = false, features = ["static"] }
 insta = { version = "1.49.0", default-features = false }
-nix = { version = "0.29.0", default-features = false, features = ["fs"] }
+nix = { version = "0.31.4", default-features = false, features = ["fs"] }
 normpath = { version = "1.5.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
 regex-syntax = { version = "0.8.11", default-features = false, features = ["std", "unicode"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
+rustyline = { version = "18.0.1", default-features = false, features = ["buffer-redux", "with-file-history"] }
 rustls-pki-types = { version = "1.16.0", default-features = false }
 saphyr = { version = "0.3.3", default-features = false }
 saphyr-parser = { version = "0.3.3", default-features = false }

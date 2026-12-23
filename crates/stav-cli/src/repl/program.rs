@@ -263,6 +263,17 @@ impl<'a> Program<'a> {
         &self.source
     }
 
+    /// Returns where `offset` of the last text is in the program, and the name
+    /// that binds the text when it is an expression.
+    #[cfg(unix)]
+    pub(super) fn place(&self, offset: usize) -> Option<(usize, Option<&str>)> {
+        let last = self.texts.len() - 1;
+        let part = self.parts.iter().rev().find(|part| {
+            part.text == last && (part.span.start..=part.span.end).contains(&offset)
+        })?;
+        Some((part.at + offset - part.span.start, self.binding.as_deref()))
+    }
+
     /// Returns the name of the function that returns the value that the
     /// program asks for.
     pub(super) fn result(&self) -> Option<&str> {

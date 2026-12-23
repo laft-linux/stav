@@ -25,7 +25,7 @@ stav lsp [OPTIONS]
 |---|---|
 | `--message-format human` | Writes diagnostics as source excerpts with the spans underlined. This is the default. |
 | `--message-format json` | Writes each diagnostic as one JSON object on its own line, for programs to read. |
-| `--color auto` | Colors diagnostics when standard error is a terminal and `NO_COLOR` is unset or empty. This is the default. |
+| `--color auto` | Colors diagnostics when standard error is a terminal and `NO_COLOR` is unset or empty, except on a `dumb` terminal. This is the default. |
 | `--color always` | Always colors diagnostics, even when `NO_COLOR` is set. |
 | `--color never` | Never colors diagnostics. |
 | `--max-errors <N>` | Shows the first `N` errors of the human format, 20 by default. `0` shows all of them. |
@@ -560,9 +560,9 @@ stav> let origin = Point { x = 0, y = 0 }
   "y": 0
 }
 stav> fn scale(p: Point, n: Int) -> Point = p with {
-  ...   x = p.x * n
-  ...   y = p.y * n
-  ... }
+  x = p.x * n
+  y = p.y * n
+}
 stav> scale(origin, 3)
 {
   "x": 0,
@@ -575,7 +575,7 @@ A construct may take several lines. After each line, the parser decides whether 
 
 A complete line never waits for the next one. A file joins `true` and a next line `&& false`, but a session prints `true` and reports the second line. End the first line with the operator, or write parentheses around the expression.
 
-The session is a file in the root directory that exists only in memory, and every other file is read from disk, so `import` works as it does for `stav check`, standard modules come from `--std`, and the `stav.pkg.stav` of the root directory enables its packages. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
+The session is a file in the root directory that exists only in memory, and every other file is read from disk, so `import` works as it does for `stav check`, also after other declarations, standard modules come from `--std`, and the `stav.pkg.stav` of the root directory enables its packages. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
 
 An error shows the text that you typed under the name `<repl>`, with the line and the column in that text. An error in a file that `:load` read shows that file:
 
@@ -603,6 +603,7 @@ error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
 | `-o toml`, `-o yaml` | Prints the other formats, as `stav eval` does. |
 | `--fuel <STEPS>` | Sets the number of evaluation steps each construct gets. |
 | `--memory <BYTES>` | Sets the total size in bytes of the values each construct builds. |
+| `--no-history` | Keeps the history of a terminal in memory only. |
 | `--profile <NAME>` | The profile the session is checked under. The default is `script`, which allows recursion between named functions. |
 | `--root-dir <DIR>` | The directory that imports and includes cannot leave. The default is the current directory. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
@@ -620,7 +621,22 @@ An expression is checked as a top-level binding of the session, so its type is i
 
 The session is a library, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or bind the new value to another name.
 
-When standard input and standard output are a terminal, the command writes a banner, a `stav> ` prompt, and `  ... ` before each further line of a construct. Otherwise it writes none of them, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error. Lines may end in CRLF. Input that is not UTF-8 is reported, and the session goes on.
+When standard input and standard output are a terminal, the command writes a banner and a `stav> ` prompt. Otherwise it writes neither, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error. Lines may end in CRLF, and a byte order mark at the start is ignored. Input that is not UTF-8 is reported, and the session goes on.
+
+On a terminal, the lines of a construct can be edited together until it is complete:
+
+| Key | Meaning |
+|---|---|
+| Enter | Runs a complete construct, and otherwise adds a line. A second Enter ends an unfinished construct. |
+| Up, Down | Moves between the lines of a construct, and past them to an earlier or later construct. |
+| Ctrl+R | Searches the earlier constructs for the text that follows. |
+| Tab | Completes a name, a field or a command, or lists what fits. |
+| Ctrl+C | Drops the construct and keeps the session. While a construct runs, it ends the command. |
+| Ctrl+D | Ends the session when nothing is typed. |
+
+Pasted lines are read like typed ones and run at the next Enter. The last 1 000 constructs are kept in `stav/repl_history` under `$XDG_STATE_HOME`, or under `~/.local/state` when that variable is not set. Only you can read the file, sessions that run at the same time share it, and a construct that starts with a space is left out. When the file cannot be used, the session warns and keeps the history in memory.
+
+The editor is off when `TERM` is unset or `dumb`, and on systems other than Unix. The command then reads plain lines and writes `  ... ` before each further line of a construct.
 
 The exit status is 0 when every construct succeeded and 1 when any was reported, including a `:load` of a file that cannot be read. It is 3 when the root directory cannot be read, which ends the command. `stav repl` has no host, so it has no host function and no capability, and a program that needs one uses the request model instead: see [requests as data](/guide/effects).
 

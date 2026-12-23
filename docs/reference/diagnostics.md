@@ -231,7 +231,7 @@ struct Root { port: Int = 80 }
 
 ## Colors
 
-Diagnostics for people are colored when standard error is a terminal and the `NO_COLOR` environment variable is unset or empty. `--color always` colors them even when `NO_COLOR` is set or the output is redirected, and `--color never` turns colors off. JSON output is never colored.
+Diagnostics for people are colored when standard error is a terminal and the `NO_COLOR` environment variable is unset or empty, except when `TERM` is `dumb`. `--color always` colors them even when `NO_COLOR` is set or the output is redirected, and `--color never` turns colors off. JSON output is never colored.
 
 ## Exit status
 

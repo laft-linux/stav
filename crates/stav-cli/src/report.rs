@@ -39,7 +39,8 @@ pub(crate) enum MessageFormat {
 /// When diagnostics for people are colored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Color {
-    /// When the stream is a terminal and `NO_COLOR` is unset or empty.
+    /// When the stream is a terminal, `NO_COLOR` is unset or empty, and
+    /// `TERM` is not `dumb`.
     Auto,
     /// Always, even when `NO_COLOR` is set.
     Always,
@@ -82,11 +83,14 @@ impl Emitter {
     /// Returns an emitter that writes in `format`, colored as `color` asks,
     /// and shows people the first `max_errors` errors, or all of them for 0.
     pub(crate) fn new(format: MessageFormat, color: Color, max_errors: usize) -> Self {
-        let no_color = || std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        let wanted = || {
+            std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+                && std::env::var_os("TERM").is_none_or(|value| value != "dumb")
+        };
         let choice = |terminal: bool| match color {
             Color::Always => ColorChoice::Always,
             Color::Never => ColorChoice::Never,
-            Color::Auto if terminal && no_color() => ColorChoice::Always,
+            Color::Auto if terminal && wanted() => ColorChoice::Always,
             Color::Auto => ColorChoice::Never,
         };
         Self {

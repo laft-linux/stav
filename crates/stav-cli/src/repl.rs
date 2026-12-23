@@ -7,6 +7,8 @@
 //! the binding as `Data` gives its value. [`Program`] composes the text and
 //! moves every diagnostic back to the text that the user knows.
 
+#[cfg(unix)]
+mod edit;
 mod input;
 mod program;
 
@@ -57,9 +59,14 @@ pub(crate) struct ReplArgs {
     /// The total size in bytes of the values each construct builds.
     #[arg(long, value_name = "BYTES", default_value_t = Limits::default().value_bytes)]
     pub(crate) memory: u64,
+    /// Keeps the history of what is typed on a terminal in memory only,
+    /// instead of in the state directory of the user.
+    #[arg(long)]
+    pub(crate) no_history: bool,
 }
 
 /// Runs the session, reading one construct after another from standard input.
+/// On a terminal that can move its cursor, the lines can be edited.
 ///
 /// # Errors
 ///
@@ -97,6 +104,10 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
             io::stdout().lock(),
             "stav repl, one construct at a time, :help lists the commands"
         )?;
+        #[cfg(unix)]
+        if edit::is_possible() {
+            return edit::run(session, !args.no_history, emitter);
+        }
     }
     let mut reader = Reader::new(io::stdin().lock());
     let prompt = |further| {
@@ -117,11 +128,7 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
     if interactive {
         writeln!(io::stdout().lock())?;
     }
-    Ok(if session.failed {
-        Status::Failure
-    } else {
-        Status::Success
-    })
+    Ok(session.status())
 }
 
 /// Why a program has no result.
@@ -172,6 +179,15 @@ struct Session {
 }
 
 impl Session {
+    /// Returns how the session ended.
+    fn status(&self) -> Status {
+        if self.failed {
+            Status::Failure
+        } else {
+            Status::Success
+        }
+    }
+
     /// Runs one input.
     fn run(&mut self, input: Input, emitter: &Emitter) -> io::Result<Flow> {
         match input {
@@ -339,6 +355,17 @@ impl Session {
         program: &Program<'_>,
         emitter: &Emitter,
     ) -> io::Result<Result<Box<Checked>, Failure>> {
+        let (host, mut root) = self.host_and_root(program);
+        if !enable_packages(&mut root, &self.dir, &Asked::default(), emitter)? {
+            return Ok(Err(Failure::Reported));
+        }
+        Ok(stav::check(&host, &root)
+            .map(Box::new)
+            .map_err(Failure::Wrong))
+    }
+
+    /// Returns the host that serves `program`, and its root without packages.
+    fn host_and_root(&self, program: &Program<'_>) -> (Host, RootSpec) {
         let host = Host::new(SessionLoader {
             dir: self.dir.clone(),
             source: program.source().to_owned(),
@@ -354,12 +381,7 @@ impl Session {
         let mut root = RootSpec::library(vec![entry.clone()], vec![ImportRoot::new(&self.dir)]);
         root.entry_display_paths.insert(entry, SESSION.into());
         root.profile = self.profile.into();
-        if !enable_packages(&mut root, &self.dir, &Asked::default(), emitter)? {
-            return Ok(Err(Failure::Reported));
-        }
-        Ok(stav::check(&host, &root)
-            .map(Box::new)
-            .map_err(Failure::Wrong))
+        (host, root)
     }
 
     /// Evaluates every binding of `program`, and returns the value that it

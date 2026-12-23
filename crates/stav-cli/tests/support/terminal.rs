@@ -1,7 +1,7 @@
 //! Runs `stav` on a pseudoterminal and waits for what it writes.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -10,24 +10,27 @@ use std::time::{Duration, Instant};
 
 use nix::pty::openpty;
 use nix::sys::signal::{Signal, kill};
+use nix::sys::termios::{Termios, tcgetattr};
 use nix::unistd::Pid;
 
 /// How long a test waits for an output, which only a failure reaches.
-const LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const LIMIT: Duration = Duration::from_secs(120);
 
 /// A running command and what it wrote to its terminal.
 pub(crate) struct Terminal {
     child: Child,
+    master: File,
     output: Receiver<Vec<u8>>,
     unread: String,
 }
 
 impl Terminal {
-    /// Starts `stav` in `dir` with `args`, with standard output and standard
-    /// error on a new terminal, after `setup` changed the command.
+    /// Starts `stav` in `dir` with `args`, with its standard streams on a new
+    /// terminal, after `setup` changed the command.
     pub(crate) fn start(dir: &Path, args: &[&str], setup: impl FnOnce(&mut Command)) -> Self {
         let pty = openpty(None, None).expect("a pseudoterminal opens");
-        let errors = pty.slave.try_clone().expect("the terminal can be shared");
+        let share = || pty.slave.try_clone().expect("the terminal can be shared");
+        let (input, errors) = (share(), share());
         let mut command = Command::new(env!("CARGO_BIN_EXE_stav"));
         command
             .args(args)
@@ -35,15 +38,18 @@ impl Terminal {
             .env("HOME", dir.join("home"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .stdin(input)
             .stdout(pty.slave)
             .stderr(errors);
         setup(&mut command);
         let child = command.spawn().expect("the stav binary starts");
         let (send, output) = mpsc::channel();
-        let mut master = File::from(pty.master);
+        let master = File::from(pty.master);
+        let mut reader = master.try_clone().expect("the terminal can be shared");
         thread::spawn(move || {
             let mut block = [0; 4096];
-            while let Ok(len @ 1..) = master.read(&mut block) {
+            while let Ok(len @ 1..) = reader.read(&mut block) {
                 if send.send(block[..len].to_vec()).is_err() {
                     break;
                 }
@@ -51,6 +57,7 @@ impl Terminal {
         });
         Self {
             child,
+            master,
             output,
             unread: String::new(),
         }
@@ -72,6 +79,20 @@ impl Terminal {
         }
     }
 
+    /// Types `text` on the terminal.
+    #[allow(dead_code, reason = "a command that only prints reads no keys")]
+    pub(crate) fn send(&mut self, text: &str) {
+        self.master
+            .write_all(text.as_bytes())
+            .expect("the terminal takes input");
+    }
+
+    /// Returns the mode that the terminal is in.
+    #[allow(dead_code, reason = "a command that only prints keeps the mode")]
+    pub(crate) fn mode(&self) -> Termios {
+        tcgetattr(&self.master).expect("the terminal has a mode")
+    }
+
     /// Sends `signal` to the command.
     pub(crate) fn signal(&self, signal: Signal) {
         let pid = i32::try_from(self.child.id()).expect("a process ID fits");
@@ -83,7 +104,7 @@ impl Terminal {
     ///
     /// A command ignores a signal that the test run was started to ignore,
     /// and then this fails.
-    pub(crate) fn finish(mut self) -> (ExitStatus, String) {
+    pub(crate) fn finish(&mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + LIMIT;
         loop {
             match self.read(deadline) {

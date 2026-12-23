@@ -32,11 +32,27 @@ pub(super) enum Input {
     Invalid(usize, usize),
 }
 
+#[cfg(unix)]
+impl Input {
+    /// Returns the lines that the user typed, unless they are not UTF-8.
+    pub(super) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Command(text)
+            | Self::Type(text, _)
+            | Self::Declaration(text)
+            | Self::Expression(text) => Some(text),
+            Self::Invalid(..) => None,
+        }
+    }
+}
+
 /// Reads inputs from a stream of lines.
 pub(super) struct Reader<R> {
     lines: BufReader<R>,
     /// Whether nothing is read yet, so that a byte order mark may come.
     at_start: bool,
+    /// Whether the stream ended inside the last input.
+    cut_off: bool,
 }
 
 impl<R: Read> Reader<R> {
@@ -45,7 +61,14 @@ impl<R: Read> Reader<R> {
         Self {
             lines: BufReader::with_capacity(MAX_SOURCE_LEN, stream),
             at_start: true,
+            cut_off: false,
         }
+    }
+
+    /// Returns whether the stream ended before the last input was finished.
+    #[cfg(unix)]
+    pub(super) fn cut_off(&self) -> bool {
+        self.cut_off
     }
 
     /// Returns the next input, or `None` at the end of the stream. `prompt`
@@ -74,6 +97,7 @@ impl<R: Read> Reader<R> {
                 if text.is_empty() {
                     return Ok(None);
                 }
+                self.cut_off = true;
                 break;
             }
             if std::mem::take(&mut self.at_start) && line.starts_with(BYTE_ORDER_MARK) {
@@ -197,7 +221,7 @@ fn source_of(text: &str) -> Option<(Cow<'_, str>, usize)> {
 }
 
 /// Returns whether `text` is a declaration rather than an expression.
-fn is_declaration(text: &str) -> bool {
+pub(super) fn is_declaration(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or("");
     DECLARATIONS.contains(&first)
 }

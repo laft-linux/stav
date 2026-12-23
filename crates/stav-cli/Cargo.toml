@@ -24,7 +24,7 @@ clap.workspace = true
 codespan-reporting.workspace = true
 flate2.workspace = true
 liblzma.workspace = true
-nix.workspace = true
+nix = { workspace = true, features = ["signal", "term"] }
 saphyr-parser.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -37,9 +37,11 @@ toml_parser.workspace = true
 unicode-width.workspace = true
 ureq.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustyline.workspace = true
+
 [dev-dependencies]
 stav-caps = { workspace = true, features = ["test-support"] }
 blake3.workspace = true
-nix = { workspace = true, features = ["signal", "term"] }
 insta.workspace = true
 proptest.workspace = true

@@ -39,6 +39,7 @@ pub(crate) fn stav_bytes(dir: &Path, args: &[&str], stdin: &[u8]) -> String {
         .env("HOME", dir.join("home"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_DATA_DIRS", dir.join("system"))
         .env_remove("NO_COLOR")
         .stdin(Stdio::piped())
