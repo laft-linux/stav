@@ -72,6 +72,8 @@ A file of more than 4 MiB is refused. `--max-source-size <SIZE>` sets another li
 
 With `--check`, nothing is changed. The command prints the name of every file whose layout would change, `<stdin>` for standard input, and exits with status 1 if there is any. A file with syntax errors is not formatted. Its errors are reported and the command exits with status 1.
 
+A file that starts with a byte order mark or ends its lines with CRLF is refused by every other command. `stav fmt` repairs it: it removes the mark, writes LF line endings and then formats the file. A carriage return that does not end a line stays an error, and a file with any other error is left as it is.
+
 Given this file:
 
 <!-- file: server.stav -->

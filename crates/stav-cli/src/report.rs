@@ -15,11 +15,16 @@ use codespan_reporting::files::{self, SimpleFile};
 use codespan_reporting::term::termcolor::{BufferWriter, ColorChoice, StandardStream, WriteColor};
 use codespan_reporting::term::{self, Config};
 use serde::Serialize;
+use stav::packages::in_package_cache;
 use stav::{
     Contribution, Diagnostic, Diagnostics, FileId, InterfaceSection, Marks, Severity, Span,
 };
 
+use crate::cache::Cache;
+use crate::entry::STDIN_NAME;
 use crate::excerpt::Excerpts;
+use crate::fmt;
+use crate::source::read_regular_file;
 
 /// The form diagnostics are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -312,6 +317,8 @@ impl Emitter {
             }
         }
         let file = file.filter(|file| sources.0.contains_key(file));
+        let repaired = file.and_then(|file| repair_help(sources.0.get(&file)?, diagnostic));
+        let diagnostic = repaired.as_ref().unwrap_or(diagnostic);
         match self.format {
             MessageFormat::Human => {
                 // Standard error has no buffer of its own, and a diagnostic
@@ -333,6 +340,26 @@ impl Emitter {
             }
         }
     }
+}
+
+/// Returns `diagnostic` with a help that names `stav fmt`, when it is about
+/// a byte order mark or the line ends of `shown` and `stav fmt` repairs them.
+fn repair_help(shown: &Shown<'_>, diagnostic: &Diagnostic) -> Option<Diagnostic> {
+    let help = match diagnostic.code {
+        "E0101" => "run `stav fmt`, which removes the byte order mark",
+        "E0114" => "run `stav fmt`, which writes LF line endings",
+        _ => return None,
+    };
+    let (name, text) = (*shown.file.name(), *shown.file.source());
+    let selectable = name == STDIN_NAME || {
+        // A section of a host interface and the text of a session are not
+        // what the disk holds, and a downloaded package must not change.
+        let path = Path::new(name);
+        let same = |source: String| source == text;
+        read_regular_file(path, text.len()).is_ok_and(same)
+            && !Cache::discover().is_ok_and(|cache| in_package_cache(path, &cache.pkgs()))
+    };
+    (selectable && fmt::repairs(text)).then(|| diagnostic.clone().with_help(help))
 }
 
 /// Writes `diagnostic` with the lines of `sources` that it points at.

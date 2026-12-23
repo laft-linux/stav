@@ -1,0 +1,12 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: "stav(&dir, &args, \"\")"
+---
+status: 1
+--- stdout
+--- stderr
+{"code":"E0731","severity":"error","message":"this release of Stav reads only edition 1, not edition 99","labels":[{"file":"edition.stav","start":{"line":1,"col":13},"end":{"line":1,"col":15},"message":"","primary":true}],"notes":[],"help":"a newer release of Stav reads newer editions"}
+{"code":"E0114","severity":"error","message":"carriage return is not allowed","labels":[{"file":"return.stav","start":{"line":2,"col":4},"end":{"line":2,"col":5},"message":"","primary":true}],"notes":[],"help":"save the file with LF line endings"}
+{"code":"E0210","severity":"error","message":"expected an expression, found `)`","labels":[{"file":"syntax.stav","start":{"line":2,"col":3},"end":{"line":2,"col":4},"message":"","primary":true}],"notes":[],"help":null}
+{"code":"E0108","severity":"error","message":"unterminated string","labels":[{"file":"syntax.stav","start":{"line":3,"col":5},"end":{"line":3,"col":6},"message":"","primary":true}],"notes":[],"help":"close the string with `\"` before the end of the line"}
+{"code":"E0114","severity":"error","message":"carriage return is not allowed","labels":[{"file":"twice.stav","start":{"line":1,"col":4},"end":{"line":1,"col":5},"message":"","primary":true}],"notes":[],"help":"save the file with LF line endings"}

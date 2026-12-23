@@ -1,0 +1,22 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: "stav(&dir, &[\"check\", \"good.stav\"], \"\")"
+---
+status: 1
+--- stdout
+--- stderr
+error[E0101]: byte order mark is not allowed
+  ┌─ good.stav:1:1
+  │
+1 │ ﻿struct Root { a: Int }
+  │ 
+  │
+  = help: run `stav fmt`, which removes the byte order mark
+
+error[E0114]: carriage return is not allowed
+  ┌─ good.stav:1:24
+  │
+1 │ ﻿struct Root { a: Int }
+  │                       ^
+  │
+  = help: run `stav fmt`, which writes LF line endings

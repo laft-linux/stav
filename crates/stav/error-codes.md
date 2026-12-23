@@ -170,7 +170,7 @@ These are reported while a file is split into tokens. A file with a lexical erro
 
 The file is not valid UTF-8, or it starts with a byte order mark. Stav source files are UTF-8 without a byte order mark.
 
-To fix it, save the file as UTF-8 without a byte order mark.
+To fix it, save the file as UTF-8 without a byte order mark. `stav fmt` removes the mark from a file without other errors.
 
 ### E0102
 
@@ -453,7 +453,7 @@ Remove the character or replace it as the help suggests.
 
 The file contains a carriage return. Stav files end their lines with a line feed only, so a carriage return is an error anywhere, even inside a string.
 
-Save the file with LF line endings.
+Save the file with LF line endings. `stav fmt` writes them for a file that ends its lines with CRLF and has no other errors.
 
 ### E0115
 

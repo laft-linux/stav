@@ -154,6 +154,85 @@ fn fmt_keeps_the_edition_directive_and_refuses_unread_editions() {
 }
 
 #[test]
+fn fmt_repairs_line_ends_and_the_byte_order_mark() {
+    let plain = "struct Root {\n  a: Str\n}\n\n# Raw.\na=r\"\"\"\n  x\\\n\n  y\n  \"\"\"\n";
+    for directive in ["", "#! edition 1\n"] {
+        let twin = format!("{directive}{plain}");
+        let crlf = twin.replace('\n', "\r\n");
+        let files = [
+            ("lf.stav", twin.clone()),
+            ("crlf.stav", crlf.clone()),
+            ("mark.stav", format!("\u{feff}{twin}")),
+            ("both.stav", format!("\u{feff}{crlf}")),
+        ];
+        let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
+        let dir = fixture("fmt_repairs", &files);
+        let formatted = stav(&dir, &["fmt", "-"], &twin);
+        assert!(formatted.starts_with("status: 0\n"), "{formatted}");
+        for (_, text) in &files {
+            assert_eq!(stav(&dir, &["fmt", "-"], text), formatted);
+        }
+        let listed = stav(&dir, &["fmt", "--check", "."], "");
+        assert_eq!(
+            listed,
+            "status: 1\n--- stdout\n./both.stav\n./crlf.stav\n./lf.stav\n./mark.stav\n--- stderr\n"
+        );
+        assert!(stav(&dir, &["fmt", "."], "").starts_with("status: 0\n"));
+        let expected = fs::read(dir.join("lf.stav")).unwrap();
+        assert!(!expected.contains(&b'\r'));
+        for (name, _) in &files {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), expected, "{name}");
+        }
+    }
+    // Only the line ends are wrong, so nothing but the repair changes the file.
+    let dir = fixture("fmt_repairs_only", &[("a.stav", "a = 1\r\n")]);
+    assert!(stav(&dir, &["fmt", "--check", "a.stav"], "").contains("a.stav\n"));
+    assert!(stav(&dir, &["fmt", "--check", "-"], "a = 1\r\n").contains("<stdin>\n"));
+}
+
+#[test]
+fn fmt_keeps_a_file_that_a_repair_leaves_with_errors() {
+    let files = [
+        ("edition.stav", "\u{feff}#! edition 99\r\na=1\r\n"),
+        ("return.stav", "a=1\r\nb=2\rc=3\r\n"),
+        ("syntax.stav", "\u{feff}a=1\r\nb=)\r\nc = \"d\r\n"),
+        ("twice.stav", "a=1\r\r\n"),
+        ("good.stav", "a=1\r\n"),
+    ];
+    let dir = fixture("fmt_keeps_a_file_that_a_repair_leaves", &files);
+    let names = files.map(|(name, _)| name);
+    let args = [&["fmt", "--message-format", "json"], &names[..]].concat();
+    assert_snapshot!(stav(&dir, &args, ""));
+    for (name, text) in &files[..4] {
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), *text);
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("good.stav")).unwrap(),
+        "a = 1\n"
+    );
+}
+
+#[test]
+fn a_refused_line_end_or_byte_order_mark_names_fmt_when_it_repairs_the_file() {
+    let good = "\u{feff}struct Root { a: Int }\r\na = 1\r\n";
+    let bad = "\u{feff}struct Root { a: Int }\r\na = )\r\n";
+    let dir = fixture("fmt_help", &[("good.stav", good), ("bad.stav", bad)]);
+    assert_snapshot!(stav(&dir, &["check", "good.stav"], ""));
+    assert_eq!(
+        stav(&dir, &["eval", "-"], good)
+            .matches("run `stav fmt`")
+            .count(),
+        2
+    );
+    let output = stav(&dir, &["check", "bad.stav"], "");
+    assert!(
+        output.contains("E0101") && output.contains("E0114"),
+        "{output}"
+    );
+    assert!(!output.contains("stav fmt"), "{output}");
+}
+
+#[test]
 fn fmt_missing_file_is_an_io_error() {
     let output = run(
         "fmt_missing_file_is_an_io_error",
