@@ -103,7 +103,10 @@ impl<'c> Eval<'c> {
                 Meaning::Struct(s) => self.struct_value(cx, *s, lit.entries().collect(), at, None),
                 _ => Err(self.bug(cx.file, at.span, "a struct literal has no struct")),
             },
-            Expr::With(with) => self.with_value(cx, with, at),
+            Expr::With(with) => match meaning {
+                Meaning::Struct(s) => self.with_value(cx, *s, with, at),
+                _ => Err(self.bug(cx.file, at.span, "a record update has no struct type")),
+            },
             Expr::Paren(paren) => match paren.expr() {
                 Some(inner) => self.expr(cx, inner),
                 None => Err(self.bug(cx.file, at.span, "parentheses are empty")),

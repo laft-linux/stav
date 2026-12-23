@@ -765,10 +765,13 @@ impl<'c> Eval<'c> {
     }
 
     /// Evaluates `base with { field = value }`: a copy of the struct value
-    /// with the named fields replaced, and the same type and set flags.
+    /// with the named fields replaced, and the same set flags. `id` is the
+    /// type that `base` has in the program, which the new values must
+    /// satisfy. The value may have been built for another one.
     pub(crate) fn with_value(
         &mut self,
         cx: &Cx<'_>,
+        id: StructId,
         with: ast::WithExpr<'c>,
         at: SourceSpan,
     ) -> R<Val> {
@@ -785,9 +788,9 @@ impl<'c> Eval<'c> {
             }
             _ => return Err(self.bug(cx.file, at.span, "a record update has no struct")),
         };
-        let id = base.id;
         let mut values = base.fields.clone();
         let mut set = base.set.clone();
+        let mut replaced = vec![false; values.len()];
         for entry in fields.entries() {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 continue;
@@ -806,7 +809,24 @@ impl<'c> Eval<'c> {
             self.refine(ty, &value, value_at)?;
             values[index] = value;
             set[index] = true;
+            replaced[index] = true;
         }
+        let types = &self.c.types;
+        let (new, old) = (
+            &types.structure(id).fields,
+            &types.structure(base.id).fields,
+        );
+        let mut fields = replaced.iter().zip(new.iter().zip(old));
+        let id = if fields.all(|(&replaced, (new, old))| !replaced || new.ty == old.ty) {
+            base.id
+        } else {
+            for (i, (new, old)) in new.iter().zip(old).enumerate() {
+                if !replaced[i] && set[i] {
+                    self.refine_beyond(new.ty, old.ty, &values[i], at)?;
+                }
+            }
+            id
+        };
         let fields: Vec<Field> = values.into_iter().map(Field::Ready).collect();
         let values = self.checked_fields(id, fields, &set, at)?;
         self.new_struct_set(id, values, set, at)

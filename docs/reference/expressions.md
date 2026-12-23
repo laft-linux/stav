@@ -492,7 +492,7 @@ fn web(name: Str) -> Part<Root> = part {
 
 ## Record update
 
-`value with { field = value }` copies a struct value and replaces the named fields. It replaces values and never merges them: a list field becomes exactly the list written, whatever the base held. The value must be a struct, and every name must be a field of it, with a suggestion when one is misspelt. A space separates `with` from the `{`, because the lexer otherwise reads `with{...}` as a symbol word with an option-constraint group. Inside the braces, a bare name sets the field of that name to the value of the name, as in a struct literal.
+`value with { field = value }` copies a struct value and replaces the named fields. It replaces values and never merges them: a list field becomes exactly the list written, whatever the base held. The new values must satisfy the refinements of the type that the base has in the program. The value must be a struct, and every name must be a field of it, with a suggestion when one is misspelt. A space separates `with` from the `{`, because the lexer otherwise reads `with{...}` as a symbol word with an option-constraint group. Inside the braces, a bare name sets the field of that name to the value of the name, as in a struct literal.
 
 <!-- file: record-update.stav -->
 

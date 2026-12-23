@@ -507,3 +507,26 @@ fn overlapping_selections_check_an_attribute_once() {
     };
     assert_eq!(fewest(&all), fewest(&all[1..2]));
 }
+
+#[test]
+fn a_record_update_is_checked_for_the_type_of_the_value_it_updates() {
+    let kept = "let a: Box<Int> = Box { v = 1 }\nlet b: Box<Pos> = a\n";
+    assert_eq!(
+        errors(&format!("{kept}let c = b with {{ v = 0 }}")),
+        ["E0803"]
+    );
+    for source in [
+        "let c = b with { v = 2 }",
+        "let c = a with { v = 0 }",
+        "let p: Box<Pos> = Box { v = 1 }\nlet w: Box<Int> = p\nlet c = w with { v = 0 }",
+        "fn same<T>(b: Box<T>) -> Box<T> = b with { v = b.v }\nlet c: Box<Pos> = same(b)",
+    ] {
+        assert!(errors(&format!("{kept}{source}")).is_empty(), "{source}");
+    }
+    let widened = "let p: Box<Pos> = Box { v = 1 }\nlet w: Box<Int> = p\n\
+                   let c: Box<Pos> = w with { v = 0 }";
+    assert_eq!(errors(widened), ["E0803"]);
+    let pair = "let p: Two<Int, Int> = Two { a = 0, b = 1 }\n\
+                let q: Two<Int, Pos> = p\nlet r = q with { a = 5 }\n";
+    assert!(errors(&format!("{pair}let s: Two<Pos, Pos> = r")).is_empty());
+}
