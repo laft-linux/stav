@@ -38,3 +38,4 @@ ureq.workspace = true
 stav-caps = { workspace = true, features = ["test-support"] }
 blake3.workspace = true
 insta.workspace = true
+proptest.workspace = true

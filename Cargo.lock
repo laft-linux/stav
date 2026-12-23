@@ -920,6 +920,7 @@ dependencies = [
  "insta",
  "liblzma",
  "nix",
+ "proptest",
  "serde",
  "serde_json",
  "stav",

@@ -32,7 +32,11 @@ impl Parser<'_> {
             if kind == T::LBrace && !after_item {
                 self.expected_with(
                     "a declaration or a statement",
-                    Some("a file is a list of statements, without braces around it".to_owned()),
+                    Some(
+                        "a file is a list of statements, without braces around it, \
+                         and `stav import` converts JSON"
+                            .to_owned(),
+                    ),
                 );
             }
             after_item = true;

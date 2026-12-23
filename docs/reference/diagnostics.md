@@ -189,7 +189,7 @@ Laid out for reading, the first object is:
 
 | Field | Meaning |
 | --- | --- |
-| `code` | The stable code, such as `E0302` or `W0302`. |
+| `code` | The stable code, such as `E0302` or `W0302`. It is empty when `stav import` refuses a document. |
 | `severity` | `error`, `warning` or `note`. A note is no error of the program. It says that a limit stopped the validation against a host interface. |
 | `message` | What is wrong, in one line. |
 | `labels` | The places the diagnostic is about. The first one is the primary span and has `primary` set to `true`. Its message is empty, unless the span is in a module or a part of a host interface, which the message then names. The others are secondary labels with their own messages. |

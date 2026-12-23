@@ -4,6 +4,7 @@ The `stav` command formats, type checks and evaluates Stav programs, explains wh
 
 ```sh
 stav init [DIR]
+stav import [--from <FORMAT>] [--root <STRUCT>] <FILE>
 stav fmt [--check] [--max-source-size <SIZE>] <PATH>...
 stav check [OPTIONS] <ENTRY>
 stav eval [OPTIONS] <ENTRY>
@@ -51,6 +52,88 @@ weight = 10
 ```
 
 When anything has the name `app.stav` already, a link to a missing file included, the command changes nothing and exits with status 2.
+
+## `stav import`
+
+`stav import <FILE>` prints a program that holds the data of a JSON document, with types that it infers. The program is a starting point, which you then correct and refine. Given this document:
+
+<!-- file: app.json -->
+
+```json
+{
+  "port": 8080,
+  "Log Level": "warn",
+  "servers": {
+    "web": { "host": "10.0.0.1", "weight": 90 },
+    "db": { "host": "10.0.0.2", "weight": null }
+  },
+  "limits": [1, 0.5]
+}
+```
+
+the command prints:
+
+<!-- run: import app.json -->
+
+```stav
+struct Root {
+  port:      Int
+  log_level: Str as "Log Level"
+  servers:   Map<Str, Server> block server
+  limits:    List<Float>
+}
+
+struct Server {
+  host:   Str
+  weight: Option<Int>
+}
+
+port      = 8080
+log_level = "warn"
+
+server web { host = "10.0.0.1", weight = 90 }
+server db { host = "10.0.0.2", weight = none }
+
+limits = [1, 0.5]
+```
+
+The program goes to standard output, laid out as `stav fmt` lays it out, and no file is written. The extension `.json` names the format, and `--from json` names it for any other file and for `-`, which reads standard input. The root struct is `Root`, or the name that `--root` gives.
+
+The types follow from the values, by these rules:
+
+- The root is a struct. All elements of a list share one type, and so do all values of a map.
+- Strings, booleans and integers give `Str`, `Bool` and `Int`. Numbers of both kinds give `Float`, unless an integer among them would change. Values that share no type give `Data`, and so does a place without any value.
+- An object is a map when all its values are objects with a key in common, under at least two keys. It is also a map when one of its keys is no identifier and its values are scalars of one type, or when it is empty. Any other object is a struct. The elements of a list and the values of a map are looked at together, so their struct has the keys of all of them.
+- A `null`, or a key that only some of the objects have, gives an `Option`.
+- A key that cannot name a field is kept with `as`, and the field gets a name made from it. A struct is named after its field.
+- A map of structs whose name ends in `s` gets a block clause, and its entries are written as blocks.
+
+The command infers no refinement, default, sum type or reference, because one document does not show which other values are valid.
+
+Before it prints anything, the command evaluates the program and compares its value with the document. Every key, element and value must be there, a `null` included. The value may only add a `null` for a key that one object lacks and another in the same place has.
+
+A document is refused with exit status 1 when it is not valid JSON, when its root is not an object, when an object has a key twice, when an integer is outside `Int`, when a number is too large for a `Float`, when it is larger than 4 MiB or nested deeper than 200 levels, and when its program would exceed a limit of Stav:
+
+<!-- file: twice.json -->
+
+```json
+{ "port": 80, "host": "a", "port": 81 }
+```
+
+<!-- run: import twice.json -->
+
+```text
+error: the object has this key twice
+  ┌─ twice.json:1:28
+  │
+1 │ { "port": 80, "host": "a", "port": 81 }
+  │   ------                   ^^^^^^
+  │   │                         
+  │   first given here
+
+```
+
+A format that is not known is a usage error, with exit status 2. A file that cannot be read has exit status 3.
 
 ## `stav fmt`
 

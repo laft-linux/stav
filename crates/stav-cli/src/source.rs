@@ -158,7 +158,8 @@ impl From<io::Error> for SourceError {
 }
 
 impl SourceError {
-    fn at(self, path: &Path) -> io::Error {
+    /// Returns the error of a command that cannot read `path`.
+    pub(crate) fn at(self, path: &Path) -> io::Error {
         match self {
             Self::Io(error) => read_error(path, &error),
             Self::NotFile => read_error(path, &io::Error::other("expected a regular file")),

@@ -104,7 +104,7 @@ error[E0302]: unknown function `count`
 ---
 error[E0210]: expected a declaration or a statement, found `{`
   --> app/main.stav:1:1
-  help: a file is a list of statements, without braces around it
+  help: a file is a list of statements, without braces around it, and `stav import` converts JSON
 error[E0210]: expected a declaration or a statement, found `}`
   --> app/main.stav:3:1
 
@@ -653,7 +653,7 @@ error[E0302]: unknown function `length`
 ---
 error[E0210]: expected a declaration or a statement, found `{`
   --> app/main.stav:3:1
-  help: a file is a list of statements, without braces around it
+  help: a file is a list of statements, without braces around it, and `stav import` converts JSON
 error[E0210]: expected a declaration or a statement, found `}`
   --> app/main.stav:5:1
 
@@ -661,13 +661,13 @@ error[E0210]: expected a declaration or a statement, found `}`
 ---
 error[E0210]: expected a declaration or a statement, found `{`
   --> app/main.stav:1:1
-  help: a file is a list of statements, without braces around it
+  help: a file is a list of statements, without braces around it, and `stav import` converts JSON
 
 { "n": 1 }
 ---
 error[E0210]: expected a declaration or a statement, found `{`
   --> app/main.stav:1:1
-  help: a file is a list of statements, without braces around it
+  help: a file is a list of statements, without braces around it, and `stav import` converts JSON
 
 n = 1
 {

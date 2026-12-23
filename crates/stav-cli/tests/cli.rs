@@ -6437,3 +6437,161 @@ fn a_diagnostic_is_written_in_one_piece() {
         child.wait().unwrap();
     }
 }
+
+#[test]
+fn import_prints_a_program_that_holds_the_data() {
+    let document = r#"{"port": 80, "servers": {"a": {"up": true}, "b": {"up": null}}}"#;
+    let files = [("app.json", document)];
+    let dir = fixture("import_prints_a_program_that_holds_the_data", &files);
+    let output = stav(&dir, &["import", "app.json"], "");
+    assert_snapshot!(output, @"
+    status: 0
+    --- stdout
+    struct Root {
+      port:    Int
+      servers: Map<Str, Server> block server
+    }
+
+    struct Server {
+      up: Option<Bool>
+    }
+
+    port = 80
+
+    server a { up = true }
+    server b { up = none }
+    --- stderr
+    ");
+    let piped = ["import", "-", "--from", "json", "--root", "App"];
+    let renamed = output.replace("struct Root", "struct App");
+    assert_eq!(stav(&dir, &piped, document), renamed);
+
+    let program = output.split("--- stdout\n").nth(1).unwrap();
+    let program = program.split("--- stderr\n").next().unwrap();
+    assert_snapshot!(stav(&dir, &["fmt", "--check", "-"], program), @"
+    status: 0
+    --- stdout
+    --- stderr
+    ");
+    assert_snapshot!(stav(&dir, &["eval", "--canonical", "-"], program), @r#"
+    status: 0
+    --- stdout
+    {"port":80,"servers":{"a":{"up":true},"b":{"up":null}}}
+    --- stderr
+    "#);
+}
+
+#[test]
+fn import_refuses_a_document_without_printing_a_program() {
+    let long = format!("{{\"a\": \"{}\"}}", "x".repeat(4 << 20));
+    let files = [
+        ("twice.json", "{\n  \"a\": {\"b\": 1, \"b\": 2}\n}\n"),
+        ("list.json", "[1]"),
+        ("empty.json", ""),
+        ("large.json", &*long),
+    ];
+    let dir = fixture(
+        "import_refuses_a_document_without_printing_a_program",
+        &files,
+    );
+    let outputs: Vec<String> = files
+        .iter()
+        .map(|(name, _)| stav(&dir, &["import", name], ""))
+        .collect();
+    assert_snapshot!(outputs.join("\n"), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error: the object has this key twice
+      ┌─ twice.json:2:17
+      │
+    2 │   "a": {"b": 1, "b": 2}
+      │         ---     ^^^
+      │         │        
+      │         first given here
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the root of the document is not an object
+      ┌─ list.json:1:1
+      │
+    1 │ [1]
+      │ ^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: the document is empty
+      ┌─ empty.json:1:1
+      │
+    1 │ 
+      │ ^
+
+
+    status: 1
+    --- stdout
+    --- stderr
+    error: cannot read `large.json`: it is larger than 4 MiB
+    "#);
+    let json = ["import", "list.json", "--message-format", "json"];
+    assert_snapshot!(stav(&dir, &json, ""), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    {"code":"","severity":"error","message":"the root of the document is not an object","labels":[{"file":"list.json","start":{"line":1,"col":1},"end":{"line":1,"col":2},"message":"","primary":true}],"notes":[],"help":null}
+    "#);
+}
+
+#[test]
+fn import_says_what_it_cannot_read() {
+    let files = [("app.conf", "{}"), ("app.json", "{}")];
+    let dir = fixture("import_says_what_it_cannot_read", &files);
+    fs::write(dir.join("latin.json"), b"{\"a\": \"\xe9\"}").unwrap();
+    let commands: [&[&str]; 6] = [
+        &["import", "missing.json"],
+        &["import", "latin.json"],
+        &["import", "app.conf"],
+        &["import", "-"],
+        &["import", "app.json", "--root", "app"],
+        &["import", "app.json", "--root", "Str"],
+    ];
+    let outputs = commands.map(|args| stav(&dir, args, ""));
+    assert_snapshot!(outputs.join("\n"), @"
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read `missing.json`: no such file or directory
+
+    status: 3
+    --- stdout
+    --- stderr
+    error: cannot read `latin.json`: not valid UTF-8
+
+    status: 2
+    --- stdout
+    --- stderr
+    error: the name `app.conf` does not tell the format, so give it with `--from`
+
+    status: 2
+    --- stdout
+    --- stderr
+    error: the name `<stdin>` does not tell the format, so give it with `--from`
+
+    status: 2
+    --- stdout
+    --- stderr
+    error: invalid value 'app' for '--root <STRUCT>': a struct needs a name that starts with an uppercase letter and that no built-in type has
+
+    For more information, try '--help'.
+
+    status: 2
+    --- stdout
+    --- stderr
+    error: invalid value 'Str' for '--root <STRUCT>': a struct needs a name that starts with an uppercase letter and that no built-in type has
+
+    For more information, try '--help'.
+    ");
+}

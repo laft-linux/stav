@@ -53,6 +53,13 @@ enum Command {
     /// Writes a first program as `app.stav` and prints the command that
     /// evaluates it.
     Init(init::InitArgs),
+    /// Prints a program with inferred types that holds the data of a JSON
+    /// document.
+    ///
+    /// The program is a starting point to correct and to refine. It is printed
+    /// only when it evaluates to the data of the document. Comments of a
+    /// document are not kept.
+    Import(import::ImportArgs),
     /// Formats files in place.
     Fmt {
         /// Lists the files that would change instead of changing them.
@@ -131,6 +138,7 @@ fn main() -> ExitCode {
             paths,
         } => fmt::run(paths, *check, *max_source_size, &emitter),
         Command::Init(args) => init::run(args),
+        Command::Import(args) => import::run(args, &emitter),
         Command::Check(args) => run::check(args, &emitter),
         Command::Eval(args) => run::eval(args, &emitter),
         Command::Call(args) => run::call(args, &emitter),
