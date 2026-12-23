@@ -200,7 +200,7 @@ impl<'c> Eval<'c> {
             };
             return Ok(HostValue::Capability(capability.clone()));
         }
-        match self.host_view(ty, value, at, 0) {
+        match self.host_view(ty, value, at) {
             Ok(value) => Ok(HostValue::Data(value)),
             Err(super::input::Failure::Stopped(stop)) => Err(stop),
             Err(super::input::Failure::Mismatch(reason)) => Err(self.bug(

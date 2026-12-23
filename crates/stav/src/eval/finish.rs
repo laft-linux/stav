@@ -45,7 +45,7 @@ impl<'c> Eval<'c> {
             .iter()
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
-            self.charge_output(NodeId::ROOT, root)?;
+            self.charge_copy(root, self.node_at(NodeId::ROOT))?;
             self.check_capabilities(root)?;
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             self.check_refs(root, Some(&value));
@@ -83,13 +83,13 @@ impl<'c> Eval<'c> {
             match *selected {
                 Selected::Node(n) => {
                     if copies.next_if_eq(&n).is_some() {
-                        self.charge_output(n, value)?;
+                        self.charge_copy(value, self.node_at(n))?;
                         self.check_capabilities(value)?;
                         roots.push(n);
                     }
                 }
                 Selected::Absent(_, n) if copies.next_if_eq(&n).is_some() => {
-                    self.charge_output(n, &Val::None)?;
+                    self.charge_copy(&Val::None, self.node_at(n))?;
                 }
                 _ => {}
             }
@@ -108,12 +108,6 @@ impl<'c> Eval<'c> {
             }
         }
         Ok((value, self.walk_spans(&roots), symbols))
-    }
-
-    /// Charges for turning the value of the attribute `n` into the output.
-    fn charge_output(&mut self, n: NodeId, value: &Val) -> R<()> {
-        let (ty, at) = (self.node_type(n), self.node_at(n));
-        self.charge_boundary_copy(value, ty, super::CopyTarget::Output, at)
     }
 
     /// Returns the struct value of type `s` with only the fields that lead
@@ -357,8 +351,7 @@ impl<'c> Eval<'c> {
             return Ok(());
         }
         let shared = value.shared_address();
-        let built_bytes = self.built_bytes;
-        let key = shared.map(|address| (address, current, depth, known.clone(), built_bytes));
+        let key = shared.map(|address| (address, current, depth, known.clone()));
         let Some(key) = key else {
             return self.refinements_inside(current, known, value, at, depth, walk);
         };
@@ -751,7 +744,7 @@ impl<'c> Eval<'c> {
         if value.holds_unknown() {
             return Ok("a value that depends on the application".to_owned());
         }
-        self.charge_copy(value, super::CopyTarget::Output, at)?;
+        self.charge_copy(value, at)?;
         let value = value.to_value(&self.c.types, &self.c.spec.import_roots);
         let text = value.describe();
         value.drop_deep();
@@ -1090,9 +1083,9 @@ struct Known {
 struct Walk {
     found: Vec<FileDiagnostic>,
     /// The checks of the insides of shared values, by the address of the
-    /// value, the type and the depth it was checked for, what was known of it
-    /// and whether copies of byte sequences were charged for.
-    seen: HashMap<(usize, TypeId, Depth, Known, bool), Inside>,
+    /// value, the type and the depth it was checked for, and what was known of
+    /// it.
+    seen: HashMap<(usize, TypeId, Depth, Known), Inside>,
 }
 
 /// The check of the inside of a value that others share.

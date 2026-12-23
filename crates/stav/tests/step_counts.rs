@@ -1,5 +1,6 @@
 //! Checks that every walk over a value costs a step for each part it visits,
-//! whether or not the parts share memory.
+//! and every copy of a value bytes for each part it holds, whether or not the
+//! parts share memory.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -87,6 +88,33 @@ fn fewest(program: &Checked) -> u64 {
     low
 }
 
+/// Returns the smallest limit of `value_bytes` that `program` evaluates with,
+/// and checks that one less is an error of that limit.
+fn fewest_bytes(program: &Checked) -> u64 {
+    let (mut low, mut high) = (0, 1 << 24);
+    while low < high {
+        let middle = u64::midpoint(low, high);
+        let mut limits = Limits::default();
+        limits.value_bytes = middle;
+        match program.eval(&limits) {
+            Ok(_) => high = middle,
+            Err(errors) => {
+                assert_eq!(
+                    errors
+                        .iter()
+                        .next()
+                        .expect("an error has a diagnostic")
+                        .diagnostic
+                        .code,
+                    "E0612"
+                );
+                low = middle + 1;
+            }
+        }
+    }
+    low
+}
+
 /// Returns the statements `rest` for a value of `levels` pairs named `name`.
 /// `{v}` stands for its name, `{T}` for its type and `{P}` for the type whose
 /// numbers are `Pos`.
@@ -101,10 +129,21 @@ fn fill(levels: usize, rest: &str, name: &str) -> String {
 /// for a value with shared parts and for one without.
 #[track_caller]
 fn steps(levels: usize, rest: &str) -> u64 {
+    least(levels, rest, fewest)
+}
+
+/// Returns the bytes of `rest` as [`steps`] returns its steps.
+#[track_caller]
+fn bytes(levels: usize, rest: &str) -> u64 {
+    least(levels, rest, fewest_bytes)
+}
+
+#[track_caller]
+fn least(levels: usize, rest: &str, fewest: fn(&Checked) -> u64) -> u64 {
     let start = format!("{PAIR}{}{}", shared(levels), separate(levels));
-    let steps_of = |name: &str| fewest(&checked(&format!("{start}{}", fill(levels, rest, name))));
-    let shared = steps_of("v");
-    assert_eq!(shared, steps_of("w"), "{rest}");
+    let of = |name: &str| fewest(&checked(&format!("{start}{}", fill(levels, rest, name))));
+    let shared = of("v");
+    assert_eq!(shared, of("w"), "{rest}");
     shared
 }
 
@@ -112,13 +151,25 @@ fn steps(levels: usize, rest: &str) -> u64 {
 /// parts as 40 pairs have.
 #[track_caller]
 fn assert_stops(rest: &str) {
+    assert_stops_within(rest, Limits::default().steps, "E0611");
+}
+
+/// Checks that the default limit of `value_bytes` stops `rest` when the steps
+/// do not, for a value with as many parts as 40 pairs have.
+#[track_caller]
+fn assert_stops_at_bytes(rest: &str) {
+    assert_stops_within(rest, u64::MAX, "E0612");
+}
+
+#[track_caller]
+fn assert_stops_within(rest: &str, steps: u64, code: &'static str) {
     let source = format!("{PAIR}{}{}", shared(40), fill(40, rest, "v"));
     let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || send.send(eval(&checked(&source), Limits::default().steps)));
+    std::thread::spawn(move || send.send(eval(&checked(&source), steps)));
     let found = receive
         .recv_timeout(Duration::from_secs(20))
         .unwrap_or_else(|_| panic!("the evaluation does not end in time:\n{rest}"));
-    assert_eq!(found, Err(vec!["E0611"]), "{rest}");
+    assert_eq!(found, Err(vec![code]), "{rest}");
 }
 
 /// The ways in which a value is split into contributions. Each row has the
@@ -286,10 +337,33 @@ fn an_output_costs_a_step_for_each_part() {
 }
 
 #[test]
-fn an_output_stops_at_the_step_limit_before_it_starts() {
+fn an_output_counts_bytes_for_each_part() {
+    for output in OUTPUTS {
+        let part = (bytes(6, output) - bytes(5, output)) / (parts(6) - parts(5));
+        assert!((256..320).contains(&part), "{part} bytes for {output}");
+    }
+}
+
+#[test]
+fn an_output_stops_at_a_limit_before_it_starts() {
     for output in OUTPUTS {
         assert_stops(output);
+        assert_stops_at_bytes(output);
     }
+}
+
+#[test]
+fn an_output_counts_its_text_at_each_place() {
+    let cost = |text: &str| {
+        let source = format!(
+            "let s = \"{text}\"\nlet m = {{ \"{text}\" = s }}\nstruct Root {{ r: List<Map<Str, Str>> }}\nr = [m, m, m]\n"
+        );
+        fewest_bytes(&checked(&source))
+    };
+    // The literals of the value and the key, then six copies.
+    let text = "x".repeat(1000);
+    let per_byte = (cost(&text) - cost("")) / 1000;
+    assert!((7..=8).contains(&per_byte), "{per_byte}");
 }
 
 /// Returns `levels` nested lists of `Data`, bound to `v`, in which a list
@@ -322,9 +396,15 @@ fn an_argument_of_a_host_function_costs_a_step_for_each_part() {
         let without = fewest(&program(&lists, "struct Root { r: Int = 1 }\n"));
         // The function takes the value, and so does the closure of its cost.
         assert_eq!(fewest(&program(&lists, call)), without + 2 * parts(5) + 2);
+        let without = fewest_bytes(&program(&lists, "struct Root { r: Int = 1 }\n"));
+        assert_eq!(
+            fewest_bytes(&program(&lists, call)),
+            without + 2 * 256 * parts(5)
+        );
     }
     let program = program(&lists(40, false), call);
     assert_eq!(eval(&program, Limits::default().steps), Err(vec!["E0611"]));
+    assert_eq!(eval(&program, u64::MAX), Err(vec!["E0612"]));
 }
 
 #[test]
@@ -337,7 +417,7 @@ fn a_prepared_value_and_a_result_cost_a_step_for_each_part() {
     let errors = library(&lists(40, false))
         .prepare(&Limits::default())
         .expect_err("the value has too many parts");
-    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0611");
+    assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0612");
 
     let body = (1..=40).fold("let v0: Data = n in ".to_owned(), |text, i| {
         text + &format!("let v{i}: Data = [v{0}, v{0}] in ", i - 1)
@@ -346,8 +426,12 @@ fn a_prepared_value_and_a_result_cost_a_step_for_each_part() {
         .prepare(&Limits::default())
         .unwrap();
     let f = program.function::<(i64,), Value>("f").unwrap();
-    let error = f.call(&CallOptions::default(), (1,)).unwrap_err();
-    assert_eq!(error.iter().next().unwrap().diagnostic.code, "E0611");
+    for (steps, code) in [(Limits::default().steps, "E0611"), (u64::MAX, "E0612")] {
+        let mut options = CallOptions::default();
+        options.limits.steps = steps;
+        let error = f.call(&options, (1,)).unwrap_err();
+        assert_eq!(error.iter().next().unwrap().diagnostic.code, code);
+    }
 }
 
 #[test]

@@ -230,7 +230,7 @@ fn an_in_memory_bytes_argument_can_exceed_the_source_limit() {
 }
 
 #[test]
-fn selected_fields_charge_one_byte_copy_per_visible_output() {
+fn selected_fields_charge_one_copy_of_each_outermost_value() {
     fn program(payload: &str) -> Checked {
         success(check(
             "struct Packet { field: Bytes, hidden private: Bytes }\n\
@@ -256,12 +256,13 @@ fn selected_fields_charge_one_byte_copy_per_visible_output() {
     let other = AttrPath::new(["other"]);
     for (paths, copies) in [
         (vec![field.clone(), field.clone()], 1),
-        (vec![packet.clone(), field.clone()], 1),
-        (vec![field.clone(), packet.clone()], 1),
+        (vec![packet.clone(), field.clone()], 2),
+        (vec![field.clone(), packet.clone()], 2),
         (vec![field.clone(), other.clone()], 2),
     ] {
         // The empty payload measures the fixed cost. Its nonempty counterpart
-        // adds the shared literal once and one payload per visible output.
+        // adds the shared literal once and one payload for each field of the
+        // selected values, with the hidden ones.
         let (mut low, mut high) = (0, 4096);
         while low < high {
             let mid = low + (high - low) / 2;
@@ -277,7 +278,10 @@ fn selected_fields_charge_one_byte_copy_per_visible_output() {
         let bytes = Value::Bytes(payload.as_bytes().to_vec());
         assert_eq!(selected.value().at(&field), Some(&bytes));
         assert_eq!(selected.value().at(&packet.join("private")), None);
-        assert_eq!(selected.value().at(&other), (copies == 2).then_some(&bytes));
+        assert_eq!(
+            selected.value().at(&other),
+            paths.contains(&other).then_some(&bytes)
+        );
         let errors = select(&checked, &paths, budget - 1).unwrap_err();
         assert_eq!(
             errors.iter().next().unwrap().diagnostic.code,

@@ -288,12 +288,15 @@ Terminating is not the same as finishing quickly. Nested folds can build a strin
 | Limit | Default | Error |
 |---|---|---|
 | evaluation steps | 50 000 000 | [`E0611`](/reference/error-codes#e0611) |
-| total size of the strings, byte sequences and collections built | 512 MiB | [`E0612`](/reference/error-codes#e0612) |
+| total size of the values built and of their copies | 512 MiB | [`E0612`](/reference/error-codes#e0612) |
 | length of one string | 16 MiB | [`E0612`](/reference/error-codes#e0612) |
 | number of elements of one list, set or map | 10 000 000 | [`E0612`](/reference/error-codes#e0612) |
 | depth of calls and values | 1000 | [`E0617`](/reference/error-codes#e0617) |
 
-The size limit counts every value evaluation builds, intermediate ones included, so it bounds the memory that live values can take.
+The size limit bounds the memory that an evaluation can take. It counts:
+
+- the bytes of every string and byte sequence that evaluation builds and 16 bytes for every element of a collection, intermediate values included,
+- 256 bytes for every part of a value that evaluation turns into another form, hidden fields included, and the bytes of the strings, byte sequences and keys in it.
 
 Evaluation counts one step for:
 

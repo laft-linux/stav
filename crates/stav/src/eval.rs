@@ -43,7 +43,7 @@ use self::env::Env;
 use self::frozen::Frozen;
 use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
-use self::val::{FnVal, Holds, MapVal, Seq, StructVal, Val, VariantVal};
+use self::val::{FnVal, Holds, MapVal, Seq, Size, StructVal, Val, VariantVal};
 use self::validate::Validation;
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
@@ -69,8 +69,8 @@ use crate::value::{AttrPath, Key, Value};
 pub struct Limits {
     /// The number of evaluation steps. Evaluation counts one per
     /// expression and per statement evaluated, one per element of every
-    /// collection it builds and per 64 bytes that `value_bytes` counts, one
-    /// per key it checks for duplicates in a map literal or comprehension,
+    /// collection it builds, one per 64 bytes of the strings, byte sequences
+    /// and collections it builds, one per key it checks for duplicates in a map literal or comprehension,
     /// one per entry of the `Data` maps and one per element of the lists and
     /// sets it merges, one per part of a value
     /// that it splits into contributions or checks against a type with a
@@ -84,10 +84,18 @@ pub struct Limits {
     /// repeats counts at each place.
     /// Crossing the limit is `E0611`.
     pub steps: u64,
-    /// The total size in bytes of the strings, byte sequences and collections evaluation
-    /// builds, counting intermediate values and owned copies of byte
-    /// sequences passed to the host. This bounds the memory
-    /// that live values can take. Crossing it is `E0612`.
+    /// The total size in bytes of the strings, byte sequences and collections
+    /// evaluation builds, counting intermediate values. An element of a
+    /// collection counts 16 bytes.
+    ///
+    /// A value that leaves the evaluation, as output, as a host argument, as
+    /// the result of a call, as a prepared value or for the text of
+    /// `toJson`, counts 256 bytes for each part, hidden fields included, and
+    /// the bytes of its strings, byte sequences and keys. A part that the
+    /// value repeats counts at each place.
+    ///
+    /// This bounds the memory that an evaluation can take. Crossing it is
+    /// `E0612`.
     pub value_bytes: u64,
     /// The length in bytes of one string. Crossing it is `E0612`.
     pub string_bytes: u64,
@@ -1105,15 +1113,6 @@ fn sorted(mut items: Vec<FileDiagnostic>) -> Vec<FileDiagnostic> {
     items
 }
 
-/// Which fields and byte payloads an owned copy retains.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CopyTarget {
-    Output,
-    Frozen,
-    /// A byte marker suffices for the canonical JSON renderer to report its path.
-    Json,
-}
-
 /// The steps and bytes that a piece of work was charged.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Spent {
@@ -1147,8 +1146,6 @@ pub(crate) struct Eval<'c> {
     /// The part of `steps` and `bytes` that was charged for results that the
     /// evaluation keeps, such as a compiled regular expression.
     kept: Spent,
-    /// Whether this evaluation has constructed or thawed a byte sequence.
-    built_bytes: bool,
     pub(crate) nesting: u32,
     /// The deadline of the call, when the host gave one.
     pub(crate) deadline: Option<std::time::Instant>,
@@ -1239,7 +1236,6 @@ impl<'c> Eval<'c> {
             steps: 0,
             bytes: 0,
             kept: Spent::default(),
-            built_bytes: false,
             nesting: 0,
             calls: Vec::new(),
             file_units,
@@ -1476,10 +1472,7 @@ impl<'c> Eval<'c> {
     /// Charges work that is not done again, because its result is known, as
     /// if it was done.
     pub(crate) fn charge_again(&mut self, spent: Spent, at: SourceSpan) -> R<()> {
-        self.bytes = self.bytes.saturating_add(spent.bytes);
-        if self.bytes > self.limits.value_bytes {
-            return Err(self.size_limit(at));
-        }
+        self.hold(spent.bytes, at)?;
         self.charge(spent.steps, at)
     }
 
@@ -1512,13 +1505,21 @@ impl<'c> Eval<'c> {
         )
     }
 
-    /// Counts `bytes` towards the size of the values built.
+    /// Counts `bytes` towards the size of the values built, and a step for
+    /// each 64 of them.
     pub(crate) fn allocate(&mut self, bytes: u64, at: SourceSpan) -> R<()> {
+        self.hold(bytes, at)?;
+        self.charge(bytes / 64, at)
+    }
+
+    /// Counts `bytes` towards the size of the values built, for work whose
+    /// steps are charged by its parts.
+    pub(crate) fn hold(&mut self, bytes: u64, at: SourceSpan) -> R<()> {
         self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.limits.value_bytes {
             return Err(self.size_limit(at));
         }
-        self.charge(bytes / 64, at)
+        Ok(())
     }
 
     /// Returns the failure of values that do not fit under the size limit.
@@ -1639,81 +1640,17 @@ impl<'c> Eval<'c> {
         })
     }
 
-    /// Whether an owned boundary conversion must account for the expanded tree.
-    pub(crate) fn charges_boundary_copies(&self, ty: TypeId) -> bool {
-        self.built_bytes || self.may_hold_bytes(ty, false)
+    /// Returns the size of `value`.
+    pub(crate) fn size(&self, value: &Val) -> Size {
+        value.size(&self.c.spec.import_roots)
     }
 
-    /// Charges for turning `value`, whose type is `ty`, into the form that
-    /// leaves the evaluation, before any part of it is built.
-    pub(crate) fn charge_boundary_copy(
-        &mut self,
-        value: &Val,
-        ty: TypeId,
-        target: CopyTarget,
-        at: SourceSpan,
-    ) -> R<()> {
-        self.charge(value.size(), at)?;
-        if self.charges_boundary_copies(ty) {
-            self.allocate_copies(value, target, at)?;
-        }
-        Ok(())
-    }
-
-    /// Charges for turning `value` into another form that the evaluation
-    /// reads, before any part of it is built.
-    pub(crate) fn charge_copy(&mut self, value: &Val, target: CopyTarget, at: SourceSpan) -> R<()> {
-        self.charge(value.size(), at)?;
-        if self.built_bytes {
-            self.allocate_copies(value, target, at)?;
-        }
-        Ok(())
-    }
-
-    /// Counts the size of an expanded copy of `value`, in which each part
-    /// that the value repeats is owned at every place.
-    pub(crate) fn allocate_copies(
-        &mut self,
-        value: &Val,
-        target: CopyTarget,
-        at: SourceSpan,
-    ) -> R<()> {
-        grow(|| {
-            self.check_cancelled(at)?;
-            self.allocate(16, at)?;
-            match value {
-                Val::Bytes(bytes) if target != CopyTarget::Json => {
-                    self.allocate(bytes.len() as u64, at)?
-                }
-                Val::Str(text) | Val::FnName(text) => self.allocate(text.len() as u64, at)?,
-                Val::List(seq) | Val::Set(seq) => {
-                    for child in &seq.items {
-                        self.allocate_copies(child, target, at)?;
-                    }
-                }
-                Val::Map(map) => {
-                    for (key, child) in &map.entries {
-                        self.allocate_copies(key, target, at)?;
-                        self.allocate_copies(child, target, at)?;
-                    }
-                }
-                Val::Struct(s) => {
-                    let fields = &self.c.types.structure(s.id).fields;
-                    for (field, child) in fields.iter().zip(&s.fields) {
-                        if target == CopyTarget::Frozen || !field.hidden {
-                            self.allocate_copies(child, target, at)?;
-                        }
-                    }
-                }
-                Val::Variant(v) => {
-                    for child in &v.fields {
-                        self.allocate_copies(child, target, at)?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        })
+    /// Charges for turning `value` into another form, such as the output, an
+    /// argument of a host function or a text, before any part of it is built.
+    pub(crate) fn charge_copy(&mut self, value: &Val, at: SourceSpan) -> R<()> {
+        let size = self.size(value);
+        self.charge(size.parts, at)?;
+        self.hold(size.bytes(), at)
     }
 
     /// Reserves a single byte payload after charging its exact size and checking cancellation.
@@ -1724,7 +1661,6 @@ impl<'c> Eval<'c> {
         bytes
             .try_reserve_exact(len)
             .map_err(|_| self.size_limit(at))?;
-        self.built_bytes = true;
         Ok(bytes)
     }
 
@@ -1757,18 +1693,20 @@ impl<'c> Eval<'c> {
         self.check_string(len, at)
     }
 
-    /// Returns how deeply a collection holding `items` nests and how many
-    /// parts it has, checking the cancellation flag as it scans.
+    /// Returns how deeply a collection holding `items` nests and its size,
+    /// checking the cancellation flag as it scans.
     fn extent<'a>(
         &self,
         items: impl IntoIterator<Item = &'a Val>,
         at: SourceSpan,
-    ) -> R<(u32, u64)> {
-        let (mut depth, mut size) = (0, 1u64);
+    ) -> R<(u32, Size)> {
+        let (mut depth, mut size) = (0, Size { parts: 1, text: 0 });
         for (i, item) in items.into_iter().enumerate() {
             self.loop_check(i, at)?;
             depth = depth.max(item.depth());
-            size = size.saturating_add(item.size());
+            let inner = self.size(item);
+            size.parts = size.parts.saturating_add(inner.parts);
+            size.text = size.text.saturating_add(inner.text);
         }
         Ok((depth.saturating_add(1), size))
     }
@@ -1831,7 +1769,10 @@ impl<'c> Eval<'c> {
     /// Builds a map from entries whose keys are distinct.
     pub(crate) fn new_map(&mut self, mut entries: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
         self.sort_by(&mut entries, at, |a, b| a.0.order(&b.0))?;
-        let (depth, size) = self.extent(entries.iter().map(|(_, v)| v), at)?;
+        let (depth, mut size) = self.extent(entries.iter().map(|(_, v)| v), at)?;
+        for (key, _) in &entries {
+            size.text = size.text.saturating_add(self.size(key).text);
+        }
         self.collection(entries.len(), depth, at)?;
         let holds = self.holds(entries.iter().map(|(_, v)| v));
         Ok(Val::Map(Rc::new(MapVal {

@@ -587,19 +587,19 @@ impl Eval<'_> {
         ty: TypeId,
         value: &Val,
         at: SourceSpan,
-        depth: u32,
     ) -> Result<Value, Failure> {
-        self.charge(value.size(), at).map_err(Stopped)?;
-        self.host_view_inner(ty, value, at, depth, self.charges_boundary_copies(ty))
+        self.charge_copy(value, at).map_err(Stopped)?;
+        self.host_form(ty, value, at, 0)
     }
 
-    fn host_view_inner(
-        &mut self,
+    /// Returns the form of `value` that a host function receives, for a value
+    /// that was charged for.
+    fn host_form(
+        &self,
         ty: TypeId,
         value: &Val,
         at: SourceSpan,
         depth: u32,
-        charge: bool,
     ) -> Result<Value, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
@@ -610,28 +610,19 @@ impl Eval<'_> {
             if let Type::Option(inner) = types.get(ty)
                 && !matches!(value, Val::None)
             {
-                return self.host_view_inner(*inner, value, at, depth, charge);
+                return self.host_form(*inner, value, at, depth);
             }
-            if charge && ty != TypeId::DATA {
-                self.check_cancelled(at).map_err(Stopped)?;
-                self.allocate(16, at).map_err(Stopped)?;
-            }
+            let form = |ty, value: &Val| self.host_form(ty, value, at, depth + 1);
+            let items = |ty, items: &[Val]| -> Result<Vec<Value>, Failure> {
+                items.iter().map(|item| form(ty, item)).collect()
+            };
             let value = match (types.get(ty).clone(), value) {
                 (Type::Option(_), Val::None) => Value::None,
                 (Type::Bool, Val::Bool(b)) => Value::Bool(*b),
                 (Type::Int, Val::Int(i)) => Value::Int(*i),
                 (Type::Float, Val::Float(f)) => Value::Float(*f),
-                (Type::Bytes, Val::Bytes(bytes)) => {
-                    self.check_cancelled(at).map_err(Stopped)?;
-                    self.allocate(bytes.len() as u64, at).map_err(Stopped)?;
-                    Value::Bytes(bytes.to_vec())
-                }
-                (Type::Str, Val::Str(s)) => {
-                    if charge {
-                        self.allocate(s.len() as u64, at).map_err(Stopped)?;
-                    }
-                    Value::Str(s.to_string())
-                }
+                (Type::Bytes, Val::Bytes(bytes)) => Value::Bytes(bytes.to_vec()),
+                (Type::Str, Val::Str(s)) => Value::Str(s.to_string()),
                 (Type::Path, Val::Path(p)) => Value::Path {
                     root: self
                         .c
@@ -652,42 +643,24 @@ impl Eval<'_> {
                         .map_or_else(String::new, |d| d.name.clone()),
                     text: v.text.clone(),
                 },
-                (Type::List(inner), Val::List(seq)) => {
-                    Value::List(self.host_items(seq.items.iter(), at, charge, |eval, item| {
-                        eval.host_view_inner(inner, item, at, depth + 1, charge)
-                    })?)
-                }
-                (Type::Set(inner), Val::Set(seq)) => {
-                    Value::Set(self.host_items(seq.items.iter(), at, charge, |eval, item| {
-                        eval.host_view_inner(inner, item, at, depth + 1, charge)
-                    })?)
-                }
-                (Type::Map(_key, inner), Val::Map(map)) => {
-                    let entries =
-                        self.host_items(map.entries.iter(), at, charge, |eval, (k, v)| {
-                            Ok((
-                                k.text(types),
-                                eval.host_view_inner(inner, v, at, depth + 1, charge)?,
-                            ))
-                        })?;
-                    Value::Map(entries)
-                }
+                (Type::List(inner), Val::List(seq)) => Value::List(items(inner, &seq.items)?),
+                (Type::Set(inner), Val::Set(seq)) => Value::Set(items(inner, &seq.items)?),
+                (Type::Map(_, inner), Val::Map(map)) => Value::Map(
+                    map.entries
+                        .iter()
+                        .map(|(k, v)| Ok((k.text(types), form(inner, v)?)))
+                        .collect::<Result<_, Failure>>()?,
+                ),
                 (Type::Struct(s), Val::Struct(v)) => {
                     let def = types.structure(s);
-                    let out = self.host_items(
-                        def.fields.iter().zip(&v.fields),
-                        at,
-                        charge,
-                        |eval, (field, value)| {
-                            Ok((
-                                field.name.clone(),
-                                eval.host_view_inner(field.ty, value, at, depth + 1, charge)?,
-                            ))
-                        },
-                    )?;
                     Value::Struct {
                         name: def.name.to_string(),
-                        fields: out,
+                        fields: def
+                            .fields
+                            .iter()
+                            .zip(&v.fields)
+                            .map(|(field, value)| Ok((field.name.clone(), form(field.ty, value)?)))
+                            .collect::<Result<_, Failure>>()?,
                     }
                 }
                 (Type::Sum(s), Val::Tag(..)) => Value::Variant {
@@ -701,30 +674,21 @@ impl Eval<'_> {
                     let fields = variant
                         .and_then(|v| v.fields.as_deref())
                         .unwrap_or_default();
-                    let out = self.host_items(
-                        fields.iter().zip(&v.fields),
-                        at,
-                        charge,
-                        |eval, (field, value)| {
-                            Ok((
-                                field.name.clone(),
-                                eval.host_view_inner(field.ty, value, at, depth + 1, charge)?,
-                            ))
-                        },
-                    )?;
                     Value::Variant {
                         ty: def.name.to_string(),
                         name: variant.map_or_else(String::new, |v| v.name.clone()),
-                        fields: Some(out),
+                        fields: Some(
+                            fields
+                                .iter()
+                                .zip(&v.fields)
+                                .map(|(field, value)| {
+                                    Ok((field.name.clone(), form(field.ty, value)?))
+                                })
+                                .collect::<Result<_, Failure>>()?,
+                        ),
                     }
                 }
-                (Type::Data, _) => {
-                    if charge {
-                        self.allocate_copies(value, super::CopyTarget::Output, at)
-                            .map_err(Stopped)?;
-                    }
-                    value.to_value(&self.c.types, &self.c.spec.import_roots)
-                }
+                (Type::Data, _) => value.to_value(&self.c.types, &self.c.spec.import_roots),
                 _ => {
                     return Err(Mismatch(format!(
                         "the value is not `{}`",
@@ -763,7 +727,7 @@ impl Eval<'_> {
                 )),
             };
         }
-        self.host_view(ty, value, at, 0).map(HostValue::Data)
+        self.host_view(ty, value, at).map(HostValue::Data)
     }
 
     /// Returns the size of a value the way the cost of a host call counts
@@ -799,34 +763,6 @@ impl Eval<'_> {
             HostValue::Data(value) => size(value),
             HostValue::Capability(_) => 8,
         }
-    }
-
-    /// Reserves space for all children before allocating the vector. Each
-    /// child charges its own node while later siblings' slots are held.
-    fn host_items<I: ExactSizeIterator, T>(
-        &mut self,
-        items: I,
-        at: SourceSpan,
-        charge: bool,
-        mut convert: impl FnMut(&mut Self, I::Item) -> Result<T, Failure>,
-    ) -> Result<Vec<T>, Failure> {
-        let len = items.len();
-        if charge {
-            self.check_cancelled(at).map_err(Stopped)?;
-            self.check_budget(0, (len as u64).saturating_mul(16), at)
-                .map_err(Stopped)?;
-        }
-        let mut out = Vec::with_capacity(len);
-        for (index, item) in items.enumerate() {
-            let value = if charge {
-                let siblings = (len - index - 1) as u64;
-                self.with_held_cost(0, siblings.saturating_mul(16), |eval| convert(eval, item))?
-            } else {
-                convert(self, item)?
-            };
-            out.push(value);
-        }
-        Ok(out)
     }
 
     /// Converts a map key: a string, or the name of a variant without

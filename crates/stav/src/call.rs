@@ -541,19 +541,13 @@ impl Checked {
                 let values = eval.freeze();
                 for (g, value) in &values {
                     let global = &self.globals[g.index()];
-                    if let GlobalKind::Let(binding) = &global.kind
-                        && let crate::check::decls::LetState::Done { ty, .. } = binding.state
-                    {
-                        eval.charge_boundary_copy(
-                            value,
-                            ty,
-                            crate::eval::CopyTarget::Frozen,
-                            SourceSpan {
-                                file: global.file,
-                                span: global.span,
-                            },
-                        )?;
-                    }
+                    eval.charge_copy(
+                        value,
+                        SourceSpan {
+                            file: global.file,
+                            span: global.span,
+                        },
+                    )?;
                 }
                 for (g, value) in values {
                     if let Some(value) = Frozen::of(&value) {
@@ -771,7 +765,6 @@ impl Program {
             global,
             address: address.to_owned(),
             params,
-            ret,
         })
     }
 
@@ -1001,7 +994,6 @@ pub struct FunctionDyn<'p> {
     global: GlobalId,
     address: String,
     params: Vec<(String, TypeId)>,
-    ret: TypeId,
 }
 
 /// A checked argument of a dynamic call, before it is converted.
@@ -1150,7 +1142,7 @@ impl FunctionDyn<'_> {
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         // The result is the value the language produces: each struct field
         // under its key, and no hidden field.
-        eval.charge_boundary_copy(&raw, self.ret, crate::eval::CopyTarget::Output, at)
+        eval.charge_copy(&raw, at)
             .map_err(|stop| self.program.stopped(&mut eval, stop))?;
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
         let record = self.program.finish(&mut eval, at)?;

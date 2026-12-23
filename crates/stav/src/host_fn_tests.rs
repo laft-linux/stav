@@ -506,7 +506,7 @@ fn custom_cost_charges_each_byte_copy_before_the_callback_runs() {
         assert!(!called.load(Ordering::Relaxed));
 
         let enough = crate::Limits {
-            value_bytes: tight.value_bytes + SIZE as u64,
+            value_bytes: tight.value_bytes + 2 * SIZE as u64,
             ..tight
         };
         assert_eq!(
@@ -523,7 +523,7 @@ fn a_custom_cost_charges_list_elements_even_when_their_bytes_are_empty() {
 
     let argument = format!("[{}]", vec!["b\"\""; 1024].join(", "));
     let limits = crate::Limits {
-        value_bytes: 40 * 1024,
+        value_bytes: 300 * 1024,
         ..crate::Limits::default()
     };
     let function = || HostFn::new(|_: Value| Ok(1_i64));

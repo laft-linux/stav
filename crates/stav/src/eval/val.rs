@@ -56,6 +56,40 @@ pub(crate) enum Val {
     Unknown,
 }
 
+/// How large a value is when nothing in it is shared. A part that the value
+/// repeats counts at each place, so the size can be far larger than what was
+/// built.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Size {
+    /// The number of parts of the value, with itself.
+    pub(crate) parts: u64,
+    /// The bytes of its strings, byte sequences and keys.
+    pub(crate) text: u64,
+}
+
+impl Size {
+    /// The bytes that a part takes in another form, beside those of its text.
+    /// A field of a struct took 150 bytes in the output, and an element of a
+    /// list up to 450 with the record of where it was written.
+    const PART: u64 = 256;
+
+    /// Returns the size of a value without parts.
+    fn scalar(text: usize) -> Self {
+        Self {
+            parts: 1,
+            text: text as u64,
+        }
+    }
+
+    /// Returns the bytes that `value_bytes` counts for the value in another
+    /// form.
+    pub(crate) fn bytes(self) -> u64 {
+        self.parts
+            .saturating_mul(Self::PART)
+            .saturating_add(self.text)
+    }
+}
+
 /// How far a value depends on an unknown one. Only a validation tracks it,
 /// and an evaluation leaves every value at [`Holds::Known`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,8 +134,7 @@ pub(crate) struct RefVal {
 pub(crate) struct Seq {
     pub(crate) items: Vec<Val>,
     pub(crate) depth: u32,
-    /// See [`Val::size`].
-    pub(crate) size: u64,
+    pub(crate) size: Size,
     pub(crate) holds: Holds,
 }
 
@@ -109,8 +142,7 @@ pub(crate) struct Seq {
 pub(crate) struct MapVal {
     pub(crate) entries: Vec<(Val, Val)>,
     pub(crate) depth: u32,
-    /// See [`Val::size`].
-    pub(crate) size: u64,
+    pub(crate) size: Size,
     pub(crate) holds: Holds,
 }
 
@@ -125,8 +157,7 @@ pub(crate) struct StructVal {
     /// defaults. Contributing the value contributes only the set ones.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
-    /// See [`Val::size`].
-    pub(crate) size: u64,
+    pub(crate) size: Size,
     pub(crate) holds: Holds,
 }
 
@@ -141,8 +172,7 @@ pub(crate) struct VariantVal {
     /// Which payload fields were given, as opposed to defaulted.
     pub(crate) set: Vec<bool>,
     pub(crate) depth: u32,
-    /// See [`Val::size`].
-    pub(crate) size: u64,
+    pub(crate) size: Size,
     pub(crate) holds: Holds,
 }
 
@@ -393,16 +423,23 @@ impl Val {
         }
     }
 
-    /// Returns the number of parts of the value, with itself. A part that the
-    /// value repeats counts at each place, so the number can be far larger
-    /// than what was built. An unknown value counts as one part.
-    pub(crate) fn size(&self) -> u64 {
+    /// Returns the size of the value, without looking inside a collection. An
+    /// unknown value counts as one part.
+    pub(crate) fn size(&self, roots: &[ImportRoot]) -> Size {
         match self {
             Val::List(s) | Val::Set(s) => s.size,
             Val::Map(m) => m.size,
             Val::Struct(s) => s.size,
             Val::Variant(v) => v.size,
-            _ => 1,
+            Val::Str(text) | Val::FnName(text) => Size::scalar(text.len()),
+            Val::Bytes(bytes) => Size::scalar(bytes.len()),
+            Val::Path(p) => {
+                let root = roots.get(p.root).map_or(0, |r| r.path().as_os_str().len());
+                Size::scalar(root + p.rel.len())
+            }
+            Val::Symbol(s) => Size::scalar(s.text.len()),
+            Val::Ref(r) => Size::scalar(r.label.len()),
+            _ => Size::scalar(0),
         }
     }
 

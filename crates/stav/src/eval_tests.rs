@@ -172,14 +172,14 @@ fn comparing_bytes_inside_lists_spends_fuel() {
 }
 
 #[test]
-fn to_json_reports_bytes_without_copying_the_payload() {
+fn to_json_reports_bytes() {
     let source = format!(
         "let blob = b\"{}\"\nstruct Root {{ json: Str = toJson([blob, blob]) }}",
         "x".repeat(65536)
     );
     let checked = bytes_program(&source).unwrap();
     let limits = Limits {
-        value_bytes: 70000,
+        value_bytes: 200_000,
         ..Limits::default()
     };
     let error = checked.eval(&limits).unwrap_err();
@@ -220,7 +220,7 @@ fn byte_operations_charge_the_decoded_payload_size_at_the_expression() {
 }
 
 #[test]
-fn typed_host_collections_check_slots_before_copying_and_charge_each_child_once() {
+fn a_host_view_charges_each_part_and_its_text() {
     use crate::check::decls::GlobalKind;
     use crate::span::SourceSpan;
 
@@ -242,10 +242,10 @@ let data: List<Data> = [blob, blob]
     .unwrap();
     let mut setup = super::Eval::new(&checked, Limits::default(), None, None, None);
     assert!(setup.globals_in_order(false).is_ok());
-    for (name, payload_bytes) in [
+    for (name, text) in [
         ("items", 6),
         ("numbers", 0),
-        ("entries", 6),
+        ("entries", 8),
         ("record", 3),
         ("choice", 3),
         ("options", 3),
@@ -265,11 +265,10 @@ let data: List<Data> = [blob, blob]
             span: global.span,
         };
         let ty = binding.annotation.unwrap();
-        let storage = 16 + 2 * 16;
-        let total = storage + payload_bytes;
-        for budget in [storage - 1, total - 1, total] {
+        let total = 3 * 256 + text;
+        for budget in [total - 1, total] {
             setup.limits.value_bytes = setup.bytes + budget;
-            let result = setup.host_view(ty, &value, at, 0);
+            let result = setup.host_view(ty, &value, at);
             if budget == total {
                 assert!(result.is_ok(), "{name}");
                 assert_eq!(setup.value_budget(), 0, "{name}");
@@ -279,9 +278,6 @@ let data: List<Data> = [blob, blob]
                 };
                 assert_eq!(error.diagnostic.code, "E0612", "{name}");
                 assert_eq!(error.diagnostic.span, at.span);
-                if budget < storage {
-                    assert_eq!(setup.value_budget(), budget - 16, "{name}");
-                }
             }
         }
     }
@@ -396,7 +392,7 @@ fn inbound_sets_charge_slots_for_distinct_values() {
 }
 
 #[test]
-fn nested_host_views_keep_sibling_slots_reserved() {
+fn nested_host_views_charge_the_steps_before_the_bytes() {
     use crate::{Value, span::SourceSpan};
 
     let checked =
@@ -414,20 +410,16 @@ fn nested_host_views_keep_sibling_slots_reserved() {
         let Ok(value) = eval.host_argument(field.ty, &input, at) else {
             panic!("invalid input")
         };
-        // A typed row reserves both grandchildren. A Data row charges
-        // each grandchild and its payload before copying the row.
-        let early_bytes = if field.name == "data" { 80 } else { 64 };
-        let exact_bytes = 7 * 16 + 4 * 32;
+        let exact_bytes = 7 * 256 + 4 * 32;
         for (steps, value_bytes, expected) in [
             (6, 64, Some("E0611")),
-            (7, early_bytes, Some("E0612")),
             (7, exact_bytes - 1, Some("E0612")),
             (7, exact_bytes, None),
         ] {
             let start = eval.steps;
             eval.limits.steps = start + steps;
             eval.limits.value_bytes = eval.bytes + value_bytes;
-            match (eval.host_view(field.ty, &value, at, 0), expected) {
+            match (eval.host_view(field.ty, &value, at), expected) {
                 (Ok(view), None) => {
                     assert_eq!(view, input);
                     assert_eq!(eval.steps - start, steps);
@@ -436,9 +428,6 @@ fn nested_host_views_keep_sibling_slots_reserved() {
                 (Err(super::input::Failure::Stopped(super::Stop::Stop(error))), Some(code)) => {
                     assert_eq!(error.diagnostic.code, code, "{}", field.name);
                     assert_eq!(error.diagnostic.span, at.span);
-                    if steps == 7 && value_bytes == early_bytes {
-                        assert_eq!(eval.steps - start, steps);
-                    }
                 }
                 _ => panic!("unexpected host view of {} with {steps} steps", field.name),
             }

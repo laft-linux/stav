@@ -8,6 +8,9 @@ use stav::{
     Limits, MemoryLoader, Param, RootSpec, Signature, Value,
 };
 
+/// The bytes that a part of a copied value counts, beside its text.
+const PART: u64 = 256;
+
 fn checked(source: &str, register: impl FnOnce(&mut HostBuilder)) -> Checked {
     let mut builder = HostBuilder::new(MemoryLoader::new().with_file("app/main.stav", source));
     register(&mut builder);
@@ -46,7 +49,7 @@ fn budget_error(errors: Diagnostics) {
 fn absent_byte_arguments_charge_each_callback_copy() {
     let source = "import \"ns/host\" as h\nstruct Root {}\nfn run(xs: List<Option<Bytes>>) -> Int = h.count(xs)";
     let slots = 1024 * 16;
-    let copy = slots + 16;
+    let copy = 1025 * PART;
     for custom in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
         let costs = Arc::new(AtomicUsize::new(0));
@@ -74,7 +77,7 @@ fn absent_byte_arguments_charge_each_callback_copy() {
             .unwrap();
         let call = |budget| run.call(&options(budget), (vec![None; 1024],));
         let exact = slots + copy * if custom { 2 } else { 1 };
-        for budget in [slots + 48, exact - 1] {
+        for budget in [slots + 3 * PART, exact - 1] {
             let errors = call(budget).unwrap_err();
             let span = errors.iter().next().unwrap().diagnostic.span;
             assert_eq!(&source[span.range()], "xs");
@@ -82,7 +85,7 @@ fn absent_byte_arguments_charge_each_callback_copy() {
             assert_eq!(calls.load(Ordering::Relaxed), 0);
             assert_eq!(costs.load(Ordering::Relaxed), 0);
         }
-        assert_eq!(call(exact).unwrap(), 1024);
+        assert_eq!(call(exact + PART).unwrap(), 1024);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(costs.load(Ordering::Relaxed), usize::from(custom));
     }
@@ -92,7 +95,7 @@ fn absent_byte_arguments_charge_each_callback_copy() {
 fn prepared_lists_of_absent_bytes_charge_for_freezing_and_returning() {
     let source = "struct Root {}\nlet saved: List<Option<Bytes>> = [none, none]\nfn read() -> List<Option<Bytes>> = saved";
     // Two slots for construction or thawing, then three nodes for the owned tree.
-    let exact = 2 * 16 + 3 * 16;
+    let exact = 2 * 16 + 3 * PART;
     budget_error(
         checked(source, |_| {})
             .prepare(&options(exact - 1).limits)
@@ -117,36 +120,35 @@ fn prepared_lists_of_absent_bytes_charge_for_freezing_and_returning() {
 }
 
 #[test]
-fn selected_byte_fields_charge_only_the_visible_copies() {
+fn selected_fields_charge_only_the_visible_copies() {
     let source = "struct Packet { blob: Bytes }\nstruct Root { packet: Option<Packet> = none, count: Int = 0 }";
     let schema = checked(source, |_| {});
     let plain = checked(&source.replace("Bytes", "Int"), |_| {});
     let packet = AttrPath::new(["packet"]);
     let inner = packet.join("blob");
     // Building the root stores two fields. Its owned copy has three nodes.
-    for (paths, base, extra_nodes) in [
+    for (paths, base, nodes) in [
         (vec![AttrPath::root()], 32, 3),
         (vec![packet.clone(), inner.clone()], 0, 1),
         (vec![inner.clone(), inner], 0, 1),
-        (vec![AttrPath::new(["count"]), packet], 0, 1),
-        (vec![AttrPath::new(["count"])], 0, 0),
+        (vec![AttrPath::new(["count"]), packet], 0, 2),
+        (vec![AttrPath::new(["count"])], 0, 1),
     ] {
         let select = |program: &Checked, budget| {
             program.eval_selected(&options(budget).limits, &HostValues::new(), &paths)
         };
-        let exact = base + 16 * extra_nodes;
+        let exact = base + PART * nodes;
         assert_eq!(
             select(&schema, exact).unwrap().value(),
-            select(&plain, base).unwrap().value()
+            select(&plain, exact).unwrap().value()
         );
-        if extra_nodes > 0 {
-            budget_error(select(&schema, exact - 1).unwrap_err());
-        }
+        budget_error(select(&schema, exact - 1).unwrap_err());
+        budget_error(select(&plain, exact - 1).unwrap_err());
     }
 }
 
 #[test]
-fn data_returns_charge_for_thawed_bytes_and_keep_the_cost_of_none() {
+fn data_returns_charge_for_thawed_bytes_and_for_none() {
     let source = r#"struct Root {}
 let missingBlob: Option<Bytes> = none
 let payload: Data = b"abc"
@@ -155,11 +157,12 @@ fn full() -> Data = payload"#;
     let program = checked(source, |_| {}).prepare(&Limits::default()).unwrap();
     let empty = program.function::<(), Value>("empty").unwrap();
     let full = program.function::<(), Value>("full").unwrap();
-    assert_eq!(empty.call(&options(0), ()).unwrap(), Value::None);
+    budget_error(empty.call(&options(PART - 1), ()).unwrap_err());
+    assert_eq!(empty.call(&options(PART), ()).unwrap(), Value::None);
     // Thawing uses three bytes. The owned result needs one node and three bytes.
-    budget_error(full.call(&options(21), ()).unwrap_err());
+    budget_error(full.call(&options(PART + 5), ()).unwrap_err());
     assert_eq!(
-        full.call(&options(22), ()).unwrap(),
+        full.call(&options(PART + 6), ()).unwrap(),
         Value::Bytes(b"abc".to_vec())
     );
 }
