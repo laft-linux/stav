@@ -9,7 +9,9 @@
 //! their dependencies, and memoizes the resulting values.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::body::{
@@ -28,6 +30,7 @@ use crate::check::model::{SelfRead, UnitId};
 use crate::check::types::{StructId, SumId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
 use crate::edition::Edition;
+use crate::numbers::Numbers;
 use crate::span::{SourceSpan, Span};
 use crate::value::AttrPath;
 
@@ -3639,24 +3642,22 @@ impl<'c> Eval<'c> {
     /// Returns where each attribute of the final value came from, for the
     /// attributes `roots` and everything inside them, none holding another.
     pub(crate) fn walk_spans(&self, roots: &[NodeId]) -> SpanTree {
-        let mut tree = SpanTree::default();
-        tree.nodes.push(SpanNode::default());
+        let mut builder = SpanBuilder::default();
         let mut stack = Vec::new();
+        let top = builder.add_node(SpanNode::default());
+        let mut above: BTreeMap<usize, BTreeMap<String, usize>> = BTreeMap::new();
         for &root in roots {
-            let mut slot = 0;
+            let mut slot = top;
             for key in self.attr_path(root).keys() {
-                let children = &tree.nodes[slot].children;
-                slot = match children.binary_search_by(|(k, _)| k.as_str().cmp(key)) {
-                    Ok(i) => children[i].1,
-                    Err(i) => {
-                        let index = tree.nodes.len();
-                        tree.nodes[slot].children.insert(i, (key.clone(), index));
-                        tree.nodes.push(SpanNode::default());
-                        index
-                    }
-                };
+                let children = above.entry(slot).or_default();
+                slot = *children
+                    .entry(key.clone())
+                    .or_insert_with(|| builder.add_node(SpanNode::default()));
             }
             stack.push((root, slot));
+        }
+        for (slot, children) in above {
+            builder.add_children(slot, children.into_iter().collect());
         }
         while let Some((n, slot)) = stack.pop() {
             let node = self.merge.node(n);
@@ -3671,8 +3672,8 @@ impl<'c> Eval<'c> {
                 true => node.winners.iter().copied().collect(),
                 false => HashSet::new(),
             };
-            let mut seen: HashSet<Placed> = HashSet::new();
-            let mut placed: Vec<Placed> = Vec::new();
+            let mut seen: HashSet<Place> = HashSet::new();
+            let start = builder.tree.places.len();
             for id in ids {
                 let c = self.merge.contrib(id);
                 let won = match &c.kind {
@@ -3683,40 +3684,40 @@ impl<'c> Eval<'c> {
                     _ if many => winners.contains(&id),
                     _ => holds(&node.winners, &id),
                 };
-                let record = Placed::new(c.at(), c.prio, won, c.via.as_deref());
+                let place = builder.place(c.at(), c.prio, won, c.via.as_deref());
                 let new = match many {
-                    true => seen.insert(record.clone()),
-                    false => !holds(&placed, &record),
+                    true => seen.insert(place),
+                    false => !holds(&builder.tree.places[start..], &place),
                 };
                 if new {
-                    placed.push(record);
+                    builder.tree.places.push(place);
                 }
             }
-            tree.nodes[slot].spans = placed;
+            let spans = Run::new(start, builder.tree.places.len());
             let prio = node
                 .contribs
                 .iter()
                 .map(|&id| self.merge.contrib(id).prio)
                 .max();
-            tree.nodes[slot].prio = prio;
-            let mut children = Vec::new();
-            for c in self.merge.inside(n) {
-                let key = self.key_name(c);
-                let index = tree.nodes.len();
-                tree.nodes.push(SpanNode::default());
-                children.push((key, index));
+            let inside = self.merge.inside(n);
+            let mut children = Vec::with_capacity(inside.len());
+            for c in inside {
+                let index = builder.add_node(SpanNode::default());
+                children.push((self.key_name(c), index));
                 stack.push((c, index));
             }
             if let Shape::Leaf = node.shape {
-                children.extend(self.leaf_spans(&mut tree, n, prio));
+                children.extend(self.leaf_spans(&mut builder, n, prio));
             }
-            if let Shape::Tagged(Some(_)) = node.shape {
-                tree.nodes[slot].transparent = true;
-            }
-            children.sort();
-            tree.nodes[slot].children = children;
+            builder.tree.nodes[slot] = SpanNode {
+                spans,
+                prio,
+                transparent: matches!(node.shape, Shape::Tagged(Some(_))),
+                ..SpanNode::default()
+            };
+            builder.add_children(slot, children);
         }
-        tree
+        builder.tree
     }
 }
 
@@ -3744,11 +3745,11 @@ impl<'a> Origin<'a> {
     }
 
     /// Returns the record of the contribution that wrote the part.
-    fn placed(&self) -> Placed {
-        self.from.map_or_else(
-            || Placed::new(self.at, Prio::Plain, true, None),
-            |c| Placed::new(self.at, c.prio, true, c.via.as_deref()),
-        )
+    fn place(&self, builder: &mut SpanBuilder) -> Place {
+        let (prio, via) = self
+            .from
+            .map_or((Prio::Plain, None), |c| (c.prio, c.via.as_deref()));
+        builder.place(self.at, prio, true, via)
     }
 }
 
@@ -3765,7 +3766,7 @@ impl Eval<'_> {
     /// arguments, elements and calls.
     fn leaf_spans(
         &self,
-        tree: &mut SpanTree,
+        builder: &mut SpanBuilder,
         n: NodeId,
         prio: Option<Prio>,
     ) -> Vec<(String, usize)> {
@@ -3790,7 +3791,7 @@ impl Eval<'_> {
                         from: Some(c),
                     })
                     .collect();
-                return self.add_spans(tree, self.inner_origins(&value, &origins), prio);
+                return self.add_spans(builder, self.inner_origins(&value, &origins), prio);
             }
         };
         let mut written = Vec::new();
@@ -3810,7 +3811,7 @@ impl Eval<'_> {
             }
         }
         let children = element_origins(set, &items.items, vec![written]);
-        self.add_spans(tree, children, prio)
+        self.add_spans(builder, children, prio)
     }
 
     /// Adds a span node for each part of a value with the places that
@@ -3818,7 +3819,7 @@ impl Eval<'_> {
     /// the node of the value. A part that no place wrote gets no node.
     fn add_spans(
         &self,
-        tree: &mut SpanTree,
+        builder: &mut SpanBuilder,
         children: Vec<(String, &Val, Vec<Origin<'_>>)>,
         prio: Option<Prio>,
     ) -> Vec<(String, usize)> {
@@ -3828,16 +3829,19 @@ impl Eval<'_> {
                 if origins.is_empty() {
                     continue;
                 }
-                let spans = origins.iter().map(|o| o.placed()).collect();
-                let index = tree.nodes.len();
-                tree.nodes.push(SpanNode {
+                let start = builder.tree.places.len();
+                for origin in &origins {
+                    let place = origin.place(builder);
+                    builder.tree.places.push(place);
+                }
+                let spans = Run::new(start, builder.tree.places.len());
+                let index = builder.add_node(SpanNode {
                     spans,
                     prio,
                     ..SpanNode::default()
                 });
-                let mut inner = self.add_spans(tree, self.inner_origins(value, &origins), prio);
-                inner.sort();
-                tree.nodes[index].children = inner;
+                let inner = self.add_spans(builder, self.inner_origins(value, &origins), prio);
+                builder.add_children(index, inner);
                 out.push((key, index));
             }
             out
@@ -3981,34 +3985,155 @@ pub(crate) struct Placed {
     pub(crate) through: Vec<SourceSpan>,
 }
 
-impl Placed {
-    fn new(at: SourceSpan, prio: Prio, won: bool, through: Option<&Vec<SourceSpan>>) -> Self {
-        Self {
-            at,
-            prio,
-            won,
-            through: through.map_or_else(Vec::new, |v| v.as_slice().to_vec()),
-        }
-    }
+/// A [`Placed`] as a [`SpanTree`] holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Place {
+    at: SourceSpan,
+    /// The position in the tree of the statements that the contribution came
+    /// through.
+    through: u32,
+    prio: Prio,
+    won: bool,
 }
 
 /// Where each attribute of an evaluated value came from.
+///
+/// The parts of all nodes lie next to each other in a few lists, because a
+/// large value has a node for each of its parts, and most of them have one
+/// place and few children. With lists of its own for each node, the tree
+/// took three times the memory.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SpanTree {
     nodes: Vec<SpanNode>,
+    /// The nodes inside each node, those of one node next to each other and
+    /// sorted by key.
+    children: Vec<u32>,
+    /// The keys of `children`, one after the other.
+    keys: String,
+    /// Where the key of each child ends in `keys`.
+    key_ends: Numbers,
+    places: Vec<Place>,
+    /// The distinct lists of `include` statements of the places.
+    through: Vec<Vec<SourceSpan>>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct SpanNode {
-    children: Vec<(String, usize)>,
-    spans: Vec<Placed>,
+    children: Run,
+    spans: Run,
     /// The highest priority of the contributions to the attribute.
     prio: Option<Prio>,
     /// A tagged sum, whose one child is named by its variant.
     transparent: bool,
 }
 
+/// The positions of the items of one node in a list of a [`SpanTree`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Run {
+    start: u32,
+    end: u32,
+}
+
+impl Run {
+    fn new(start: usize, end: usize) -> Self {
+        let position = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+        Self {
+            start: position(start),
+            end: position(end),
+        }
+    }
+
+    fn range(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+/// A [`SpanTree`] that is being built.
+#[derive(Debug, Default)]
+struct SpanBuilder {
+    tree: SpanTree,
+    /// The position of each list in `through` of the tree.
+    through: BTreeMap<Vec<SourceSpan>, u32>,
+}
+
+impl SpanBuilder {
+    /// Adds a node and returns its index.
+    fn add_node(&mut self, node: SpanNode) -> usize {
+        self.tree.nodes.push(node);
+        self.tree.nodes.len() - 1
+    }
+
+    /// Sets the nodes inside a node, which come with their keys in any
+    /// order.
+    fn add_children(&mut self, node: usize, mut children: Vec<(String, usize)>) {
+        children.sort();
+        let tree = &mut self.tree;
+        let start = tree.children.len();
+        for (key, child) in children {
+            tree.children.push(u32::try_from(child).unwrap_or(u32::MAX));
+            tree.keys.push_str(&key);
+            tree.key_ends.push(tree.keys.len());
+        }
+        tree.nodes[node].children = Run::new(start, tree.children.len());
+    }
+
+    /// Returns the record of a contribution that came through the `include`
+    /// statements `through`.
+    fn place(
+        &mut self,
+        at: SourceSpan,
+        prio: Prio,
+        won: bool,
+        through: Option<&Vec<SourceSpan>>,
+    ) -> Place {
+        let through = through.map_or(&[][..], Vec::as_slice);
+        let position = self.through.get(through).copied().unwrap_or_else(|| {
+            let position = u32::try_from(self.tree.through.len()).unwrap_or(u32::MAX);
+            self.tree.through.push(through.to_vec());
+            self.through.insert(through.to_vec(), position);
+            position
+        });
+        Place {
+            at,
+            through: position,
+            prio,
+            won,
+        }
+    }
+}
+
 impl SpanTree {
+    /// Returns the child of `node` named `key`.
+    fn child(&self, node: &SpanNode, key: &str) -> Option<&SpanNode> {
+        let Range { mut start, mut end } = node.children.range();
+        while start < end {
+            let middle = start + (end - start) / 2;
+            match self.key(middle).cmp(key) {
+                Ordering::Less => start = middle + 1,
+                Ordering::Greater => end = middle,
+                Ordering::Equal => return Some(&self.nodes[self.children[middle] as usize]),
+            }
+        }
+        None
+    }
+
+    /// Returns the key of the child at `position` in `children`.
+    fn key(&self, position: usize) -> &str {
+        let start = position.checked_sub(1).map_or(0, |i| self.key_ends.get(i));
+        &self.keys[start..self.key_ends.get(position)]
+    }
+
+    /// Returns the contributions to the attribute of `node`.
+    fn placed(&self, node: &SpanNode) -> impl Iterator<Item = Placed> {
+        let places = &self.places[node.spans.range()];
+        places.iter().map(|place| Placed {
+            at: place.at,
+            prio: place.prio,
+            won: place.won,
+            through: self.through[place.through as usize].clone(),
+        })
+    }
+
     /// Returns the node of the attribute at `path`. When the tree ends
     /// before the path does, `inside` says whether the path still names a
     /// part of the value, which then gets the deepest attribute on the
@@ -4016,13 +4141,10 @@ impl SpanTree {
     fn find(&self, path: &AttrPath, inside: bool) -> Option<&SpanNode> {
         let mut current = self.nodes.first()?;
         for key in path.keys() {
-            match current
-                .children
-                .binary_search_by(|(k, _)| k.as_str().cmp(key))
-            {
-                Ok(i) => current = &self.nodes[current.children[i].1],
-                Err(_) if inside => break,
-                Err(_) => return None,
+            match self.child(current, key) {
+                Some(child) => current = child,
+                None if inside => break,
+                None => return None,
             }
         }
         Some(current)
@@ -4030,11 +4152,12 @@ impl SpanTree {
 
     /// Returns the nodes inside `node`, in the order of their keys.
     fn below<'t>(&'t self, node: &'t SpanNode) -> impl Iterator<Item = &'t SpanNode> {
-        let mut stack: Vec<usize> = node.children.iter().rev().map(|(_, i)| *i).collect();
+        let children = |node: &SpanNode| self.children[node.children.range()].iter().rev();
+        let mut stack: Vec<u32> = children(node).copied().collect();
         std::iter::from_fn(move || {
-            let i = stack.pop()?;
-            stack.extend(self.nodes[i].children.iter().rev().map(|(_, c)| *c));
-            Some(&self.nodes[i])
+            let node = &self.nodes[stack.pop()? as usize];
+            stack.extend(children(node));
+            Some(node)
         })
     }
 
@@ -4057,14 +4180,14 @@ impl SpanTree {
         let Some(node) = self.find(path, inside) else {
             return Vec::new();
         };
-        let mut out = node.spans.clone();
-        if !node.spans.is_empty() && !node.transparent {
+        let mut out: Vec<Placed> = self.placed(node).collect();
+        if !out.is_empty() && !node.transparent {
             return out;
         }
         for inner in self.below(node) {
-            for placed in &inner.spans {
-                if !out.contains(placed) {
-                    out.push(placed.clone());
+            for placed in self.placed(inner) {
+                if !out.contains(&placed) {
+                    out.push(placed);
                 }
             }
         }

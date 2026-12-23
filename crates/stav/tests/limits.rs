@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use stav::{
-    Edition, Host, HostBuilder, HostModule, HostValues, ImportRoot, Limits, LoadError, Loader,
-    MAX_DEPTH, MemoryLoader, RelPath, RootSpec, Value, check,
+    AttrPath, Edition, Host, HostBuilder, HostModule, HostValues, ImportRoot, Limits, LoadError,
+    Loader, MAX_DEPTH, MemoryLoader, Priority, RelPath, RootSpec, Value, check,
 };
 
 /// Returns a program whose root reads the host module's `Data` value.
@@ -142,6 +142,29 @@ fn a_value_at_the_default_limit_evaluates_and_drops_on_a_small_stack() {
         .expect("the thread starts")
         .join()
         .expect("neither evaluation nor dropping overflows the stack");
+}
+
+#[test]
+fn the_places_of_a_deep_attribute_are_found_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let source = struct_chain(300);
+            let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+            let entries = vec!["app/main.stav".into()];
+            let root = RootSpec::new("Root", entries, vec![ImportRoot::new("app")]);
+            let program = check(&host, &root).expect("the program checks");
+            let evaluated = program.eval(&Limits::default());
+            let evaluated = evaluated.expect("a chain below the limit evaluates");
+            let innermost = AttrPath::new(vec!["s"; 299]).join("x");
+            for (path, places) in [(AttrPath::root(), 300), (innermost, 1)] {
+                assert_eq!(evaluated.contributions(&path).len(), places);
+                assert_eq!(evaluated.priority(&path), Some(Priority::Declared));
+            }
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("neither the places nor their drop overflow the stack");
 }
 
 #[test]

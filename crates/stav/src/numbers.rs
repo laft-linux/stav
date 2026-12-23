@@ -11,6 +11,12 @@ pub(crate) enum Numbers {
     Wide(Vec<usize>),
 }
 
+impl Default for Numbers {
+    fn default() -> Self {
+        Self::Narrow(Vec::new())
+    }
+}
+
 impl Numbers {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self::Narrow(Vec::with_capacity(capacity))
