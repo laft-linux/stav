@@ -129,6 +129,44 @@ fn a_function_deep_inside_a_declared_type_is_reported_where_it_is_held() {
     assert_eq!(at, ["Fn(I", "List", "S1 }"]);
 }
 
+#[test]
+fn the_lookup_of_every_field_and_variant_grows_with_their_number() {
+    let fields = |count: usize| {
+        let declared: String = (0..count).map(|i| format!("f{i}: Int\n")).collect();
+        let given: String = (0..count).map(|i| format!("f{i} = {i}\n")).collect();
+        format!("struct S {{\n{declared}}}\nlet s = S {{\n{given}}}\n")
+    };
+    let variants = |count: usize| {
+        let declared: String = (0..count).map(|i| format!(" | v{i}")).collect();
+        let used: Vec<String> = (0..count).map(|i| format!("E.v{i}")).collect();
+        format!("type E ={declared}\nlet all = [{}]\n", used.join(", "))
+    };
+    for source in [&fields as &dyn Fn(usize) -> String, &variants] {
+        let (errors, short) = checked(source(400));
+        assert_eq!(errors, []);
+        let (errors, long) = checked(source(1600));
+        assert_eq!(errors, []);
+        assert!(long <= 5 * short, "{short} then {long}");
+    }
+}
+
+#[test]
+fn a_long_declaration_reports_repeated_and_unknown_fields() {
+    let mut declared: String = (0..40).map(|i| format!("f{i}: Int\n")).collect();
+    declared.push_str("f7: Str\n");
+    let given: String = (0..40).map(|i| format!("f{i} = {i}\n")).collect();
+    let source =
+        format!("struct S {{\n{declared}}}\nlet s = S {{\n{given}a = 1\nf70 = 1\nz = 1\n}}\n");
+    let at = |text| source.find(text).unwrap();
+    let expected = [
+        ("E0306", at("f7: Str")),
+        ("E0302", at("a = 1")),
+        ("E0302", at("f70 = 1")),
+        ("E0302", at("z = 1")),
+    ];
+    assert_eq!(checked(source.clone()).0, expected);
+}
+
 /// Returns a library with the types `T0` to `T{levels}` and `U0` to
 /// `U{levels}`, each with two parts that are the type below. In `rest`,
 /// `{T}` and `{U}` stand for the last of each.

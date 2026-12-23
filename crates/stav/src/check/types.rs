@@ -167,6 +167,8 @@ pub(crate) struct StructDef {
     pub(crate) file: FileId,
     pub(crate) span: Span,
     pub(crate) fields: Vec<FieldDef>,
+    /// The [`name_order`] of the fields.
+    pub(crate) order: Vec<u32>,
     pub(crate) checks: Vec<CheckDef>,
     pub(crate) doc: Option<String>,
     /// The type parameters of the declaration, empty for a non-generic
@@ -183,9 +185,55 @@ pub(crate) struct StructDef {
 }
 
 impl StructDef {
-    pub(crate) fn field(&self, name: &str) -> Option<(usize, &FieldDef)> {
-        self.fields.iter().enumerate().find(|(_, f)| f.name == name)
+    /// Sets the fields, once their types are resolved.
+    pub(crate) fn fill(&mut self, fields: Vec<FieldDef>) {
+        self.order = name_order(&fields, |field| &field.name);
+        self.fields = fields;
+        self.filled = true;
     }
+
+    pub(crate) fn field(&self, name: &str) -> Option<(usize, &FieldDef)> {
+        named(&self.fields, &self.order, |field| &field.name, name)
+    }
+}
+
+/// The most fields or variants whose names a lookup scans. A scan takes fewer
+/// instructions than a binary search for 16 names, and as many for 32.
+const SCANNED: usize = 32;
+
+/// Returns the indexes of `members` in the order of their names, or nothing
+/// for at most [`SCANNED`] members.
+fn name_order<T>(members: &[T], name: impl Fn(&T) -> &str) -> Vec<u32> {
+    if members.len() <= SCANNED {
+        return Vec::new();
+    }
+    let mut order: Vec<u32> = (0..).take(members.len()).collect();
+    order.sort_by_key(|&i| name(&members[i as usize]));
+    order
+}
+
+/// Returns the first of `members` that is named `wanted`, with its index,
+/// given their [`name_order`].
+fn named<'t, T>(
+    members: &'t [T],
+    order: &[u32],
+    name: impl Fn(&T) -> &str,
+    wanted: &str,
+) -> Option<(usize, &'t T)> {
+    if order.is_empty() {
+        return members.iter().enumerate().find(|(_, member)| {
+            #[cfg(test)]
+            crate::work::count();
+            name(member) == wanted
+        });
+    }
+    let at = order.partition_point(|&i| {
+        #[cfg(test)]
+        crate::work::count();
+        name(&members[i as usize]) < wanted
+    });
+    let index = *order.get(at)? as usize;
+    (name(&members[index]) == wanted).then_some((index, &members[index]))
 }
 
 /// A parameter of a function, or a payload field of a variant.
@@ -219,6 +267,8 @@ pub(crate) struct SumDef {
     pub(crate) file: FileId,
     pub(crate) span: Span,
     pub(crate) variants: Vec<VariantDef>,
+    /// The [`name_order`] of the variants.
+    pub(crate) order: Vec<u32>,
     pub(crate) doc: Option<String>,
     /// The node index of the declaration in its file.
     pub(crate) node: usize,
@@ -237,11 +287,15 @@ pub(crate) struct SumDef {
 }
 
 impl SumDef {
+    /// Sets the variants, once the types of their payloads are resolved.
+    pub(crate) fn fill(&mut self, variants: Vec<VariantDef>) {
+        self.order = name_order(&variants, |variant| &variant.name);
+        self.variants = variants;
+        self.filled = true;
+    }
+
     pub(crate) fn variant(&self, name: &str) -> Option<(usize, &VariantDef)> {
-        self.variants
-            .iter()
-            .enumerate()
-            .find(|(_, v)| v.name == name)
+        named(&self.variants, &self.order, |variant| &variant.name, name)
     }
 
     /// Returns whether every variant is nullary.
@@ -643,6 +697,7 @@ impl Types {
                     doc: None,
                 },
             ],
+            order: Vec::new(),
             doc: None,
             node: 0,
             params: vec![value, error],

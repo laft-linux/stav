@@ -372,6 +372,7 @@ impl<'p> Checker<'p> {
                         file: id,
                         span,
                         fields: Vec::new(),
+                        order: Vec::new(),
                         checks: Vec::new(),
                         doc: ast::doc_comment(decl.syntax()),
                         params,
@@ -411,6 +412,7 @@ impl<'p> Checker<'p> {
                         file: id,
                         span,
                         variants: Vec::new(),
+                        order: Vec::new(),
                         doc: ast::doc_comment(decl.syntax()),
                         node: decl.syntax().index(),
                         params,
@@ -920,9 +922,9 @@ impl<'p> Checker<'p> {
             .collect();
         self.types
             .hold(Nominal::Struct(sid), fields.iter().map(|field| field.ty));
-        self.types.structs[sid.index()].fields = fields;
-        self.types.structs[sid.index()].checks = checks;
-        self.types.structs[sid.index()].filled = true;
+        let def = &mut self.types.structs[sid.index()];
+        def.fill(fields);
+        def.checks = checks;
         self.decl_stack.pop();
         self.pop_params(saved);
     }
@@ -999,8 +1001,7 @@ impl<'p> Checker<'p> {
             .filter_map(|variant| variant.fields.as_ref());
         self.types
             .hold(Nominal::Sum(sid), payloads.flatten().map(|field| field.ty));
-        self.types.sums[sid.index()].variants = variants;
-        self.types.sums[sid.index()].filled = true;
+        self.types.sums[sid.index()].fill(variants);
         self.decl_stack.pop();
         self.pop_params(saved);
     }
@@ -1336,6 +1337,7 @@ impl<'p> Checker<'p> {
             file: base.file,
             span: base.span,
             fields: Vec::new(),
+            order: Vec::new(),
             checks: Vec::new(),
             doc: base.doc.clone(),
             params: Vec::new(),
@@ -1411,6 +1413,7 @@ impl<'p> Checker<'p> {
             file: base.file,
             span: base.span,
             variants: Vec::new(),
+            order: Vec::new(),
             doc: base.doc.clone(),
             node: base.node,
             params: Vec::new(),
@@ -1449,9 +1452,8 @@ impl<'p> Checker<'p> {
             fields.push(field);
         }
         let def = &mut self.types.structs[id.index()];
-        def.fields = fields;
+        def.fill(fields);
         def.checks = base.checks.clone();
-        def.filled = true;
         self.decl_stack.pop();
     }
 
@@ -1518,9 +1520,7 @@ impl<'p> Checker<'p> {
             }
             variants.push(variant);
         }
-        let def = &mut self.types.sums[id.index()];
-        def.variants = variants;
-        def.filled = true;
+        self.types.sums[id.index()].fill(variants);
         self.decl_stack.pop();
     }
 
