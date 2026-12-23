@@ -2501,11 +2501,11 @@ impl<'p> Checker<'p> {
             Type::Struct(s) => out.push(s.index()),
             Type::Sum(s) => out.push(structs + s.index()),
             Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => {
-                self.contained(*t, out);
+                grow(|| self.contained(*t, out));
             }
             Type::Map(k, v) => {
-                self.contained(*k, out);
-                self.contained(*v, out);
+                grow(|| self.contained(*k, out));
+                grow(|| self.contained(*v, out));
             }
             _ => {}
         }

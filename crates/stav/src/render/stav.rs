@@ -573,7 +573,7 @@ fn difference(
 ) -> Option<Vec<String>> {
     let schema = types.get(types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty)));
     let child = |key: &str, inner, left, right| {
-        difference(types, inner, left, right, intent).map(|mut path| {
+        crate::eval::grow(|| difference(types, inner, left, right, intent)).map(|mut path| {
             path.push(key.to_owned());
             path
         })
