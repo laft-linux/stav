@@ -1,34 +1,33 @@
 //! `stav repl`: a session over a program typed a line at a time.
 //!
-//! The session is a file the command owns. Its text is the declarations that
-//! checked, in the order they were typed, and it is read from disk for no
-//! other name. An expression is checked and evaluated as a binding of that
-//! file plus a root struct whose one data field reads it, so its type is
-//! inferred as it is in a file.
+//! The session is a library that the command owns. Its text is the texts
+//! that checked, in the order they were typed or loaded, and it is read from
+//! disk for no other name. An expression is checked as a binding after them,
+//! so its type is inferred as it is in a file, and a function that returns
+//! the binding as `Data` gives its value. [`Program`] composes the text and
+//! moves every diagnostic back to the text that the user knows.
+
+mod program;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use stav::ast::{Item, Stmt};
-use stav::{Checked, Host, ImportRoot, Limits, LoadError, Loader, RelPath, RootSpec, Value};
+use stav::{
+    CallOptions, Checked, Diagnostics, Host, ImportRoot, Limits, LoadError, Loader, RelPath,
+    RootSpec, Signature, Value,
+};
 
+use self::program::{Program, Text};
 use crate::Status;
 use crate::report::Emitter;
 use crate::run::{Output, ProfileArg, enable_packages, format_of};
 use crate::source::SourceError;
 use crate::watch::Asked;
 
-/// The name of the file the session is.
-const SESSION: &str = "repl.stav";
-
-/// The struct the repl adds to read a value.
-const RESULT: &str = "struct Repl { result: Data = __repl }";
-
-/// What every accepted declaration has to leave intact: the struct the
-/// repl reads a value through, and the binding an expression writes.
-const ACCEPT: &str = "let __repl = 0\nstruct Repl { result: Data = __repl }\n";
+/// The name of the session, and of what the user types, in diagnostics. The
+/// session is a file of this name in its root directory.
+const SESSION: &str = "<repl>";
 
 /// The words a line may start with and be a declaration.
 const DECLARATIONS: [&str; 5] = ["struct", "type", "fn", "import", "let"];
@@ -79,7 +78,7 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
         ));
     }
     let mut session = Session {
-        chunks: Vec::new(),
+        texts: Vec::new(),
         dir: root_dir,
         explicit_root: args.root_dir.clone(),
         profile: args.profile,
@@ -131,14 +130,22 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
     })
 }
 
-/// The result of checking a candidate session.
-enum Candidate {
-    /// The candidate checks.
-    Checked(Box<Checked>),
+/// Why a program has no result.
+enum Failure {
     /// Something the line cannot change has been reported.
     Reported,
-    /// The candidate does not check, and the caller reports why.
-    Rejected(stav::Diagnostics),
+    /// The program is wrong, and the caller reports why.
+    Wrong(Diagnostics),
+}
+
+impl Failure {
+    /// Reports why `program` has no result.
+    fn report(&self, program: &Program<'_>, emitter: &Emitter) -> io::Result<()> {
+        match self {
+            Self::Reported => Ok(()),
+            Self::Wrong(errors) => emitter.diagnostics(&program.shown(errors)),
+        }
+    }
 }
 
 /// What a line asked the session to do.
@@ -152,8 +159,8 @@ enum Flow {
 
 /// A session: the declarations it keeps and how it reads a line.
 struct Session {
-    /// The declarations that checked, in the order they were typed.
-    chunks: Vec<String>,
+    /// The texts that checked, in the order they were typed or loaded.
+    texts: Vec<Text>,
     /// The directory the session file is in.
     dir: PathBuf,
     /// The root supplied with `--root-dir`, when present.
@@ -182,17 +189,11 @@ impl Session {
             )?;
             return Ok(Flow::Continue);
         }
+        let text = Text::new(SESSION, line);
         if is_declaration(line) {
-            return self.declare(line, emitter);
-        }
-        match self.value(line, emitter)? {
-            Ok(value) => self.print(&value, false)?,
-            Err(diagnostics) => {
-                if let Some(diagnostics) = diagnostics {
-                    emitter.diagnostics(&diagnostics)?;
-                }
-                self.failed = true;
-            }
+            self.declare(text, true, emitter)?;
+        } else {
+            self.value(&text, emitter)?;
         }
         Ok(Flow::Continue)
     }
@@ -210,11 +211,12 @@ impl Session {
                 Ok(Flow::Continue)
             }
             "reset" => {
-                self.chunks.clear();
+                self.texts.clear();
                 Ok(Flow::Continue)
             }
             "show" => {
-                writeln!(io::stdout().lock(), "{}", self.chunks.join("\n"))?;
+                let texts: Vec<&str> = self.texts.iter().map(Text::as_str).collect();
+                writeln!(io::stdout().lock(), "{}", texts.join("\n"))?;
                 Ok(Flow::Continue)
             }
             "load" if !argument.is_empty() => {
@@ -224,7 +226,11 @@ impl Session {
                     self.dir.join(argument)
                 };
                 match read_source(&path, self.explicit_root.as_deref(), emitter) {
-                    Ok(Some(text)) => self.declare(&text, emitter),
+                    Ok(Some(text)) => {
+                        let text = Text::new(path.display().to_string(), text);
+                        self.declare(text, false, emitter)?;
+                        Ok(Flow::Continue)
+                    }
                     Ok(None) => {
                         self.failed = true;
                         Ok(Flow::Continue)
@@ -248,170 +254,111 @@ impl Session {
         }
     }
 
-    /// Keeps a declaration when the session accepts it, giving whether it
-    /// did.
-    fn declare(&mut self, text: &str, emitter: &Emitter) -> io::Result<Flow> {
-        self.chunks.push(text.to_owned());
-        let tail = self.accept();
-        let accepted = match self.check(&tail, true, emitter)? {
-            Candidate::Checked(checked) => {
-                let offset = self.chunk_offset();
-                self.warn(&checked, &tail, offset, emitter)?;
-                true
-            }
-            Candidate::Reported => false,
-            Candidate::Rejected(diagnostics) => {
-                emitter.diagnostics(&diagnostics)?;
-                false
-            }
-        };
-        if !accepted {
-            self.chunks.pop();
-            self.failed = true;
-            return Ok(Flow::Continue);
+    /// Adds `text` to the session when it checks and its bindings have a
+    /// value. With `echo`, the value of its first binding is printed.
+    fn declare(&mut self, text: Text, echo: bool, emitter: &Emitter) -> io::Result<()> {
+        if let Err(errors) = text.parse() {
+            return self.refuse(&errors, emitter);
         }
-        let Some(name) = binding(text) else {
-            return Ok(Flow::Continue);
-        };
-        if text.contains('\n') {
-            return Ok(Flow::Continue);
-        }
-        match self.value(&name, emitter)? {
-            Ok(value) => self.print(&value, true)?,
-            // A binding that holds a function or a part has no data form,
-            // and the session keeps it without printing it.
-            Err(Some(diagnostics)) if only_unknown_data(&diagnostics) => {}
-            Err(diagnostics) => {
-                if let Some(diagnostics) = diagnostics {
-                    emitter.diagnostics(&diagnostics)?;
-                }
-                self.failed = true;
-            }
-        }
-        Ok(Flow::Continue)
-    }
-
-    /// Returns the byte offset the last chunk starts at.
-    fn chunk_offset(&self) -> usize {
-        let before: usize = self
-            .chunks
-            .iter()
-            .take(self.chunks.len().saturating_sub(1))
-            .map(|chunk| chunk.len() + 1)
-            .sum();
-        before
-    }
-
-    /// Returns the text that a session with a new chunk checks with. It reads
-    /// every binding, because a later line may.
-    fn accept(&self) -> String {
-        let session = stav::parse(&self.chunks.join("\n"));
-        let names: BTreeSet<&str> = session
-            .file()
-            .items()
-            .filter_map(|item| match item {
-                Item::Stmt(Stmt::Let(decl)) => Some(decl.name()?.text()),
-                _ => None,
-            })
-            .collect();
-        let mut tail = ACCEPT.to_owned();
-        for name in names {
-            tail.push_str(&format!("let __repl_{name} = {name}\n"));
-        }
-        tail
-    }
-
-    /// Reports the warnings the last chunk introduced, for a session checked
-    /// with `tail`.
-    fn warn(
-        &self,
-        checked: &Checked,
-        tail: &str,
-        offset: usize,
-        emitter: &Emitter,
-    ) -> io::Result<()> {
-        let mut source = self.chunks.join("\n");
-        source.push('\n');
-        source.push_str(tail);
-        let Some(session) = checked
-            .files()
-            .map(|(file, _)| file)
-            .find(|file| checked.source(*file) == Some(source.as_str()))
-        else {
-            return Ok(());
-        };
-        let warnings = checked.warnings();
-        if warnings
-            .iter()
-            .any(|item| item.file == Some(session) && item.diagnostic.span.start >= offset)
+        let name = text.first_binding().filter(|_| echo);
+        let mut program = Program::declaring(&self.texts, &text, name.as_deref());
+        let mut checked = self.check(&program, emitter)?;
+        // A binding that holds a function or a part has no data form, and
+        // the session keeps it without printing it.
+        if let Err(Failure::Wrong(errors)) = &checked
+            && program.lacks_data_form(errors)
         {
-            emitter.diagnostics(warnings)?;
+            program = Program::declaring(&self.texts, &text, None);
+            checked = self.check(&program, emitter)?;
         }
-        Ok(())
+        let warnings = match &checked {
+            Ok(checked) => program.shown(checked.warnings()),
+            Err(_) => Diagnostics::default(),
+        };
+        let value = match checked.and_then(|checked| self.evaluate(*checked, &program)) {
+            Ok(value) => value,
+            Err(failure) => {
+                self.failed = true;
+                return failure.report(&program, emitter);
+            }
+        };
+        emitter.diagnostics(&warnings)?;
+        self.texts.push(text);
+        match value {
+            Some(value) => self.print(&value, true),
+            None => Ok(()),
+        }
     }
 
-    /// Checks and evaluates `line` as an expression, giving its value or
-    /// the diagnostics that stop it, or none when they have been reported
-    /// already.
-    fn value(
-        &mut self,
-        line: &str,
-        emitter: &Emitter,
-    ) -> io::Result<Result<Value, Option<stav::Diagnostics>>> {
-        let tail = format!("let __repl = {line}\n{RESULT}\n");
-        let checked = match self.check(&tail, true, emitter)? {
-            Candidate::Checked(checked) => *checked,
-            Candidate::Reported => return Ok(Err(None)),
-            Candidate::Rejected(diagnostics) => return Ok(Err(Some(diagnostics))),
-        };
-        let evaluated = match checked.eval(&self.limits) {
-            Ok(evaluated) => evaluated,
-            Err(diagnostics) => return Ok(Err(Some(diagnostics))),
-        };
-        match evaluated.value().get("result") {
-            Some(value) => Ok(Ok(value.clone())),
-            None => {
-                self.report("the value of the expression has no data form")?;
-                Ok(Err(None))
+    /// Checks and evaluates `text` as an expression, and prints its value.
+    fn value(&mut self, text: &Text, emitter: &Emitter) -> io::Result<()> {
+        if let Err(errors) = text.parse_expression() {
+            return self.refuse(&errors, emitter);
+        }
+        let program = Program::evaluating(&self.texts, text);
+        let checked = self.check(&program, emitter)?;
+        match checked.and_then(|checked| self.evaluate(*checked, &program)) {
+            Ok(Some(value)) => self.print(&value, false),
+            Ok(None) => Ok(()),
+            Err(failure) => {
+                self.failed = true;
+                failure.report(&program, emitter)
             }
         }
     }
 
-    /// Checks the session with `tail` after it, reporting what stops it.
-    /// A declaration checks as a library root and an evaluation as a
-    /// configuration root, which is the only kind that has a value.
-    fn check(&self, tail: &str, config: bool, emitter: &Emitter) -> io::Result<Candidate> {
-        let mut source = self.chunks.join("\n");
-        if !source.is_empty() {
-            source.push('\n');
-        }
-        source.push_str(tail);
-        let loader = SessionLoader {
+    /// Reports the syntax errors of a text.
+    fn refuse(&mut self, errors: &Diagnostics, emitter: &Emitter) -> io::Result<()> {
+        self.failed = true;
+        emitter.diagnostics(errors)
+    }
+
+    /// Checks `program` as a library root, where a binding that nothing
+    /// reads is no warning.
+    fn check(
+        &self,
+        program: &Program<'_>,
+        emitter: &Emitter,
+    ) -> io::Result<Result<Box<Checked>, Failure>> {
+        let host = Host::new(SessionLoader {
             dir: self.dir.clone(),
-            source,
+            source: program.source().to_owned(),
             disk: stav_caps::DiskLoader {
                 std_dir: self.std_dir.clone(),
             },
-        };
-        let host = Host::new(loader);
+        });
         let entry = if self.dir == Path::new(".") {
             PathBuf::from(SESSION)
         } else {
             self.dir.join(SESSION)
         };
-        let mut root = if config {
-            RootSpec::new("Repl", vec![entry], vec![ImportRoot::new(&self.dir)])
-        } else {
-            RootSpec::library(vec![entry], vec![ImportRoot::new(&self.dir)])
-        };
+        let mut root = RootSpec::library(vec![entry.clone()], vec![ImportRoot::new(&self.dir)]);
+        root.entry_display_paths.insert(entry, SESSION.into());
         root.profile = self.profile.into();
         if !enable_packages(&mut root, &self.dir, &Asked::default(), emitter)? {
-            return Ok(Candidate::Reported);
+            return Ok(Err(Failure::Reported));
         }
-        Ok(match stav::check(&host, &root) {
-            Ok(checked) => Candidate::Checked(Box::new(checked)),
-            Err(diagnostics) => Candidate::Rejected(diagnostics),
-        })
+        Ok(stav::check(&host, &root)
+            .map(Box::new)
+            .map_err(Failure::Wrong))
+    }
+
+    /// Evaluates every binding of `program`, and returns the value that it
+    /// asks for, if it asks for one.
+    fn evaluate(&self, checked: Checked, program: &Program<'_>) -> Result<Option<Value>, Failure> {
+        let ready = checked.prepare(&self.limits).map_err(Failure::Wrong)?;
+        let Some(result) = program.result() else {
+            return Ok(None);
+        };
+        let function = ready
+            .function_dyn(result, &Signature::new())
+            .expect("a checked program declares the function that it asks for");
+        let mut options = CallOptions::default();
+        options.limits = self.limits;
+        function
+            .call(&options, Vec::new())
+            .map(Some)
+            .map_err(Failure::Wrong)
     }
 
     /// Writes a value to standard output in the chosen format.
@@ -442,18 +389,6 @@ impl Session {
         self.failed = true;
         writeln!(io::stderr().lock(), "error: {message}")
     }
-}
-
-/// Returns whether `diagnostics` hold nothing but a value that has no data
-/// form, which a binding may hold without one.
-fn only_unknown_data(diagnostics: &stav::Diagnostics) -> bool {
-    diagnostics.iter().all(|item| {
-        item.diagnostic.code == "E0412"
-            && item
-                .diagnostic
-                .message
-                .starts_with("a `Data` value cannot hold")
-    })
 }
 
 /// Reads program source, returning `None` for a package document.
@@ -491,22 +426,7 @@ fn is_declaration(line: &str) -> bool {
     DECLARATIONS.contains(&first)
 }
 
-/// Returns the name a `let` line binds, if it binds one.
-fn binding(text: &str) -> Option<String> {
-    let rest = text.trim_start().strip_prefix("let")?;
-    let rest = rest.trim_start();
-    let name: String = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if name.is_empty() || name.chars().next()?.is_ascii_digit() {
-        return None;
-    }
-    let after = rest[name.len()..].trim_start();
-    (after.starts_with(':') || after.starts_with('=')).then_some(name)
-}
-
-/// The loader of a session: the file `repl.stav` under the session's
+/// The loader of a session: the file [`SESSION`] under the session's
 /// directory is the session text, and every other file is read from disk.
 struct SessionLoader {
     /// The directory the session file is in.

@@ -289,6 +289,32 @@ impl Diagnostics {
         }
     }
 
+    /// Adds a file that diagnostics can refer to and returns its identifier.
+    ///
+    /// A host that composes a file of several texts uses this, with
+    /// [`Diagnostics::with_items`], to show a location in the text that it
+    /// came from.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use stav::{Diagnostic, Diagnostics, FileDiagnostic, Span};
+    ///
+    /// let mut diagnostics = Diagnostics::default();
+    /// let file = Some(diagnostics.add_file("notes", "one\ntwo\n"));
+    /// let diagnostic = Diagnostic::error("H0001", Span { start: 4, end: 7 }, "not a number");
+    /// let shown = diagnostics.with_items([FileDiagnostic { file, diagnostic }]);
+    /// assert_eq!(shown.to_string(), "error[H0001]: not a number\n  --> notes:2:1\n");
+    /// ```
+    pub fn add_file(&mut self, name: impl Into<String>, text: &str) -> FileId {
+        self.files.push(NamedSource {
+            name: name.into(),
+            text: text.into(),
+            section: None,
+        });
+        FileId::new(self.files.len() - 1)
+    }
+
     /// Returns every file that diagnostics can refer to, with its display
     /// name, so that a host can point its own diagnostics at them.
     pub fn files(&self) -> impl Iterator<Item = (FileId, &str)> {

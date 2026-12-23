@@ -6,16 +6,16 @@ status: 1
 --- stdout
 --- stderr
 error[E0302]: unknown name `x`
-  ┌─ ./repl.stav:1:14
+  ┌─ <repl>:1:1
   │
-1 │ let __repl = x + y
-  │              ^
+1 │ x + y
+  │ ^
 
 1 more error is not shown, and `--max-errors 0` shows all of them
 error[E0302]: unknown name `x`
-  ┌─ ./repl.stav:1:14
+  ┌─ <repl>:1:1
   │
-1 │ let __repl = x + y + z
-  │              ^
+1 │ x + y + z
+  │ ^
 
 2 more errors are not shown, and `--max-errors 0` shows all of them

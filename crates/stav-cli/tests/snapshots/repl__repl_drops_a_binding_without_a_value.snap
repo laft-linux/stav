@@ -1,0 +1,23 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_drops_a_binding_without_a_value\",\n&[(\"lib.stav\", \"let ok = 1\\nlet bad = 1 / 0\\n\")], &[],\n\"let b = 1 / 0\\n1\\n:load lib.stav\\nlet ok = 2\\nlet b = 3\\n:show\\n\",)"
+---
+status: 1
+--- stdout
+1
+2
+3
+let ok = 2
+let b = 3
+--- stderr
+error[E0603]: division by zero
+  ┌─ <repl>:1:11
+  │
+1 │ let b = 1 / 0
+  │           ^
+
+error[E0603]: division by zero
+  ┌─ lib.stav:2:13
+  │
+2 │ let bad = 1 / 0
+  │             ^

@@ -1,0 +1,310 @@
+//! The program that a session checks, and the way back from a location in
+//! it to the text that the user typed or loaded.
+
+use std::collections::BTreeMap;
+
+use stav::ast::{Item, Stmt};
+use stav::{Diagnostic, Diagnostics, FileDiagnostic, FileId, Severity, Span, TokenKind, lex};
+
+use super::SESSION;
+
+/// The length of the names that a program adds.
+const NAME_LEN: usize = 64;
+
+/// The start of a binding without its name, which stands before an
+/// expression that is parsed alone.
+const BINDING: &str = "let x = ";
+
+/// A text that the user typed or loaded.
+pub(super) struct Text {
+    /// The name that diagnostics give it.
+    name: String,
+    text: String,
+}
+
+impl Text {
+    /// Returns a text with the name that diagnostics give it.
+    pub(super) fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            text: text.into(),
+        }
+    }
+
+    /// Returns the text as it was typed.
+    pub(super) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Parses the text as declarations.
+    ///
+    /// # Errors
+    ///
+    /// Returns the syntax errors.
+    pub(super) fn parse(&self) -> Result<(), Diagnostics> {
+        self.found(stav::parse(&self.text).diagnostics)
+    }
+
+    /// Parses the text as one expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns the syntax errors, or an error at what follows the expression.
+    pub(super) fn parse_expression(&self) -> Result<(), Diagnostics> {
+        let source = format!("{BINDING}{}", self.text);
+        let parsed = stav::parse(&source);
+        let mut errors = parsed.diagnostics.clone();
+        let mut items = parsed.file().items();
+        if errors.is_empty()
+            && let (Some(first), Some(_)) = (items.next(), items.next())
+        {
+            let end = first.syntax().span().end;
+            let start = end + source[end..].find(',').unwrap_or(0);
+            errors.push(Diagnostic::error(
+                "E0210",
+                Span {
+                    start,
+                    end: start + 1,
+                },
+                "expected the end of the expression, found `,`",
+            ));
+        }
+        let typed = |span: Span| Span {
+            start: span.start.saturating_sub(BINDING.len()),
+            end: span.end.saturating_sub(BINDING.len()),
+        };
+        for error in &mut errors {
+            error.span = typed(error.span);
+            for label in &mut error.labels {
+                label.span = typed(label.span);
+            }
+        }
+        self.found(errors)
+    }
+
+    /// Returns the name that the first item of the text binds, when it is a
+    /// `let`.
+    pub(super) fn first_binding(&self) -> Option<String> {
+        match stav::parse(&self.text).file().items().next()? {
+            Item::Stmt(Stmt::Let(binding)) => Some(binding.name()?.text().to_owned()),
+            _ => None,
+        }
+    }
+
+    fn found(&self, errors: Vec<Diagnostic>) -> Result<(), Diagnostics> {
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let mut files = Diagnostics::default();
+        let file = Some(files.add_file(&self.name, &self.text));
+        let located = |diagnostic| FileDiagnostic { file, diagnostic };
+        Err(files.with_items(errors.into_iter().map(located)))
+    }
+}
+
+/// The texts of a session and one more, with what gives the value of that
+/// one.
+pub(super) struct Program<'a> {
+    source: String,
+    /// The texts with the offset in `source` of each, in order. The last one
+    /// is the text that was typed or loaded now.
+    texts: Vec<(usize, &'a Text)>,
+    /// The function that returns the value that the program asks for.
+    result: Option<String>,
+}
+
+impl<'a> Program<'a> {
+    /// Returns a program that declares `text`, and asks for the value of
+    /// `binding` when there is one.
+    pub(super) fn declaring(session: &'a [Text], text: &'a Text, binding: Option<&str>) -> Self {
+        let mut program = Self::new(session, text, "");
+        if let Some(binding) = binding {
+            let [result] = free_names(&program.source);
+            program.ask(result, binding);
+        }
+        program
+    }
+
+    /// Returns a program that asks for the value of the expression `text`.
+    pub(super) fn evaluating(session: &'a [Text], text: &'a Text) -> Self {
+        let mut names = Self::new(session, text, "").source;
+        names.insert_str(0, BINDING);
+        let [binding, result] = free_names(&names);
+        let mut program = Self::new(session, text, &format!("let {binding} = "));
+        program.ask(result, &binding);
+        program
+    }
+
+    /// Returns the program of `session` and `text`, with `before` directly
+    /// before `text`.
+    fn new(session: &'a [Text], text: &'a Text, before: &str) -> Self {
+        let mut source = String::new();
+        let mut texts = Vec::with_capacity(session.len() + 1);
+        for text in session {
+            texts.push((source.len(), text));
+            source.push_str(&text.text);
+            source.push('\n');
+        }
+        source.push_str(before);
+        texts.push((source.len(), text));
+        source.push_str(&text.text);
+        source.push('\n');
+        Self {
+            source,
+            texts,
+            result: None,
+        }
+    }
+
+    fn ask(&mut self, result: String, binding: &str) {
+        self.source
+            .push_str(&format!("fn {result}() -> Data = {binding}\n"));
+        self.result = Some(result);
+    }
+
+    /// Returns the text of the program.
+    pub(super) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Returns the name of the function that returns the value that the
+    /// program asks for.
+    pub(super) fn result(&self) -> Option<&str> {
+        self.result.as_deref()
+    }
+
+    /// Returns whether the only errors are that the value has no data form.
+    pub(super) fn lacks_data_form(&self, diagnostics: &Diagnostics) -> bool {
+        let end = self
+            .texts
+            .last()
+            .map_or(0, |(at, text)| at + text.text.len());
+        let mut errors = diagnostics
+            .iter()
+            .filter(|found| found.diagnostic.severity == Severity::Error);
+        errors.all(|found| {
+            found.diagnostic.code == "E0412"
+                && found.file == session_file(diagnostics)
+                && found.diagnostic.span.start > end
+        })
+    }
+
+    /// Returns `diagnostics` with each location in the program moved to the
+    /// text that it came from. A location in what the program adds becomes
+    /// the whole of the last text. A warning about an earlier text is left
+    /// out, because it was shown with that text.
+    pub(super) fn shown(&self, diagnostics: &Diagnostics) -> Diagnostics {
+        let session = session_file(diagnostics);
+        let last = self.texts.len() - 1;
+        let mut files = diagnostics.clone();
+        let mut added: BTreeMap<usize, FileId> = BTreeMap::new();
+        let mut place = |file: Option<FileId>, span: Span| {
+            if file.is_none() || file != session {
+                return (file, span);
+            }
+            let (index, span) = self.locate(span);
+            let text = self.texts[index].1;
+            let file = *added
+                .entry(index)
+                .or_insert_with(|| files.add_file(&text.name, &text.text));
+            (Some(file), span)
+        };
+        let mut items = Vec::new();
+        for found in diagnostics.iter() {
+            let mut diagnostic = found.diagnostic.clone();
+            if diagnostic.severity == Severity::Warning
+                && found.file == session
+                && self.locate(diagnostic.span).0 != last
+            {
+                continue;
+            }
+            if diagnostic.code == "E0209" && found.file == session {
+                diagnostic.message = "a session cannot contain statements".to_owned();
+                diagnostic.help = Some("declare the value with `let` instead".to_owned());
+            }
+            for label in &mut diagnostic.labels {
+                let (file, span) = place(label.file.or(found.file), label.span);
+                label.file = file;
+                label.span = span;
+            }
+            let (file, span) = place(found.file, diagnostic.span);
+            diagnostic.span = span;
+            items.push(FileDiagnostic { file, diagnostic });
+        }
+        files.with_items(items)
+    }
+
+    /// Returns the index of the text that `span` of the program lies in, and
+    /// where in that text.
+    fn locate(&self, span: Span) -> (usize, Span) {
+        let last = self.texts.len() - 1;
+        let index = self.texts.partition_point(|(at, _)| *at <= span.start);
+        if let Some(index) = index.checked_sub(1) {
+            let (at, text) = self.texts[index];
+            let (start, len) = (span.start - at, text.text.len());
+            if start <= len {
+                let end = (span.end - at).min(len);
+                return (index, Span { start, end });
+            }
+        }
+        let text = &self.texts[last].1.text;
+        let start = text.len() - text.trim_start().len();
+        let end = text.trim_end().len().max(start);
+        (last, Span { start, end })
+    }
+}
+
+/// Returns the file of `diagnostics` that is the session.
+fn session_file(diagnostics: &Diagnostics) -> Option<FileId> {
+    let mut files = diagnostics.files();
+    files
+        .find(|(_, name)| *name == SESSION)
+        .map(|(file, _)| file)
+}
+
+/// Returns names that `source` does not hold and that are not close enough
+/// to a name in it to be suggested for it.
+fn free_names<const N: usize>(source: &str) -> [String; N] {
+    let long: Vec<&str> = lex(source)
+        .tokens
+        .iter()
+        .filter(|token| {
+            matches!(
+                token.kind,
+                TokenKind::Ident | TokenKind::TypeIdent | TokenKind::SymWord
+            )
+        })
+        .map(|token| token.text(source))
+        .filter(|name| name.len() >= NAME_LEN / 2)
+        .collect();
+    let mut free = (0..)
+        .map(candidate)
+        .filter(|name| !long.iter().any(|written| is_close(written, name)));
+    std::array::from_fn(|_| free.next().expect("the candidates do not end"))
+}
+
+/// Returns the name that repeats the digits of `number` in base 26, written
+/// as letters.
+fn candidate(number: usize) -> String {
+    let mut digits = String::new();
+    let mut rest = number;
+    loop {
+        digits.push(char::from(b'a' + (rest % 26) as u8));
+        rest /= 26;
+        if rest == 0 {
+            break;
+        }
+    }
+    digits.chars().cycle().take(NAME_LEN).collect()
+}
+
+/// Returns whether `added` may be suggested for `written`, which takes at
+/// most a third of its length in edits. Every edit changes one letter, so
+/// the letters that the names do not share are a lower bound.
+fn is_close(written: &str, added: &str) -> bool {
+    let count = |name: &str, letter: u8| name.bytes().filter(|&b| b == letter).count();
+    let shared: usize = (b'a'..=b'z')
+        .map(|letter| count(written, letter).min(count(added, letter)))
+        .sum();
+    written.len().max(added.len()) - shared <= written.len() / 3
+}

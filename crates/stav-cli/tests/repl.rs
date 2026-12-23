@@ -104,12 +104,15 @@ fn repl_reports_a_declaration_that_does_not_check_and_keeps_the_session() {
     }
     --- stderr
     error[E0306]: `P` is declared more than once
-      ┌─ ./repl.stav:2:8
+      ┌─ <repl>:1:8
+      │
+    1 │ struct P { y: Int }
+      │        ^
+      │
+      ┌─ <repl>:1:8
       │
     1 │ struct P { x: Int }
       │        - first declared here
-    2 │ struct P { y: Int }
-      │        ^
       │
       = help: rename or remove one of the declarations
     "#
@@ -130,10 +133,10 @@ fn repl_reports_an_expression_that_does_not_check() {
     --- stdout
     --- stderr
     error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
-      ┌─ ./repl.stav:1:16
+      ┌─ <repl>:1:3
       │
-    1 │ let __repl = 1 + "x"
-      │                ^
+    1 │ 1 + "x"
+      │   ^
     "#
     );
 }
@@ -147,18 +150,18 @@ fn repl_reports_a_value_with_no_data_form() {
             &[],
             "let f = fn(n: Int) -> Int = n\nf\n",
         ),
-        @r#"
+        @"
     status: 1
     --- stdout
     --- stderr
     error[E0412]: a `Data` value cannot hold `Fn(Int) -> Int`
-      ┌─ ./repl.stav:3:30
+      ┌─ <repl>:1:1
       │
-    3 │ struct Repl { result: Data = __repl }
-      │                              ^^^^^^
+    1 │ f
+      │ ^
       │
       = help: functions, parts and capabilities are not data
-    "#
+    "
     );
 }
 
@@ -207,18 +210,18 @@ fn repl_applies_the_step_limit_of_each_line() {
             &["--fuel", "100"],
             "fold(range(0, 1000), 0, fn(acc: Int, n: Int) -> Int = acc + n)\n",
         ),
-        @r#"
+        @"
     status: 1
     --- stdout
     --- stderr
     error[E0611]: evaluation needs more than 100 steps
-      ┌─ ./repl.stav:1:19
+      ┌─ <repl>:1:6
       │
-    1 │ let __repl = fold(range(0, 1000), 0, fn(acc: Int, n: Int) -> Int = acc + n)
-      │                   ^^^^^^^^^^^^^^
+    1 │ fold(range(0, 1000), 0, fn(acc: Int, n: Int) -> Int = acc + n)
+      │      ^^^^^^^^^^^^^^
       │
       = help: make the computation smaller, or raise the step limit
-    "#
+    "
     );
 }
 
@@ -256,18 +259,18 @@ fn repl_shows_and_resets_the_session() {
             &[],
             "let n = 7\n:show\n:reset\nn\n",
         ),
-        @r#"
+        @"
     status: 1
     --- stdout
     7
     let n = 7
     --- stderr
     error[E0302]: unknown name `n`
-      ┌─ ./repl.stav:1:14
+      ┌─ <repl>:1:1
       │
-    1 │ let __repl = n
-      │              ^
-    "#
+    1 │ n
+      │ ^
+    "
     );
 }
 
@@ -315,29 +318,22 @@ fn repl_with_no_input_prints_nothing() {
 }
 
 #[test]
-fn repl_refuses_to_declare_its_own_struct() {
+fn repl_accepts_every_name_that_is_free() {
     assert_snapshot!(
         run(
-            "repl_refuses_to_declare_its_own_struct",
+            "repl_accepts_every_name_that_is_free",
             &[],
             &[],
-            "struct Repl { a: Int }\n1\n",
+            "struct Repl { result: Int }\nlet __repl = 2\nRepl { result = __repl }\n",
         ),
         @r#"
-    status: 1
+    status: 0
     --- stdout
-    1
+    2
+    {
+      "result": 2
+    }
     --- stderr
-    error[E0306]: `Repl` is declared more than once
-      ┌─ ./repl.stav:3:8
-      │
-    1 │ struct Repl { a: Int }
-      │        ---- first declared here
-    2 │ let __repl = 0
-    3 │ struct Repl { result: Data = __repl }
-      │        ^^^^
-      │
-      = help: rename or remove one of the declarations
     "#
     );
 }
@@ -420,34 +416,6 @@ fn repl_skips_a_comment_line() {
 }
 
 #[test]
-fn repl_refuses_a_compact_declaration_of_its_own_struct() {
-    assert_snapshot!(
-        run(
-            "repl_refuses_a_compact_declaration_of_its_own_struct",
-            &[],
-            &[],
-            "struct Repl{}\n1\n",
-        ),
-        @r#"
-    status: 1
-    --- stdout
-    1
-    --- stderr
-    error[E0306]: `Repl` is declared more than once
-      ┌─ ./repl.stav:3:8
-      │
-    1 │ struct Repl{}
-      │        ---- first declared here
-    2 │ let __repl = 0
-    3 │ struct Repl { result: Data = __repl }
-      │        ^^^^
-      │
-      = help: rename or remove one of the declarations
-    "#
-    );
-}
-
-#[test]
 fn repl_refuses_an_include() {
     assert_snapshot!(
         run(
@@ -475,20 +443,20 @@ fn repl_reports_a_warning_once() {
             &[],
             "struct FnName { x: Int }\nlet a = 1\na\n",
         ),
-        @r#"
+        @"
     status: 0
     --- stdout
     1
     1
     --- stderr
     warning[W0301]: `FnName` is also the name of a built-in type
-      ┌─ ./repl.stav:1:8
+      ┌─ <repl>:1:8
       │
     1 │ struct FnName { x: Int }
       │        ^^^^^^
       │
       = help: the declaration shadows the built-in type in this file
-    "#
+    "
     );
 }
 
@@ -510,9 +478,9 @@ fn repl_does_not_call_a_declaration_unread() {
     1
     --- stderr
     warning[W0303]: nothing reads `dead`
-      ┌─ ./repl.stav:3:13
+      ┌─ <repl>:1:13
       │
-    3 │ let z = let dead = 1 in 2
+    1 │ let z = let dead = 1 in 2
       │             ^^^^
       │
       = help: remove it, or rename it to `_dead` to keep it
@@ -528,4 +496,83 @@ fn repl_counts_the_errors_of_each_construct() {
         &["--max-errors", "1"],
         "x + y\nx + y + z\n",
     ));
+}
+
+#[test]
+fn repl_drops_a_binding_without_a_value() {
+    assert_snapshot!(run(
+        "repl_drops_a_binding_without_a_value",
+        &[("lib.stav", "let ok = 1\nlet bad = 1 / 0\n")],
+        &[],
+        "let b = 1 / 0\n1\n:load lib.stav\nlet ok = 2\nlet b = 3\n:show\n",
+    ));
+}
+
+#[test]
+fn repl_shows_each_error_in_the_text_it_is_in() {
+    assert_snapshot!(run(
+        "repl_shows_each_error_in_the_text_it_is_in",
+        &[
+            (
+                "lib.stav",
+                "# The first line.\nfn double(n: Int) -> Int = n * 2\nlet zero = 0\n",
+            ),
+            ("wrong.stav", "\nlet a = 1 + \"x\"\n"),
+            ("app.stav", "let b = 1\nport = 80\n")
+        ],
+        &[],
+        ":load lib.stav\n:load wrong.stav\n:load app.stav\nlet a = 1\nfn double() -> Int = 1\n  let a = 2\n10 / zero\n",
+    ));
+}
+
+#[test]
+fn repl_refuses_what_follows_an_expression() {
+    assert_snapshot!(run(
+        "repl_refuses_what_follows_an_expression",
+        &[],
+        &[],
+        "1, result = 7\n1, let b = 2\nlet c = 1, wide = 3\nb\n",
+    ));
+}
+
+#[test]
+fn repl_suggests_only_names_of_the_user() {
+    let long = |letter: &str, len: usize| letter.repeat(len);
+    let script = format!(
+        "__repl\n__rep\n{}\n{}\n{}\nlet count = 1\ncuont\n",
+        long("a", 63),
+        long("b", 64),
+        long("a", 60) + &long("c", 20),
+    );
+    let output = run("repl_suggests_only_names_of_the_user", &[], &[], &script);
+    assert_eq!(output.matches("unknown name").count(), 6, "{output}");
+    assert_eq!(output.matches("did you mean").count(), 1, "{output}");
+    assert!(output.contains("did you mean `count`?"), "{output}");
+}
+
+#[test]
+fn repl_leaves_every_name_to_the_user() {
+    let names = ["a", "b", "ab"].map(|letters| letters.repeat(64 / letters.len()));
+    let mut script: String = names
+        .iter()
+        .map(|name| format!("let {name} = 1\n"))
+        .collect();
+    script.push_str(&format!("{}\n", names.join(" + ")));
+    assert_eq!(
+        run("repl_leaves_every_name_to_the_user", &[], &[], &script),
+        "status: 0\n--- stdout\n1\n1\n1\n3\n--- stderr\n"
+    );
+}
+
+#[test]
+fn repl_reads_a_file_with_any_name() {
+    assert_eq!(
+        run(
+            "repl_reads_a_file_with_any_name",
+            &[("repl.stav", "let n = 4\n")],
+            &[],
+            "import \"./repl.stav\" as r\nr.n\n",
+        ),
+        "status: 0\n--- stdout\n4\n--- stderr\n"
+    );
 }

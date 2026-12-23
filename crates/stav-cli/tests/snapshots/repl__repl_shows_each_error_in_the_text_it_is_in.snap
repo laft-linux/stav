@@ -1,0 +1,53 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_shows_each_error_in_the_text_it_is_in\",\n&[(\"lib.stav\",\n\"# The first line.\\nfn double(n: Int) -> Int = n * 2\\nlet zero = 0\\n\",),\n(\"wrong.stav\", \"\\nlet a = 1 + \\\"x\\\"\\n\"),\n(\"app.stav\", \"let b = 1\\nport = 80\\n\")], &[],\n\":load lib.stav\\n:load wrong.stav\\n:load app.stav\\nlet a = 1\\nfn double() -> Int = 1\\n  let a = 2\\n10 / zero\\n\",)"
+---
+status: 1
+--- stdout
+1
+--- stderr
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+  ┌─ wrong.stav:2:11
+  │
+2 │ let a = 1 + "x"
+  │           ^
+
+error[E0209]: a session cannot contain statements
+  ┌─ app.stav:2:1
+  │
+2 │ port = 80
+  │ ^^^^
+  │
+  = help: declare the value with `let` instead
+
+error[E0306]: `double` is declared more than once
+  ┌─ <repl>:1:4
+  │
+1 │ fn double() -> Int = 1
+  │    ^^^^^^
+  │
+  ┌─ lib.stav:2:4
+  │
+2 │ fn double(n: Int) -> Int = n * 2
+  │    ------ first declared here
+  │
+  = help: rename or remove one of the declarations
+
+error[E0306]: `a` is declared more than once
+  ┌─ <repl>:1:7
+  │
+1 │   let a = 2
+  │       ^
+  │
+  ┌─ <repl>:1:5
+  │
+1 │ let a = 1
+  │     - first declared here
+  │
+  = help: rename or remove one of the declarations
+
+error[E0603]: division by zero
+  ┌─ <repl>:1:4
+  │
+1 │ 10 / zero
+  │    ^

@@ -548,7 +548,7 @@ A result that the format cannot express, such as a list printed as TOML, is repo
 
 ## `stav repl`
 
-`stav repl` reads one construct per line and keeps a session of the declarations it accepted. A line that starts with `struct`, `type`, `fn`, `import` or `let` is a declaration, and it joins the session when it checks. Every other line is an expression, which is checked and evaluated with the session in scope, and its value is printed. A line whose first character is `#` is a comment and is skipped. A line that does not check is reported and changes nothing.
+`stav repl` reads one construct per line and keeps a session of the declarations it accepted. A line that starts with `struct`, `type`, `fn`, `import` or `let` is a declaration, and it joins the session when it checks. Every other line is an expression, which is checked and evaluated with the session in scope, and its value is printed. A line whose first character is `#` is a comment and is skipped. A line that does not check is reported and changes nothing, and neither does a declaration whose evaluation fails, such as `let n = 1 / 0`.
 
 ```text
 $ stav repl
@@ -568,7 +568,18 @@ stav> scale(origin, 3)
 stav> :quit
 ```
 
-The session is the file `repl.stav` under the root directory, and every other file is read from disk, so `import` works as it does for `stav check`, standard modules come from `--std`, and the `stav.pkg.stav` of the root directory enables its packages. A file of the name `repl.stav` in that directory is not read while the session runs, and an `import` of it gives the session. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
+The session is a file in the root directory that exists only in memory, and every other file is read from disk, so `import` works as it does for `stav check`, standard modules come from `--std`, and the `stav.pkg.stav` of the root directory enables its packages. An `include` does not fit a session: it adds attributes to a root, and the session is not a root body, so it is reported and the value is declared instead.
+
+An error shows the text that you typed under the name `<repl>`, with the line and the column in that text. An error in a file that `:load` read shows that file:
+
+```text
+stav> 10 + "ms"
+error[E0401]: `+` needs two `Int` or two `Float` values, found `Int` and `Str`
+  ┌─ <repl>:1:4
+  │
+1 │ 10 + "ms"
+  │    ^
+```
 
 | Command | Meaning |
 |---|---|
@@ -588,9 +599,9 @@ The session is the file `repl.stav` under the root directory, and every other fi
 | `--root-dir <DIR>` | The directory that imports and includes cannot leave. The default is the current directory. |
 | `--std <DIR>` | Serves the module `std/<name>` from the file `<DIR>/<name>.stav`. |
 
-An expression is checked and evaluated as a top-level binding of the session plus a struct whose one field reads it, so its type is inferred as it is in a file. The field has type `Data`, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later line uses it. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
+An expression is checked as a top-level binding of the session, so its type is inferred as it is in a file. Its value is printed as a `Data` value, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later line uses it. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
 
-The session is a configuration root with one field, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or declare it again. One line holds one construct, so a definition that spans lines needs a file and `:load`.
+The session is a library, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or declare it again. One line holds one construct, so a definition that spans lines needs a file and `:load`.
 
 With a terminal on standard input the command writes a banner and a `stav> ` prompt. With standard input from a pipe or a file it writes neither, so a script is a transcript of the values it printed. Values go to standard output and diagnostics to standard error.
 
