@@ -315,7 +315,11 @@ fn many_errors_on_one_line_write_no_more_than_their_surroundings() {
         "\"\u{e9}\", ".repeat(count)
     );
     let files = [("app.stav", program.as_str())];
-    let human = run("many_errors", &files, &["check", "app.stav"]);
+    let human = run(
+        "many_errors",
+        &files,
+        &["check", "--max-errors", "0", "app.stav"],
+    );
     assert_eq!(human.matches("error[").count(), count);
     assert!(human.len() < 500 * count, "{} bytes", human.len());
     let json = run(
@@ -331,6 +335,84 @@ fn many_errors_on_one_line_write_no_more_than_their_surroundings() {
         );
         assert!(json.contains(&at), "{at}");
     }
+}
+
+#[test]
+fn a_run_shows_the_first_errors_and_counts_the_rest() {
+    let fields: String = (0..2000).map(|i| format!("f{i} = 1\n")).collect();
+    let program = format!("struct Root {{}}\n{fields}");
+    let dir = fixture("max_errors", &[("app.stav", &program)]);
+    let shown = |args: &[&str]| {
+        let output = stav(&dir, args, "");
+        assert!(output.starts_with("status: 1\n"), "{args:?}");
+        let last = output.lines().last().unwrap_or_default().to_owned();
+        (output.matches("error[").count(), last)
+    };
+    let left_out =
+        |errors: &str| format!("{errors} not shown, and `--max-errors 0` shows all of them");
+    assert_eq!(
+        shown(&["check", "app.stav"]),
+        (20, left_out("1980 more errors are"))
+    );
+    assert_eq!(
+        shown(&["--max-errors", "1999", "check", "app.stav"]),
+        (1999, left_out("1 more error is"))
+    );
+    for all in ["0", "2000"] {
+        let (errors, last) = shown(&["check", "--max-errors", all, "app.stav"]);
+        assert_eq!(errors, 2000);
+        assert!(!last.contains("not shown"), "{last}");
+    }
+    let json = stav(&dir, &["check", "--message-format", "json", "app.stav"], "");
+    assert_eq!(
+        json.lines().filter(|line| line.starts_with('{')).count(),
+        2000
+    );
+    assert!(!json.contains("not shown"));
+}
+
+#[test]
+fn the_errors_of_every_file_count_into_one_run() {
+    let errors = |name: &str| -> String { (0..15).map(|i| format!("{name}{i} = )\n")).collect() };
+    let (a, b) = (errors("a"), errors("b"));
+    let dir = fixture("max_errors_files", &[("a.stav", &a), ("b.stav", &b)]);
+    let output = stav(&dir, &["fmt", "a.stav", "b.stav"], "");
+    assert!(output.starts_with("status: 1\n"));
+    assert_eq!(output.matches("error[").count(), 20);
+    assert_eq!(output.matches("─ b.stav:").count(), 5);
+    assert!(
+        output
+            .ends_with("\n10 more errors are not shown, and `--max-errors 0` shows all of them\n")
+    );
+
+    let output = stav(
+        &dir,
+        &["fmt", "a.stav", "missing.stav", "--max-errors", "14"],
+        "",
+    );
+    assert!(
+        output.ends_with(
+            "error: cannot read `missing.stav`: no such file or directory\n1 more error is not shown, and `--max-errors 0` shows all of them\n"
+        ),
+        "{output}"
+    );
+}
+
+#[test]
+fn warnings_do_not_count_as_errors() {
+    let source = "type Mode = strict | lenient
+struct Root { mode: Mode, a: Int, b: Int }
+a = x
+b = y
+let strict = Mode.lenient
+mode = strict
+";
+    let output = run(
+        "max_errors_warnings",
+        &[("app.stav", source)],
+        &["check", "--max-errors", "1", "app.stav"],
+    );
+    assert_snapshot!(output);
 }
 
 #[test]

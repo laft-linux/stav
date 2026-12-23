@@ -4,9 +4,11 @@
 //! it points at, its labels, notes and help. Programs get one JSON object
 //! per diagnostic and line.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
+use std::rc::Rc;
 
 use codespan_reporting::diagnostic as cs;
 use codespan_reporting::files::{self, SimpleFile};
@@ -53,6 +55,10 @@ pub(crate) struct InterfaceFile {
 
 /// Writes diagnostics to standard error in one [`MessageFormat`], and
 /// the explanation of an attribute that `why` gives to standard output.
+///
+/// People get a bounded number of errors for each run of a command, however
+/// many files and stages they come from. A clone counts into the same run.
+#[derive(Clone)]
 pub(crate) struct Emitter {
     format: MessageFormat,
     color: ColorChoice,
@@ -60,11 +66,16 @@ pub(crate) struct Emitter {
     interface: Option<InterfaceFile>,
     /// Whether the command takes `--max-source-size`.
     size_option: bool,
+    /// The most errors that people get in one run, or 0 for all of them.
+    max_errors: usize,
+    /// The errors of this run so far, those left out included.
+    errors: Rc<Cell<usize>>,
 }
 
 impl Emitter {
-    /// Returns an emitter that writes in `format`, colored as `color` asks.
-    pub(crate) fn new(format: MessageFormat, color: Color) -> Self {
+    /// Returns an emitter that writes in `format`, colored as `color` asks,
+    /// and shows people the first `max_errors` errors, or all of them for 0.
+    pub(crate) fn new(format: MessageFormat, color: Color, max_errors: usize) -> Self {
         let no_color = || std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
         let choice = |terminal: bool| match color {
             Color::Always => ColorChoice::Always,
@@ -78,15 +89,39 @@ impl Emitter {
             stdout_color: choice(io::stdout().is_terminal()),
             interface: None,
             size_option: false,
+            max_errors,
+            errors: Rc::default(),
         }
+    }
+
+    /// Ends a run: says how many of its errors were left out, if any, and
+    /// starts to count again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when standard error cannot be written.
+    pub(crate) fn finish(&self) -> io::Result<()> {
+        let errors = self.errors.take();
+        if self.max_errors == 0 || errors <= self.max_errors {
+            return Ok(());
+        }
+        let left_out = errors - self.max_errors;
+        let were = if left_out == 1 {
+            "error is"
+        } else {
+            "errors are"
+        };
+        writeln!(
+            io::stderr().lock(),
+            "{left_out} more {were} not shown, and `--max-errors 0` shows all of them"
+        )
     }
 
     /// Returns an emitter for a command that takes `--max-source-size`.
     pub(crate) fn with_size_option(&self) -> Self {
         Self {
-            interface: self.interface.clone(),
             size_option: true,
-            ..*self
+            ..self.clone()
         }
     }
 
@@ -95,7 +130,7 @@ impl Emitter {
     pub(crate) fn with_interface(&self, interface: InterfaceFile) -> Self {
         Self {
             interface: Some(interface),
-            ..*self
+            ..self.clone()
         }
     }
 
@@ -269,6 +304,13 @@ impl Emitter {
         file: Option<usize>,
         diagnostic: &Diagnostic,
     ) -> io::Result<()> {
+        if severity == cs::Severity::Error && self.format == MessageFormat::Human {
+            let errors = self.errors.get() + 1;
+            self.errors.set(errors);
+            if self.max_errors != 0 && errors > self.max_errors {
+                return Ok(());
+            }
+        }
         let file = file.filter(|file| sources.0.contains_key(file));
         match self.format {
             MessageFormat::Human => {

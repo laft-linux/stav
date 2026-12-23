@@ -131,6 +131,26 @@ Stav checks a program in stages, and each stage reports everything it can before
 
 `stav check` runs the first two stages, and `stav eval` runs all four. For a file that names a [host interface](/guide/host-interfaces), `stav check` also validates: it runs the last two stages as far as the file and the interface decide, and reports the errors that no application can avoid. A limit that stops a validation is a note and not an error, because the application may still evaluate the file.
 
+## Many errors
+
+A command shows the first 20 errors and says how many it left out. `--max-errors <N>` shows the first `N` errors instead, and `--max-errors 0` shows all of them. The count covers the whole run, so the errors of all files and stages count together. In `stav repl`, every construct is a run of its own.
+
+<!-- run: --max-errors 1 check server.stav -->
+
+```text
+error[E0302]: unknown name `wran`, which is not a variant of `Level`
+   ┌─ server.stav:13:11
+   │
+13 │   level = wran
+   │           ^^^^
+   │
+   = help: did you mean `warn`?
+
+1 more error is not shown, and `--max-errors 0` shows all of them
+```
+
+Warnings and notes do not count and are always shown. The exit status does not depend on the option, and neither does the JSON output, which has every diagnostic.
+
 ## Suggestions
 
 When a name, field, variant, block kind or label is unknown, the help suggests the closest names that would be valid in that place, as in ``did you mean `warn`?``. A suggestion is at most three names, and only names that differ from the misspelled one by a few edits are offered: at most a third of its length, and at least one. An edit inserts, deletes or replaces a character, or swaps two adjacent ones, and no part of the name is edited twice. When nothing is close, the diagnostic has no help.

@@ -1,0 +1,21 @@
+---
+source: crates/stav-cli/tests/repl.rs
+expression: "run(\"repl_counts_the_errors_of_each_construct\", &[], &[\"--max-errors\", \"1\"],\n\"x + y\\nx + y + z\\n\",)"
+---
+status: 1
+--- stdout
+--- stderr
+error[E0302]: unknown name `x`
+  ┌─ ./repl.stav:1:14
+  │
+1 │ let __repl = x + y
+  │              ^
+
+1 more error is not shown, and `--max-errors 0` shows all of them
+error[E0302]: unknown name `x`
+  ┌─ ./repl.stav:1:14
+  │
+1 │ let __repl = x + y + z
+  │              ^
+
+2 more errors are not shown, and `--max-errors 0` shows all of them

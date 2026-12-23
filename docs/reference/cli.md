@@ -27,6 +27,7 @@ stav lsp [OPTIONS]
 | `--color auto` | Colors diagnostics when standard error is a terminal and `NO_COLOR` is unset or empty. This is the default. |
 | `--color always` | Always colors diagnostics, even when `NO_COLOR` is set. |
 | `--color never` | Never colors diagnostics. |
+| `--max-errors <N>` | Shows the first `N` errors of the human format, 20 by default. `0` shows all of them. |
 
 Diagnostics always go to standard error, and values and file lists to standard output. [Diagnostics](/reference/diagnostics) describes both formats.
 

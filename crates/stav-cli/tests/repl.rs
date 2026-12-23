@@ -519,3 +519,13 @@ fn repl_does_not_call_a_declaration_unread() {
     "
     );
 }
+
+#[test]
+fn repl_counts_the_errors_of_each_construct() {
+    assert_snapshot!(run(
+        "repl_counts_the_errors_of_each_construct",
+        &[],
+        &["--max-errors", "1"],
+        "x + y\nx + y + z\n",
+    ));
+}

@@ -40,6 +40,9 @@ struct Cli {
     /// When diagnostics are colored.
     #[arg(long, global = true, value_enum, default_value_t = Color::Auto)]
     color: Color,
+    /// How many errors are shown in the human format, or 0 for all of them.
+    #[arg(long, global = true, value_name = "N", default_value_t = 20)]
+    max_errors: usize,
     #[command(subcommand)]
     command: Command,
 }
@@ -119,7 +122,7 @@ enum Status {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let emitter = Emitter::new(cli.message_format, cli.color);
+    let emitter = Emitter::new(cli.message_format, cli.color, cli.max_errors);
     let result = match &cli.command {
         Command::Fmt {
             check,
@@ -137,7 +140,7 @@ fn main() -> ExitCode {
         Command::Lsp(args) => return lsp(args),
         Command::Explain { code } => return explain(code),
     };
-    match result {
+    match result.and_then(|status| emitter.finish().map(|()| status)) {
         Ok(Status::Success) => ExitCode::SUCCESS,
         Ok(Status::Failure) => ExitCode::from(1),
         Ok(Status::Usage) => ExitCode::from(2),
@@ -146,6 +149,7 @@ fn main() -> ExitCode {
             // Standard error may be closed as well, and nothing else is
             // left to report the failure on.
             let _ = writeln!(io::stderr().lock(), "error: {error}");
+            let _ = emitter.finish();
             ExitCode::from(3)
         }
     }

@@ -114,7 +114,9 @@ pub(crate) fn run(args: &ReplArgs, emitter: &Emitter) -> io::Result<Status> {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        if session.line(line, emitter)? == Flow::Quit {
+        let flow = session.line(line, emitter)?;
+        emitter.finish()?;
+        if flow == Flow::Quit {
             break;
         }
     }

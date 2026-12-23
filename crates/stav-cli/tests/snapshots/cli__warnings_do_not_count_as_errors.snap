@@ -1,0 +1,22 @@
+---
+source: crates/stav-cli/tests/cli.rs
+expression: output
+---
+status: 1
+--- stdout
+--- stderr
+error[E0302]: unknown name `x`
+  ┌─ app.stav:3:5
+  │
+3 │ a = x
+  │     ^
+
+warning[W0302]: `strict` refers to a binding, not to the variant of `Mode`
+  ┌─ app.stav:6:8
+  │
+6 │ mode = strict
+  │        ^^^^^^
+  │
+  = help: rename the binding, or write `Mode.strict` for the variant
+
+1 more error is not shown, and `--max-errors 0` shows all of them
