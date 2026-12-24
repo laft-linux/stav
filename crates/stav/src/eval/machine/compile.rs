@@ -1885,6 +1885,11 @@ impl<'c> Compiler<'_, 'c> {
                 self.close();
                 at
             }
+            // The value of a parameter that can be left out without a default.
+            (None, None) if kind == Kind::Val => {
+                self.emit(Op::Nothing(reg), at)?;
+                at
+            }
             (None, None) => return Err(Refusal::Unsupported),
         };
         self.refine(reg, kind, param.ty, place)?;

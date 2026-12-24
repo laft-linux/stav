@@ -943,6 +943,26 @@ fn a_binding_that_reads_self_is_evaluated_as_its_place_asks() {
     }
 }
 
+#[test]
+fn an_optional_argument_can_be_left_out() {
+    let types = "\
+type Word = Str where nonEmpty
+type Shape = dot | line(n: Int, name: Option<Str>)
+fn g(n: Int, by: Option<Int>, to: Option<Word>) -> Int = n / (by ?? (n - 1)) + len(to ?? \"\")
+";
+    for body in [
+        "g(a) + g(a, by = 2) + g(a, to = \"abc\") + g(a, a)",
+        "g(g(a, 1), to = if a > 1 { \"\" } else { \"x\" })",
+        "match Shape.line(a) { line(name = none, n = n) => n, _ => 7 }",
+        "fold(l, a, fn(s: Int, n: Int) = s + g(n))",
+    ] {
+        compiles(
+            &format!("{types}fn f(a: Int, l: List<Int>) -> Int = {body}"),
+            &["[0, [3, 4]]", "[1, []]", "[2, [3, 1]]", "[5, [2, 7]]"],
+        );
+    }
+}
+
 /// What the programs with parts share.
 const PARTS: &str = "\
 struct Item { name: Str = \"\", at: Int = 0 }
