@@ -8,7 +8,8 @@ use super::super::expr::Cx;
 use super::super::val::Val;
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
 use super::code::{
-    Code, DefaultOf, Info, Label, NO_BLOCK, Op, Refined, Role, Test, WINDOW, cell_float, float_cell,
+    Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
+    cell_float, float_cell,
 };
 use super::{Frame, Machine};
 use crate::ast::BinaryOp;
@@ -25,15 +26,17 @@ const CLOCK_STEPS: u64 = 4096;
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Where a run is.
-struct Place<'c, 'f> {
+pub(super) struct Place<'c, 'f> {
     code: &'c Code,
     /// The next instruction, or the one that stopped the loop.
     pc: usize,
     /// The first cell of the window.
-    base: usize,
+    pub(super) base: usize,
+    /// The first register of the second stack.
+    pub(super) vals: usize,
     /// The nesting around the frame.
     nest: u32,
-    steps: u64,
+    pub(super) steps: u64,
     /// The block whose entries are counted one by one, with how many are.
     careful: Option<(u32, u16)>,
     /// How many frames wait below this run.
@@ -63,7 +66,7 @@ const COUNTED: (u32, u16) = (NO_BLOCK, 0);
 /// Why the loop stopped.
 enum Exit {
     /// The unit has this value.
-    Done(i64),
+    Done(Val),
     /// The `Charge` at the place needs a closer look.
     Block,
     /// The next entry of the careful block is past a limit.
@@ -75,20 +78,21 @@ enum Exit {
 }
 
 impl<'c> Eval<'c> {
-    /// Runs `code`, whose inputs are in the window at `base`, and returns the
-    /// cell of its value.
+    /// Runs `code`, whose inputs are in the windows at `base` and `vals`, and
+    /// returns its value.
     pub(super) fn run_code(
         &mut self,
         machine: &mut Machine<'c>,
         code: &'c Code,
-        base: usize,
+        (base, vals): (usize, usize),
         around: &[merge::Frame],
-    ) -> R<i64> {
-        let bottom = machine.frames.len();
+    ) -> R<Val> {
+        let (bottom, callers) = (machine.frames.len(), machine.callers.len());
         let mut at = Place {
             code,
             pc: 0,
             base,
+            vals,
             nest: self.nesting,
             steps: self.steps,
             careful: None,
@@ -101,9 +105,9 @@ impl<'c> Eval<'c> {
                 Some(_) => self.spin::<true>(machine, &mut at),
             };
             let next = match exit {
-                Exit::Done(cell) => {
+                Exit::Done(value) => {
                     self.steps = at.steps;
-                    break Ok(cell);
+                    break Ok(value);
                 }
                 Exit::Outside => self.instruction(machine, &mut at),
                 Exit::Block | Exit::Limit | Exit::Failed => {
@@ -122,6 +126,7 @@ impl<'c> Eval<'c> {
             }
         };
         machine.frames.truncate(bottom);
+        machine.callers.truncate(callers);
         result
     }
 
@@ -197,9 +202,14 @@ impl<'c> Eval<'c> {
     #[inline(never)]
     fn instruction(&mut self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> R<()> {
         let code = at.code;
-        let cell = |machine: &Machine<'c>, reg: usize| {
-            let cell = machine.cells.get(at.base + reg);
-            cell.copied().unwrap_or_default()
+        let (base, vals) = (at.base, at.vals);
+        let read = |machine: &mut Machine<'c>, reg: usize, kind, last| match kind {
+            Kind::Val => match machine.vals.get_mut(vals + reg) {
+                Some(value) if last => std::mem::replace(value, Val::None),
+                Some(value) => value.clone(),
+                None => Val::None,
+            },
+            kind => kind.value(machine.cells.get(base + reg).copied().unwrap_or_default()),
         };
         let Some(&op) = code.ops.get(at.pc) else {
             return Err(self.no_end(at));
@@ -219,7 +229,7 @@ impl<'c> Eval<'c> {
                 let Some(&refined) = code.refined.get(refined as usize) else {
                     return Err(self.no_end(at));
                 };
-                let value = refined.kind.value(cell(machine, usize::from(reg)));
+                let value = read(machine, usize::from(reg), refined.kind, false);
                 self.outside(machine, at, |eval, place| {
                     eval.refine_as(refined, &value, place)
                 })?;
@@ -227,8 +237,10 @@ impl<'c> Eval<'c> {
                 return Ok(());
             }
             Op::Range(start, end) => {
-                let start = cell(machine, usize::from(start));
-                let end = cell(machine, usize::from(end));
+                let cell = |reg| machine.cells.get(base + usize::from(reg)).copied();
+                let (Some(start), Some(end)) = (cell(start), cell(end)) else {
+                    return Err(self.no_end(at));
+                };
                 self.outside(machine, at, |eval, place| {
                     eval.charge_range(start, end, place)
                 })?;
@@ -261,21 +273,48 @@ impl<'c> Eval<'c> {
                 let Some(call) = code.calls.get(call as usize) else {
                     return Err(self.no_end(at));
                 };
-                let registers = usize::from(args)..;
-                let args = registers.zip(&call.args);
-                let args = args.map(|(reg, kind)| kind.value(cell(machine, reg)));
+                let (mut cells, mut vals) = (usize::from(args).., usize::from(call.vals)..);
+                let args = call.args.iter().filter_map(|&kind| {
+                    let reg = match kind {
+                        Kind::Val => vals.next(),
+                        _ => cells.next(),
+                    };
+                    Some(read(machine, reg?, kind, true))
+                });
                 let args = args.collect();
                 let value = self.outside(machine, at, |eval, place| {
                     eval.call_global(call.function, args, place)
                 })?;
                 (dst, call.result, value)
             }
+            Op::Run(dst, kind, site) => {
+                let Some(site) = code.sites.get(site as usize) else {
+                    return Err(self.no_end(at));
+                };
+                if let Work::Whole(id) = site.work
+                    && let Some(value) = self.quick_struct(id, &site.args, machine, at)
+                {
+                    machine.vals[vals + usize::from(dst)] = value;
+                    at.pc += 1;
+                    return Ok(());
+                }
+                let args = site.args.iter();
+                let args = args.map(|arg| read(machine, usize::from(arg.reg), arg.kind, arg.last));
+                let args = args.collect();
+                let value = self.outside(machine, at, |eval, place| {
+                    eval.work(&site.work, args, place)
+                })?;
+                (dst, kind, value)
+            }
             Op::ReturnRefined(reg) => {
-                let value = code.result.value(cell(machine, usize::from(reg)));
+                let value = read(machine, usize::from(reg), code.result, true);
                 let body = source(code, code.span);
                 let Some(frame) = machine.frames.pop() else {
                     return Err(self.no_end(at));
                 };
+                if code.vals != 0 {
+                    at.vals = machine.release(at.vals, frame.code);
+                }
                 at.go_back(frame);
                 // The check belongs to the call, which waits for it.
                 at.pc = frame.pc;
@@ -299,11 +338,20 @@ impl<'c> Eval<'c> {
             }
             _ => return Err(self.no_end(at)),
         };
-        let slot = machine.cells.get_mut(at.base + usize::from(dst));
-        let (Some(slot), Some(value)) = (slot, kind.cell(&value)) else {
-            return Err(self.no_end(at));
+        let dst = usize::from(dst);
+        let written = match kind {
+            Kind::Val => machine
+                .vals
+                .get_mut(at.vals + dst)
+                .map(|slot| *slot = value),
+            kind => kind
+                .cell(&value)
+                .zip(machine.cells.get_mut(at.base + dst))
+                .map(|(cell, slot)| *slot = cell),
         };
-        *slot = value;
+        if written.is_none() {
+            return Err(self.no_end(at));
+        }
         at.pc += 1;
         Ok(())
     }
@@ -353,7 +401,7 @@ impl<'c> Eval<'c> {
         // The place is written back only where the loop ends, because a call
         // that goes through memory waits for it.
         let (mut code, mut pc, mut steps) = (at.code, at.pc, at.steps);
-        let (mut base, mut nest) = (at.base, at.nest);
+        let (mut base, mut vals, mut nest) = (at.base, at.vals, at.nest);
         let fits = |steps: u64, n: u16, nest: u32, depth: u16| {
             let next = steps.saturating_add(u64::from(n));
             let fits = next <= limit
@@ -408,7 +456,7 @@ impl<'c> Eval<'c> {
                 };
                 if CAREFUL {
                     (at.code, at.pc, at.steps) = (code, pc, steps);
-                    (at.base, at.nest) = (base, nest);
+                    (at.base, at.vals, at.nest) = (base, vals, nest);
                     let fits = self.count_entries(at);
                     steps = at.steps;
                     if !fits {
@@ -506,12 +554,15 @@ impl<'c> Eval<'c> {
                         // Reading a value again costs nothing, and only the
                         // records of a preparation note it.
                         let value = match self.globals.get(g as usize) {
-                            Some(GlobalSlot::Ready(value)) if self.records.is_empty() => {
-                                kind.cell(value)
-                            }
-                            _ => None,
+                            Some(GlobalSlot::Ready(value)) if self.records.is_empty() => value,
+                            _ => break Exit::Outside,
                         };
-                        match value {
+                        if kind == Kind::Val {
+                            copy(value, &mut machine.vals, vals + usize::from(dst));
+                            pc += 1;
+                            continue;
+                        }
+                        match kind.cell(value) {
                             Some(value) => r!(dst) = value,
                             None => break Exit::Outside,
                         }
@@ -530,6 +581,11 @@ impl<'c> Eval<'c> {
                             nest,
                             dst,
                         });
+                        if callee.vals != 0 {
+                            let first = vals + usize::from(call.vals);
+                            machine.enter(first, callee.vals, vals);
+                            vals = first;
+                        }
                         code = callee;
                         pc = 0;
                         base += usize::from(args);
@@ -542,11 +598,14 @@ impl<'c> Eval<'c> {
                     Op::Return(a) => {
                         let value = r!(a);
                         if machine.frames.len() == at.bottom {
-                            break Exit::Done(value);
+                            break Exit::Done(code.result.value(value));
                         }
                         let Some(frame) = machine.frames.pop() else {
                             break Exit::Failed;
                         };
+                        if code.vals != 0 {
+                            vals = machine.release(vals, frame.code);
+                        }
                         Frame {
                             code,
                             base,
@@ -563,13 +622,57 @@ impl<'c> Eval<'c> {
                         }
                         continue 'frame;
                     }
-                    Op::ReturnRefined(a) => {
+                    Op::ReturnVal(a) => {
+                        let from = vals + usize::from(a);
                         if machine.frames.len() == at.bottom {
-                            break Exit::Done(r!(a));
+                            break Exit::Done(machine.take(from));
                         }
-                        break Exit::Outside;
+                        let Some(frame) = machine.frames.pop() else {
+                            break Exit::Failed;
+                        };
+                        vals = machine.give_back(vals, &frame, from);
+                        Frame {
+                            code,
+                            base,
+                            nest,
+                            ..
+                        } = frame;
+                        pc = frame.pc + 1;
+                        if CAREFUL {
+                            at.careful = Some(COUNTED);
+                        }
+                        continue 'frame;
                     }
-                    Op::Range(..) | Op::Refine(..) | Op::Default(..) | Op::Unchecked(_) => {
+                    Op::ReturnRefined(a) => {
+                        if machine.frames.len() > at.bottom {
+                            break Exit::Outside;
+                        }
+                        break Exit::Done(match code.result {
+                            Kind::Val => machine.take(vals + usize::from(a)),
+                            kind => kind.value(r!(a)),
+                        });
+                    }
+                    Op::JumpNone { a, to } => {
+                        if matches!(machine.vals.get(vals + usize::from(a)), Some(Val::None)) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
+                    Op::Nothing(..)
+                    | Op::Copy(..)
+                    | Op::Take(..)
+                    | Op::Box(..)
+                    | Op::Unbox(..)
+                    | Op::Field { .. } => {
+                        if shuffle(op, r, &mut machine.vals[vals..]).is_none() {
+                            break Exit::Failed;
+                        }
+                    }
+                    Op::Run(..)
+                    | Op::Range(..)
+                    | Op::Refine(..)
+                    | Op::Default(..)
+                    | Op::Unchecked(_) => {
                         break Exit::Outside;
                     }
                 }
@@ -577,7 +680,7 @@ impl<'c> Eval<'c> {
             };
         };
         (at.code, at.pc, at.steps) = (code, pc, steps);
-        (at.base, at.nest) = (base, nest);
+        (at.base, at.vals, at.nest) = (base, vals, nest);
         exit
     }
 
@@ -729,6 +832,55 @@ impl<'c> Eval<'c> {
             Ok(_) => self.bug(at.code.file, info.at, "an operation does not fail"),
         }
     }
+}
+
+/// Copies `value` to the register `to` of the second stack.
+#[inline(never)]
+fn copy(value: &Val, vals: &mut [Val], to: usize) {
+    if let Some(slot) = vals.get_mut(to) {
+        *slot = value.clone();
+    }
+}
+
+/// Runs an instruction that moves a value to or from the second stack.
+/// Returns `None` for a value that the checker promised otherwise.
+#[inline(never)]
+fn shuffle(op: Op, cells: &mut [i64; WINDOW], vals: &mut [Val]) -> Option<()> {
+    let take = |vals: &mut [Val], reg: Reg| {
+        let value = vals.get_mut(usize::from(reg))?;
+        Some(std::mem::replace(value, Val::None))
+    };
+    let (dst, value) = match op {
+        Op::Nothing(dst) => (dst, Val::None),
+        Op::Copy(dst, a) => (dst, vals.get(usize::from(a))?.clone()),
+        Op::Take(dst, a) => (dst, take(vals, a)?),
+        Op::Box(dst, a, kind) => (dst, kind.value(cells[usize::from(a)])),
+        Op::Unbox(dst, a, kind) => {
+            cells[usize::from(dst)] = kind.cell(vals.get(usize::from(a))?)?;
+            return Some(());
+        }
+        Op::Field {
+            dst,
+            base,
+            kind,
+            optional,
+            index,
+        } => match vals.get(usize::from(base))? {
+            Val::Struct(s) => {
+                let value = s.fields.get(usize::from(index))?;
+                if kind != Kind::Val {
+                    cells[usize::from(dst)] = kind.cell(value)?;
+                    return Some(());
+                }
+                (dst, value.clone())
+            }
+            Val::None if optional => (dst, Val::None),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    *vals.get_mut(usize::from(dst))? = value;
+    Some(())
 }
 
 fn source(code: &Code, span: Span) -> SourceSpan {

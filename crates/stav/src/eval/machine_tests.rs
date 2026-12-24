@@ -5,7 +5,7 @@ use proptest::prelude::*;
 
 use super::super::recorder::{Detail, Phase, record};
 use super::code::{Code, Op};
-use crate::work::forcing;
+use crate::work::{forcing, take_refusals};
 
 const DETAIL: Detail = Detail {
     strikes: 400,
@@ -46,6 +46,13 @@ fn runs(source: &str, calls: &[&str]) {
     let calls: String = calls.iter().map(|c| format!("#! call f {c}\n")).collect();
     let text = format!("#! library\n#! script\n{calls}{source}\n");
     assert!(same(&text) > 0, "the machine does not run\n{text}");
+}
+
+/// Does what [`runs`] does, and fails when any unit is walked.
+fn compiles(source: &str, calls: &[&str]) {
+    take_refusals();
+    runs(source, calls);
+    assert_eq!(take_refusals(), 0, "a unit is walked in\n{source}");
 }
 
 #[test]
@@ -397,6 +404,114 @@ fn a_callback_keeps_its_refinements() {
                  fn f(a: Int) -> Int = {body}"
             ),
             &["[0]", "[3]", "[7]", "[12]"],
+        );
+    }
+}
+
+/// Structs with defaults, refinements, checks and a type parameter.
+const STRUCTS: &str = "struct Pair { a: Int, b: Int = 7 }\n\
+    struct Low { n: Int where ..5 = 1 + 1, twice: Int = self.n * 2, note: Option<Int> }\n\
+    struct Span { from: Int, to: Int\n  check self.from < self.to : \"empty\"\n}\n\
+    struct Box<T> { item: T, more: Option<T> }\n";
+
+#[test]
+fn structs_are_built_as_the_walk_builds_them() {
+    for body in [
+        "Pair { a = a, b = 6 / a }.b",
+        "Pair { b = 6 / a, a = a }.a",
+        "Pair { a = a }.b + 1",
+        "Low { n = a * 2 }.twice",
+        "Low { note = a }.note ?? 9",
+        "Span { from = a, to = 2 }.to",
+        "let p = Pair { a = a }, q = p in (p with { b = q.a / (a - 1) }).b + q.b",
+        "(Low {} with { n = a + 2, note = 1 }).n",
+        "(Span { from = -1, to = 2 } with { from = a }).from",
+        "let x: Box<Int> = Box { item = a, more = 6 / a } in (x with { item = 1 }).item + (x.more ?? a)",
+        "if (Pair { a = a }) == (Pair { a = 1, b = 7 }) { 1 } else { 0 }",
+    ] {
+        // A default or a check that reads `self` is still walked.
+        let holds = match body.contains("Low") || body.contains("Span") {
+            true => runs,
+            false => compiles,
+        };
+        holds(
+            &format!("{STRUCTS}fn f(a: Int) -> Int = 1 + ({body})"),
+            &["[0]", "[1]", "[2]", "[7]"],
+        );
+    }
+}
+
+#[test]
+fn a_number_is_a_value_of_an_option() {
+    for body in [
+        "((let o: Option<Int> = a in o) ?? 1)",
+        "(((a)))",
+        "if a > 1 { (a) } else { (let x = a in x) }",
+        "let x: Option<Int> = (a), y: Option<Int> = -a in if x == y { none } else { (x ?? 0) }",
+    ] {
+        compiles(
+            &format!("fn f(q: List<Int>, a: Int, t: Str) -> Option<Int> = ({body})"),
+            &["[[1, 2], 0, \"a\"]", "[[], 3, \"\"]"],
+        );
+    }
+}
+
+#[test]
+fn structs_go_through_calls_and_loops() {
+    let calls = &["[0]", "[1]", "[4]"];
+    for body in [
+        "swap(swap(Pair { a = a }) with { b = 1 }).a",
+        "fold(range(0, a), Pair { a = 0 }, fn(s: Pair, i: Int) = Pair { a = s.b, b = s.a + 12 / (3 - i) }).a",
+        "fold(range(0, a), Pair { a = 1 }, turn).b",
+        "wrap(a).item + wrap(Pair { a = a }).item.b",
+        "low(Low { n = a }).n",
+        "same(a) + (first(a, 2) ?? 3)",
+        "count(Low { note = a }) ?? -1",
+        "sum(3, Pair { a = a })",
+    ] {
+        // A default or a check that reads `self` is still walked.
+        let holds = match body.contains("Low") || body.contains("Span") {
+            true => runs,
+            false => compiles,
+        };
+        holds(
+            &format!(
+                "{STRUCTS}fn swap(p: Pair) -> Pair = Pair {{ a = p.b, b = p.a }}\n\
+                 fn turn(p: Pair, i: Int) -> Pair = let q = swap(p) in q with {{ b = q.b + i }}\n\
+                 fn wrap<T>(x: T) -> Box<T> = Box {{ item = x, more = x }}\n\
+                 fn low(x: Low where good) -> Low where good = x with {{ n = x.n * 2 }}\n\
+                 fn good(x: Low) -> Bool = x.n != 3\n\
+                 fn same<T>(x: T) -> T = x\n\
+                 fn first(x: Int, y: Int) -> Option<Int> = if x > 1 {{ x }} else {{ if x == y {{ y }} else {{ none }} }}\n\
+                 fn count(x: Low) -> Option<Int> = x.note\n\
+                 fn sum(n: Int, p: Pair) -> Int = if n == 0 {{ p.a / p.b }} else {{ sum(n - 1, p with {{ a = p.a + n }}) }}\n\
+                 fn f(a: Int) -> Int = {body}"
+            ),
+            calls,
+        );
+    }
+}
+
+#[test]
+fn options_are_compared_and_replaced() {
+    let calls = &["[1, null]", "[1, 1]", "[0, 2]"];
+    for body in [
+        "b == p(b)?.a",
+        "(if a > 0 { b } else { 1 }) != p(1)?.a",
+        "(b ?? 6 / a) > 1",
+        "b == none",
+        "a > 0 && ((let o: Option<Bool> = b == 1 in o) ?? true)",
+        "Pair { a = a } != Pair { a = b ?? 1 }",
+        "p(b)?.b == 7",
+        "!(p(a) == p(b)) && (p(b)?.a ?? 0) != a",
+    ] {
+        compiles(
+            &format!(
+                "{STRUCTS}fn p(x: Option<Int>) -> Option<Pair> = \
+                 if x == none {{ none }} else {{ Pair {{ a = x ?? 0 }} }}\n\
+                 fn f(a: Int, b: Option<Int>) -> Bool = {body}"
+            ),
+            calls,
         );
     }
 }

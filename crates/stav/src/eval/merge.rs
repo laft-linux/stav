@@ -75,6 +75,8 @@ pub(crate) enum Frame {
 #[derive(Debug, Default)]
 pub(crate) struct Caches {
     pub(crate) building: Vec<Building>,
+    /// The marks of a struct with all fields set, by the number of fields.
+    pub(crate) all_set: BTreeMap<usize, Rc<[bool]>>,
     /// The `self` reads of each field default.
     pub(crate) reads: BTreeMap<(StructId, usize), Rc<Vec<SelfRead>>>,
     /// Read-free default fragments, independent of instance frames and paths.

@@ -160,7 +160,7 @@ impl Frozen {
                 Val::Struct(s) => Frozen::Struct {
                     id: s.id,
                     fields: values(&s.fields)?,
-                    set: s.set.clone(),
+                    set: s.set.to_vec(),
                 },
                 Val::Tag(sum, _, index) => Frozen::Tag(*sum, *index),
                 Val::Variant(v) => Frozen::Variant {

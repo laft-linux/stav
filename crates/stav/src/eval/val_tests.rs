@@ -46,7 +46,7 @@ fn a_capability_is_found_anywhere_in_a_value() {
         id: StructId::new(0),
         decl: StructId::new(0),
         fields: vec![Val::Int(1), nested],
-        set: vec![true, true],
+        set: vec![true, true].into(),
         depth: 2,
         size: Size { parts: 4, text: 0 },
         holds: Holds::Known,

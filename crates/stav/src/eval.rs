@@ -1904,8 +1904,14 @@ impl<'c> Eval<'c> {
     }
 
     pub(crate) fn new_struct(&mut self, id: StructId, fields: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let set = vec![true; fields.len()];
+        let set = self.all_set(fields.len());
         self.new_struct_set(id, fields, set, at)
+    }
+
+    /// Returns the marks of a struct with all of its `len` fields set.
+    pub(crate) fn all_set(&mut self, len: usize) -> Rc<[bool]> {
+        let set = self.caches.all_set.entry(len);
+        set.or_insert_with(|| vec![true; len].into()).clone()
     }
 
     /// Builds a struct value, with which fields were set rather than
@@ -1914,7 +1920,7 @@ impl<'c> Eval<'c> {
         &mut self,
         id: StructId,
         fields: Vec<Val>,
-        set: Vec<bool>,
+        set: impl Into<Rc<[bool]>>,
         at: SourceSpan,
     ) -> R<Val> {
         let (depth, size) = self.extent(&fields, self.c.types.struct_text(id), at)?;
@@ -1924,7 +1930,7 @@ impl<'c> Eval<'c> {
             id,
             decl: self.c.types.structs[id.index()].decl.unwrap_or(id),
             fields,
-            set,
+            set: set.into(),
             depth,
             size,
             holds,

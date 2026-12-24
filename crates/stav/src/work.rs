@@ -8,6 +8,7 @@ thread_local! {
     static SPENT: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
     static RUNS: Cell<u64> = const { Cell::new(0) };
+    static REFUSED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Counts one unit of work on this thread.
@@ -46,6 +47,17 @@ pub(crate) fn forcing<T>(machine: bool, f: impl FnOnce() -> T) -> (T, u64) {
 /// everything or for nothing, when a test says so.
 pub(crate) fn forced() -> Option<bool> {
     FORCED.get()
+}
+
+/// Notes a unit that the compiler refused.
+pub(crate) fn note_refusal() {
+    REFUSED.set(REFUSED.get() + 1);
+}
+
+/// Returns how many units the compiler refused on this thread since the last
+/// call of this function.
+pub(crate) fn take_refusals() -> u64 {
+    REFUSED.take()
 }
 
 /// Notes that the machine ran a unit, when it did.

@@ -153,7 +153,8 @@ pub(crate) struct StructVal {
     pub(crate) fields: Vec<Val>,
     /// Which fields were set, as opposed to taken from their declared
     /// defaults. Contributing the value contributes only the set ones.
-    pub(crate) set: Vec<bool>,
+    /// Structs with all fields set share it.
+    pub(crate) set: Rc<[bool]>,
     pub(crate) depth: u32,
     pub(crate) size: Size,
     pub(crate) holds: Holds,
@@ -268,16 +269,8 @@ fn drop_work(mut work: Vec<Work>) {
 /// Adds a value that holds others to the drop worklist, and drops one that
 /// does not.
 fn queue(value: Val, work: &mut Vec<Work>) {
-    match value {
-        Val::List(_)
-        | Val::Set(_)
-        | Val::Map(_)
-        | Val::Struct(_)
-        | Val::Variant(_)
-        | Val::Fn(_) => {
-            work.push(Work::Value(value));
-        }
-        _ => {}
+    if value.nests() {
+        work.push(Work::Value(value));
     }
 }
 
@@ -296,7 +289,10 @@ impl Drop for MapVal {
 
 impl Drop for StructVal {
     fn drop(&mut self) {
-        drop_items(std::mem::take(&mut self.fields));
+        // A struct of numbers needs no list of work.
+        if self.fields.iter().any(Val::nests) {
+            drop_items(std::mem::take(&mut self.fields));
+        }
     }
 }
 
@@ -386,6 +382,19 @@ impl Ord for Key {
 }
 
 impl Val {
+    /// Returns whether dropping the value can drop values inside it.
+    fn nests(&self) -> bool {
+        matches!(
+            self,
+            Val::List(_)
+                | Val::Set(_)
+                | Val::Map(_)
+                | Val::Struct(_)
+                | Val::Variant(_)
+                | Val::Fn(_)
+        )
+    }
+
     /// Returns the address of a value that holds others. Two values with
     /// the same address are the same as long as either lives.
     pub(crate) fn address(&self) -> Option<usize> {

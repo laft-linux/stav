@@ -1238,7 +1238,7 @@ impl<'c> Eval<'c> {
         grow(|| match (value, types.get(inner)) {
             (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
                 let fields = types.structure(*s).fields.iter().zip(&v.fields);
-                for ((field, value), &set) in fields.zip(&v.set) {
+                for ((field, value), &set) in fields.zip(v.set.iter()) {
                     if complete || set {
                         size.add(0, self.split_size(field.ty, value, complete, seen));
                     } else {

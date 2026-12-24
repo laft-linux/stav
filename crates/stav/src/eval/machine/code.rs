@@ -5,9 +5,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::val::Val;
+use crate::ast::BinaryOp;
 use crate::check::FileId;
 use crate::check::model::{LocalId, UnitId};
-use crate::check::types::{GlobalId, TypeId};
+use crate::check::types::{GlobalId, StructId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
 
@@ -30,6 +31,8 @@ pub(super) enum Kind {
     Int,
     /// The bits of the number.
     Float,
+    /// Any other value, in a register of the second stack.
+    Val,
 }
 
 impl Kind {
@@ -50,6 +53,7 @@ impl Kind {
             Self::Bool => Val::Bool(cell != 0),
             Self::Int => Val::Int(cell),
             Self::Float => Val::Float(cell_float(cell)),
+            Self::Val => Val::None,
         }
     }
 }
@@ -141,6 +145,33 @@ pub(super) enum Op {
         end: Reg,
         to: u32,
     },
+    /// Puts `none` in a register of the second stack, which releases what it
+    /// held.
+    Nothing(Reg),
+    /// Copies a value of the second stack.
+    Copy(Reg, Reg),
+    /// Moves a value of the second stack.
+    Take(Reg, Reg),
+    /// Copies a number or a `Bool` to the second stack.
+    Box(Reg, Reg, Kind),
+    /// Copies a number or a `Bool` from the second stack.
+    Unbox(Reg, Reg, Kind),
+    /// Reads a field of a struct. With `optional`, `none` has the field
+    /// `none`.
+    Field {
+        dst: Reg,
+        base: Reg,
+        kind: Kind,
+        optional: bool,
+        index: u16,
+    },
+    /// Jumps when a value of the second stack is `none`.
+    JumpNone {
+        a: Reg,
+        to: u32,
+    },
+    /// Does the work of [`Code::sites`] at an index.
+    Run(Reg, Kind, u32),
     /// Reads a top-level `let`, by its identifier, which can evaluate it.
     Global(Reg, Kind, u32),
     /// Checks a register against a type with a refinement.
@@ -151,7 +182,8 @@ pub(super) enum Op {
     /// by its identifier.
     Unchecked(u32),
     /// Calls a function whose arguments are in the registers from `args` on,
-    /// which become the first ones of its window.
+    /// and those of the second stack from [`Call::vals`] on. They become the
+    /// first ones of its windows.
     Call {
         dst: Reg,
         args: Reg,
@@ -159,7 +191,9 @@ pub(super) enum Op {
     },
     /// Ends the unit with the value of a register.
     Return(Reg),
-    /// Does the same in a function whose result type has a refinement, which
+    /// Ends the unit with a value of the second stack.
+    ReturnVal(Reg),
+    /// Ends the unit in a function whose result type has a refinement, which
     /// the caller checks.
     ReturnRefined(Reg),
 }
@@ -228,9 +262,51 @@ pub(super) enum Role {
 pub(super) struct Call {
     pub(super) function: GlobalId,
     pub(super) args: Vec<Kind>,
+    /// The first argument of the second stack.
+    pub(super) vals: Reg,
     pub(super) result: Kind,
     /// The nesting of the call inside the frame.
     pub(super) depth: u16,
+}
+
+/// Work that charges or builds, which the functions of the walk do.
+#[derive(Debug)]
+pub(super) struct Site {
+    pub(super) work: Work,
+    pub(super) args: Vec<Operand>,
+}
+
+/// A value that [`Op::Run`] reads.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Operand {
+    pub(super) reg: Reg,
+    pub(super) kind: Kind,
+    /// Whether nothing reads the register again, so that the value moves.
+    pub(super) last: bool,
+}
+
+/// What [`Op::Run`] does with its operands.
+#[derive(Debug)]
+pub(super) enum Work {
+    /// Builds a struct without checks from all of its fields, in order.
+    Whole(StructId),
+    /// Builds a struct whose fields are given at these indices, and fills in
+    /// the others.
+    Struct(StructId, Vec<usize>),
+    /// Copies the struct in the first operand with other values for the
+    /// fields at these indices.
+    With(StructId, Vec<usize>),
+    /// Compares two values with `==`.
+    Equal,
+    /// Compares two values with `<`, `<=`, `>` or `>=`.
+    Order(BinaryOp),
+    /// Gives the result of a call, which has the type `declared`, the types
+    /// of the call.
+    Returned {
+        declared: TypeId,
+        body: TypeId,
+        ret: TypeId,
+    },
 }
 
 /// The default of a parameter.
@@ -276,10 +352,12 @@ pub(crate) struct Code {
     pub(super) defaults: Vec<DefaultOf>,
     pub(super) refined: Vec<Refined>,
     pub(super) callbacks: Vec<Callback>,
-    /// The locals that the first registers hold when the unit starts. A
-    /// parameter that no register can hold has no kind, and the unit does
-    /// not read it.
-    pub(super) inputs: Vec<(LocalId, Option<Kind>)>,
+    pub(super) sites: Vec<Site>,
+    /// How many registers of the second stack a frame has.
+    pub(super) vals: usize,
+    /// The locals that the first registers of the two stacks hold when the
+    /// unit starts.
+    pub(super) inputs: Vec<(LocalId, Kind)>,
     pub(super) result: Kind,
     /// The place of the whole unit.
     pub(super) span: Span,

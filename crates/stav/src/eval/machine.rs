@@ -19,11 +19,12 @@
 mod code;
 mod compile;
 mod run;
+mod work;
 
 pub(crate) use self::code::Cells;
 pub(super) use self::run::divide;
 
-use self::code::{Cell, Code, Found, WINDOW};
+use self::code::{Cell, Code, Found, Kind, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Slot, lookup};
 use super::expr::Cx;
@@ -41,6 +42,11 @@ use crate::span::SourceSpan;
 pub(crate) struct Machine<'c> {
     /// The windows of the frames, which overlap where a caller keeps nothing.
     cells: Vec<i64>,
+    /// The values that take more than a cell. Each frame has as many as its
+    /// code says, so that what it held is released with it.
+    vals: Vec<Val>,
+    /// The first value of each caller whose callee has values.
+    callers: Vec<usize>,
     /// The first cell that no frame uses.
     top: usize,
     /// The calls that wait for the frame that runs, innermost last.
@@ -60,6 +66,48 @@ struct Frame<'c> {
     nest: u32,
     /// The register of the frame that receives the result.
     dst: code::Reg,
+}
+
+// None of these is part of the loop of the machine, which gets slower for
+// numbers when it copies and drops values itself.
+impl<'c> Machine<'c> {
+    /// Makes a frame of `len` values from the value `first` on, for a caller
+    /// whose values start at `caller`.
+    #[inline(never)]
+    fn enter(&mut self, first: usize, len: usize, caller: usize) {
+        self.callers.push(caller);
+        self.vals.resize_with(first + len, || Val::None);
+    }
+
+    /// Moves a value out of its register.
+    #[inline(never)]
+    fn take(&mut self, from: usize) -> Val {
+        self.vals
+            .get_mut(from)
+            .map_or(Val::None, |value| std::mem::replace(value, Val::None))
+    }
+
+    /// Releases the values from `first` on, those of a frame that returns to
+    /// `caller`. Returns where the values of the caller start.
+    #[inline(never)]
+    fn release(&mut self, first: usize, caller: &Code) -> usize {
+        let vals = self.callers.pop().unwrap_or(first);
+        self.vals.truncate(first);
+        self.vals.resize_with(vals + caller.vals, || Val::None);
+        vals
+    }
+
+    /// Does what [`Machine::release`] does, and moves the value `from` to the
+    /// register that the caller wants it in.
+    #[inline(never)]
+    fn give_back(&mut self, first: usize, caller: &Frame<'c>, from: usize) -> usize {
+        let value = self.take(from);
+        let vals = self.release(first, caller.code);
+        if let Some(slot) = self.vals.get_mut(vals + usize::from(caller.dst)) {
+            *slot = value;
+        }
+        vals
+    }
 }
 
 impl<'c> Eval<'c> {
@@ -177,7 +225,11 @@ impl<'c> Eval<'c> {
             Found::Walk => None,
             Found::Compile => match compile(self) {
                 Ok(code) => cell.publish(Some(code)),
-                Err(Refusal::Unsupported) => cell.publish(None),
+                Err(Refusal::Unsupported) => {
+                    #[cfg(test)]
+                    crate::work::note_refusal();
+                    cell.publish(None)
+                }
                 Err(Refusal::Cancelled) => None,
             },
         }
@@ -197,27 +249,32 @@ impl<'c> Eval<'c> {
         if machine.cells.len() < base + WINDOW {
             machine.cells.resize(base + WINDOW, 0);
         }
+        let vals = machine.vals.len();
+        machine.vals.resize_with(vals + code.vals, || Val::None);
         let mut cells = machine.cells.iter_mut().skip(base);
+        let mut free = machine.vals.iter_mut().skip(vals);
         let mut inputs = inputs;
         let loaded = code.inputs.iter().all(|(_, kind)| {
-            let (value, cell) = (inputs.next().flatten(), cells.next());
-            let (Some(kind), Some(cell)) = (kind, cell) else {
-                return true;
+            let Some(value) = inputs.next().flatten() else {
+                return false;
             };
-            match value.and_then(|value| kind.cell(value)) {
-                Some(value) => {
-                    *cell = value;
-                    true
-                }
-                None => false,
+            match kind {
+                Kind::Val => free.next().map(|slot| *slot = value.clone()),
+                kind => kind
+                    .cell(value)
+                    .zip(cells.next())
+                    .map(|(cell, slot)| *slot = cell),
             }
+            .is_some()
         });
         #[cfg(test)]
         crate::work::note_run(loaded);
-        let result = loaded.then(|| grow(|| self.run_code(&mut machine, code, base, around)));
+        let result =
+            loaded.then(|| grow(|| self.run_code(&mut machine, code, (base, vals), around)));
         machine.top = base;
+        machine.vals.truncate(vals);
         self.machine = machine;
-        Some(result?.map(|cell| code.result.value(cell)))
+        result
     }
 }
 

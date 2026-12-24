@@ -87,15 +87,7 @@ impl<'c> Eval<'c> {
                 let (args, _) =
                     self.arguments(cx, (file, &sig.params), &fact.args, at, None, false)?;
                 let value = self.call_global(g, args, at)?;
-                self.refine_nominals(fact.ret, sig.ret, &value, at)?;
-                // The declared result decides, but where it is `Data` only the
-                // type of the body names the instantiations inside the value.
-                let value = if fact.body_ret == TypeId::ERROR || fact.body_ret == fact.ret {
-                    value
-                } else {
-                    self.instantiate(value, fact.body_ret, at)?
-                };
-                self.instantiate(value, fact.ret, at)
+                self.returned(value, sig.ret, (fact.body_ret, fact.ret), at)
             }
             Callee::Variant { sum, variant } => {
                 let def = &self.c.types.sum(sum).variants[variant];
@@ -183,6 +175,26 @@ impl<'c> Eval<'c> {
                 }
             }
         }
+    }
+
+    /// Gives the result of a call, which was checked for the type `declared`,
+    /// the types of the call: `body`, that of the body, and then `ret`.
+    pub(super) fn returned(
+        &mut self,
+        value: Val,
+        declared: TypeId,
+        (body, ret): (TypeId, TypeId),
+        at: SourceSpan,
+    ) -> R<Val> {
+        self.refine_nominals(ret, declared, &value, at)?;
+        // The declared result decides, but where it is `Data` only the type of
+        // the body names the instantiations inside the value.
+        let value = if body == TypeId::ERROR || body == ret {
+            value
+        } else {
+            self.instantiate(value, body, at)?
+        };
+        self.instantiate(value, ret, at)
     }
 
     /// Returns the stop of a panic in the code of a host function, which is
@@ -965,9 +977,7 @@ impl<'c> Eval<'c> {
             }
             _ => return Err(self.bug(cx.file, at.span, "a record update has no struct")),
         };
-        let mut values = base.fields.clone();
-        let mut set = base.set.clone();
-        let mut replaced = vec![false; values.len()];
+        let mut replaced = Vec::new();
         for entry in fields.entries() {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 continue;
@@ -984,6 +994,24 @@ impl<'c> Eval<'c> {
             let value_at = cx.at(value.syntax().span());
             let value = self.expr(cx, value)?;
             self.refine(ty, &value, value_at)?;
+            replaced.push((index, value));
+        }
+        self.updated(&base, id, replaced, at)
+    }
+
+    /// Returns a copy of `base` with other values for some fields, which were
+    /// checked for the struct `id`.
+    pub(super) fn updated(
+        &mut self,
+        base: &StructVal,
+        id: StructId,
+        given: impl IntoIterator<Item = (usize, Val)>,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let mut values = base.fields.clone();
+        let mut set = base.set.to_vec();
+        let mut replaced = vec![false; values.len()];
+        for (index, value) in given {
             values[index] = value;
             set[index] = true;
             replaced[index] = true;
