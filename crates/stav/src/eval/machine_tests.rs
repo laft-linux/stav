@@ -364,6 +364,18 @@ fn a_literal_in_a_statement_runs_code_only_for_its_parts() {
 }
 
 #[test]
+fn a_pattern_can_bind_its_names_in_any_order() {
+    compiled(
+        "#! library\n#! call f [2]\n#! call f [-2]\n\
+         type E = both(left: Option<E2>, x: Int, y: Int) | one(y: Int, e: E2)\n\
+         type E2 = pair(a: Int, b: Int)\n\
+         fn f(a: Int) -> Int = let e: E = if a > 0 { both(pair(a, 3), 5, 7) } else { one(9, pair(a, 4)) } in \
+         match e { both(y = q, x, left = pair(b, a = p)) => (let z = q - x in [p, b, x, q, z][a] + p * b), \
+         one(e = pair(b = p, a = q), y) => fold([p, q], y, fn(q, y) = q * p + y), _ => 0 }\n",
+    );
+}
+
+#[test]
 fn alternatives_can_bind_their_names_in_any_order() {
     compiled(
         "#! library\n#! call f [2]\n#! call f [-2]\ntype E = left(x: Int, y: Int) | right(y: Int, x: Int)\n\

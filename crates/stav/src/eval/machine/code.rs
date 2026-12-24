@@ -83,7 +83,7 @@ pub(super) fn cell_float(cell: i64) -> f64 {
 ///
 /// The compiler names registers by [`Register`], and [`Op::with`] gives the
 /// instruction that the machine runs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Copy)]
 pub(super) enum Op<R = Reg> {
     /// Opens a block: counts `steps` entries, the deepest of which nests
     /// `depth` levels inside the frame.
@@ -326,6 +326,14 @@ pub(super) enum Op<R = Reg> {
     ReturnRefined(R, Kind),
 }
 
+/// Written by hand because a derived one looks at each field, which copying a
+/// unit would do for each instruction.
+impl<R: Copy> Clone for Op<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
 impl Op {
     /// Returns whether an unknown operand leaves the instruction without a
     /// result, which only happens in the code of a validation.
@@ -360,7 +368,7 @@ pub(super) struct Unsure {
 /// An instruction that can give up.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct GivesUp {
-    pub(super) pc: u32,
+    pub(super) pc: usize,
     /// The index of its way.
     pub(super) way: u32,
     /// What is open at the instruction.

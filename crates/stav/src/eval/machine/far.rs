@@ -54,6 +54,13 @@ impl Far {
 }
 
 impl Op<Register> {
+    /// Returns the instruction that the machine runs, when all of its
+    /// registers are in the window.
+    #[inline(always)]
+    pub(super) fn inside(self) -> Op {
+        self.with(|slot, _, _| slot.to_le_bytes()[0])
+    }
+
     /// Returns the instruction that the machine runs, and adds the registers
     /// past the window that it uses to `far`.
     pub(super) fn near(self, far: &mut Vec<Far>) -> Op {
@@ -75,6 +82,7 @@ impl Op<Register> {
     }
 
     /// Returns the instruction with the names that `name` gives its registers.
+    #[inline(always)]
     fn with(self, mut name: impl FnMut(Register, Kind, Use) -> Reg) -> Op {
         use Kind::Val;
         use Use::{Change, Read, Take, Write};

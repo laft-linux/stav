@@ -239,9 +239,7 @@ impl<'c> Eval<'c> {
     ) -> R<()> {
         let code = at.code;
         let found = code.unsure.as_deref().and_then(|unsure| {
-            let place = unsure
-                .places
-                .binary_search_by_key(&at.pc, |place| place.pc as usize);
+            let place = unsure.places.binary_search_by_key(&at.pc, |place| place.pc);
             Some((unsure, unsure.places.get(place.ok()?)?))
         });
         let Some((unsure, place)) = found else {

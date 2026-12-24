@@ -173,8 +173,8 @@ struct Compiler<'e, 'c> {
     /// How a `try` outside them leaves the unit.
     leave: fn(Register) -> Op<Register>,
     unfinished: Unfinished,
-    /// The index of the `Charge` of the open block.
-    open: Option<usize>,
+    /// The indices of the `Charge` of the open block and of the block.
+    open: Option<(usize, u32)>,
     /// In the code of a validation, the way of an instruction that depends on
     /// an unknown value.
     way: u32,
@@ -277,25 +277,29 @@ fn compile_as<'c>(
 impl<'c> Compiler<'_, 'c> {
     /// Gives a register to every local that the unit reads and does not bind.
     fn inputs(&mut self, root: SyntaxNode<'c>, inputs: &Inputs<'_>, env: &Env) -> C<()> {
-        let typed: Vec<(LocalId, TypeId)> = match inputs {
+        match inputs {
             Inputs::Function(sig) => {
-                let types = sig.params.iter().map(|param| param.ty);
-                sig.binds.iter().copied().zip(types).collect()
+                for (&id, param) in sig.binds.iter().zip(&sig.params) {
+                    self.input(id, param.ty)?;
+                }
             }
             Inputs::Free => {
                 let mut free = self.free(root)?;
                 let late = |id: &LocalId| matches!(lookup(env, *id), Some(Slot::Late(_)));
                 self.late = free.extract_if(.., |id| late(id)).collect();
-                let ty = |id| self.eval.local_type(self.unit, id);
-                free.into_iter().map(|id| (id, ty(id))).collect()
+                for id in free {
+                    self.input(id, self.eval.local_type(self.unit, id))?;
+                }
             }
-        };
-        for (id, ty) in typed {
-            let kind = self.kind(ty)?;
-            let reg = self.register(kind)?;
-            self.code.inputs.push((id, kind));
-            self.name(id, reg, kind);
         }
+        Ok(())
+    }
+
+    fn input(&mut self, id: LocalId, ty: TypeId) -> C<()> {
+        let kind = self.kind(ty)?;
+        let reg = self.register(kind)?;
+        self.code.inputs.push((id, kind));
+        self.name(id, reg, kind);
         Ok(())
     }
 
@@ -311,15 +315,14 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
-    /// Ends the locals after the first `scope`, and returns them.
-    fn unname(&mut self, scope: usize) -> Vec<(LocalId, Register, Kind)> {
-        let ended = self.locals.split_off(scope);
-        for &(_, reg, kind) in &ended {
+    /// Ends the locals after the first `scope`.
+    fn unname(&mut self, scope: usize) {
+        for &(_, reg, kind) in self.locals.get(scope..).unwrap_or_default() {
             if kind == Kind::Val {
                 self.named[reg as usize] = false;
             }
         }
-        ended
+        self.locals.truncate(scope);
     }
 
     /// Adds the locals after the first `scope` to the environment, when the
@@ -346,7 +349,7 @@ impl<'c> Compiler<'_, 'c> {
             (Open::Envs, now.envs),
         ] {
             if open != 0 {
-                self.add(Op::Forget(what, open), at)?;
+                self.add(Op::Forget(what, open), at);
             }
         }
         Ok(())
@@ -451,14 +454,14 @@ impl<'c> Compiler<'_, 'c> {
         }
         if self.open.is_none() {
             let first = index(self.code.entries.len())?;
-            self.open = Some(self.code.ops.len());
+            self.open = Some((self.code.ops.len(), index(self.code.blocks.len())?));
             let label = self.label;
             self.code.blocks.push(Block {
                 first,
                 len: 0,
                 label,
             });
-            self.add(Op::Charge { steps: 0, depth: 0 }, at)?;
+            self.add(Op::Charge { steps: 0, depth: 0 }, at);
         }
         if let Some(block) = self.code.blocks.last_mut() {
             block.len += 1;
@@ -469,10 +472,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Ends the open block, so that what follows is counted on its own.
     fn close(&mut self) {
-        let Some(charge) = self.open.take() else {
-            return;
-        };
-        let Some(block) = index(self.code.blocks.len()).ok().map(|len| len - 1) else {
+        let Some((charge, block)) = self.open.take() else {
             return;
         };
         let entries = self.code.block(block);
@@ -570,22 +570,25 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Adds an instruction, with those that move the registers past the window
     /// that it uses.
+    #[inline(always)]
     fn emit(&mut self, op: Op<Register>, at: Span) -> C<()> {
-        let mut far = Vec::new();
-        let op = op.near(&mut far);
-        if far.is_empty() {
-            return self.add(op, at);
+        // Neither stack of the unit has left the window so far.
+        if self.code.cells.max(self.code.vals) <= WINDOW {
+            self.add(op.inside(), at);
+            return Ok(());
         }
-        self.add_far(op, &far, at)
+        self.emit_far(op, at)
     }
 
     #[cold]
     #[inline(never)]
-    fn add_far(&mut self, op: Op, far: &[Far], at: Span) -> C<()> {
+    fn emit_far(&mut self, op: Op<Register>, at: Span) -> C<()> {
+        let mut far = Vec::new();
+        let op = op.near(&mut far);
         for op in far.iter().filter_map(Far::before) {
-            self.add(op, at)?;
+            self.add(op, at);
         }
-        self.add(op, at)?;
+        self.add(op, at);
         // The value of a jump stays in the passage until the next one comes.
         let jumps = matches!(
             op,
@@ -595,23 +598,23 @@ impl<'c> Compiler<'_, 'c> {
                 | Op::JumpUnknown { .. }
         );
         for op in far.iter().filter_map(Far::after).filter(|_| !jumps) {
-            self.add(op, at)?;
+            self.add(op, at);
         }
         Ok(())
     }
 
-    fn add(&mut self, op: Op, at: Span) -> C<()> {
+    fn add(&mut self, op: Op, at: Span) {
         if let Some(unsure) = &mut self.code.unsure
             && op.can_give_up()
         {
             unsure.places.push(GivesUp {
-                pc: index(self.code.ops.len())?,
+                pc: self.code.ops.len(),
                 way: self.way,
                 open: self.unfinished,
             });
         }
         let (block, before) = match (self.open, self.code.blocks.last()) {
-            (Some(_), Some(block)) => (index(self.code.blocks.len())? - 1, block.len),
+            (Some((_, open)), Some(block)) => (open, block.len),
             _ => (NO_BLOCK, 0),
         };
         self.code.ops.push(op);
@@ -622,7 +625,6 @@ impl<'c> Compiler<'_, 'c> {
             depth: self.depth,
             label: self.label,
         });
-        Ok(())
     }
 
     /// Emits a jump whose place is not known yet, which ends the block.
@@ -630,6 +632,13 @@ impl<'c> Compiler<'_, 'c> {
         self.emit(op, at)?;
         self.close();
         Ok(vec![self.code.ops.len() - 1])
+    }
+
+    /// Emits a jump that is always taken, like [`Compiler::jump`].
+    fn skip(&mut self, at: Span) -> C<usize> {
+        self.emit(Op::Jump { to: 0 }, at)?;
+        self.close();
+        Ok(self.code.ops.len() - 1)
     }
 
     /// Lets `jumps` go on at the next instruction, which starts a block.
@@ -657,11 +666,17 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
+    /// Counts the expression `e`, which needs no instruction of its own.
+    fn counted(&mut self, e: Expr<'c>) -> C<()> {
+        self.count_node()?;
+        let depth = self.depth.checked_add(1).ok_or(Refusal::TooLarge)?;
+        self.entry(e.syntax().span(), depth)
+    }
+
     /// Counts the expression `e` and compiles its parts one level deeper.
     fn nested<T>(&mut self, e: Expr<'c>, parts: impl FnOnce(&mut Self) -> C<T>) -> C<T> {
-        self.count_node()?;
-        self.depth = self.depth.checked_add(1).ok_or(Refusal::TooLarge)?;
-        self.entry(e.syntax().span(), self.depth)?;
+        self.counted(e)?;
+        self.depth += 1;
         let result = super::super::grow(|| parts(self));
         self.depth -= 1;
         result
@@ -682,10 +697,9 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Returns the register of a local of the unit.
     fn local(&self, id: LocalId) -> C<(Register, Kind)> {
-        // The checker numbers the locals of an outer scope first.
-        let found = self.locals.binary_search_by_key(&id, |local| local.0).ok();
-        let found = found.or_else(|| self.locals.iter().rposition(|local| local.0 == id));
-        let local = found.and_then(|index| self.locals.get(index));
+        // The checker numbers the locals in the order in which they are bound.
+        let found = self.locals.binary_search_by_key(&id, |local| local.0);
+        let local = found.ok().and_then(|index| self.locals.get(index));
         local
             .map(|&(_, reg, kind)| (reg, kind))
             .ok_or(Refusal::NoFacts)
@@ -696,8 +710,8 @@ impl<'c> Compiler<'_, 'c> {
     fn operand(&mut self, e: Expr<'c>) -> C<(Register, Kind)> {
         match (e, self.meaning(e)?.1) {
             (Expr::Name(_), Meaning::Local(id)) if !self.is_late(*id) => {
-                let id = *id;
-                self.nested(e, |c| c.local(id))
+                self.counted(e)?;
+                self.local(*id)
             }
             (Expr::Paren(paren), _) => {
                 let inner = paren.expr().ok_or(Refusal::Incomplete)?;
@@ -777,7 +791,7 @@ impl<'c> Compiler<'_, 'c> {
         self.code.sites.push(Site { work, args });
         let site = index(self.code.sites.len())? - 1;
         match Reg::try_from(dst.0) {
-            Ok(reg) => self.add(Op::Run(reg, dst.1, site), at)?,
+            Ok(reg) => self.add(Op::Run(reg, dst.1, site), at),
             Err(_) => self.emit(Op::Run(dst.0, dst.1, site), at)?,
         }
         self.close();
@@ -1161,10 +1175,10 @@ impl<'c> Compiler<'_, 'c> {
         let way = self.gives_up(skipped)?;
         let none = self.jump(Op::JumpNone { a: left, to: 0 }, at)?;
         self.convert((left, Kind::Val), kind, dst, at)?;
-        let end = self.jump(Op::Jump { to: 0 }, at)?;
+        let end = self.skip(at)?;
         self.land(&none)?;
         self.fill(rhs, kind, dst)?;
-        self.land(&end)?;
+        self.land(&[end])?;
         self.arrives(way, (dst, kind))?;
         Ok(kind)
     }
@@ -1181,11 +1195,6 @@ impl<'c> Compiler<'_, 'c> {
             return None;
         }
         T::try_from(parse_int(literal.token()?.text())?).ok()
-    }
-
-    /// Counts a literal that is part of an instruction.
-    fn counted(&mut self, e: Expr<'c>) -> C<()> {
-        self.nested(e, |_| Ok(()))
     }
 
     fn arithmetic(&mut self, binary: ast::BinaryExpr<'c>, dst: Register) -> C<Kind> {
@@ -1849,12 +1858,14 @@ impl<'c> Compiler<'_, 'c> {
 
     fn open_text(&mut self, at: Span) -> C<()> {
         self.unfinished.texts += 1;
-        self.add(Op::OpenText, at)
+        self.add(Op::OpenText, at);
+        Ok(())
     }
 
     fn open_map(&mut self, at: Span) -> C<()> {
         self.unfinished.maps += 1;
-        self.add(Op::OpenMap, at)
+        self.add(Op::OpenMap, at);
+        Ok(())
     }
 
     fn close_map(&mut self, flag: Option<Register>, dst: Register, at: Span) -> C<Kind> {
@@ -1887,7 +1898,8 @@ impl<'c> Compiler<'_, 'c> {
         let text = self.since(start)?;
         self.code.texts.push(text);
         let text = index(self.code.texts.len())? - 1;
-        self.add(Op::Text(text), at)
+        self.add(Op::Text(text), at);
+        Ok(())
     }
 
     /// Compiles a loop that runs `body` with the locals `ids` for each element
@@ -2100,8 +2112,6 @@ impl<'c> Compiler<'_, 'c> {
             self.label = around;
         } else if let &Meaning::Global(function) = meaning {
             let next = self.next;
-            let window = self.window(given.len());
-            let mut args = Vec::with_capacity(given.len());
             for &(reg, kind) in given {
                 let arg = self.register(kind)?;
                 let op = match kind {
@@ -2109,10 +2119,10 @@ impl<'c> Compiler<'_, 'c> {
                     _ => Op::Move(arg, reg),
                 };
                 self.emit(op, at)?;
-                args.push((arg, kind));
             }
             self.next = next;
-            self.enter(function, &args, window, (dst, result), at)?;
+            let args = given.iter().map(|given| given.1).collect();
+            self.enter(function, args, next, (dst, result), at)?;
         }
         if self.eval.is_refined(*asked_ret) {
             let body = body.map(|(_, body)| body.syntax().span());
@@ -2168,15 +2178,15 @@ impl<'c> Compiler<'_, 'c> {
             true => dst,
             false => self.register(result)?,
         };
-        let window = self.window(sig.params.len());
+        let free = self.next;
         let mut args = Vec::with_capacity(sig.params.len());
         for (i, param) in sig.params.iter().enumerate() {
             let node = fact.args.get(i).copied().flatten();
             let file = checked.globals[g.index()].file;
-            args.push(self.argument(param, node, (file, false), at)?);
+            args.push(self.argument(param, node, (file, false), at)?.1);
         }
         let (dst, wanted_dst) = (returned, dst);
-        self.enter(g, &args, window, (dst, result), at)?;
+        self.enter(g, args, free, (dst, result), at)?;
         let (ret, body) = (fact.ret, fact.body_ret);
         let refined = self.eval.is_refined(ret);
         if refined && result != Kind::Val {
@@ -2362,20 +2372,20 @@ impl<'c> Compiler<'_, 'c> {
                 let mut refused = self.branch(guard, false)?;
                 if self.unfinished.envs != envs {
                     // Only a guard fails with the names in the environment.
-                    let through = self.jump(Op::Jump { to: 0 }, at)?;
+                    let through = self.skip(at)?;
                     self.land(&refused)?;
                     let bound = self.unfinished;
                     self.unbind(envs, at)?;
                     self.unfinished = bound;
-                    refused = self.jump(Op::Jump { to: 0 }, at)?;
-                    self.land(&through)?;
+                    refused = vec![self.skip(at)?];
+                    self.land(&[through])?;
                 }
                 fails.append(&mut refused);
             }
             self.fill(result, kind, dst)?;
             self.release(scope, at)?;
             self.unbind(envs, at)?;
-            ends.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
+            ends.push(self.skip(at)?);
             self.land(&fails)?;
             // A test can fail after an earlier one took a value.
             if (arm.guard().is_some() || fails.len() > 1) && self.next.vals > next.vals {
@@ -2387,7 +2397,7 @@ impl<'c> Compiler<'_, 'c> {
             }
         }
         if !fails.is_empty() {
-            self.add(Op::Never, at)?;
+            self.add(Op::Never, at);
         }
         self.land(&ends)?;
         self.way = whole;
@@ -2501,19 +2511,20 @@ impl<'c> Compiler<'_, 'c> {
                 for alternative in or.alternatives() {
                     self.land(&fails)?;
                     fails = self.pattern(alternative, (reg, kind), ty)?;
-                    let found = self.unname(scope);
+                    let found = self.locals.get(scope..).unwrap_or_default().to_vec();
+                    self.unname(scope);
                     match &names {
                         None => names = Some(found),
                         Some(names) => self.renamed(&found, names, at)?,
                     }
-                    matched.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
+                    matched.push(self.skip(at)?);
                 }
                 for (id, reg, kind) in names.unwrap_or_default() {
                     self.name(id, reg, kind);
                 }
                 // The last alternative fails after the jump that ends it.
                 self.land(&fails)?;
-                let fails = self.jump(Op::Jump { to: 0 }, at)?;
+                let fails = vec![self.skip(at)?];
                 self.land(&matched)?;
                 Ok(fails)
             }
@@ -2656,12 +2667,12 @@ impl<'c> Compiler<'_, 'c> {
                 true => self.convert(value, kind, dst, at)?,
                 false => self.emit(Op::Copy(dst, a), at)?,
             }
-            let end = self.jump(Op::Jump { to }, at)?;
+            let end = self.skip(at)?;
             self.land(&none)?;
             let early = self.register(Kind::Val)?;
             self.emit(Op::Nothing(early), at)?;
             self.leave(early, at)?;
-            self.land(&end)?;
+            self.land(&[end])?;
             return Ok(kind);
         }
         let (error, _) = error.ok_or(Refusal::NoFacts)?;
@@ -2703,9 +2714,9 @@ impl<'c> Compiler<'_, 'c> {
         }
         self.emit(Op::Take(dst, early), at)?;
         self.release_from(vals, at)?;
-        let jumps = self.jump(Op::Jump { to: 0 }, at)?;
+        let jump = self.skip(at)?;
         if let Some(around) = self.around.last_mut() {
-            around.jumps.extend(jumps);
+            around.jumps.push(jump);
         }
         Ok(())
     }
@@ -2716,44 +2727,46 @@ impl<'c> Compiler<'_, 'c> {
         while from < self.next.vals {
             let len = u16::try_from(self.next.vals - from).unwrap_or(u16::MAX);
             let slot = index(from)?;
-            self.add(Op::Release { from: slot, len }, at)?;
+            self.add(Op::Release { from: slot, len }, at);
             from += usize::from(len);
         }
         Ok(())
     }
 
     /// Returns the first free registers, which become the first ones of the
-    /// function that is called next. Returns `None` when `args` arguments can
-    /// be too many for the window.
-    fn window(&self, args: usize) -> Option<(Reg, Reg)> {
+    /// function that is called next. Returns `None` when `args` arguments after
+    /// `free` can be too many for the window.
+    fn window(free: Next, args: usize) -> Option<(Reg, Reg)> {
         let next = |next: usize| match next + args <= PASSAGE {
             true => Reg::try_from(next).ok(),
             false => None,
         };
-        Some((next(self.next.cells)?, next(self.next.vals)?))
+        Some((next(free.cells)?, next(free.vals)?))
     }
 
-    /// Calls a function whose arguments are in the registers that come next, or
-    /// anywhere without a window.
+    /// Calls a function whose arguments are in the first registers from `free`
+    /// on.
     fn enter(
         &mut self,
         function: GlobalId,
-        args: &[(Register, Kind)],
-        window: Option<(Reg, Reg)>,
+        args: Vec<Kind>,
+        free: Next,
         (dst, kind): (Register, Kind),
         at: Span,
     ) -> C<()> {
-        let Some((first, vals)) = window else {
-            let args = args.iter().map(|&(reg, kind)| {
-                let last = true;
-                Operand { reg, kind, last }
+        let Some((first, vals)) = Self::window(free, args.len()) else {
+            let next = std::mem::replace(&mut self.next, free);
+            let args = args.into_iter().map(|kind| {
+                let (reg, last) = (self.register(kind)?, true);
+                Ok(Operand { reg, kind, last })
             });
-            let args: Vec<Operand> = args.collect();
+            let args = args.collect::<C<Vec<_>>>()?;
+            self.next = next;
             return self.run(Work::Call(function), &args, (dst, kind), at);
         };
         self.code.calls.push(Call {
             function,
-            args: args.iter().map(|arg| arg.1).collect(),
+            args,
             vals,
             result: kind,
             depth: self.depth,
@@ -2783,10 +2796,10 @@ impl<'c> Compiler<'_, 'c> {
         let skip = self.branch(condition, false)?;
         let kind = self.kind(ty)?;
         self.fill(then, kind, dst)?;
-        let end = self.jump(Op::Jump { to: 0 }, then.syntax().span())?;
+        let end = self.skip(then.syntax().span())?;
         self.land(&skip)?;
         self.fill(otherwise, kind, dst)?;
-        self.land(&end)?;
+        self.land(&[end])?;
         self.arrives(way, (dst, kind))?;
         Ok(kind)
     }
@@ -2818,11 +2831,13 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Ends the locals after the first `scope`, and releases their values.
     fn release(&mut self, scope: usize, at: Span) -> C<()> {
-        for (_, reg, kind) in self.unname(scope) {
+        for index in scope..self.locals.len() {
+            let (_, reg, kind) = self.locals[index];
             if kind == Kind::Val {
                 self.emit(Op::Nothing(reg), at)?;
             }
         }
+        self.unname(scope);
         Ok(())
     }
 
@@ -2832,10 +2847,10 @@ impl<'c> Compiler<'_, 'c> {
         let way = self.gives_up(Slice { start: 0, end: 0 })?;
         let fails = self.branch(e, false)?;
         self.emit(Op::Load(dst, 1), at)?;
-        let end = self.jump(Op::Jump { to: 0 }, at)?;
+        let end = self.skip(at)?;
         self.land(&fails)?;
         self.emit(Op::Load(dst, 0), at)?;
-        self.land(&end)?;
+        self.land(&[end])?;
         self.arrives(way, (dst, Kind::Bool))?;
         Ok(Kind::Bool)
     }
