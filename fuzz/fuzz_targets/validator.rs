@@ -2,7 +2,9 @@
 //! functions and against its interface, with and without opaque fields.
 //! Validation must never panic and always terminate, every diagnostic must
 //! point into its file, and an error may be reported only when no
-//! evaluation succeeds, whatever the host functions return.
+//! evaluation succeeds, whatever the host functions return. The register
+//! machine and the walk over the syntax tree must report the same errors and
+//! charge the same steps and bytes, also under limits that strike on the way.
 //!
 //! The input is split at the first line `#-` into the entry file and an
 //! implicit part of the host. The part comes from data when its text starts
@@ -108,8 +110,28 @@ fn limits() -> Limits {
     limits
 }
 
+/// Validates `checked` with the walk and with the machine. Returns the steps
+/// and bytes charged.
+fn compared(checked: &Checked, limits: &Limits) -> (u64, u64) {
+    let run = |machine| stav::evaluating(machine, || format!("{:?}", checked.validate(limits)));
+    let (walked, ran) = (run(false), run(true));
+    assert_eq!(walked, ran, "under {limits:?}");
+    walked.1
+}
+
 /// Returns the errors that validation reports, apart from a limit.
-fn reported(checked: &Checked) -> Vec<String> {
+fn reported(checked: &Checked, source: &str) -> Vec<String> {
+    let (steps, bytes) = compared(checked, &limits());
+    let share = source
+        .bytes()
+        .fold(7u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
+    let mut fewer = limits();
+    fewer.steps = share % (steps + 1);
+    compared(checked, &fewer);
+    let mut smaller = limits();
+    smaller.value_bytes = share % (bytes + 1);
+    smaller.depth = (share % 48) as u32;
+    compared(checked, &smaller);
     let Err(errors) = checked.validate(&limits()) else {
         return Vec::new();
     };
@@ -138,7 +160,7 @@ fn reported(checked: &Checked) -> Vec<String> {
 fn found(source: &str, part: Option<&str>, root: &RootSpec) -> Option<Vec<String>> {
     let host = host(source, part, 0);
     let checked = stav::check(&host, root).ok()?;
-    let mut errors = reported(&checked);
+    let mut errors = reported(&checked, source);
     let text = host.interface(root).ok()?;
     let (header, rest) = text.split_once('\n').expect("an interface has a header");
     assert!(header.starts_with("#! interface 1 stav "));
@@ -149,7 +171,7 @@ fn found(source: &str, part: Option<&str>, root: &RootSpec) -> Option<Vec<String
     declared_root.entries.push("app/main.stav".into());
     declared_root.import_roots.push(ImportRoot::new("app"));
     let against = stav::check(&declared, &declared_root).expect("the interface checks alike");
-    errors.extend(reported(&against));
+    errors.extend(reported(&against, source));
     Some(errors)
 }
 

@@ -2,8 +2,9 @@
 //! with the register machine for every expression that it can run, and with
 //! the walk over the syntax tree for all of them. Both must give the same
 //! value, places, record and diagnostics, and charge the same steps and
-//! bytes, also under limits that stop the evaluation on its way. The module
-//! `program` says how the input is read.
+//! bytes, also under limits that stop the evaluation on its way. The same
+//! holds for a validation. The target `validator` compares validations with
+//! unknown values. The module `program` says how the input is read.
 
 #![no_main]
 #![forbid(unsafe_code)]
@@ -13,11 +14,14 @@ use stav::{Checked, ImportRoot, Limits, RootSpec};
 
 mod program;
 
-/// Evaluates `checked` both ways and returns the steps and bytes charged.
+/// Evaluates and validates `checked` both ways. Returns the steps and bytes
+/// charged for the evaluation.
 fn both(checked: &Checked, limits: &Limits) -> (u64, u64) {
     let run = |machine| stav::evaluating(machine, || format!("{:?}", checked.eval(limits)));
     let (walked, ran) = (run(false), run(true));
     assert_eq!(walked, ran, "under {limits:?}");
+    let run = |machine| stav::evaluating(machine, || format!("{:?}", checked.validate(limits)));
+    assert_eq!(run(false), run(true), "validated under {limits:?}");
     walked.1
 }
 
