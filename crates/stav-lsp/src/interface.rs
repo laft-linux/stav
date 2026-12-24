@@ -1,14 +1,14 @@
 //! Finding, reading and fetching the host interface that a file names.
 //!
 //! A file names its interface with a `#! host <ref>` directive among its
-//! leading lines, or through a `stav.host` file in its directory or one of
+//! leading lines, or through a `stav.host.stav` file in its directory or one of
 //! its parents. [`find`] returns the reference and where it was written,
 //! and reports a mistake in naming it as `E0729`. A [`Store`] reads the
 //! interface that a reference names: an installed interface by its name, a
 //! file by its path, or the cached copy of a URL, which [`Store::refresh`]
 //! downloads and revalidates.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -36,8 +36,9 @@ const FRESH_FOR: u64 = 60 * 60;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The most redirects that a download follows.
 const MAX_REDIRECTS: u32 = 5;
-/// The name of the file that names the interface of a directory tree.
-const HOST_FILE: &str = "stav.host";
+/// The names of the file that names the interface of a directory tree. The
+/// first one that a directory holds is used, and the second is the old name.
+const HOST_FILES: [&str; 2] = ["stav.host.stav", "stav.host"];
 const LEGACY_INTERFACE_ERROR: &str =
     "the package manifest `stav.pkg` was renamed to `stav.pkg.stav`. Choose a host interface file";
 
@@ -47,7 +48,7 @@ pub enum Reference {
     /// An installed interface, such as `app` or `app/plugin`.
     Name(String),
     /// An interface file. The path is absolute, and it stays inside the
-    /// repository of the file or `stav.host` that names it.
+    /// repository of the file or `stav.host.stav` that names it.
     Path(PathBuf),
     /// An interface downloaded from an `https://` URL.
     Url(String),
@@ -59,7 +60,7 @@ pub enum Site {
     /// A `#! host` directive of the file itself, with the span of the
     /// directive line.
     Directive(Span),
-    /// A `stav.host` file, by its path.
+    /// A `stav.host.stav` file, by its path.
     HostFile(PathBuf),
 }
 
@@ -78,8 +79,8 @@ pub struct Named {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamingError {
     /// Where the mistake is. The span of the diagnostic is in the text of
-    /// the file for a directive, and in the text of the `stav.host` for a
-    /// `stav.host`.
+    /// the file for a directive, and in the text of the `stav.host.stav` for a
+    /// `stav.host.stav`.
     pub site: Site,
     /// The error.
     pub diagnostic: Box<Diagnostic>,
@@ -100,7 +101,7 @@ const MAX_NOTED: usize = 5;
 
 /// Returns `E0727` for a file whose interface `named` cannot be used, for
 /// the reason `message`. It stands at the directive, or at the start of
-/// the file when a `stav.host` names the interface.
+/// the file when a `stav.host.stav` names the interface.
 pub fn unusable(named: &Named, message: impl Into<String>) -> Diagnostic {
     let span = match named.site {
         Site::Directive(span) => span,
@@ -147,17 +148,40 @@ pub fn invalid(named: &Named, text: &str, errors: &stav::Diagnostics) -> Diagnos
     diagnostic.with_help("open the interface to see its errors in full")
 }
 
+/// Returns whether `path` has the name of a `stav.host.stav`, or its old name
+/// `stav.host`. Such a file names the interface of other files and is no
+/// program.
+pub fn is_host_file(path: &Path) -> bool {
+    let name = path.file_name();
+    HOST_FILES.iter().any(|host| name == Some(OsStr::new(host)))
+}
+
+/// Checks the text of the `stav.host.stav` at `path`. It does not read the
+/// interface that the file names.
+///
+/// # Errors
+///
+/// Returns `E0729` as [`find`] does for a file that the `stav.host.stav`
+/// applies to.
+pub fn check_host_file(path: &Path, text: &str) -> Result<(), Box<Diagnostic>> {
+    let (value, span) = host_field(text)?;
+    reference(&value, &directory_of(path), span).map(|_| ())
+}
+
 /// Finds the interface that the file at `path`, whose text is `text`,
-/// names. A `#! host` directive wins over a `stav.host` file.
+/// names. A `#! host` directive wins over a `stav.host.stav` file.
 ///
 /// # Errors
 ///
 /// Returns `E0729` for a `#! host` directive after the leading lines of the
-/// file or a second one, for a `stav.host` that holds anything but one
+/// file or a second one, for a `stav.host.stav` that holds anything but one
 /// `host` field with a plain string, and for a reference of no valid form
 /// or a path that leaves its repository or has an ambiguous reserved spelling.
 /// Returns `E0701` when the spelling of the file being checked is ambiguous.
 pub fn find(path: &Path, text: &str) -> Result<Option<Named>, NamingError> {
+    if is_host_file(path) {
+        return Ok(None);
+    }
     let start = Span { start: 0, end: 0 };
     if reserved_path(path)
         .map_err(|error| NamingError {
@@ -211,15 +235,16 @@ fn resolve_directive(
     })
 }
 
-/// Searches for a `stav.host` from `dir` upward.
+/// Searches for a `stav.host.stav` from `dir` upward.
 fn find_host_file(dir: &Path) -> Result<Option<Named>, NamingError> {
     for dir in searched_dirs(dir) {
-        let path = dir.join(HOST_FILE);
-        if let Ok(metadata) = fs::symlink_metadata(&path)
-            && metadata.is_file()
-            && is_trusted(dir, &metadata)
-        {
-            return read_host_file(dir, path).map(Some);
+        for path in HOST_FILES.map(|name| dir.join(name)) {
+            if let Ok(metadata) = fs::symlink_metadata(&path)
+                && metadata.is_file()
+                && is_trusted(dir, &metadata)
+            {
+                return read_host_file(dir, path).map(Some);
+            }
         }
     }
     Ok(None)
@@ -240,13 +265,16 @@ fn searched_dirs(dir: &Path) -> impl Iterator<Item = &Path> {
     })
 }
 
-/// Returns the paths on which the search of [`find`] for the `stav.host` of
+/// Returns the paths on which the search of [`find`] for the `stav.host.stav` of
 /// the file at `path` depends: each place where one can stand, and the
 /// directories that would make the root of a repository of its directory.
 /// Someone who watches them sees when the answer of [`find`] changes.
 pub fn searched(path: &Path) -> Vec<PathBuf> {
     searched_dirs(&directory_of(path))
-        .flat_map(|dir| [HOST_FILE, ".git", ".jj"].map(|name| dir.join(name)))
+        .flat_map(|dir| {
+            let names = HOST_FILES.into_iter().chain([".git", ".jj"]);
+            names.map(|name| dir.join(name))
+        })
         .collect()
 }
 
@@ -259,9 +287,9 @@ fn directory_of(path: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
-/// Returns whether a `stav.host` with `metadata` in `dir` may be used: the
+/// Returns whether a `stav.host.stav` with `metadata` in `dir` may be used: the
 /// current user or root owns it, and not every user can write `dir`. A
-/// `stav.host` that is a symbolic link is never used, so that it cannot
+/// `stav.host.stav` that is a symbolic link is never used, so that it cannot
 /// make a tool read and quote another file.
 #[cfg(unix)]
 fn is_trusted(dir: &Path, metadata: &fs::Metadata) -> bool {
@@ -272,14 +300,14 @@ fn is_trusted(dir: &Path, metadata: &fs::Metadata) -> bool {
     owned && fs::metadata(dir).is_ok_and(|dir| dir.mode() & 0o002 == 0)
 }
 
-/// Returns whether a `stav.host` may be used. Without unix ownership and
+/// Returns whether a `stav.host.stav` may be used. Without unix ownership and
 /// modes, every one may.
 #[cfg(not(unix))]
 fn is_trusted(_dir: &Path, _metadata: &fs::Metadata) -> bool {
     true
 }
 
-/// Reads the `stav.host` at `path` in `dir`, and the reference it holds.
+/// Reads the `stav.host.stav` at `path` in `dir`, and the reference it holds.
 fn read_host_file(dir: &Path, path: PathBuf) -> Result<Named, NamingError> {
     let site = Site::HostFile(path.clone());
     let error = |diagnostic| NamingError {
@@ -302,7 +330,7 @@ fn read_host_file(dir: &Path, path: PathBuf) -> Result<Named, NamingError> {
     })
 }
 
-/// Returns the value of the single `host` field of a `stav.host` and the
+/// Returns the value of the single `host` field of a `stav.host.stav` and the
 /// span of its string.
 fn host_field(text: &str) -> Result<(String, Span), Box<Diagnostic>> {
     let parsed = stav::parse(text);
@@ -310,34 +338,34 @@ fn host_field(text: &str) -> Result<(String, Span), Box<Diagnostic>> {
         return Err(Box::new(Diagnostic::error(
             "E0729",
             first.span,
-            format!("`stav.host` does not parse: {}", first.message),
+            format!("the host file does not parse: {}", first.message),
         )));
     }
     host_value(&parsed).map_err(|(span, message)| {
         Box::new(
             Diagnostic::error("E0729", span, message)
-                .with_help("a `stav.host` holds one line such as `host = \"app\"`"),
+                .with_help("a host file holds one line such as `host = \"app\"`"),
         )
     })
 }
 
-/// Returns the value of the single `host` field of a parsed `stav.host`
+/// Returns the value of the single `host` field of a parsed `stav.host.stav`
 /// and the span of its string, or the span of a mistake and its message.
 fn host_value(parsed: &stav::Parsed) -> Result<(String, Span), (Span, &'static str)> {
     let mut items = parsed.file().items();
     let Some(item) = items.next() else {
-        return Err((Span { start: 0, end: 0 }, "`stav.host` names no host"));
+        return Err((Span { start: 0, end: 0 }, "the host file names no host"));
     };
     if let Some(extra) = items.next() {
         return Err((
             extra.syntax().span(),
-            "`stav.host` holds more than the `host` field",
+            "a host file holds nothing but the `host` field",
         ));
     }
     let Item::Stmt(Stmt::Attr(attr)) = item else {
         return Err((
             item.syntax().span(),
-            "`stav.host` holds only the `host` field",
+            "a host file holds only the `host` field",
         ));
     };
     let mut keys = attr.path().into_iter().flat_map(|path| path.keys());
@@ -350,7 +378,7 @@ fn host_value(parsed: &stav::Parsed) -> Result<(String, Span), (Span, &'static s
         let span = attr
             .path()
             .map_or(attr.syntax().span(), |path| path.syntax().span());
-        return Err((span, "`stav.host` holds only the `host` field"));
+        return Err((span, "a host file holds only the `host` field"));
     }
     match attr.value() {
         Some(Expr::Str(string)) => match string.value() {
@@ -365,7 +393,7 @@ fn host_value(parsed: &stav::Parsed) -> Result<(String, Span), (Span, &'static s
     }
 }
 
-/// Reads `text`, written at `span` by a file or `stav.host` in `dir`, as a
+/// Reads `text`, written at `span` by a file or `stav.host.stav` in `dir`, as a
 /// reference.
 fn reference(text: &str, dir: &Path, span: Span) -> Result<Reference, Box<Diagnostic>> {
     resolve(HostRef::parse(text, span)?, dir, span)

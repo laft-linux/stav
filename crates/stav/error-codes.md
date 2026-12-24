@@ -135,7 +135,7 @@ The first digits of a code name the area it belongs to.
 | [E0726](#e0726) | a package that declares a dependency by path |
 | [E0727](#e0727) | a host interface that cannot be found, read, fetched or used |
 | [E0728](#e0728) | a declaration form of a host interface outside one |
-| [E0729](#e0729) | a mistake in naming a host interface, in a `#! host` directive or a `stav.host` file |
+| [E0729](#e0729) | a mistake in naming a host interface, in a `#! host` directive or a `stav.host.stav` file |
 | [E0730](#e0730) | a malformed, repeated or misplaced `#! edition` directive |
 | [E0731](#e0731) | an edition that this release of Stav does not read |
 | [E0732](#e0732) | a file of an edition that its program does not accept |
@@ -3093,7 +3093,7 @@ Give the function parameter names and a body, as above. The same code is reporte
 
 ### E0729
 
-A file names its host interface wrongly. The reference of a `#! host` directive, or of the `host` field of a `stav.host` file, is a name such as `editor` or `app/plugin`, a relative path that starts with `./` or `../` and stays inside the repository, or an `https://` URL without user information. The directive is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. It is one of the leading lines of the file, before anything but comments and blank lines, and a file has at most one. A `stav.host` file holds exactly one field, `host`, with a plain string.
+A file names its host interface wrongly. The reference of a `#! host` directive, or of the `host` field of a `stav.host.stav` file, is a name such as `editor` or `app/plugin`, a relative path that starts with `./` or `../` and stays inside the repository, or an `https://` URL without user information. The directive is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. It is one of the leading lines of the file, before anything but comments and blank lines, and a file has at most one. A `stav.host.stav` file holds exactly one field, `host`, with a plain string.
 
 <!-- file: e0729.stav -->
 

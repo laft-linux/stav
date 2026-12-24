@@ -158,7 +158,8 @@ impl Emitter {
         self.emit(&Sources::default(), None, diagnostic, &[])
     }
 
-    /// Reports a package document selected as program source.
+    /// Reports a file that is no program, such as `a package lock`, selected as
+    /// program source.
     ///
     /// # Errors
     ///
@@ -173,9 +174,9 @@ impl Emitter {
             &Diagnostic::error(
                 "E0704",
                 Span { start: 0, end: 0 },
-                format!("a package {kind} cannot be {action}: `{}`", entry.display()),
+                format!("{kind} cannot be {action}: `{}`", entry.display()),
             )
-            .with_help(format!("use `stav check` to check the {kind}")),
+            .with_help("use `stav check` to check it"),
         )
     }
 

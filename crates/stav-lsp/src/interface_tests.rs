@@ -154,7 +154,7 @@ fn other_directives_are_ignored() {
 fn a_stav_host_above_the_file_names_the_host() {
     let dir = Dir::new();
     dir.dir(".jj");
-    let host = dir.file("stav.host", "# The host.\nhost = \"app\"\n");
+    let host = dir.file("stav.host.stav", "# The host.\nhost = \"app\"\n");
     dir.dir("a/b");
     let named = find(&dir.0.join("a/b/main.stav"), "let x = 1\n").unwrap();
     assert_eq!(
@@ -168,10 +168,31 @@ fn a_stav_host_above_the_file_names_the_host() {
 }
 
 #[test]
+fn the_old_name_of_a_host_file_counts_where_the_new_one_is_missing() {
+    let dir = Dir::new();
+    dir.dir(".jj");
+    dir.file("stav.host.stav", "host = \"outer\"\n");
+    let old = dir.file("sub/stav.host", "host = \"old\"\n");
+    let entry = dir.0.join("sub/main.stav");
+    assert_eq!(find(&entry, "").unwrap().unwrap().site, Site::HostFile(old));
+    let new = dir.file("sub/stav.host.stav", "host = \"new\"\n");
+    assert_eq!(find(&entry, "").unwrap().unwrap().site, Site::HostFile(new));
+}
+
+#[test]
+fn a_host_file_does_not_name_an_interface_for_itself() {
+    let dir = Dir::new();
+    dir.dir(".jj");
+    let text = "host = \"app\"\n";
+    let host = dir.file("stav.host.stav", text);
+    assert_eq!(find(&host, text).unwrap(), None);
+}
+
+#[test]
 fn a_directive_wins_over_a_stav_host() {
     let dir = Dir::new();
     dir.dir(".jj");
-    dir.file("stav.host", "host = \"app\"\n");
+    dir.file("stav.host.stav", "host = \"app\"\n");
     let named = find(&dir.0.join("main.stav"), "#! host other\n")
         .unwrap()
         .unwrap();
@@ -181,7 +202,7 @@ fn a_directive_wins_over_a_stav_host() {
 #[test]
 fn the_search_stops_at_a_repository_root() {
     let dir = Dir::new();
-    dir.file("stav.host", "host = \"app\"\n");
+    dir.file("stav.host.stav", "host = \"app\"\n");
     dir.dir("repo/.jj");
     dir.dir("repo/sub");
     assert_eq!(find(&dir.0.join("repo/sub/main.stav"), "").unwrap(), None);
@@ -194,8 +215,8 @@ fn a_stav_host_in_a_world_writable_directory_is_ignored() {
 
     let dir = Dir::new();
     dir.dir(".jj");
-    let trusted = dir.file("stav.host", "host = \"app\"\n");
-    dir.file("shared/stav.host", "host = \"planted\"\n");
+    let trusted = dir.file("stav.host.stav", "host = \"app\"\n");
+    dir.file("shared/stav.host.stav", "host = \"planted\"\n");
     fs::set_permissions(dir.0.join("shared"), fs::Permissions::from_mode(0o777)).unwrap();
     let named = find(&dir.0.join("shared/main.stav"), "").unwrap().unwrap();
     assert_eq!(named.reference, Reference::Name("app".into()));
@@ -207,10 +228,10 @@ fn a_stav_host_in_a_world_writable_directory_is_ignored() {
 fn a_stav_host_that_is_a_link_is_ignored() {
     let dir = Dir::new();
     dir.dir(".jj");
-    let trusted = dir.file("stav.host", "host = \"app\"\n");
+    let trusted = dir.file("stav.host.stav", "host = \"app\"\n");
     let secret = dir.file("secret.txt", "private text\n");
     dir.dir("linked");
-    std::os::unix::fs::symlink(&secret, dir.0.join("linked/stav.host")).unwrap();
+    std::os::unix::fs::symlink(&secret, dir.0.join("linked/stav.host.stav")).unwrap();
     let named = find(&dir.0.join("linked/main.stav"), "").unwrap().unwrap();
     assert_eq!(named.site, Site::HostFile(trusted));
 }
@@ -220,7 +241,7 @@ fn a_stav_host_with_another_statement_is_an_error() {
     let dir = Dir::new();
     dir.dir(".jj");
     let text = "host = \"app\"\nother = 1\n";
-    let host = dir.file("stav.host", text);
+    let host = dir.file("stav.host.stav", text);
     let error = find(&dir.0.join("main.stav"), "").unwrap_err();
     assert_eq!(error.site, Site::HostFile(host));
     assert_eq!(error.diagnostic.span, span_of(text, "other = 1"));
@@ -388,7 +409,7 @@ fn host_references_check_the_repository_boundary_before_the_manifest_role() {
         "./missing",
         "./alias",
     ] {
-        dir.file("repo/stav.host", &format!("host = \"{written}\"\n"));
+        dir.file("repo/stav.host.stav", &format!("host = \"{written}\"\n"));
         for source in [format!("#! host {written}\n"), String::new()] {
             let error = find(&main, &source).unwrap_err().diagnostic;
             assert_eq!(error.code, "E0729");
@@ -440,7 +461,7 @@ fn host_references_and_values_from_follow_the_physical_directory_boundary() {
         let hop = format!("hop-{name}");
         symlink(format!("../{name}/interfaces/sub"), repo.join(&hop)).unwrap();
         let written = format!("./{hop}/../host.stav");
-        dir.file("repo/stav.host", &format!("host = \"{written}\"\n"));
+        dir.file("repo/stav.host.stav", &format!("host = \"{written}\"\n"));
         let directive = format!("#! host {written}\n");
         for mode in [0o755, 0o111] {
             fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
@@ -883,7 +904,7 @@ fn host_readers_keep_the_selected_path_and_verified_manifest_role_on_lookup_fail
         let path = dir.0.join(relative);
         let cause = path.metadata().unwrap_err().to_string();
         let written = format!("./{relative}");
-        dir.file("stav.host", &format!("host = \"{written}\"\n"));
+        dir.file("stav.host.stav", &format!("host = \"{written}\"\n"));
         let check = |message: &str| {
             assert!(message.contains(relative), "{message}");
             assert_eq!(message.matches(&cause).count(), 1, "{message}");
@@ -927,7 +948,7 @@ fn missing_host_manifests_keep_the_disk_error_and_supplied_origins_keep_the_role
             let path = dir.0.join(selected);
             let cause = path.metadata().unwrap_err().to_string();
             let written = format!("./{selected}");
-            dir.file("stav.host", &format!("host = \"{written}\"\n"));
+            dir.file("stav.host.stav", &format!("host = \"{written}\"\n"));
             let check = |message: &str| {
                 assert!(message.contains(selected), "{message}");
                 assert_eq!(message.matches(&cause).count(), 1, "{message}");

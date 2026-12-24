@@ -148,7 +148,7 @@ fn a_host_file_that_appears_or_goes_is_seen() {
     );
     let mut watch = watch(&dir, &["sub/app.stav"]);
     watch.wait_for("\"a\": 1");
-    for host in ["stav.host", "sub/stav.host"] {
+    for host in ["stav.host", "stav.host.stav", "sub/stav.host.stav"] {
         fs::write(dir.join(host), "host = \"editor\"\n").unwrap();
         watch.wait_for("names the host interface `editor`");
         fs::remove_file(dir.join(host)).unwrap();

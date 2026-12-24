@@ -36,7 +36,7 @@ pub(crate) fn named(entry: &Entry, emitter: &Emitter) -> io::Result<Option<Resul
     }
 }
 
-/// Reports `E0729` in the entry file or in the `stav.host` it is about.
+/// Reports `E0729` in the entry file or in the `stav.host.stav` it is about.
 fn report_naming(
     entry: &Path,
     text: &str,
@@ -88,7 +88,7 @@ pub(crate) fn check_interface(entry: &Entry, emitter: &Emitter) -> io::Result<Op
 /// Reads the entry that a command evaluates, from standard input with
 /// `stdin`. Refuses a package document and an entry that names a host
 /// interface, and returns the exit status then. Adds the entry and each place
-/// that is searched for a `stav.host` to `asked`.
+/// that is searched for a `stav.host.stav` to `asked`.
 ///
 /// # Errors
 ///

@@ -11,6 +11,7 @@ use stav::{
     Format, Host, ImportRoot, Limits, LoadError, LookupError, MAX_SOURCE_LEN, RootSpec, Span,
     Value,
 };
+use stav_lsp::interface;
 
 use crate::entry::Entry;
 use crate::report::Emitter;
@@ -228,6 +229,9 @@ pub(crate) fn document_command(
     action: DocumentAction<'_>,
     emitter: &Emitter,
 ) -> io::Result<Option<Status>> {
+    if interface::is_host_file(path) {
+        return host_file_command(path, &action, emitter).map(Some);
+    }
     let Some(role) = crate::source::reserved_path(path).transpose() else {
         return Ok(None);
     };
@@ -257,9 +261,9 @@ pub(crate) fn document_command(
         emitter.document_refusal(
             path,
             if stav::lock::is_lock(&role) {
-                "lock"
+                "a package lock"
             } else {
-                "manifest"
+                "a package manifest"
             },
             action,
         )?;
@@ -291,6 +295,24 @@ pub(crate) fn document_command(
         return Ok(Some(status.max(lock_status)));
     }
     Ok(Some(status))
+}
+
+/// Handles a `stav.host.stav`, which names the interface of other files.
+fn host_file_command(
+    path: &Path,
+    action: &DocumentAction<'_>,
+    emitter: &Emitter,
+) -> io::Result<Status> {
+    if let DocumentAction::Refuse(action) = action {
+        emitter.document_refusal(path, "a host file", action)?;
+        return Ok(Status::Usage);
+    }
+    let text = crate::source::read_file(path)?;
+    let Err(error) = interface::check_host_file(path, &text) else {
+        return Ok(Status::Success);
+    };
+    emitter.source(&path.display().to_string(), &text, &[*error])?;
+    Ok(Status::Failure)
 }
 
 /// Checks the requested entry, the path supplying its role and the final file.

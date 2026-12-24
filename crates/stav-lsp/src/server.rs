@@ -1460,7 +1460,8 @@ impl Server {
         }
     }
 
-    /// Checks the open document. A host interface is checked as one.
+    /// Checks the open document. A host interface is checked as one, and so is
+    /// a `stav.host.stav`.
     /// A document that names an interface is checked against it, as an
     /// entry of its root or through an entry that includes it. Otherwise,
     /// a document that declares `Root` is the entry of a configuration
@@ -1474,6 +1475,12 @@ impl Server {
         } = document;
         if text.starts_with("#! interface ") {
             return self.interface_analysis(document);
+        }
+        if interface::is_host_file(path) {
+            let index = LineIndex::new(text, self.encoding);
+            let found = interface::check_host_file(path, text).err();
+            let found = found.map(|error| plain_diagnostic(&index, &error));
+            return self.blocked(document, found.into_iter().collect());
         }
         match interface::find(path, text) {
             Ok(None) => {}
@@ -2799,7 +2806,7 @@ impl Fetches {
 }
 
 /// Returns where `named` is written in the document: the directive, or the
-/// start of the document for a `stav.host`.
+/// start of the document for a `stav.host.stav`.
 fn site_span(named: &Named) -> Span {
     match named.site {
         Site::Directive(span) => span,

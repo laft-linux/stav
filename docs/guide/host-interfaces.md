@@ -18,24 +18,24 @@ tab_width = ui.width("\t")
 
 A directive is a line comment that starts with `#! ` and is the first thing on its line, after any spaces and tabs. Only comments and blank lines may stand before it. An application that checks with its own host can ignore the directive or read it to choose a host.
 
-A directory of configuration files can name the interface once instead, in a file named `stav.host`:
+A directory of configuration files can name the interface once instead, in a file named `stav.host.stav`:
 
 ```stav
 host = "editor"
 ```
 
-It applies to Stav programs in its directory and below. The package manifest `stav.pkg.stav` and lock `stav.lock.stav` each use their own schema. The search for `stav.host` goes up from the file's directory and stops at the first `stav.host`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host`.
+It applies to Stav programs in its directory and below. Its old name `stav.host` still works, and `stav.host.stav` wins when a directory holds both. `stav check stav.host.stav` checks the file itself. The package manifest `stav.pkg.stav` and lock `stav.lock.stav` each use their own schema. The search for `stav.host.stav` goes up from the file's directory and stops at the first `stav.host.stav`, at the root of a repository, at the home directory and at the root of the filesystem. A `stav.host.stav` that neither you nor root owns, one that lies in a directory that every user can write, and one that is a symbolic link are ignored. A directive in the file wins over a `stav.host.stav`.
 
 When an entry includes or imports other files, only the interface of the entry counts. Its imports may reach any file of its repository, such as a `../common/` module that several files share. A part file that names no interface is checked through the entry that includes it.
 
 ## Where an interface comes from
 
-The reference after `#! host`, or in `stav.host`, takes one of three forms:
+The reference after `#! host`, or in `stav.host.stav`, takes one of three forms:
 
 | Form | Example | Read from |
 |---|---|---|
 | A name | `editor`, `editor/plugin` | `stav/hosts/<name>.stav` in `$XDG_DATA_HOME` (by default `~/.local/share`), else in the first directory of `$XDG_DATA_DIRS` (by default `/usr/local/share` and `/usr/share`) that has it |
-| A relative path | `./host.stav` | The file, relative to the file or `stav.host` that names it. It must stay inside the repository, or inside that directory when there is no repository. |
+| A relative path | `./host.stav` | The file, relative to the file or `stav.host.stav` that names it. It must stay inside the repository, or inside that directory when there is no repository. |
 | An `https://` URL | `https://example.com/editor/1.4/host.stav` | A copy in `$XDG_CACHE_HOME/stav/hosts/` |
 
 An application installs its interface under its name, as it installs a manual page, so a name is what most files use. An installed interface is read again for every check, so it matches the installed application. The editor reads it again when it checks an open file next. A relative path suits the repository of the application itself. It is the one form that needs no user directory, so it also works where neither `HOME` nor the variables above are set. While such an interface is open in the editor, the files that name it are checked against its unsaved text.
@@ -80,7 +80,7 @@ check(&host, &root)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`host_directive` reads only the supplied text. An application that accepts path or URL references decides how to resolve them. The directory search for `stav.host` belongs to `stav check` and the language server.
+`host_directive` reads only the supplied text. An application that accepts path or URL references decides how to resolve them. The directory search for `stav.host.stav` belongs to `stav check` and the language server.
 
 ## The interface file
 

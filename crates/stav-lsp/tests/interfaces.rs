@@ -457,10 +457,23 @@ fn an_error_in_an_indented_section_is_published() {
 }
 
 #[test]
+fn an_open_host_file_shows_only_its_own_mistakes() {
+    let dir = Dir::new();
+    dir.file("repo/app.stav", SERVICE);
+    let host = "repo/stav.host.stav";
+    let good = [(host, "host = \"./app.stav\"\n")];
+    assert_eq!(published_for(&dir, &good, host), json!([]));
+    let bad = [(host, "host = \"./app.stav\"\nport = 81\n")];
+    let items = published_for(&dir, &bad, host);
+    assert_eq!(codes(&items), ["E0729"], "{items}");
+    assert_eq!(items[0]["range"]["start"]["line"], 1, "{items}");
+}
+
+#[test]
 fn a_file_that_another_file_includes_is_not_an_entry() {
     let dir = Dir::new();
     dir.file("repo/app.stav", SERVICE);
-    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    dir.file("repo/stav.host.stav", "host = \"./app.stav\"\n");
     let files = [
         (
             "repo/main.stav",
@@ -500,7 +513,7 @@ fn change(server: &mut Server, path: &Path, text: &str) {
 fn an_edit_refreshes_the_files_that_were_validated_through_the_changed_file() {
     let dir = Dir::new();
     dir.file("repo/app.stav", SERVICE);
-    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    dir.file("repo/stav.host.stav", "host = \"./app.stav\"\n");
     let outer = "include \"./part.stav\"\nname = \"n\"\n";
     let main = dir.file("repo/main.stav", outer);
     let part = dir.file("repo/part.stav", "port = 81\n");
@@ -583,7 +596,7 @@ fn a_relative_interface_that_is_open_is_read_from_the_editor() {
     let first = dir.file("repo/a.stav", directive);
     let second = dir.file("repo/sub.stav", by_host_file);
     let other = dir.file("repo/other.stav", "#! host other\n");
-    dir.file("repo/stav.host", "host = \"./app.stav\"\n");
+    dir.file("repo/stav.host.stav", "host = \"./app.stav\"\n");
     let mut server = server(dir.options(true));
     open(&mut server, &first, directive);
     open(&mut server, &second, by_host_file);
@@ -953,7 +966,7 @@ fn a_file_is_not_validated_after_a_package_error() {
 fn a_type_error_against_an_interface_is_published() {
     let dir = Dir::new();
     dir.file("data/stav/hosts/editor.stav", EDITOR);
-    dir.file("repo/stav.host", "host = \"editor\"\n");
+    dir.file("repo/stav.host.stav", "host = \"editor\"\n");
     let text = "tab_width = \"wide\"\n";
     let path = dir.file("repo/editor.stav", text);
     let mut server = server(dir.options(false));
@@ -1073,7 +1086,7 @@ fn relative_host_references_through_directory_links_reject_package_documents() {
         let entry = dir.file("repo/main.stav", &directive);
         for (text, in_host_file) in [(directive.as_str(), false), ("", true)] {
             if in_host_file {
-                dir.file("repo/stav.host", &format!("host = \"{written}\"\n"));
+                dir.file("repo/stav.host.stav", &format!("host = \"{written}\"\n"));
             }
             let mut server = server(dir.options(true));
             open(&mut server, &entry, text);
@@ -1085,7 +1098,7 @@ fn relative_host_references_through_directory_links_reject_package_documents() {
             );
             if in_host_file {
                 let location = &items[0]["relatedInformation"][0]["location"];
-                assert_eq!(location["uri"], uri(&repo.join("stav.host")));
+                assert_eq!(location["uri"], uri(&repo.join("stav.host.stav")));
                 assert_eq!(location["range"]["start"]["character"], 7);
             } else {
                 assert_eq!(items[0]["range"]["start"]["character"], 8);
@@ -1143,7 +1156,7 @@ fn an_invalid_cached_url_is_reported_at_the_host_field() {
     let dir = Dir::new();
     let url = "https://example.org:no/i.stav";
     let field = format!("host = \"{url}\"");
-    let host_file = dir.file("repo/stav.host", &field);
+    let host_file = dir.file("repo/stav.host.stav", &field);
     dir.file(
         &format!(
             "cache/stav/hosts/{}.stav",

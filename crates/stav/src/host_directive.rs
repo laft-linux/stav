@@ -26,7 +26,7 @@ pub enum HostRef<'a> {
 }
 
 impl<'a> HostRef<'a> {
-    /// Reads an interface reference, such as the value of a `stav.host` field.
+    /// Reads an interface reference, such as the value of a `stav.host.stav` field.
     ///
     /// # Errors
     ///

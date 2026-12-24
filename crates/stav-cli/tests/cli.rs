@@ -2469,7 +2469,7 @@ fn check_validates_the_manifest_before_host_or_lock_discovery() {
         "check_manifest",
         &[
             ("sub/stav.pkg.stav", MANIFEST),
-            ("sub/stav.host", "invalid"),
+            ("sub/stav.host.stav", "invalid"),
         ],
     );
     for entry in ["sub", "sub/stav.pkg.stav"] {
@@ -3867,7 +3867,7 @@ fn check_fmt_and_fetch_refuse_manifest_fifos() {
     );
     fs::remove_file(&path).unwrap();
     fs::rename(dir.join("pipe"), dir.join("stav.pkg")).unwrap();
-    fs::write(dir.join("stav.host"), "host = \"missing\"\n").unwrap();
+    fs::write(dir.join("stav.host.stav"), "host = \"missing\"\n").unwrap();
     for args in [
         &["check", "stav.pkg"][..],
         &["eval", "stav.pkg"],
@@ -5638,7 +5638,7 @@ fn check_follows_a_stav_host_file_in_a_parent_directory() {
         &[
             ("data/stav/hosts/editor.stav", EDITOR),
             ("repo/.jj/repo", ""),
-            ("repo/stav.host", "host = \"editor\"\n"),
+            ("repo/stav.host.stav", "host = \"editor\"\n"),
             ("repo/conf/editor.stav", "tab_width = 2\n"),
         ],
     );
@@ -5646,6 +5646,48 @@ fn check_follows_a_stav_host_file_in_a_parent_directory() {
     status: 0
     --- stdout
     --- stderr
+    ");
+}
+
+#[test]
+fn check_checks_a_host_file_as_one() {
+    let dir = fixture(
+        "check_checks_a_host_file_as_one",
+        &[
+            ("repo/.jj/repo", ""),
+            ("repo/stav.host.stav", "host = \"editor\"\n"),
+            ("repo/old/stav.host", "host = \"editor\"\n"),
+            (
+                "repo/bad/stav.host.stav",
+                "host = \"editor\"\ntab_width = 2\n",
+            ),
+        ],
+    );
+    for path in ["repo/stav.host.stav", "repo/old/stav.host"] {
+        let output = stav(&dir, &["check", path], "");
+        assert_eq!(output, "status: 0\n--- stdout\n--- stderr\n", "{path}");
+    }
+    let bad = "repo/bad/stav.host.stav";
+    assert_snapshot!(stav(&dir, &["--color", "never", "check", bad], ""), @r#"
+    status: 1
+    --- stdout
+    --- stderr
+    error[E0729]: a host file holds nothing but the `host` field
+      ┌─ repo/bad/stav.host.stav:2:1
+      │
+    2 │ tab_width = 2
+      │ ^^^^^^^^^^^^^
+      │
+      = help: a host file holds one line such as `host = "app"`
+
+    "#);
+    assert_snapshot!(stav(&dir, &["--color", "never", "eval", bad], ""), @r"
+    status: 2
+    --- stdout
+    --- stderr
+    error[E0704]: a host file cannot be evaluated as a program: `repo/bad/stav.host.stav`
+     = help: use `stav check` to check it
+
     ");
 }
 
@@ -6154,7 +6196,7 @@ fn fix_refuses_a_package_document() {
     --- stdout
     --- stderr
     error[E0704]: a package manifest cannot be moved to another edition: `stav.pkg.stav`
-     = help: use `stav check` to check the manifest
+     = help: use `stav check` to check it
     ");
     unchanged(&dir, &files);
 }
@@ -6281,7 +6323,7 @@ fn standard_input_names_a_host_interface_as_a_file_does() {
             ("repo/sub/data/stav/hosts/editor.stav", EDITOR),
             ("repo/.jj/repo", ""),
             ("repo/lib.stav", "let name = \"a\"\n"),
-            ("repo/sub/stav.host", "host = \"editor\"\n"),
+            ("repo/sub/stav.host.stav", "host = \"editor\"\n"),
         ],
     );
     let sub = dir.join("repo/sub");

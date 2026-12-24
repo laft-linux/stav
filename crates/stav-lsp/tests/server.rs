@@ -229,7 +229,7 @@ fn an_independent_edit_publishes_only_the_changed_document() {
 fn manifest_diagnostics_and_tokens_follow_the_open_buffer() {
     let dir = Dir::new();
     let path = dir.file("stav.pkg.stav", "name = \"disk\"\nversion = \"0\"\n");
-    dir.file("stav.host", "invalid");
+    dir.file("stav.host.stav", "invalid");
     let (mut server, types) = server_with_token_types();
     let invalid = "name = \"app\"\nversion = 4\n";
     open(&mut server, &path, invalid);
