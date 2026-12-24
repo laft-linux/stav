@@ -10,11 +10,21 @@ use std::time::{Duration, Instant};
 
 use nix::pty::openpty;
 use nix::sys::signal::{Signal, kill};
-use nix::sys::termios::{Termios, tcgetattr};
+use nix::sys::termios::{ControlFlags, InputFlags, LocalFlags, OutputFlags, tcgetattr};
 use nix::unistd::Pid;
 
 /// How long a test waits for an output, which only a failure reaches.
 pub(crate) const LIMIT: Duration = Duration::from_secs(120);
+
+/// The settings of a terminal that a program can change.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Mode {
+    input: InputFlags,
+    output: OutputFlags,
+    control: ControlFlags,
+    local: LocalFlags,
+    characters: Vec<u8>,
+}
 
 /// A running command and what it wrote to its terminal.
 pub(crate) struct Terminal {
@@ -89,8 +99,16 @@ impl Terminal {
 
     /// Returns the mode that the terminal is in.
     #[allow(dead_code, reason = "a command that only prints keeps the mode")]
-    pub(crate) fn mode(&self) -> Termios {
-        tcgetattr(&self.master).expect("the terminal has a mode")
+    pub(crate) fn mode(&self) -> Mode {
+        let found = tcgetattr(&self.master).expect("the terminal has a mode");
+        Mode {
+            input: found.input_flags,
+            output: found.output_flags,
+            control: found.control_flags,
+            local: found.local_flags,
+            // Some C libraries leave the characters after these uninitialized.
+            characters: found.control_chars[..17].to_vec(),
+        }
     }
 
     /// Sends `signal` to the command.
