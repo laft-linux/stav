@@ -354,6 +354,48 @@ With the default limit, the same program evaluates at once:
 }
 ```
 
+### What a step costs
+
+Most expressions cost one step. An expression that builds a collection or a long string costs more, in proportion to the size of what it builds. Reading an element of a list costs the same for a short list and for a long one. So does passing a list to a function, unless the type of the parameter has a refinement, which every element is then checked against.
+
+Joining two lists with `++` builds a new list, so it costs a step for every element of both, also for those that were there before. A `fold` that adds one element at a time copies the whole list for every element. For a list of 1000 elements, that is about half a million copied elements, and for a list of twice the length it is four times as many:
+
+<!-- file: growing.stav -->
+
+```stav
+struct Root { squares: List<Int> = [] }
+
+squares = fold(range(0, 1000), [], fn(acc: List<Int>, i: Int) = acc ++ [i * i])
+```
+
+<!-- run: eval --fuel 20000 growing.stav -->
+
+```text
+error[E0611]: evaluation needs more than 20000 steps
+  ┌─ growing.stav:3:65
+  │
+3 │ squares = fold(range(0, 1000), [], fn(acc: List<Int>, i: Int) = acc ++ [i * i])
+  │           ------------------------------------------------------^^^^^^^^^^^^^^-
+  │           │                                                      
+  │           in this call of `fn`
+  │
+  = help: build the list in linear time with a comprehension, `map` or a `for` statement, or raise the step limit
+```
+
+A comprehension, `map` and a `for` statement build the list once, so a list of twice the length costs about twice as many steps. This program gives the same list and stays within the same limit:
+
+<!-- file: linear.stav -->
+
+```stav
+struct Root { squares: List<Int> = [] }
+
+squares = [for i in range(0, 1000) -> i * i]
+```
+
+<!-- run: eval --fuel 20000 linear.stav -->
+
+A string that grows in a `fold` is copied in the same way, at a step for every 64 bytes. `join` builds the whole string once. A `fold` whose accumulator is a number copies nothing, and is as cheap for each element as a comprehension.
+
 ### Size limits
 
 This fold doubles a string forty times. It would end, but with a string of about a thousand billion bytes. The string limit stops it within milliseconds:
