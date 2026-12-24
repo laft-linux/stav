@@ -723,6 +723,11 @@ fn host_functions(builder: &mut HostBuilder) {
             HostFn::new(|n: i64| Ok(n)).cost(|(n,): &(i64,)| n.unsigned_abs()),
         )
         .function(
+            "weighed",
+            HostFn::new(|xs: Vec<i64>| Ok(xs.len() as i64))
+                .cost(|(xs,): &(Vec<i64>,)| xs.len() as u64),
+        )
+        .function(
             "trips",
             HostFn::new(move |n: i64| {
                 trip();

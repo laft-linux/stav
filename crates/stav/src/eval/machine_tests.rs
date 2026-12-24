@@ -855,6 +855,7 @@ fn host_functions_are_called_as_the_walk_calls_them() {
         "app.add(app.priced(a), app.add(a, app.now()))",
         "app.refuse(a) + app.panics(a - 2)",
         "app.trips(a) + 1",
+        "app.weighed(l ++ [a]) + app.weighed(l)",
         "app.trips_and_costs(a)",
         "app.read(\"n#{a}\") + app.total([a, app.priced(a * 100), 2])",
         "len(app.word(a)) + len(app.words(a)) + (app.pick(a) ?? 0)",
@@ -989,7 +990,7 @@ fn parts_are_compared_at_the_same_cost() {
         ),
         (
             "fn q(n: Int) -> Part<Root> = match n { 1 => part { xs = [1] }, m if m > 2 => part { xs = [m] }, k => part { ys = [k] } }",
-            "include q(1)\ninclude q(3)\ninclude q(2)\ninclude q(3)",
+            "include q(1)\ninclude q(3)\ninclude q(2)\ninclude q(3)\ninclude q(2)",
         ),
         (
             "fn q(n: Int) -> Part<Root> = part { xs = [n]\n  include p(still(n))\n  include p(moved(n)) }",
@@ -1014,6 +1015,18 @@ fn parts_are_compared_at_the_same_cost() {
         (
             "fn q(n: Int) -> Part<Root> = part {\n  let k = self.a + n\n  let m = n * 2\n  xs = [k, m, k]\n  for i in [1, 2] {\n    item \"i#{i}#{m}\" {\n      name = \"#{k}\"\n      at = i\n    }\n  }\n}",
             "a = 4\ninclude q(1)\ninclude q(2)\ninclude q(1)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = part { xs = [n] }\nfn r(n: Int) -> Part<Root> = let f = fn(x: Int) = 1 in q(f(n))",
+            "include r(1)\ninclude r(2)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = let l = [let k = n in k * 2] in part { xs = l }",
+            "include q(1)\ninclude q(1)\ninclude q(2)",
+        ),
+        (
+            "let q: Part<Root> = part {\n  for i in [1, 2] {\n    xs = [i, i * 2]\n  }\n}",
+            "include q\ninclude q",
         ),
         (
             "fn q(n: Int) -> Part<Root> = part { xs = [6 / n] }",

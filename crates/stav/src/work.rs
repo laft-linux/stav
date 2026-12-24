@@ -60,7 +60,11 @@ pub(crate) fn take_refusals() -> u64 {
     REFUSED.take()
 }
 
-/// Notes that the machine ran a unit, when it did.
+/// Notes that the machine ran a unit. Without all of its inputs it refused
+/// the unit.
 pub(crate) fn note_run(ran: bool) {
-    RUNS.set(RUNS.get() + u64::from(ran));
+    match ran {
+        true => RUNS.set(RUNS.get() + 1),
+        false => note_refusal(),
+    }
 }
