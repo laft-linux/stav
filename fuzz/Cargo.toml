@@ -44,6 +44,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "machine"
+path = "fuzz_targets/machine.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ambient"
 path = "fuzz_targets/ambient.rs"
 test = false

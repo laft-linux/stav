@@ -90,8 +90,12 @@ mod syntax;
 mod token;
 mod tree;
 mod value;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 mod work;
+
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub use work::evaluating;
 
 pub use call::{
     Arg, Arguments, CallError, CallOptions, CancelToken, Function, FunctionDyn, LookupError, Param,

@@ -1331,9 +1331,9 @@ impl<'c> Eval<'c> {
             validation: None,
             machine: machine::Machine::default(),
             loops: 0,
-            #[cfg(test)]
+            #[cfg(any(test, fuzzing))]
             forced: crate::work::forced(),
-            #[cfg(not(test))]
+            #[cfg(not(any(test, fuzzing)))]
             forced: None,
         }
     }
@@ -2041,13 +2041,13 @@ impl<'c> Eval<'c> {
     /// Returns the calls and reads this evaluation made, and leaves an empty
     /// record behind.
     pub(crate) fn take_record(&mut self) -> Record {
-        #[cfg(test)]
+        #[cfg(any(test, fuzzing))]
         self.note_spent();
         self.record.take_all()
     }
 
     /// Tells the counters for tests what this evaluation was charged.
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn note_spent(&self) {
         crate::work::note_spent(self.steps, self.bytes);
     }

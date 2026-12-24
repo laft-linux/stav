@@ -563,7 +563,7 @@ impl Checked {
             } else {
                 (BTreeMap::new(), BTreeMap::new())
             };
-            #[cfg(test)]
+            #[cfg(any(test, fuzzing))]
             eval.note_spent();
             (result, eval.errors, frozen, records)
         };
