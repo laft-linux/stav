@@ -13,6 +13,7 @@ use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantV
 use super::{Eval, R, Stop, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
+use crate::check::builtins::Builtin;
 use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, Read, SelfRead, UnitId};
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
@@ -20,7 +21,7 @@ use crate::diagnostic::Diagnostic;
 use crate::edition::Edition;
 use crate::lexer::{parse_float, parse_int};
 use crate::span::{SourceSpan, Span};
-use crate::syntax::SyntaxToken;
+use crate::syntax::{SyntaxNode, SyntaxToken};
 
 /// The context an expression is evaluated in.
 pub(crate) struct Cx<'f> {
@@ -1001,6 +1002,67 @@ impl<'c> Eval<'c> {
             BinaryOp::Concat => self.concat(&a, &b, at),
             _ => self.arithmetic(op, &a, &b, op_at, binary.syntax().edition()),
         }
+    }
+
+    /// Returns `Some` when the expression at `at` is `acc ++ list` with the
+    /// accumulator of the `fold` around it, and is the result of its callback.
+    /// The list is then copied for each element.
+    pub(crate) fn grows_accumulator(&self, at: SourceSpan) -> Option<()> {
+        let unit = self.c.units.iter().position(|unit| unit.file == at.file)?;
+        let unit = UnitId::new(unit);
+        let mut node = self.tree(at.file).root();
+        let binary = loop {
+            match Expr::cast(node) {
+                Some(Expr::Binary(binary)) if node.span() == at.span => break binary,
+                _ => {}
+            }
+            let holds =
+                |n: &SyntaxNode<'_>| n.span().start <= at.span.start && at.span.end <= n.span().end;
+            node = node.children().find(holds)?;
+        };
+        let ty = self.c.types.peel(self.static_type(unit, node.index()));
+        if binary.op() != Some(BinaryOp::Concat) || !matches!(self.c.types.get(ty), Type::List(_)) {
+            return None;
+        }
+        let meaning = |node: usize| match self.fact(unit, node) {
+            Fact::Expr(fact) => Some(&fact.meaning),
+            _ => None,
+        };
+        let Meaning::Local(left) = meaning(binary.lhs()?.syntax().index())? else {
+            return None;
+        };
+        loop {
+            let inner = Some(node.index());
+            node = node.parent()?;
+            let is_inner = |e: Option<Expr<'_>>| e.map(|e| e.syntax().index()) == inner;
+            if let Some(arm) = ast::MatchArm::cast(node) {
+                if !is_inner(arm.value()) {
+                    return None;
+                }
+                continue;
+            }
+            match Expr::cast(node)? {
+                Expr::Paren(_) | Expr::Match(_) => {}
+                Expr::If(branch) if !is_inner(branch.condition()) => {}
+                Expr::Let(l) if is_inner(l.body()) => {}
+                Expr::Lambda(_) => break,
+                _ => return None,
+            }
+        }
+        let Meaning::Binds(binds) = meaning(node.index())? else {
+            return None;
+        };
+        let call = node
+            .ancestors()
+            .skip(1)
+            .find(|n| ast::Call::cast(*n).is_some())?;
+        let Meaning::Call(call) = meaning(call.index())? else {
+            return None;
+        };
+        let grows = call.callee == Callee::Builtin(Builtin::Fold)
+            && call.args.last() == Some(&Some(node.index()))
+            && binds.first() == Some(left);
+        grows.then_some(())
     }
 
     /// Applies `++` at the place of the whole expression.

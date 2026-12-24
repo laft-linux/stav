@@ -963,6 +963,73 @@ fn g(n: Int, by: Option<Int>, to: Option<Word>) -> Int = n / (by ?? (n - 1)) + l
     }
 }
 
+/// Returns the help of the limit that stops `f` for a list of 60 numbers,
+/// from the walk and from the machine.
+fn help_of(body: &str, steps: u64) -> [Option<String>; 2] {
+    let text = format!("fn f(l: List<Int>) -> List<Int> = {body}\n");
+    let loader = crate::MemoryLoader::new().with_file("app/lib.stav", text);
+    let roots = vec![crate::ImportRoot::new("app")];
+    let root = crate::RootSpec::library(vec!["app/lib.stav".into()], roots);
+    let checked = crate::check(&crate::Host::new(loader), &root).expect("the program checks");
+    let limits = crate::Limits::default();
+    let program = checked.prepare(&limits).expect("nothing runs");
+    let function = program.function::<(Vec<i64>,), Vec<i64>>("f");
+    let function = function.expect("the function exists");
+    [false, true].map(|machine| {
+        let mut opts = crate::CallOptions::default();
+        opts.limits.steps = steps;
+        let list: Vec<i64> = (0..60).collect();
+        let (result, _) = forcing(machine, || function.call(&opts, (list,)));
+        let errors = result.expect_err("a limit strikes");
+        let first = errors.iter().next().expect("an error");
+        assert_eq!(first.diagnostic.code, "E0611");
+        first.diagnostic.help.clone()
+    })
+}
+
+#[test]
+fn a_limit_at_a_growing_accumulator_names_the_linear_ways() {
+    let linear = "build the list in linear time with a comprehension, `map` or a `for` statement, or raise the step limit";
+    let usual = "make the computation smaller, or raise the step limit";
+    for (body, help) in [
+        (
+            "fold(l, [], fn(acc: List<Int>, n: Int) = acc ++ [n])",
+            linear,
+        ),
+        (
+            "fold(l, [], fn(acc: List<Int>, n: Int) = (if n > 9 { acc ++ l } else { let m = n in acc }))",
+            linear,
+        ),
+        (
+            "fold(l, [], fn(acc: List<Int>, n: Int) = match n { 0 => acc, m => let k = m in (acc ++ l) })",
+            linear,
+        ),
+        // The list is no accumulator, or the result is used by more code.
+        ("fold(l, [], fn(acc: List<Int>, n: Int) = l ++ acc)", usual),
+        (
+            "fold(l, l, fn(acc: List<Int>, n: Int) = filter(acc ++ l, fn(m: Int) = m < 50))",
+            usual,
+        ),
+        (
+            "fold(l, [], fn(acc: List<Int>, n: Int) = let acc = l in acc ++ l)",
+            usual,
+        ),
+        (
+            "fold(l, [], fn(acc: List<Int>, n: Int) = fold(l, l, fn(b: List<Int>, m: Int) = acc ++ l))",
+            usual,
+        ),
+    ] {
+        // The limit strikes at the operator, at an operand or in the loop.
+        let mut seen = false;
+        for steps in 1_400..1_520 {
+            let [walked, ran] = help_of(body, steps);
+            assert_eq!(walked, ran, "{body} under {steps}");
+            seen |= walked.as_deref() == Some(linear);
+        }
+        assert_eq!(seen, help == linear, "{body}");
+    }
+}
+
 /// What the programs with parts share.
 const PARTS: &str = "\
 struct Item { name: Str = \"\", at: Int = 0 }

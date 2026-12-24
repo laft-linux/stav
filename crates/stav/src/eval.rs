@@ -1398,6 +1398,17 @@ impl<'c> Eval<'c> {
     /// it as labels.
     pub(crate) fn stop(&self, at: SourceSpan, diagnostic: Diagnostic) -> Stop {
         let mut diagnostic = diagnostic;
+        if matches!(diagnostic.code, "E0611" | "E0612")
+            && let Some((_, raise)) = diagnostic
+                .help
+                .as_deref()
+                .and_then(|h| h.split_once(", or "))
+            && self.grows_accumulator(at).is_some()
+        {
+            diagnostic.help = Some(format!(
+                "build the list in linear time with a comprehension, `map` or a `for` statement, or {raise}"
+            ));
+        }
         for (called, site) in self.calls.iter().rev().take(SHOWN_CALLS) {
             let name = match called {
                 Called::Function(g) => self.c.globals[g.index()].name.as_str(),
