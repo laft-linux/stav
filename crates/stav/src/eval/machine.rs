@@ -149,9 +149,22 @@ impl Machine<'_> {
     }
 }
 
+/// Returns whether `e` is one literal or name, whose value is there without
+/// an instruction. Starting the machine for one costs more than the value.
+fn is_leaf(e: Expr<'_>) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Name(_) | Expr::Symbol(_) => true,
+        Expr::Str(string) => string.syntax().children().next().is_none(),
+        _ => false,
+    }
+}
+
 impl<'c> Eval<'c> {
     /// Evaluates an expression that can run again, like [`Eval::expr`].
     pub(crate) fn unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
+        if is_leaf(e) {
+            return self.expr(cx, e);
+        }
         match self.compiled(cx, e, self.forced) {
             Some(result) => result,
             None => self.expr(cx, e),

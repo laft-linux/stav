@@ -911,7 +911,7 @@ fn self_is_read_in_the_blocks_around_the_unit() {
         "a = 3\nlist = [for i in range(0, self.a) if i != self.inner.n -> i * self.a]\nout = self.list[1]",
         "name = \"x\"\nwords = [self.name ?? \"none\", \"#{self.inner.text} #{self.half}\"]",
         "words = [self.name ?? \"none\"]\nout = self.inner.opt ?? self.a",
-        "inner.n = self.a + 5\ninner.opt = self.inner.up\nout = self.inner.opt ?? 0",
+        "a = 2 + 1\ninner.n = self.a + 5\ninner.opt = self.inner.up\nout = self.inner.opt ?? 0",
         "many = { x = { n = self.a }, y = { up = self.a + 8 } }\nout = self.many[\"x\"].up",
         "out = let x = self.a, y = x + self.a in x * y + x",
         "out = self.a / self.a\nout = force(self.a + 1)",
