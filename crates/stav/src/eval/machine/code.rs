@@ -722,35 +722,21 @@ impl Code {
 /// result stays. None waits for another.
 #[derive(Debug, Default)]
 pub(crate) struct Cell {
-    /// The code, or none for a unit that the machine cannot run.
-    code: OnceLock<Option<Box<Code>>>,
-}
-
-/// What a cell says about its unit.
-pub(super) enum Found<'c> {
-    Code(&'c Code),
-    /// The unit is walked, because the machine cannot run it.
-    Walk,
-    /// The unit was not compiled yet.
-    Compile,
+    code: OnceLock<Box<Code>>,
 }
 
 impl Cell {
-    /// Returns what to do for a run of the unit.
-    pub(super) fn find(&self) -> Found<'_> {
-        match self.code.get() {
-            Some(Some(code)) => Found::Code(code),
-            Some(None) => Found::Walk,
-            None => Found::Compile,
-        }
+    /// Returns the code of the unit when there is some.
+    pub(super) fn find(&self) -> Option<&Code> {
+        self.code.get().map(Box::as_ref)
     }
 
     /// Publishes a copy of the code of the unit, which takes no more storage
     /// than it needs, and returns the one that stays.
-    pub(super) fn publish(&self, code: Option<&Code>) -> Option<&Code> {
+    pub(super) fn publish(&self, code: &Code) -> Option<&Code> {
         // An error means that another thread was first with the same code.
-        let _ = self.code.set(code.map(|code| Box::new(code.clone())));
-        self.code.get()?.as_deref()
+        let _ = self.code.set(Box::new(code.clone()));
+        self.find()
     }
 }
 
@@ -787,8 +773,7 @@ impl Cells {
 
     /// Returns the code of the body of `g` when there is one.
     pub(super) fn compiled(&self, g: GlobalId) -> Option<&Code> {
-        let cell = self.functions.get()?.get(g.index())?;
-        cell.code.get()?.as_deref()
+        self.functions.get()?.get(g.index())?.find()
     }
 
     /// Returns the cell of the node `node` of the unit `unit` out of

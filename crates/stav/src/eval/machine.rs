@@ -11,8 +11,7 @@
 //! program. The code of a statement outside a loop runs once in an evaluation
 //! and is not kept, so it takes no memory. The walk runs a unit that is one
 //! literal or name, which costs less than starting the machine. It also runs
-//! every expression of a validation, where a value can be unknown, and a unit
-//! whose facts the compiler does not expect.
+//! every expression of a validation, where a value can be unknown.
 //!
 //! Nothing but time tells the two apart. The machine charges the same steps
 //! and bytes at the same places, stops where the walk stops, and gives the
@@ -39,7 +38,7 @@ pub(super) use self::run::divide;
 
 use std::collections::BTreeMap;
 
-use self::code::{Cell, Found, Kind, PASSAGE, Reg, WINDOW};
+use self::code::{Cell, Kind, PASSAGE, Reg, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
@@ -169,11 +168,13 @@ fn inputs<'v>(code: &'v Code, env: &'v Env) -> impl Iterator<Item = Option<&'v V
     })
 }
 
-/// Returns the registers from `first` on that can hold an input.
-fn inhabited<T>(registers: &mut [T], first: usize) -> impl Iterator<Item = &mut T> {
-    let registers = registers.iter_mut().skip(first).enumerate();
-    registers
-        .filter_map(|(slot, register)| (!(PASSAGE..WINDOW).contains(&slot)).then_some(register))
+/// Returns the next register that can hold an input, and advances `next`.
+fn inhabited<'r, T>(registers: &'r mut [T], first: usize, next: &mut usize) -> Option<&'r mut T> {
+    if *next == PASSAGE {
+        *next = WINDOW;
+    }
+    *next += 1;
+    registers.get_mut(first + *next - 1)
 }
 
 impl<'c> Eval<'c> {
@@ -190,8 +191,13 @@ impl<'c> Eval<'c> {
 
     /// Runs the code of an expression, if it has some.
     fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<R<Val>> {
-        let code = self.code(cx, e)?;
-        self.start(code, inputs(code, &cx.env), cx)
+        match self.code(cx, e) {
+            Ok(code) => {
+                let code = code?;
+                self.start(code, inputs(code, &cx.env), cx)
+            }
+            Err(why) => self.refused(cx, e, why),
+        }
     }
 
     /// Runs the call `e` of a built-in, which the walk has just entered, when
@@ -256,15 +262,23 @@ impl<'c> Eval<'c> {
         let mut code = self.spare.take().unwrap_or_default();
         let result = match compile(self, cx, e, &Inputs::Free, &mut code) {
             Ok(()) => self.start(&code, inputs(&code, &cx.env), cx),
-            Err(Refusal::Unsupported | Refusal::Captured) => {
-                #[cfg(test)]
-                crate::work::note_refusal();
-                None
-            }
-            Err(Refusal::Cancelled) => None,
+            Err(why) => self.refused(cx, e, why),
         };
         self.spare = code.is_small().then_some(code);
         result.unwrap_or_else(|| self.expr(cx, e))
+    }
+
+    /// Returns the stop of a unit that has no code, or `None` when the call was
+    /// cancelled, which the walk reports.
+    fn refused(&mut self, cx: &Cx<'_>, e: Expr<'c>, why: Refusal) -> Option<R<Val>> {
+        let broken = why.broken()?;
+        // An unchecked definition stops before anything of it is evaluated.
+        if let Fact::Unchecked(_) = self.fact(cx.unit, e.syntax().index()) {
+            return Some(self.expr(cx, e));
+        }
+        #[cfg(test)]
+        crate::work::note_refusal();
+        Some(Err(self.bug(cx.file, e.syntax().span(), broken)))
     }
 
     /// Runs the body of the function `g` with `args`, and returns its result
@@ -279,13 +293,22 @@ impl<'c> Eval<'c> {
         }
         let checked = self.c;
         let cell = checked.cells.function(g, checked.globals.len())?;
-        let code = self.found(cell, |eval, code| {
-            let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
-                return Err(Refusal::Unsupported);
+        let global = &checked.globals[g.index()];
+        let found = self.found(cell, |eval, code| {
+            let GlobalKind::Fn(sig) = &global.kind else {
+                return Err(Refusal::NoFacts);
             };
-            let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Unsupported)?;
+            let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Incomplete)?;
             compile(eval, &cx, body, &Inputs::Function(sig), code)
-        })?;
+        });
+        let code = match found {
+            Ok(code) => code?,
+            Err(why) => {
+                let (file, span) = (global.file, global.span);
+                let stop = self.bug(file, span, why.broken()?);
+                return Some((Err(stop), SourceSpan { file, span }));
+            }
+        };
         let at = SourceSpan {
             file: code.file,
             span: code.span,
@@ -299,16 +322,20 @@ impl<'c> Eval<'c> {
         Some((self.start(code, args.iter().map(Some), &cx)?, at))
     }
 
-    /// Returns the code of the unit `e`, compiling it when it has none.
-    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<&'c Code> {
+    /// Returns the code of the unit `e`, compiling it when it has none. Returns
+    /// `None` when the unit has to be walked.
+    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Result<Option<&'c Code>, Refusal> {
         if self.validation.is_some() {
-            return None;
+            return Ok(None);
         }
         let checked = self.c;
         let node = (e.syntax().index(), e.syntax().tree().node_count());
         let cell = checked
             .cells
-            .node((cx.unit.index(), checked.units.len()), node)?;
+            .node((cx.unit.index(), checked.units.len()), node);
+        let Some(cell) = cell else {
+            return Err(Refusal::NoFacts);
+        };
         self.found(cell, |eval, code| compile(eval, cx, e, &Inputs::Free, code))
     }
 
@@ -318,35 +345,18 @@ impl<'c> Eval<'c> {
         &mut self,
         cell: &'c Cell,
         compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
-    ) -> Option<&'c Code> {
+    ) -> Result<Option<&'c Code>, Refusal> {
         if self.forced == Some(false) {
-            return None;
+            return Ok(None);
         }
-        match cell.find() {
-            Found::Code(code) => Some(code),
-            Found::Walk => None,
-            Found::Compile => match self.compiling(compile) {
-                Ok(()) => cell.publish(self.spare.as_deref()),
-                Err(Refusal::Unsupported | Refusal::Captured) => {
-                    #[cfg(test)]
-                    crate::work::note_refusal();
-                    cell.publish(None)
-                }
-                Err(Refusal::Cancelled) => None,
-            },
+        if let Some(code) = cell.find() {
+            return Ok(Some(code));
         }
-    }
-
-    /// Calls `compile` with the code that the last unit was written to, and
-    /// keeps it for the next one.
-    fn compiling(
-        &mut self,
-        compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
-    ) -> Result<(), Refusal> {
         let mut code = self.spare.take().unwrap_or_default();
         let result = compile(self, &mut code);
+        let found = result.map(|()| cell.publish(&code));
         self.spare = Some(code);
-        result
+        found
     }
 
     /// Runs `code` with `inputs` in its first registers. Returns `None`
@@ -367,23 +377,23 @@ impl<'c> Eval<'c> {
         let vals = machine.vals.len();
         machine.vals.resize_with(vals + code.vals, || Val::None);
         let mut inputs = inputs;
-        let loaded = {
-            let mut cells = inhabited(&mut machine.cells, base);
-            let mut free = inhabited(&mut machine.vals, vals);
-            code.inputs.iter().all(|(_, kind)| {
-                let Some(value) = inputs.next().flatten() else {
-                    return false;
-                };
-                match kind {
-                    Kind::Val => free.next().map(|slot| *slot = value.clone()),
-                    kind => kind
-                        .cell(value)
-                        .zip(cells.next())
-                        .map(|(cell, slot)| *slot = cell),
+        let (mut cell, mut free) = (0, 0);
+        let loaded = code.inputs.iter().all(|(_, kind)| {
+            let Some(value) = inputs.next().flatten() else {
+                return false;
+            };
+            match kind {
+                Kind::Val => {
+                    let slot = inhabited(&mut machine.vals, vals, &mut free);
+                    slot.map(|slot| *slot = value.clone())
                 }
-                .is_some()
-            })
-        };
+                kind => {
+                    let slot = inhabited(&mut machine.cells, base, &mut cell);
+                    kind.cell(value).zip(slot).map(|(cell, slot)| *slot = cell)
+                }
+            }
+            .is_some()
+        });
         #[cfg(test)]
         crate::work::note_run(loaded);
         let result =

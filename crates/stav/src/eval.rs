@@ -1446,6 +1446,7 @@ impl<'c> Eval<'c> {
 
     /// Stops the evaluation with `E0616` when the host cancelled the call or
     /// its deadline passed.
+    #[inline]
     pub(crate) fn check_cancelled(&self, at: SourceSpan) -> R<()> {
         if self.is_cancelled() {
             return Err(self.cancelled(at));

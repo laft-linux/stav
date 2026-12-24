@@ -108,6 +108,8 @@ fn records(machine: bool) -> BTreeMap<String, Vec<Phase>> {
                         true => crate::work::forcing(true, run).0,
                         false => run(),
                     };
+                    let refused = crate::work::take_refusals();
+                    assert_eq!(refused, 0, "a unit of `{}` has no code", program.name);
                     let phases = match phases {
                         Ok(phases) => phases,
                         Err(errors) if is_own(&program.name) => {
