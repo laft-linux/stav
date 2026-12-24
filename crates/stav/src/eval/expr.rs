@@ -498,7 +498,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the path value of a path literal or of a call of the path
     /// constructor.
-    fn path_value(&self, meaning: &Meaning, at: SourceSpan) -> R<Val> {
+    pub(super) fn path_value(&self, meaning: &Meaning, at: SourceSpan) -> R<Val> {
         match meaning {
             Meaning::Path { root, rel } => Ok(Val::Path(Rc::new(PathVal {
                 root: *root,

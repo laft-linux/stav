@@ -8,7 +8,7 @@ use super::super::val::Val;
 use crate::ast::BinaryOp;
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
-use crate::check::model::{LocalId, SelfRead, UnitId};
+use crate::check::model::{LocalId, Meaning, SelfRead, UnitId};
 use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
@@ -434,6 +434,8 @@ pub(super) enum Work {
     /// environment.
     Part(UnitId, usize),
     HostFn(HostId),
+    /// Makes the value of a path literal.
+    Path(Meaning),
     /// Reads a field of a block or struct around the unit.
     SelfField(SelfRead),
     /// Evaluates a local whose binding reads `self`, as each read of it does.

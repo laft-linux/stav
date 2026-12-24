@@ -1032,6 +1032,38 @@ fn parts_are_compared_at_the_same_cost() {
     }
 }
 
+#[test]
+fn names_of_alternatives_and_of_map_keys_are_bound() {
+    let types = "\
+type Shape = dot | line(n: Int, w: Float) | box(n: Int, w: Float, up: Option<Int>)
+fn shape(a: Int) -> Shape = if a == 0 { dot } else if a < 3 { line(a, 0.5) } else { box(a, 1.5, a) }
+let fixed = \"k\"
+";
+    for body in [
+        "match shape(a) { line(n = n, w = w) | box(n = n, w = w, ..) if w > 1.0 || n > 1 => n * 10 / (n - 2), _ => 7 }",
+        "match shape(a) { box(up = k, ..) | line(n = k, ..) => k, _ => 7 }",
+        "match shape(a) { line(n = 1 | 2, ..) | dot => 1, line(n = n, ..) | box(n = n, ..) => (fn(x: Int) = x + n)(1) }",
+        "len({for k, v in m -> \"#{k}!\" = a / (v - 1)})",
+        "len({for i in [a] -> fixed = i}) + len({for i in [a, 2] -> fixed = i})",
+    ] {
+        compiles(
+            &format!("{types}fn f(a: Int, m: Map<Str, Int>) -> Int = {body}"),
+            &[
+                "[0, {}]",
+                "[1, {\"b\": 1}]",
+                "[2, {\"a\": 4, \"b\": 1, \"ccc\": 2}]",
+                "[5, {\"dd\": 0}]",
+            ],
+        );
+    }
+    for body in [
+        "struct Root { home: Path = ./home, two: List<Path> = [] }\ntwo = [./a/b, self.home, ./a/b]\n",
+        "type Side = left | right\nstruct Root { a: Str = \"x\", m: Map<Side, Int> = {}, n: Map<Str, Int> = {} }\nlet k = \"#{self.a}y\"\nm = {for i in [3] -> left = i}\nn = {for i in [4] -> k = i}\n",
+    ] {
+        evaluates(body);
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {

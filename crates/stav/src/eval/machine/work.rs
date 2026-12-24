@@ -149,6 +149,7 @@ impl<'c> Eval<'c> {
                 let cx = around.ok_or_else(|| self.wrong(at))?;
                 self.local(cx, id, at)
             }
+            Work::Path(ref meaning) => self.path_value(meaning, at),
             Work::HostFn(id) => Ok(Val::Fn(Rc::new(FnVal::Host(id)))),
             Work::Apply(unit, node, ty) => {
                 let args_at = match self.fact(unit, node) {

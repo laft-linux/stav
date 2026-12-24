@@ -87,6 +87,19 @@ enum Called<'c> {
     Value(Reg, TypeId),
 }
 
+/// Returns the work that gives the value of a name.
+fn meant(meaning: &Meaning) -> C<Work> {
+    Ok(match *meaning {
+        Meaning::Variant { sum, variant } => Work::Variant(sum, variant, None),
+        Meaning::FnName(g) => Work::FnName(g),
+        Meaning::Host(id) => Work::HostFn(id),
+        Meaning::SelfField(read) => Work::SelfField(read),
+        Meaning::Local(id) => Work::Late(id),
+        Meaning::Path { .. } => Work::Path(meaning.clone()),
+        _ => return Err(Refusal::Unsupported),
+    })
+}
+
 /// A loop that is being compiled.
 struct Each {
     /// The next number or index.
@@ -575,6 +588,9 @@ impl<'c> Compiler<'_, 'c> {
         let (ty, meaning) = self.meaning(e)?;
         let next = self.next;
         let found = match e {
+            Expr::Literal(_) | Expr::Call(_) if matches!(meaning, Meaning::Path { .. }) => {
+                self.named(e, meaning, ty, dst)
+            }
             Expr::Literal(literal) => self.nested(e, |c| c.literal(literal, ty, dst)),
             Expr::Name(_) | Expr::Paren(_) => match (e, meaning) {
                 (Expr::Paren(paren), _) => {
@@ -765,14 +781,7 @@ impl<'c> Compiler<'_, 'c> {
     /// Compiles a name of a variant without payload, of a function, of a field
     /// of `self` or of a local that is evaluated for each read.
     fn named(&mut self, e: Expr<'c>, meaning: &Meaning, ty: TypeId, dst: Reg) -> C<Kind> {
-        let work = match *meaning {
-            Meaning::Variant { sum, variant } => Work::Variant(sum, variant, None),
-            Meaning::FnName(g) => Work::FnName(g),
-            Meaning::Host(id) => Work::HostFn(id),
-            Meaning::SelfField(read) => Work::SelfField(read),
-            Meaning::Local(id) => Work::Late(id),
-            _ => return Err(Refusal::Unsupported),
-        };
+        let work = meant(meaning)?;
         let (kind, at) = (self.kind(ty)?, e.syntax().span());
         self.nested(e, |c| c.run(work, Vec::new(), (dst, kind), at))?;
         Ok(kind)
@@ -1378,14 +1387,28 @@ impl<'c> Compiler<'_, 'c> {
         self.elements((source, from), ids, comp.guard(), at, |c| {
             let into = c.register(Kind::Val)?;
             match (key, meaning) {
-                (Key::Name(_), Some(Meaning::Local(id))) => {
+                (Key::Name(_), Some(Meaning::Local(id))) if !c.late.contains(id) => {
                     let local = c.local(*id)?;
                     match local.1 {
                         Kind::Val => c.emit(Op::Copy(into, local.0), key.span())?,
                         kind => c.emit(Op::Box(into, local.0, kind), key.span())?,
                     }
                 }
-                (Key::Name(_), Some(_)) => return Err(Refusal::Unsupported),
+                (Key::Name(_), Some(Meaning::Global(g))) => {
+                    let op = Op::Global(into, Kind::Val, index(g.index())?);
+                    c.emit(op, key.span())?;
+                    c.close();
+                }
+                (Key::Name(name), Some(meaning)) => {
+                    let work = match *meaning {
+                        Meaning::Symbol(id) => Work::Literal(name.text().into(), Made::Symbol(id)),
+                        Meaning::RefLabel(to) => {
+                            Work::Literal(name.text().into(), Made::Reference(to))
+                        }
+                        _ => meant(meaning)?,
+                    };
+                    c.run(work, Vec::new(), (into, Kind::Val), key.span())?;
+                }
                 (key, _) => c.key(key, sum, into)?,
             }
             c.entry_with(into, value, (key.span(), true), key.span())
@@ -2010,6 +2033,30 @@ impl<'c> Compiler<'_, 'c> {
         Ok(kind)
     }
 
+    /// Moves the locals `found` to the registers that `names` has for them.
+    fn renamed(
+        &mut self,
+        found: &[(LocalId, Reg, Kind)],
+        names: &[(LocalId, Reg, Kind)],
+        at: Span,
+    ) -> C<()> {
+        if found.len() != names.len() {
+            return Err(Refusal::Unsupported);
+        }
+        for &(id, dst, kind) in names {
+            let from = found
+                .iter()
+                .find(|&&(local, _, k)| (local, k) == (id, kind));
+            let &(_, from, _) = from.ok_or(Refusal::Unsupported)?;
+            let op = match kind {
+                Kind::Val => Op::Copy(dst, from),
+                _ => Op::Move(dst, from),
+            };
+            self.emit(op, at)?;
+        }
+        Ok(())
+    }
+
     /// Compiles the tests of `pattern` on a value of the type `ty`, and binds
     /// its names. Returns the jumps that are taken when it does not match.
     fn pattern(&mut self, pattern: Pattern<'c>, (reg, kind): (Reg, Kind), ty: TypeId) -> C<Jumps> {
@@ -2020,15 +2067,18 @@ impl<'c> Compiler<'_, 'c> {
             (Pattern::Or(or), _) => {
                 let scope = self.locals.len();
                 let (mut matched, mut fails) = (Vec::new(), Vec::new());
+                let mut names = None;
                 for alternative in or.alternatives() {
                     self.land(&fails)?;
                     fails = self.pattern(alternative, (reg, kind), ty)?;
+                    let found = self.locals.split_off(scope);
+                    match &names {
+                        None => names = Some(found),
+                        Some(names) => self.renamed(&found, names, at)?,
+                    }
                     matched.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
                 }
-                // The names of alternatives would be in different registers.
-                if self.locals.len() != scope {
-                    return Err(Refusal::Unsupported);
-                }
+                self.locals.append(&mut names.unwrap_or_default());
                 // The last alternative fails after the jump that ends it.
                 self.land(&fails)?;
                 let fails = self.jump(Op::Jump { to: 0 }, at)?;
