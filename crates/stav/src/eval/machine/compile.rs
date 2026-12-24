@@ -9,14 +9,14 @@
 use super::super::Eval;
 use super::super::expr::Cx;
 use super::code::{
-    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, NO_BLOCK, Op, Operand,
-    Refined, Reg, Role, Site, Test, WINDOW, Work, float_cell,
+    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Made, NO_BLOCK, Op,
+    Operand, Refined, Reg, Role, Site, Test, WINDOW, Work, float_cell,
 };
-use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, UnaryOp};
+use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::builtins::Builtin;
 use crate::check::decls::{FnSig, GlobalKind};
 use crate::check::model::{CallFact, Callee, Fact, LetFact, LocalId, Meaning, UnitId};
-use crate::check::types::{GlobalId, StructId, Type, TypeId, Types};
+use crate::check::types::{GlobalId, StructId, SumId, Type, TypeId, Types};
 use crate::lexer::{parse_float, parse_int};
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
@@ -129,6 +129,7 @@ pub(super) fn compile<'c>(
             refined: Vec::new(),
             callbacks: Vec::new(),
             sites: Vec::new(),
+            texts: Vec::new(),
             vals: 0,
             inputs: Vec::new(),
             result,
@@ -188,6 +189,12 @@ impl<'c> Compiler<'_, 'c> {
                 Fact::Expr(fact) => match &fact.meaning {
                     Meaning::Local(id) => read.push(*id),
                     Meaning::Binds(ids) => bound.extend(ids),
+                    Meaning::MapCompKey { binds, key } => {
+                        bound.extend(binds);
+                        if let Meaning::Local(id) = key.as_ref() {
+                            read.push(*id);
+                        }
+                    }
                     _ => {}
                 },
                 Fact::Let(LetFact::Local(id)) => bound.push(*id),
@@ -466,6 +473,14 @@ impl<'c> Compiler<'_, 'c> {
                     Ok(kind)
                 }),
                 (_, Meaning::Global(g)) => self.global(e, *g, ty, dst),
+                (Expr::Name(name), Meaning::Symbol(id)) => self.nested(e, |c| {
+                    let text = name.token().map_or("", |t| t.text());
+                    c.word(text, Made::Symbol(*id), e, dst)
+                }),
+                (Expr::Name(name), Meaning::RefLabel(target)) => self.nested(e, |c| {
+                    let text = name.token().map_or("", |t| t.text());
+                    c.word(text, Made::Reference(*target), e, dst)
+                }),
                 _ => Err(Refusal::Unsupported),
             },
             Expr::Field(_) => match meaning {
@@ -480,7 +495,31 @@ impl<'c> Compiler<'_, 'c> {
             },
             Expr::List(list) => self.nested(e, |c| c.list(list, ty, dst)),
             Expr::ListComp(comp) => match meaning {
-                Meaning::Binds(ids) => self.nested(e, |c| c.comprehension(comp, ids, ty, dst)),
+                Meaning::Binds(ids) => self.nested(e, |c| c.list_comp(comp, ids, ty, dst)),
+                _ => Err(Refusal::Unsupported),
+            },
+            Expr::MapComp(comp) => {
+                let binds = match meaning {
+                    Meaning::Binds(ids) => (ids.as_slice(), None),
+                    Meaning::MapCompKey { binds, key } => (binds.as_slice(), Some(key.as_ref())),
+                    _ => return Err(Refusal::Unsupported),
+                };
+                self.nested(e, |c| c.map_comp(comp, binds, ty, dst))
+            }
+            Expr::Str(string) => {
+                let made = match meaning {
+                    Meaning::Symbol(id) => Made::Symbol(*id),
+                    Meaning::RefLabel(target) => Made::Reference(*target),
+                    _ => Made::Str,
+                };
+                self.nested(e, |c| c.string(string, made, dst))?;
+                Ok(Kind::Val)
+            }
+            Expr::Symbol(symbol) => match meaning {
+                Meaning::Symbol(id) => self.nested(e, |c| {
+                    let text = symbol.token().map_or("", |t| t.text());
+                    c.word(text, Made::Symbol(*id), e, dst)
+                }),
                 _ => Err(Refusal::Unsupported),
             },
             Expr::Index(index) => self.nested(e, |c| c.indexed(index, ty, dst)),
@@ -489,7 +528,7 @@ impl<'c> Compiler<'_, 'c> {
                     let given = c.fields(*id, map.entries().collect())?;
                     c.structure(*id, given, e.syntax().span(), dst)
                 }),
-                _ => Err(Refusal::Unsupported),
+                _ => self.nested(e, |c| c.map(map, ty, dst)),
             },
             Expr::StructLit(lit) => match meaning {
                 Meaning::Struct(id) => self.nested(e, |c| {
@@ -564,6 +603,13 @@ impl<'c> Compiler<'_, 'c> {
             }
             Some(LiteralKind::True) => (1, Kind::Bool),
             Some(LiteralKind::False) => (0, Kind::Bool),
+            Some(LiteralKind::Bytes) => {
+                let len = crate::bytes::decoded_len(text).ok_or(Refusal::Unsupported)?;
+                let mut bytes = Vec::with_capacity(len);
+                crate::bytes::decode_into(text, &mut bytes).ok_or(Refusal::Unsupported)?;
+                self.run(Work::Bytes(bytes.into()), Vec::new(), (dst, Kind::Val), at)?;
+                return Ok(Kind::Val);
+            }
             Some(LiteralKind::None) => {
                 self.emit(Op::Nothing(dst), at)?;
                 return Ok(Kind::Val);
@@ -572,6 +618,13 @@ impl<'c> Compiler<'_, 'c> {
         };
         self.load(dst, cell, at)?;
         Ok(found)
+    }
+
+    /// Compiles a name whose text is the value.
+    fn word(&mut self, text: &str, made: Made, e: Expr<'c>, dst: Reg) -> C<Kind> {
+        let (work, at) = (Work::Literal(text.into(), made), e.syntax().span());
+        self.run(work, Vec::new(), (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
     }
 
     fn load(&mut self, dst: Reg, cell: i64, at: Span) -> C<()> {
@@ -1103,7 +1156,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a list comprehension.
-    fn comprehension(
+    fn list_comp(
         &mut self,
         comp: ast::ListComp<'c>,
         ids: &[LocalId],
@@ -1114,8 +1167,6 @@ impl<'c> Compiler<'_, 'c> {
         let (Some(from), Some(value)) = (comp.source(), comp.value()) else {
             return Err(Refusal::Unsupported);
         };
-        let types = &self.eval.c.types;
-        let map = matches!(types.get(types.peel(self.meaning(from)?.0)), Type::Map(..));
         let source = self.source(from)?;
         let out = self.register(Kind::Val)?;
         self.emit(
@@ -1126,6 +1177,164 @@ impl<'c> Compiler<'_, 'c> {
             },
             at,
         )?;
+        self.elements((source, from), ids, comp.guard(), at, |c| {
+            c.push(out, value, at)
+        })?;
+        self.sequence(out, ty, at, dst)
+    }
+
+    /// Compiles a map comprehension.
+    fn map_comp(
+        &mut self,
+        comp: ast::MapComp<'c>,
+        (ids, meaning): (&[LocalId], Option<&'c Meaning>),
+        ty: TypeId,
+        dst: Reg,
+    ) -> C<Kind> {
+        let at = comp.syntax().span();
+        let (Some(from), Some(key), Some(value)) = (comp.source(), comp.key(), comp.value()) else {
+            return Err(Refusal::Unsupported);
+        };
+        let sum = self.key_sum(ty);
+        let source = self.source(from)?;
+        self.emit(Op::OpenMap, at)?;
+        self.elements((source, from), ids, comp.guard(), at, |c| {
+            let into = c.register(Kind::Val)?;
+            match (key, meaning) {
+                (Key::Name(_), Some(Meaning::Local(id))) => {
+                    let local = c.local(*id)?;
+                    match local.1 {
+                        Kind::Val => c.emit(Op::Copy(into, local.0), key.span())?,
+                        kind => c.emit(Op::Box(into, local.0, kind), key.span())?,
+                    }
+                }
+                (Key::Name(_), Some(_)) => return Err(Refusal::Unsupported),
+                (key, _) => c.key(key, sum, into)?,
+            }
+            c.entry_with(into, value, (key.span(), true), key.span())
+        })?;
+        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
+    }
+
+    /// Compiles a map literal.
+    fn map(&mut self, map: ast::Map<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+        let at = map.syntax().span();
+        let sum = self.key_sum(ty);
+        self.emit(Op::OpenMap, at)?;
+        for entry in map.entries() {
+            let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
+                return Err(Refusal::Unsupported);
+            };
+            let next = self.next;
+            let into = self.register(Kind::Val)?;
+            self.key(key, sum, into)?;
+            self.entry_with(into, value, (key.span(), false), at)?;
+            self.next = next;
+        }
+        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
+    }
+
+    /// Returns the sum type whose variants are the keys of the map type `ty`.
+    fn key_sum(&self, ty: TypeId) -> Option<SumId> {
+        let types = &self.eval.c.types;
+        match types.get(types.peel(ty)) {
+            Type::Map(key, _) => types.as_sum(*key),
+            _ => None,
+        }
+    }
+
+    /// Compiles the text of a key of a map.
+    fn key(&mut self, key: Key<'c>, sum: Option<SumId>, dst: Reg) -> C<()> {
+        let made = Made::Key(sum);
+        match key {
+            Key::Name(token) => {
+                let work = Work::Literal(token.text().into(), made);
+                self.run(work, Vec::new(), (dst, Kind::Val), key.span())
+            }
+            Key::Str(string) => self.string(string, made, dst),
+        }
+    }
+
+    /// Compiles the value of an entry, and adds it with the key in a register
+    /// to the open map.
+    fn entry_with(
+        &mut self,
+        name: Reg,
+        value: Expr<'c>,
+        (key, computed): (Span, bool),
+        at: Span,
+    ) -> C<()> {
+        let value = self.operand(value)?;
+        let args = vec![self.given((name, Kind::Val)), self.given(value)];
+        let work = Work::Insert { key, computed };
+        self.run(work, args, (name, Kind::Val), at)
+    }
+
+    /// Compiles a string, whose text becomes what `made` says.
+    fn string(&mut self, string: ast::Str<'c>, made: Made, dst: Reg) -> C<()> {
+        let at = string.syntax().span();
+        let mut constant = String::new();
+        let mut open = false;
+        for part in string.parts() {
+            match part {
+                StrPart::Text(token) => constant.push_str(token.text()),
+                StrPart::Escape(token) => {
+                    let c = ast::unescape(token.text());
+                    constant.push(c.ok_or(Refusal::Unsupported)?);
+                }
+                StrPart::Interp(part) => {
+                    if !open {
+                        self.emit(Op::OpenText, at)?;
+                    }
+                    open = true;
+                    self.text(&mut constant, at)?;
+                    let next = self.next;
+                    let (reg, kind) = self.operand(part.expr().ok_or(Refusal::Unsupported)?)?;
+                    self.emit(Op::Piece(reg, kind), at)?;
+                    if self.given((reg, kind)).last && kind == Kind::Val {
+                        self.emit(Op::Nothing(reg), at)?;
+                    }
+                    self.next = next;
+                }
+            }
+        }
+        // Only a new string checks the length on its own.
+        if !open && matches!(made, Made::Str | Made::Key(None)) {
+            let work = Work::Literal(constant.into(), made);
+            return self.run(work, Vec::new(), (dst, Kind::Val), at);
+        }
+        if !open {
+            self.emit(Op::OpenText, at)?;
+        }
+        self.text(&mut constant, at)?;
+        self.run(Work::Made(made), Vec::new(), (dst, Kind::Val), at)
+    }
+
+    /// Adds a constant to the open text, and empties it.
+    fn text(&mut self, constant: &mut String, at: Span) -> C<()> {
+        if constant.is_empty() {
+            return Ok(());
+        }
+        let text = std::mem::take(constant);
+        self.code.texts.push(text.into());
+        let text = index(self.code.texts.len())? - 1;
+        self.emit(Op::Text(text), at)
+    }
+
+    /// Compiles a loop that runs `body` with the locals `ids` for each element
+    /// of `source`, the value of `from`, that the guard lets through.
+    fn elements(
+        &mut self,
+        (source, from): (Source, Expr<'c>),
+        ids: &[LocalId],
+        guard: Option<Expr<'c>>,
+        at: Span,
+        body: impl FnOnce(&mut Self) -> C<()>,
+    ) -> C<()> {
+        let types = &self.eval.c.types;
+        let map = matches!(types.get(types.peel(self.meaning(from)?.0)), Type::Map(..));
         let each = self.each(source, at)?;
         let kinds = ids.iter().map(|&id| {
             let ty = self.eval.local_type(self.unit, id);
@@ -1149,18 +1358,17 @@ impl<'c> Compiler<'_, 'c> {
         let locals = ids.iter().zip(&given);
         self.locals
             .extend(locals.map(|(&id, &(reg, kind))| (id, reg, kind)));
-        let skip = match comp.guard() {
+        let skip = match guard {
             Some(guard) => self.branch(guard, false)?,
             None => Vec::new(),
         };
-        self.push(out, value, at)?;
+        body(self)?;
         if !skip.is_empty() {
             self.land(&skip)?;
         }
         self.locals.truncate(scope);
         self.next_item(&each, at)?;
-        self.finish(&each, &given, at)?;
-        self.sequence(out, ty, at, dst)
+        self.finish(&each, &given, at)
     }
 
     /// Compiles an index or a slice.

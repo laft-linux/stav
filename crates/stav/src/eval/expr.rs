@@ -835,21 +835,7 @@ impl<'c> Eval<'c> {
                 _ => self.expr(cx, value)?,
             };
             self.step(at)?;
-            match entries.entry(MapKey(key)) {
-                Entry::Vacant(slot) => {
-                    slot.insert(value);
-                }
-                Entry::Occupied(slot) => {
-                    return Err(self.fail(
-                        key_at,
-                        "E0605",
-                        format!(
-                            "the key `{}` is given more than once",
-                            slot.key().0.text(&self.c.types)
-                        ),
-                    ));
-                }
-            }
+            self.insert(&mut entries, (key, value), false, key_at)?;
         }
         if !known {
             return Ok(Val::Unknown);
@@ -857,14 +843,44 @@ impl<'c> Eval<'c> {
         self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
     }
 
+    /// Adds an entry to a map, whose key can be `computed` by a comprehension.
+    pub(super) fn insert(
+        &self,
+        entries: &mut BTreeMap<MapKey, Val>,
+        (key, value): (Val, Val),
+        computed: bool,
+        at: SourceSpan,
+    ) -> R<()> {
+        match entries.entry(MapKey(key)) {
+            Entry::Vacant(slot) => {
+                slot.insert(value);
+                Ok(())
+            }
+            Entry::Occupied(slot) => {
+                let key = slot.key().0.text(&self.c.types);
+                let message = match computed {
+                    true => format!("the comprehension produces the key `{key}` more than once"),
+                    false => format!("the key `{key}` is given more than once"),
+                };
+                Err(self.fail(at, "E0605", message))
+            }
+        }
+    }
+
     /// Returns the key of a map entry: the variant of that name for a map
     /// keyed by a sum type, or the string.
-    fn map_key(&mut self, sum: Option<SumId>, text: String, at: SourceSpan) -> R<Val> {
+    pub(super) fn map_key(
+        &mut self,
+        sum: Option<SumId>,
+        text: impl AsRef<str> + Into<Rc<str>>,
+        at: SourceSpan,
+    ) -> R<Val> {
         let Some(sum) = sum else {
             return self.new_str(text, at);
         };
         let def = self.c.types.sum(sum);
-        match def.variant(&text) {
+        let text = text.as_ref();
+        match def.variant(text) {
             Some((index, _)) => self.new_variant(sum, index, None, at),
             None => Err(self.fail(
                 at,
@@ -926,21 +942,7 @@ impl<'c> Eval<'c> {
             }
             let value = self.expr(&inner, value)?;
             self.step(key_at)?;
-            match entries.entry(MapKey(key)) {
-                Entry::Vacant(slot) => {
-                    slot.insert(value);
-                }
-                Entry::Occupied(slot) => {
-                    return Err(self.fail(
-                        key_at,
-                        "E0605",
-                        format!(
-                            "the comprehension produces the key `{}` more than once",
-                            slot.key().0.text(&self.c.types)
-                        ),
-                    ));
-                }
-            }
+            self.insert(&mut entries, (key, value), true, key_at)?;
         }
         self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
     }

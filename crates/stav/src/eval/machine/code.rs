@@ -9,7 +9,7 @@ use crate::ast::BinaryOp;
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
 use crate::check::model::{LocalId, UnitId};
-use crate::check::types::{GlobalId, StructId, TypeId};
+use crate::check::types::{GlobalId, StructId, SumId, SymbolId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
 
@@ -204,6 +204,14 @@ pub(super) enum Op {
         from: Reg,
         index: Reg,
     },
+    /// Starts a text that is written piece by piece.
+    OpenText,
+    /// Adds a constant to the innermost open text.
+    Text(u32),
+    /// Adds the text of a value to the innermost open text.
+    Piece(Reg, Kind),
+    /// Starts a map whose entries are ordered as they come.
+    OpenMap,
     /// Jumps when a value of the second stack is `none`.
     JumpNone {
         a: Reg,
@@ -308,6 +316,16 @@ pub(super) struct Call {
     pub(super) depth: u16,
 }
 
+/// What a text becomes.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Made {
+    Str,
+    Symbol(SymbolId),
+    Reference(StructId),
+    /// A key of a map, which names a variant in a map keyed by a sum type.
+    Key(Option<SumId>),
+}
+
 /// Work that charges or builds, which the functions of the walk do.
 #[derive(Debug)]
 pub(super) struct Site {
@@ -335,6 +353,19 @@ pub(super) enum Work {
     /// Copies the struct in the first operand with other values for the
     /// fields at these indices.
     With(StructId, Vec<usize>),
+    /// Makes a value of a text that the source gives.
+    Literal(Box<str>, Made),
+    /// Makes a value of the innermost open text, and closes it.
+    Made(Made),
+    Bytes(Box<[u8]>),
+    /// Adds an entry, whose key is at a place and can be `computed` by a
+    /// comprehension, to the innermost open map.
+    Insert {
+        key: Span,
+        computed: bool,
+    },
+    /// Makes a map of the innermost open map, and closes it.
+    Entries,
     /// Finishes a list that the loop or the literal built.
     List,
     /// Makes a set of the elements of such a list.
@@ -348,7 +379,10 @@ pub(super) enum Work {
     Index,
     /// Copies a part of a list, a string or bytes, between the bounds that are
     /// given.
-    Slice { start: bool, end: bool },
+    Slice {
+        start: bool,
+        end: bool,
+    },
     /// Joins two lists, strings or byte sequences.
     Concat,
     /// Applies a built-in that calls no function value.
@@ -415,6 +449,7 @@ pub(crate) struct Code {
     pub(super) refined: Vec<Refined>,
     pub(super) callbacks: Vec<Callback>,
     pub(super) sites: Vec<Site>,
+    pub(super) texts: Vec<Box<str>>,
     /// How many registers of the second stack a frame has.
     pub(super) vals: usize,
     /// The locals that the first registers of the two stacks hold when the

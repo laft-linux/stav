@@ -615,6 +615,51 @@ fn other_collections_are_built_as_the_walk_builds_them() {
     }
 }
 
+#[test]
+fn strings_are_written_piece_by_piece() {
+    for body in [
+        r##""""##,
+        r##""a\n\u{e9}b""##,
+        r##""n#{a}""##,
+        r##""#{6 / a}, #{6 / (a - 1)}""##,
+        r##""#{t[0]}#{a}#{a > 1}#{1.5}é#{t[a]}""##,
+        r##""a long constant #{"inside #{a} and #{t[a]}"} after""##,
+        r##"join(map(l, fn(n: Int) = "item-#{n / a}"), ", ")"##,
+        r##"fold(l, "", fn(s: Str, n: Int) = "#{s}#{n}") ++ "x""##,
+        r##"let s = "a#{a}" in if s == "a1" { s } else { upper(s) }"##,
+        r##"join([for k, v in m -> "#{k}=#{v}"], "") ++ toStr(b"ab" == encodeUtf8("ab"))"##,
+        r##"toJson({ a = "x", b = "#{a}" }) ++ replace("a.b", ".", t[0])"##,
+    ] {
+        collects("Str", body);
+    }
+}
+
+#[test]
+fn maps_are_built_as_the_walk_builds_them() {
+    for body in [
+        "{}",
+        "{ b = a, a = 6 / a, \"long key\" = 1 }",
+        r##"{ x = 1, "#{t[a]}" = 6 / a, "#{t[0]}" = 2 }"##,
+        r##"{ x = 1, "#{"x"}" = a }"##,
+        "[for n in l -> \"k\" = n]",
+        "[for k, v in m if v > 0 -> k = v / a]",
+        r##"[for i, n in l -> "k#{i / a}" = n]"##,
+        "union(m, { x = a })",
+        "{ y = m[\"x\"], x = len(\"#{a}\") }",
+    ] {
+        let body = match body.starts_with("[for") {
+            true => format!("{{ {} }}", &body[1..body.len() - 1]),
+            false => body.to_owned(),
+        };
+        collects("Map<Str, Int>", &body);
+    }
+    let modes = "type Mode = on | off | auto\n";
+    compiles(
+        &format!("{modes}fn f(a: Int) -> Map<Mode, Int> = {{ off = a, on = 6 / a }}"),
+        &["[0]", "[1]"],
+    );
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {

@@ -1773,9 +1773,14 @@ impl<'c> Eval<'c> {
         Ok(Val::Bytes(Rc::new(bytes)))
     }
 
-    pub(crate) fn new_str(&mut self, text: String, at: SourceSpan) -> R<Val> {
-        self.check_string(text.len(), at)?;
-        let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    pub(crate) fn new_str(
+        &mut self,
+        text: impl AsRef<str> + Into<Rc<str>>,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let len = text.as_ref().len();
+        self.check_string(len, at)?;
+        let len = u64::try_from(len).unwrap_or(u64::MAX);
         self.allocate(len, at)?;
         Ok(Val::Str(text.into()))
     }

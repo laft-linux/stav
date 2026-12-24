@@ -7,7 +7,7 @@ use super::super::call::Field;
 use super::super::val::{Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
-use super::code::{Kind, Operand, Work};
+use super::code::{Kind, Made, Operand, Work};
 use super::run::Place;
 use crate::ast::BinaryOp;
 use crate::check::types::StructId;
@@ -99,6 +99,29 @@ impl<'c> Eval<'c> {
                 };
                 self.updated(&base, id, fields.iter().copied().zip(args), at)
             }
+            Work::Literal(ref text, made) => self.made(&**text, made, at),
+            Work::Made(made) => {
+                let text = self.machine.texts.pop();
+                let text = text.ok_or_else(|| self.wrong(at))?;
+                self.made(text, made, at)
+            }
+            Work::Bytes(ref bytes) => self.new_bytes(bytes, at),
+            Work::Insert { key, computed } => {
+                self.step(at)?;
+                let [Some(name), Some(value)] = two(args) else {
+                    return Err(self.wrong(at));
+                };
+                let mut maps = std::mem::take(&mut self.machine.maps);
+                let entries = maps.last_mut().ok_or_else(|| self.wrong(at))?;
+                let key = SourceSpan { span: key, ..at };
+                let result = self.insert(entries, (name, value), computed, key);
+                self.machine.maps = maps;
+                result.map(|()| Val::None)
+            }
+            Work::Entries => {
+                let entries = self.machine.maps.pop().unwrap_or_default();
+                self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
+            }
             Work::List => match args.into_iter().next() {
                 Some(Val::List(list)) => self.finish_list(list, at),
                 _ => Err(self.wrong(at)),
@@ -169,6 +192,22 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Makes a value of a text. Its length is checked when it was written in
+    /// pieces.
+    fn made<T: AsRef<str> + Into<Rc<str>>>(
+        &mut self,
+        text: T,
+        made: Made,
+        at: SourceSpan,
+    ) -> R<Val> {
+        match made {
+            Made::Str => self.new_str(text, at),
+            Made::Symbol(id) => self.symbol(id, text.as_ref(), at),
+            Made::Reference(target) => Ok(self.reference(target, text.as_ref().to_owned(), at)),
+            Made::Key(sum) => self.map_key(sum, text, at),
+        }
+    }
+
     /// Returns the list that a loop built.
     fn built(&self, args: Vec<Val>, at: SourceSpan) -> R<Seq> {
         match args.into_iter().next() {
@@ -181,4 +220,9 @@ impl<'c> Eval<'c> {
         let two = args.try_into();
         two.map_err(|_| self.bug(at.file, at.span, "an operator is incomplete"))
     }
+}
+
+fn two(args: Vec<Val>) -> [Option<Val>; 2] {
+    let mut args = args.into_iter();
+    [args.next(), args.next()]
 }

@@ -1,5 +1,6 @@
 //! The loop of the machine, and everything that stops it.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -89,6 +90,7 @@ impl<'c> Eval<'c> {
         around: &[merge::Frame],
     ) -> R<Val> {
         let (bottom, callers) = (machine.frames.len(), machine.callers.len());
+        let (texts, maps) = (machine.texts.len(), machine.maps.len());
         let mut at = Place {
             code,
             pc: 0,
@@ -128,6 +130,8 @@ impl<'c> Eval<'c> {
         };
         machine.frames.truncate(bottom);
         machine.callers.truncate(callers);
+        machine.texts.truncate(texts);
+        machine.maps.truncate(maps);
         result
     }
 
@@ -659,6 +663,13 @@ impl<'c> Eval<'c> {
                             continue;
                         }
                     }
+                    Op::OpenText => machine.texts.push(String::new()),
+                    Op::OpenMap => machine.maps.push(BTreeMap::new()),
+                    Op::Text(_) | Op::Piece(..) => {
+                        if !self.write(op, code, r, machine.vals.get(vals..), &mut machine.texts) {
+                            break Exit::Failed;
+                        }
+                    }
                     // Loops over numbers go around the slower `shuffle`.
                     Op::Item {
                         dst,
@@ -705,6 +716,43 @@ impl<'c> Eval<'c> {
         (at.code, at.pc, at.steps) = (code, pc, steps);
         (at.base, at.vals, at.nest) = (base, vals, nest);
         exit
+    }
+
+    /// Adds a piece to the innermost open text. Returns `false`, with nothing
+    /// added, when the text gets longer than a string can be.
+    #[inline(never)]
+    fn write(
+        &self,
+        op: Op,
+        code: &Code,
+        cells: &[i64; WINDOW],
+        vals: Option<&[Val]>,
+        texts: &mut [String],
+    ) -> bool {
+        let Some(text) = texts.last_mut() else {
+            return false;
+        };
+        let before = text.len();
+        match op {
+            Op::Text(piece) => match code.texts.get(piece as usize) {
+                Some(piece) => text.push_str(piece),
+                None => return false,
+            },
+            Op::Piece(reg, Kind::Val) => match vals.and_then(|vals| vals.get(usize::from(reg))) {
+                Some(Val::Str(piece)) => text.push_str(piece),
+                Some(value) => text.push_str(&value.text(&self.c.types)),
+                None => return false,
+            },
+            Op::Piece(reg, kind) => {
+                text.push_str(&kind.value(cells[usize::from(reg)]).text(&self.c.types));
+            }
+            _ => return false,
+        }
+        let fits = u64::try_from(text.len()).is_ok_and(|len| len <= self.limits.string_bytes);
+        if !fits {
+            text.truncate(before);
+        }
+        fits
     }
 
     /// Counts the entries of the careful block that come before the
@@ -846,6 +894,12 @@ impl<'c> Eval<'c> {
                 return match self.negate(int(a), place) {
                     Err(stop) => stop,
                     Ok(_) => self.bug(at.code.file, info.at, "a negation does not fail"),
+                };
+            }
+            Op::Text(_) | Op::Piece(..) => {
+                return match self.reserve_str(usize::MAX, place) {
+                    Err(stop) => stop,
+                    Ok(()) => self.bug(at.code.file, info.at, "a text is not written"),
                 };
             }
             _ => return self.no_end(at),

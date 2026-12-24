@@ -24,11 +24,13 @@ mod work;
 pub(crate) use self::code::Cells;
 pub(super) use self::run::divide;
 
+use std::collections::BTreeMap;
+
 use self::code::{Cell, Code, Found, Kind, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Slot, lookup};
 use super::expr::Cx;
-use super::val::Val;
+use super::val::{Key, Val};
 use super::{Eval, R, grow};
 use crate::ast::Expr;
 use crate::check::builtins::Builtin;
@@ -47,6 +49,10 @@ pub(crate) struct Machine<'c> {
     vals: Vec<Val>,
     /// The first value of each caller whose callee has values.
     callers: Vec<usize>,
+    /// The texts that are being written, innermost last.
+    texts: Vec<String>,
+    /// The maps that are being built, innermost last.
+    maps: Vec<BTreeMap<Key, Val>>,
     /// The first cell that no frame uses.
     top: usize,
     /// The calls that wait for the frame that runs, innermost last.
