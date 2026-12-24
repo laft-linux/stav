@@ -350,20 +350,28 @@ impl<'c> Eval<'c> {
             Some(_) => self.limits.steps.min(machine.clock),
             None => self.limits.steps,
         };
-        let mut steps = at.steps;
-        'frame: loop {
-            let end = at.base + WINDOW;
+        // The place is written back only where the loop ends, because a call
+        // that goes through memory waits for it.
+        let (mut code, mut pc, mut steps) = (at.code, at.pc, at.steps);
+        let (mut base, mut nest) = (at.base, at.nest);
+        let fits = |steps: u64, n: u16, nest: u32, depth: u16| {
+            let next = steps.saturating_add(u64::from(n));
+            let fits = next <= limit
+                && nest.saturating_add(u32::from(depth)) <= self.depth
+                && !cancel.load(Ordering::Relaxed);
+            fits.then_some(next)
+        };
+        let exit = 'frame: loop {
+            let end = base + WINDOW;
             if machine.cells.len() < end {
                 // Twice the size, so that deep calls seldom grow the stack.
                 machine.cells.resize(end * 2, 0);
             }
-            let window = machine.cells.get_mut(at.base..end);
+            let window = machine.cells.get_mut(base..end);
             let Some(r) = window.and_then(|w| <&mut [i64; WINDOW]>::try_from(w).ok()) else {
-                return Exit::Failed;
+                break Exit::Failed;
             };
-            let (code, nest) = (at.code, at.nest);
             let ops = code.ops.as_slice();
-            let mut pc = at.pc;
             macro_rules! r {
                 ($reg:expr) => {
                     r[usize::from($reg)]
@@ -386,30 +394,32 @@ impl<'c> Eval<'c> {
                     r!($dst) = float_cell(value);
                 }};
             }
-            let exit = loop {
+            // A call and a return mostly go on with a block. Counting it here
+            // takes an eighth off the cycles of a recursive function.
+            if !CAREFUL && let Some(&Op::Charge { steps: n, depth }) = ops.get(pc) {
+                match fits(steps, n, nest, depth) {
+                    Some(next) => (steps, pc) = (next, pc + 1),
+                    None => break Exit::Block,
+                }
+            }
+            break loop {
                 let Some(&op) = ops.get(pc) else {
                     break Exit::Failed;
                 };
                 if CAREFUL {
-                    at.pc = pc;
-                    at.steps = steps;
-                    if !self.count_entries(at) {
-                        return Exit::Limit;
-                    }
+                    (at.code, at.pc, at.steps) = (code, pc, steps);
+                    (at.base, at.nest) = (base, nest);
+                    let fits = self.count_entries(at);
                     steps = at.steps;
+                    if !fits {
+                        break 'frame Exit::Limit;
+                    }
                 }
                 match op {
-                    Op::Charge { steps: n, depth } => {
-                        let next = steps.saturating_add(u64::from(n));
-                        if CAREFUL
-                            || next > limit
-                            || nest.saturating_add(u32::from(depth)) > self.depth
-                            || cancel.load(Ordering::Relaxed)
-                        {
-                            break Exit::Block;
-                        }
-                        steps = next;
-                    }
+                    Op::Charge { steps: n, depth } => match fits(steps, n, nest, depth) {
+                        Some(next) if !CAREFUL => steps = next,
+                        _ => break Exit::Block,
+                    },
                     Op::Load(dst, k) => r!(dst) = i64::from(k),
                     Op::Const(dst, index) => set!(dst, code.consts.get(index as usize).copied()),
                     Op::Move(dst, a) => r!(dst) = r!(a),
@@ -506,24 +516,24 @@ impl<'c> Eval<'c> {
                             None => break Exit::Outside,
                         }
                     }
-                    Op::Call { args, call, .. } => {
+                    Op::Call { dst, args, call } => {
                         let Some(call) = code.calls.get(call as usize) else {
                             break Exit::Failed;
                         };
                         let Some(callee) = self.c.cells.compiled(call.function) else {
                             break Exit::Outside;
                         };
-                        let base = at.base;
                         machine.frames.push(Frame {
                             code,
                             pc,
                             base,
                             nest,
+                            dst,
                         });
-                        at.code = callee;
-                        at.pc = 0;
-                        at.base = base + usize::from(args);
-                        at.nest = nest.saturating_add(u32::from(call.depth));
+                        code = callee;
+                        pc = 0;
+                        base += usize::from(args);
+                        nest = nest.saturating_add(u32::from(call.depth));
                         if CAREFUL {
                             at.careful = Some(COUNTED);
                         }
@@ -537,11 +547,17 @@ impl<'c> Eval<'c> {
                         let Some(frame) = machine.frames.pop() else {
                             break Exit::Failed;
                         };
-                        at.go_back(frame);
-                        let Some(&Op::Call { dst, .. }) = frame.code.ops.get(frame.pc) else {
-                            break Exit::Failed;
-                        };
-                        match machine.cells.get_mut(frame.base + usize::from(dst)) {
+                        Frame {
+                            code,
+                            base,
+                            nest,
+                            ..
+                        } = frame;
+                        pc = frame.pc + 1;
+                        if CAREFUL {
+                            at.careful = Some(COUNTED);
+                        }
+                        match machine.cells.get_mut(base + usize::from(frame.dst)) {
                             Some(slot) => *slot = value,
                             None => break Exit::Failed,
                         }
@@ -559,10 +575,10 @@ impl<'c> Eval<'c> {
                 }
                 pc += 1;
             };
-            at.pc = pc;
-            at.steps = steps;
-            return exit;
-        }
+        };
+        (at.code, at.pc, at.steps) = (code, pc, steps);
+        (at.base, at.nest) = (base, nest);
+        exit
     }
 
     /// Counts the entries of the careful block that come before the

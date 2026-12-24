@@ -58,6 +58,8 @@ struct Frame<'c> {
     base: usize,
     /// The nesting around the frame.
     nest: u32,
+    /// The register of the frame that receives the result.
+    dst: code::Reg,
 }
 
 impl<'c> Eval<'c> {
