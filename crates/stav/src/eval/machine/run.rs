@@ -29,8 +29,8 @@ const CLOCK_STEPS: u64 = 4096;
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Where a run is.
-pub(super) struct Place<'c, 'f> {
-    code: &'c Code,
+pub(super) struct Place<'k, 'f> {
+    code: &'k Code,
     /// The next instruction, or the one that stopped the loop.
     pc: usize,
     /// The first cell of the window.
@@ -42,24 +42,22 @@ pub(super) struct Place<'c, 'f> {
     pub(super) steps: u64,
     /// The block whose entries are counted one by one, with how many are.
     careful: Option<(u32, u16)>,
-    /// How many frames wait below this run.
-    bottom: usize,
     /// What the outermost frame of the run is evaluated in.
     around: &'f Cx<'f>,
 }
 
-impl<'c, 'f> Place<'c, 'f> {
-    fn info(&self) -> Option<&'c Info> {
+impl<'k, 'f> Place<'k, 'f> {
+    fn info(&self) -> Option<&'k Info> {
         self.code.infos.get(self.pc)
     }
 
     /// Returns what the frame is evaluated in, when it is the outermost one.
-    fn outermost(&self, machine: &Machine<'c>) -> Option<&'f Cx<'f>> {
-        (machine.frames.len() == self.bottom).then_some(self.around)
+    fn outermost(&self, machine: &Machine<'k>) -> Option<&'f Cx<'f>> {
+        machine.frames.is_empty().then_some(self.around)
     }
 
     /// Goes on after the call of `frame`.
-    fn go_back(&mut self, frame: Frame<'c>) {
+    fn go_back(&mut self, frame: Frame<'k>) {
         self.code = frame.code;
         self.pc = frame.pc + 1;
         self.base = frame.base;
@@ -88,14 +86,17 @@ enum Exit {
 impl<'c> Eval<'c> {
     /// Runs `code`, whose inputs are in the windows at `base` and `vals`, and
     /// returns its value.
-    pub(super) fn run_code(
+    pub(super) fn run_code<'k>(
         &mut self,
-        machine: &mut Machine<'c>,
-        code: &'c Code,
+        machine: &mut Machine<'k>,
+        code: &'k Code,
         (base, vals): (usize, usize),
         around: &Cx<'_>,
-    ) -> R<Val> {
-        let (bottom, callers) = (machine.frames.len(), machine.callers.len());
+    ) -> R<Val>
+    where
+        'c: 'k,
+    {
+        let callers = machine.callers.len();
         let (texts, maps) = (machine.texts.len(), machine.maps.len());
         let (hosted, envs) = (machine.hosted.len(), machine.envs.len());
         if code.keeps {
@@ -109,7 +110,6 @@ impl<'c> Eval<'c> {
             nest: self.nesting,
             steps: self.steps,
             careful: None,
-            bottom,
             around,
         };
         let result = loop {
@@ -124,7 +124,7 @@ impl<'c> Eval<'c> {
                 }
                 Exit::Outside => self.instruction(machine, &mut at),
                 Exit::Block | Exit::Limit | Exit::Failed => {
-                    let calls = self.show_calls(&machine.frames[bottom..], &at);
+                    let calls = self.show_calls(&machine.frames, &at);
                     let next = match exit {
                         Exit::Block => self.open_block(&mut machine.clock, &mut at),
                         Exit::Limit => Err(self.past_limit(&at)),
@@ -138,7 +138,6 @@ impl<'c> Eval<'c> {
                 break Err(stop);
             }
         };
-        machine.frames.truncate(bottom);
         machine.callers.truncate(callers);
         machine.texts.truncate(texts);
         machine.maps.truncate(maps);
@@ -149,7 +148,7 @@ impl<'c> Eval<'c> {
 
     /// Adds the calls of `frames`, and the callbacks around the place, to
     /// those that a diagnostic names. Returns how many there were.
-    fn show_calls(&mut self, frames: &[Frame<'c>], at: &Place<'c, '_>) -> usize {
+    fn show_calls(&mut self, frames: &[Frame<'_>], at: &Place<'_, '_>) -> usize {
         let before = self.calls.len();
         let shown = &frames[frames.len().saturating_sub(SHOWN_CALLS)..];
         for frame in shown {
@@ -190,8 +189,8 @@ impl<'c> Eval<'c> {
     /// place and where it stands.
     fn outside<T>(
         &mut self,
-        machine: &mut Machine<'c>,
-        at: &mut Place<'c, '_>,
+        machine: &mut Machine<'_>,
+        at: &mut Place<'_, '_>,
         work: impl FnOnce(&mut Self, SourceSpan) -> R<T>,
     ) -> R<T> {
         let Some(info) = at.info() else {
@@ -200,14 +199,14 @@ impl<'c> Eval<'c> {
         let nesting = self.nesting;
         let inside = at.nest.saturating_add(u32::from(info.depth));
         let place = source(at.code, info.at);
-        let calls = self.show_calls(&machine.frames[at.bottom..], at);
+        let calls = self.show_calls(&machine.frames, at);
         self.steps = at.steps;
         self.nesting = inside;
         // What runs inside takes the storage above this window.
-        self.machine = std::mem::take(machine);
+        self.machine.swap(machine);
         self.machine.top = at.base + WINDOW;
         let result = work(self, place);
-        *machine = std::mem::take(&mut self.machine);
+        self.machine.swap(machine);
         self.calls.truncate(calls);
         // An expression past the depth limit does not leave its level.
         self.nesting = nesting + self.nesting.saturating_sub(inside);
@@ -217,10 +216,10 @@ impl<'c> Eval<'c> {
 
     /// Runs the instruction at the place with the functions of the walk.
     #[inline(never)]
-    fn instruction(&mut self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> R<()> {
+    fn instruction<'k>(&mut self, machine: &mut Machine<'k>, at: &mut Place<'k, '_>) -> R<()> {
         let code = at.code;
         let (base, vals) = (at.base, at.vals);
-        let read = |machine: &mut Machine<'c>, reg: usize, kind, last| match kind {
+        let read = |machine: &mut Machine<'k>, reg: usize, kind, last| match kind {
             Kind::Val => match machine.vals.get_mut(vals + reg) {
                 Some(value) if last => std::mem::replace(value, Val::None),
                 Some(value) => value.clone(),
@@ -449,7 +448,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the error for code that the compiler does not write.
-    fn no_end(&self, at: &Place<'c, '_>) -> Stop {
+    fn no_end(&self, at: &Place<'_, '_>) -> Stop {
         let span = at.info().map_or(at.code.span, |info| info.at);
         self.bug(at.code.file, span, "an instruction cannot run")
     }
@@ -463,7 +462,14 @@ impl<'c> Eval<'c> {
     /// It is never part of [`Eval::run_code`], whose own values took registers
     /// from the loop: recursive calls then ran a tenth more instructions.
     #[inline(never)]
-    fn spin<const CAREFUL: bool>(&self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> Exit {
+    fn spin<'k, const CAREFUL: bool>(
+        &self,
+        machine: &mut Machine<'k>,
+        at: &mut Place<'k, '_>,
+    ) -> Exit
+    where
+        'c: 'k,
+    {
         let cancel = self.cancel.as_deref().unwrap_or(&NEVER);
         let limit = match self.deadline {
             Some(_) => self.limits.steps.min(machine.clock),
@@ -668,11 +674,8 @@ impl<'c> Eval<'c> {
                     }
                     Op::Return(a) => {
                         let value = r!(a);
-                        if machine.frames.len() == at.bottom {
-                            break Exit::Done(code.result.value(value));
-                        }
                         let Some(frame) = machine.frames.pop() else {
-                            break Exit::Failed;
+                            break Exit::Done(code.result.value(value));
                         };
                         if code.vals != 0 {
                             vals = machine.release(vals, frame.code);
@@ -695,11 +698,8 @@ impl<'c> Eval<'c> {
                     }
                     Op::ReturnVal(a) => {
                         let from = vals + usize::from(a);
-                        if machine.frames.len() == at.bottom {
-                            break Exit::Done(machine.take(from));
-                        }
                         let Some(frame) = machine.frames.pop() else {
-                            break Exit::Failed;
+                            break Exit::Done(machine.take(from));
                         };
                         vals = machine.give_back(vals, &frame, from);
                         Frame {
@@ -715,7 +715,7 @@ impl<'c> Eval<'c> {
                         continue 'frame;
                     }
                     Op::ReturnRefined(a) => {
-                        if machine.frames.len() > at.bottom {
+                        if !machine.frames.is_empty() {
                             break Exit::Outside;
                         }
                         break Exit::Done(match code.result {
@@ -835,7 +835,7 @@ impl<'c> Eval<'c> {
 
     /// Counts the entries of the careful block that come before the
     /// instruction at the place. Returns whether they all fit the limits.
-    fn count_entries(&self, at: &mut Place<'c, '_>) -> bool {
+    fn count_entries(&self, at: &mut Place<'_, '_>) -> bool {
         let (Some((block, counted)), Some(info)) = (&mut at.careful, at.code.infos.get(at.pc))
         else {
             return true;
@@ -866,7 +866,7 @@ impl<'c> Eval<'c> {
     /// loop count its entries one by one when they do not all fit.
     #[cold]
     #[inline(never)]
-    fn open_block(&mut self, clock: &mut u64, at: &mut Place<'c, '_>) -> R<()> {
+    fn open_block(&mut self, clock: &mut u64, at: &mut Place<'_, '_>) -> R<()> {
         let (Some(&Op::Charge { steps, depth }), Some(info)) =
             (at.code.ops.get(at.pc), at.code.infos.get(at.pc))
         else {
@@ -902,7 +902,7 @@ impl<'c> Eval<'c> {
     /// Returns the failure of the entry that the careful block counts next.
     #[cold]
     #[inline(never)]
-    fn past_limit(&mut self, at: &Place<'c, '_>) -> Stop {
+    fn past_limit(&mut self, at: &Place<'_, '_>) -> Stop {
         self.steps = at.steps;
         let entry = at
             .careful
@@ -937,7 +937,7 @@ impl<'c> Eval<'c> {
     /// the steps of the expressions that did not run.
     #[cold]
     #[inline(never)]
-    fn failed(&mut self, cells: &[i64], at: &Place<'c, '_>) -> Stop {
+    fn failed(&mut self, cells: &[i64], at: &Place<'_, '_>) -> Stop {
         self.steps = at.steps;
         let (Some(op), Some(info)) = (at.code.ops.get(at.pc), at.info()) else {
             return self.no_end(at);

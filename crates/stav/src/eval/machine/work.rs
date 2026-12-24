@@ -27,8 +27,8 @@ impl<'c> Eval<'c> {
         &mut self,
         id: StructId,
         args: &[Operand],
-        machine: &mut Machine<'c>,
-        at: &mut Place<'c, '_>,
+        machine: &mut Machine<'_>,
+        at: &mut Place<'_, '_>,
     ) -> Option<Val> {
         let cells = machine.cells.get(at.base..)?;
         let vals = machine.vals.get_mut(at.vals..)?;

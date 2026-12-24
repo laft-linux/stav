@@ -1258,7 +1258,7 @@ pub(crate) struct Eval<'c> {
     pub(crate) selection: Selection,
     /// The state of a validation, or none in an evaluation.
     pub(crate) validation: Option<Validation>,
-    machine: machine::Machine<'c>,
+    machine: machine::Machine<'static>,
     /// The storage that the compiler of the machine writes to.
     spare: Option<Box<machine::Code>>,
     /// How many `for` statements are running, whose expressions run again.

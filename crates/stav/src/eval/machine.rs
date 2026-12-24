@@ -55,7 +55,7 @@ use crate::span::SourceSpan;
 
 /// The storage of the machine in one evaluation.
 #[derive(Debug, Default)]
-pub(crate) struct Machine<'c> {
+pub(crate) struct Machine<'k> {
     /// The windows of the frames, which overlap where a caller keeps nothing.
     cells: Vec<i64>,
     /// The values that take more than a cell. Each frame has as many as its
@@ -73,16 +73,17 @@ pub(crate) struct Machine<'c> {
     envs: Vec<Env>,
     /// The first cell that no frame uses.
     top: usize,
-    /// The calls that wait for the frame that runs, innermost last.
-    frames: Vec<Frame<'c>>,
+    /// The calls that wait for the frame that runs, innermost last. They belong
+    /// to one run, so [`Machine::swap`] leaves them.
+    frames: Vec<Frame<'k>>,
     /// The step at which the clock is read next, for a call with a deadline.
     clock: u64,
 }
 
 /// A frame that waits for the result of its call.
 #[derive(Debug, Clone, Copy)]
-struct Frame<'c> {
-    code: &'c Code,
+struct Frame<'k> {
+    code: &'k Code,
     /// The index of the [`code::Op::Call`].
     pc: usize,
     base: usize,
@@ -94,7 +95,21 @@ struct Frame<'c> {
 
 // None of these is part of the loop of the machine, which gets slower for
 // numbers when it copies and drops values itself.
-impl<'c> Machine<'c> {
+impl Machine<'_> {
+    /// Exchanges the storage with the one of `other`. While a run has it, the
+    /// evaluation has the empty one, and lending it to a run inside puts it
+    /// back.
+    fn swap(&mut self, other: &mut Machine<'_>) {
+        std::mem::swap(&mut self.cells, &mut other.cells);
+        std::mem::swap(&mut self.vals, &mut other.vals);
+        std::mem::swap(&mut self.callers, &mut other.callers);
+        std::mem::swap(&mut self.texts, &mut other.texts);
+        std::mem::swap(&mut self.maps, &mut other.maps);
+        std::mem::swap(&mut self.hosted, &mut other.hosted);
+        std::mem::swap(&mut self.envs, &mut other.envs);
+        std::mem::swap(&mut self.clock, &mut other.clock);
+    }
+
     /// Makes a frame of `len` values from the value `first` on, for a caller
     /// whose values start at `caller`.
     #[inline(never)]
@@ -124,7 +139,7 @@ impl<'c> Machine<'c> {
     /// Does what [`Machine::release`] does, and moves the value `from` to the
     /// register that the caller wants it in.
     #[inline(never)]
-    fn give_back(&mut self, first: usize, caller: &Frame<'c>, from: usize) -> usize {
+    fn give_back(&mut self, first: usize, caller: &Frame<'_>, from: usize) -> usize {
         let value = self.take(from);
         let vals = self.release(first, caller.code);
         if let Some(slot) = self.vals.get_mut(vals + usize::from(caller.dst)) {
@@ -290,12 +305,13 @@ impl<'c> Eval<'c> {
     /// register, such as a binding that is evaluated for each read.
     fn start<'v>(
         &mut self,
-        code: &'c Code,
+        code: &Code,
         inputs: impl Iterator<Item = Option<&'v Val>>,
         around: &Cx<'_>,
     ) -> Option<R<Val>> {
-        let mut machine = std::mem::take(&mut self.machine);
-        let base = machine.top;
+        let mut machine = Machine::default();
+        self.machine.swap(&mut machine);
+        let base = self.machine.top;
         if machine.cells.len() < base + WINDOW {
             machine.cells.resize(base + WINDOW, 0);
         }
@@ -321,9 +337,9 @@ impl<'c> Eval<'c> {
         crate::work::note_run(loaded);
         let result =
             loaded.then(|| grow(|| self.run_code(&mut machine, code, (base, vals), around)));
-        machine.top = base;
         machine.vals.truncate(vals);
-        self.machine = machine;
+        self.machine.swap(&mut machine);
+        self.machine.top = base;
         result
     }
 }
