@@ -412,6 +412,19 @@ fn a_loop_over_a_range_can_read_positions() {
 }
 
 #[test]
+fn computed_keys_and_collections_run_in_loops() {
+    compiled(
+        "struct Item { size: Int = 1, check self.size < 100 : \"size #{self.size * 2} is too large\" }\n\
+         struct Root { items: Map<Str, Item> = {} block item, sums: Map<Str, Int> = {} }\n\
+         let base = 2\nitem \"first#{base * 3}\" { size = 4 }\n\
+         for i in map([1, 2, base * 6], fn(x) = x * 10) {\n  \
+         for name in [for j in range(0, i / 10) -> \"n#{j + i}\"] {\n    \
+         item \"#{len(name) + i}-#{name}\" { size = i }\n    sums = { \"#{i * 2}#{name}\" = i }\n  }\n}\n\
+         for i in range(0, base) { item \"last#{i + base}\" { size = i } }\n",
+    );
+}
+
+#[test]
 fn a_late_binding_is_evaluated_for_each_read() {
     same(
         "struct Root { a: Int = 1, b: Int = 0, c: Int = 0 }\n\

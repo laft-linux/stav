@@ -693,7 +693,7 @@ impl<'c> Eval<'c> {
                 let Some(collection) = each.collection() else {
                     return Ok(());
                 };
-                let source = self.expr(&body.cx(), collection)?;
+                let source = self.passing_unit(&body.cx(), collection)?;
                 if matches!(source, Val::Unknown) {
                     return self.possibly(body, out, |eval, body, out| {
                         for &id in &fact.binds {
@@ -721,6 +721,9 @@ impl<'c> Eval<'c> {
                     }
                 }
                 self.loops -= 1;
+                if self.loops == 0 {
+                    self.looped.clear();
+                }
                 body.env = env;
                 Ok(())
             }
@@ -1585,7 +1588,7 @@ impl<'c> Eval<'c> {
                     let Some(value) = include.value() else {
                         return Ok(());
                     };
-                    let part = match self.expr(&body.cx(), value)? {
+                    let part = match self.passing_unit(&body.cx(), value)? {
                         Val::Part(part) => part,
                         Val::Unknown => {
                             self.anything(body, node.span(), out);

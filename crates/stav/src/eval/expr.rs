@@ -8,6 +8,8 @@ use super::body::{Parts, Written, elements};
 use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::machine::divide;
+#[cfg(test)]
+use super::machine::is_walked;
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantVal};
 use super::{Eval, R, Stop, grow};
@@ -54,6 +56,10 @@ impl<'f> Cx<'f> {
 impl<'c> Eval<'c> {
     /// Evaluates an expression.
     pub(crate) fn expr(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
+        #[cfg(test)]
+        if self.forced == Some(true) && !is_walked(e) {
+            crate::work::note_refusal();
+        }
         let at = cx.at(e.syntax().span());
         self.step(at)?;
         self.enter(at)?;
@@ -69,7 +75,7 @@ impl<'c> Eval<'c> {
     /// # Errors
     ///
     /// Stops with `E0619` in an evaluation.
-    fn unchecked(&self, read: &Read) -> R<Val> {
+    pub(super) fn unchecked(&self, read: &Read) -> R<Val> {
         match self.validation {
             Some(_) => Ok(Val::Unknown),
             None => Err(self.entered(read)),
@@ -527,7 +533,7 @@ impl<'c> Eval<'c> {
                 },
                 StrPart::Interp(interp) => {
                     let Some(e) = interp.expr() else { continue };
-                    let value = self.expr(cx, e)?;
+                    let value = self.passing_unit(cx, e)?;
                     if value.holds_unknown() {
                         known = false;
                     } else {
@@ -631,7 +637,7 @@ impl<'c> Eval<'c> {
                     env: late.env.clone(),
                     frames: cx.frames,
                 };
-                let value = self.expr(&inner, e)?;
+                let value = self.unit(&inner, e)?;
                 if let Some(ty) = late.annotation {
                     self.refine(ty, &value, inner.at(e.syntax().span()))?;
                 }
@@ -821,7 +827,7 @@ impl<'c> Eval<'c> {
             };
             let Some(text) = self.key_text(cx, key)? else {
                 known = false;
-                self.expr(cx, value)?;
+                self.statement_unit(cx, value)?;
                 continue;
             };
             let name = parts.is_some().then(|| text.clone());

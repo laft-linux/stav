@@ -668,7 +668,7 @@ impl<'c> Eval<'c> {
                 .with_label(Some(at.file), at.span, message)
                 .with_label(Some(file), check.span, "check declared here")
             };
-            let message = match self.expr(&cx, e) {
+            let message = match self.statement_unit(&cx, e) {
                 Ok(Val::Str(message)) => message.to_string(),
                 Ok(Val::Unknown) => UNKNOWN_MESSAGE.to_owned(),
                 Ok(_) => return Err(self.bug(file, e.syntax().span(), "a message is not a `Str`")),

@@ -948,7 +948,7 @@ impl Checked {
         };
         let result = (|| {
             let e = eval.expr_at(unit, node)?;
-            let value = eval.expr(&cx, e)?;
+            let value = eval.statement_unit(&cx, e)?;
             eval.refine(ty, &value, cx.at(e.syntax().span()))?;
             Ok(value)
         })();
@@ -1261,6 +1261,9 @@ pub(crate) struct Eval<'c> {
     machine: machine::Machine<'static>,
     /// The storage that the compiler of the machine writes to.
     spare: Option<Box<machine::Code>>,
+    /// The code of units that only the `for` statements that run now need,
+    /// sorted by the unit and the node of the expression.
+    looped: Vec<((UnitId, usize), Rc<machine::Code>)>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
     /// Holds `false` when no unit is compiled, for the tests that hold the
@@ -1333,6 +1336,7 @@ impl<'c> Eval<'c> {
             validation: None,
             machine: machine::Machine::default(),
             spare: None,
+            looped: Vec::new(),
             loops: 0,
             #[cfg(any(test, fuzzing))]
             forced: crate::work::forced(),
@@ -1468,7 +1472,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the error of a call that was cancelled or passed its
     /// deadline.
-    fn cancelled(&self, at: SourceSpan) -> Stop {
+    pub(crate) fn cancelled(&self, at: SourceSpan) -> Stop {
         let cancelled = self
             .cancel
             .as_ref()

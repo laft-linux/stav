@@ -42,13 +42,14 @@ pub(crate) use self::code::{Cells, Code};
 pub(super) use self::run::divide;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use self::code::{Cell, Kind, Open, PASSAGE, Reg, Register, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
 use super::val::{Key, Val};
-use super::{Eval, R, grow};
+use super::{Eval, R, Stop, grow};
 use crate::ast::Expr;
 use crate::check::builtins::Builtin;
 use crate::check::decls::GlobalKind;
@@ -212,6 +213,19 @@ fn is_leaf(e: Expr<'_>) -> bool {
     }
 }
 
+/// Returns whether `e` is a literal of values, which a statement outside a
+/// loop builds from its parts.
+fn is_literal(e: Expr<'_>) -> bool {
+    matches!(e, Expr::List(_) | Expr::Map(_) | Expr::StructLit(_))
+}
+
+/// Returns whether the walk evaluates `e` when it is alone or the value of a
+/// statement.
+#[cfg(test)]
+pub(super) fn is_walked(e: Expr<'_>) -> bool {
+    is_leaf(e) || is_literal(e)
+}
+
 /// Returns the values that `code` reads from the environment. One that is
 /// evaluated for each read has none.
 fn inputs<'v>(code: &'v Code, env: &'v Env) -> impl Iterator<Item = Option<&'v Val>> {
@@ -243,14 +257,41 @@ impl<'c> Eval<'c> {
         }
     }
 
+    /// Evaluates a part of a statement that is short and often alone, such as
+    /// one in a key, like [`Eval::expr`]. A loop needs its code again, which
+    /// is kept until the outermost one ends. Keeping the code of each for good
+    /// took up to 5 MB.
+    pub(crate) fn passing_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
+        if is_leaf(e) || self.loops == 0 || self.forced == Some(false) {
+            return self.statement_unit(cx, e);
+        }
+        let key = (cx.unit, e.syntax().index());
+        let found = self.looped.binary_search_by_key(&key, |looped| looped.0);
+        let code = match found {
+            Ok(index) => Rc::clone(&self.looped[index].1),
+            Err(index) => {
+                let compile =
+                    |eval: &mut Self, code: &mut Code| compile(eval, cx, e, &Inputs::Free, code);
+                match self.spared(compile, |code| Rc::new(code.clone())) {
+                    Ok(code) => {
+                        self.looped.insert(index, (key, Rc::clone(&code)));
+                        code
+                    }
+                    Err(why) => return self.refused(cx, e, why),
+                }
+            }
+        };
+        self.start(&code, inputs(&code, &cx.env), cx)
+    }
+
     /// Runs the code of an expression, if it has some.
     fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<R<Val>> {
         match self.code(cx, e) {
             Ok(code) => {
                 let code = code?;
-                self.start(code, inputs(code, &cx.env), cx)
+                Some(self.start(code, inputs(code, &cx.env), cx))
             }
-            Err(why) => self.refused(cx, e, why),
+            Err(why) => Some(self.refused(cx, e, why)),
         }
     }
 
@@ -296,8 +337,7 @@ impl<'c> Eval<'c> {
     pub(crate) fn statement_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         // The parts of a literal are units of their own. Code for the whole of
         // a large one took up to 14 MB, and as much time as its value.
-        let parts = matches!(e, Expr::List(_) | Expr::Map(_) | Expr::StructLit(_));
-        if is_leaf(e) || (parts && self.loops == 0) {
+        if is_leaf(e) || (is_literal(e) && self.loops == 0) {
             return self.expr(cx, e);
         }
         self.compound(cx, e)
@@ -319,20 +359,30 @@ impl<'c> Eval<'c> {
             Err(why) => self.refused(cx, e, why),
         };
         self.spare = code.is_small().then_some(code);
-        result.unwrap_or_else(|| self.expr(cx, e))
+        result
     }
 
-    /// Returns the stop of a unit that has no code, or `None` when the call was
-    /// cancelled, which the walk reports.
-    fn refused(&mut self, cx: &Cx<'_>, e: Expr<'c>, why: Refusal) -> Option<R<Val>> {
-        let broken = why.broken()?;
-        // An unchecked definition stops before anything of it is evaluated.
-        if let Fact::Unchecked(_) = self.fact(cx.unit, e.syntax().index()) {
-            return Some(self.expr(cx, e));
+    /// Returns what the unit `e` gives, which has no code: the value of one that
+    /// reads an opaque field, and otherwise a stop.
+    fn refused(&mut self, cx: &Cx<'_>, e: Expr<'c>, why: Refusal) -> R<Val> {
+        let at = cx.at(e.syntax().span());
+        if let Fact::Unchecked(read) = self.fact(cx.unit, e.syntax().index()) {
+            self.step(at)?;
+            self.enter(at)?;
+            self.leave();
+            return self.unchecked(read);
         }
+        Err(self.uncompiled(why, at))
+    }
+
+    /// Returns the stop for a unit at `at` that has no code.
+    fn uncompiled(&self, why: Refusal, at: SourceSpan) -> Stop {
+        let Some(broken) = why.broken() else {
+            return self.cancelled(at);
+        };
         #[cfg(test)]
         crate::work::note_refusal();
-        Some(Err(self.bug(cx.file, e.syntax().span(), broken)))
+        self.bug(at.file, at.span, broken)
     }
 
     /// Runs the body of the function `g` with `args`, and returns its result
@@ -356,8 +406,11 @@ impl<'c> Eval<'c> {
             Ok(code) => code?,
             Err(why) => {
                 let (file, span) = (global.file, global.span);
-                let stop = self.bug(file, span, why.broken()?);
-                return Some((Err(stop), SourceSpan { file, span }));
+                let body = self.function_body(g);
+                let at = body.map_or(SourceSpan { file, span }, |(cx, body)| {
+                    cx.at(body.syntax().span())
+                });
+                return Some((Err(self.uncompiled(why, at)), at));
             }
         };
         let at = SourceSpan {
@@ -370,7 +423,7 @@ impl<'c> Eval<'c> {
             env: Env::default(),
             frames: &[],
         };
-        Some((self.start(code, args.iter().map(Some), &cx)?, at))
+        Some((self.start(code, args.iter().map(Some), &cx), at))
     }
 
     /// Returns the cells of the evaluation or of the validation that runs.
@@ -408,22 +461,30 @@ impl<'c> Eval<'c> {
         if let Some(code) = cell.find() {
             return Ok(Some(code));
         }
-        let mut code = self.spare.take().unwrap_or_default();
-        let result = compile(self, &mut code);
-        let found = result.map(|()| cell.publish(&code));
-        self.spare = Some(code);
-        found
+        self.spared(compile, |code| cell.publish(code))
     }
 
-    /// Runs `code` with `inputs` in its first registers. Returns `None`
-    /// without having done anything when one of them does not fit its
-    /// register, such as a binding that is evaluated for each read.
+    /// Lets `compile` write to the storage that all units share, and returns
+    /// what `keep` makes of the code.
+    fn spared<T>(
+        &mut self,
+        compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
+        keep: impl FnOnce(&Code) -> T,
+    ) -> Result<T, Refusal> {
+        let mut code = self.spare.take().unwrap_or_default();
+        let result = compile(self, &mut code);
+        let kept = result.map(|()| keep(&code));
+        self.spare = Some(code);
+        kept
+    }
+
+    /// Runs `code` with `inputs` in its first registers.
     fn start<'v>(
         &mut self,
         code: &Code,
         inputs: impl Iterator<Item = Option<&'v Val>>,
         around: &Cx<'_>,
-    ) -> Option<R<Val>> {
+    ) -> R<Val> {
         let mut machine = Machine::default();
         self.machine.swap(&mut machine);
         let base = self.machine.top;
@@ -457,8 +518,13 @@ impl<'c> Eval<'c> {
         });
         #[cfg(test)]
         crate::work::note_run(loaded);
-        let result =
-            loaded.then(|| grow(|| self.run_code(&mut machine, code, (base, vals), around)));
+        let result = match loaded {
+            true => grow(|| self.run_code(&mut machine, code, (base, vals), around)),
+            false => {
+                let broken = "an input of a unit has another type";
+                Err(self.bug(code.file, code.span, broken))
+            }
+        };
         machine.vals.truncate(vals);
         self.machine.swap(&mut machine);
         self.machine.top = base;
