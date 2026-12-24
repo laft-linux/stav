@@ -307,6 +307,100 @@ fn a_call_of_an_unchecked_function_stops_before_its_arguments() {
     assert!(same(text) > 0);
 }
 
+#[test]
+fn loops_run_their_callback_for_each_number() {
+    let calls = &["[0]", "[1]", "[5]", "[-3]", "[40]"];
+    for body in [
+        "fold(range(0, a), 0, fn(s: Int, i: Int) = (s + i * 3) % 7)",
+        "fold(range(a, 9), a, fn(s: Int, i: Int) = 10 / (i - 3) + s)",
+        "fold(range(0, a), 0, step)",
+        "range(0, a).fold(a, fn(s, i) = step(s, i))",
+        "fold(range(0, a), 1, fn(s: Int, i: Int) = i)",
+        "if any(range(0, a), fn(i: Int) = 12 / (4 - i) > 6) { 1 } else { 0 }",
+        "if all(range(a, 6), fn(i: Int) = i < 5) { 1 } else { 0 }",
+        "if !any(range(0, a), odd) && all(range(0, a), odd) { 1 } else { 0 }",
+    ] {
+        runs(
+            &format!(
+                "fn step(s: Int, i: Int) -> Int = s + 60 / (i - 7)\n\
+                 fn odd(i: Int) -> Bool = i % 2 == 1\nfn f(a: Int) -> Int = 1 + ({body})"
+            ),
+            calls,
+        );
+    }
+    runs(
+        "fn f(a: Float) -> Float = fold(range(0, 4), a, fn(s: Float, i: Int) = s * 1e200)",
+        &["[1.0]", "[0.0]"],
+    );
+}
+
+#[test]
+fn a_loop_inside_a_walked_expression_runs_on_the_machine() {
+    let source = |body: &str| format!("fn f(a: Int, t: Str) -> Int = len(t) * {body}");
+    let calls = &["[3, \"xy\"]", "[-1, \"\"]"];
+    runs(
+        &source("fold(range(0, 4), a, fn(s: Int, i: Int) = s + 6 / (i - a))"),
+        calls,
+    );
+    runs(
+        &source("fold(range(0, a), 1, fn(s: Int, i: Int) = i * s)"),
+        calls,
+    );
+}
+
+#[test]
+fn a_loop_in_a_callback_reads_the_accumulator_around_it() {
+    runs(
+        "fn f(a: Int) -> Int = fold(range(0, a), 1, fn(s: Int, i: Int) = \
+         fold(range(0, i), 2, fn(t: Int, j: Int) = t + i + s * j - 6 / (j - 2)))",
+        &["[2]", "[3]", "[4]"],
+    );
+    runs(
+        "fn g(x: Int) -> Int = fold(range(0, x), 0, fn(s: Int, i: Int) = s + 8 / (2 - i))\n\
+         fn f(a: Int) -> Int = fold(range(0, a), 0, fn(s: Int, i: Int) = g(i) + s)",
+        &["[2]", "[5]"],
+    );
+}
+
+#[test]
+fn a_range_is_checked_and_charged_without_being_built() {
+    runs(
+        "fn f(a: Int, b: Int) -> Int = fold(range(a, b), 1 / a, fn(s: Int, i: Int) = s)",
+        &[
+            "[0, 0]",
+            "[1, 0]",
+            "[1, 90]",
+            "[1, 9223372036854775807]",
+            "[-9223372036854775808, 9223372036854775807]",
+        ],
+    );
+}
+
+#[test]
+fn a_callback_keeps_its_refinements() {
+    let types = "type Low = Int where ..5\nfn small(n: Int) -> Bool = n < 9\n";
+    for body in [
+        "fold(range(0, a), 0, fn(s: Low, i: Int) = s + i)",
+        "fold(range(0, a), 0, fn(s: Int, i: Low) = s + i)",
+        "fold(range(0, a), 0, fn(s: Int, i: Int where small) = s + i)",
+        "fold(range(0, a), 0, low)",
+        "fold(range(0, a), 0, give)",
+        "if any(range(0, a), fn(i: Low) = i > 5) { 1 } else { 0 }",
+        "fold(range(0, a), 0, fn(s: Int where small, i: Int) = s)",
+        "fold(range(0, a), 0, fn(s: Int, i: Int) = give(s, i))",
+        "fold(range(0, a), 0, fn(s: Int, i: Int) = few(s, i))",
+    ] {
+        runs(
+            &format!(
+                "{types}fn low(s: Int, i: Low) -> Int = s + i\nfn give(s: Int, i: Int) -> Low = i + s\n\
+                 fn few(s: Int, i: Int) -> Int where small = i + s\n\
+                 fn f(a: Int) -> Int = {body}"
+            ),
+            &["[0]", "[3]", "[7]", "[12]"],
+        );
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {
@@ -333,6 +427,9 @@ fn number(depth: u32) -> BoxedStrategy<String> {
             .prop_map(|(c, a, b)| format!("(if {c} {{ {a} }} else {{ {b} }})")),
         2 => (inner(), inner()).prop_map(|(x, y)| format!("(let a = {x}, b = a + 1 in {y})")),
         2 => (inner(), inner()).prop_map(|(a, b)| format!("g({a}, {b})")),
+        1 => (inner(), inner()).prop_map(|(x, y)| {
+            format!("fold(range(0, ({x}) % 5), {y}, fn(a: Int, b: Int) = {y})")
+        }),
     ]
     .boxed()
 }

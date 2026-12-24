@@ -132,6 +132,15 @@ pub(super) enum Op {
         k: i16,
         to: u32,
     },
+    /// Charges for a `range` that a loop runs over without building it. The
+    /// bounds are in two registers.
+    Range(Reg, Reg),
+    /// Adds one to a register, and jumps back when it is below `end`.
+    Loop {
+        counter: Reg,
+        end: Reg,
+        to: u32,
+    },
     /// Reads a top-level `let`, by its identifier, which can evaluate it.
     Global(Reg, Kind, u32),
     /// Checks a register against a type with a refinement.
@@ -177,6 +186,41 @@ pub(super) struct Info {
     pub(super) before: u16,
     /// The nesting of the expression inside the frame.
     pub(super) depth: u16,
+    /// The callback that the instruction is part of.
+    pub(super) label: Label,
+}
+
+/// The number of a callback in [`Code::callbacks`], or zero for none.
+pub(super) type Label = u16;
+
+/// The call of a lambda that is compiled into the loop of a built-in.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Callback {
+    /// The place of the call of the built-in.
+    pub(super) at: Span,
+    /// The callback around this one.
+    pub(super) around: Label,
+}
+
+/// What [`Op::Refine`] checks.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Refined {
+    pub(super) ty: TypeId,
+    pub(super) kind: Kind,
+    pub(super) role: Role,
+}
+
+/// What the value of a refinement is.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Role {
+    /// The value of a binding or an argument of a direct call.
+    Value,
+    /// The argument `index` that a built-in gives to a callback of the type
+    /// `through`.
+    Argument { through: TypeId, index: usize },
+    /// The result of a callback of the type `through`. The one of a lambda
+    /// was not checked yet, and names the body.
+    Result { through: TypeId, body: Option<Span> },
 }
 
 /// A call of a named function.
@@ -206,6 +250,8 @@ pub(super) struct Block {
     /// The index of the first entry.
     pub(super) first: u32,
     pub(super) len: u16,
+    /// The callback that the block is part of.
+    pub(super) label: Label,
 }
 
 /// One step of a block.
@@ -228,8 +274,8 @@ pub(crate) struct Code {
     pub(super) consts: Vec<i64>,
     pub(super) calls: Vec<Call>,
     pub(super) defaults: Vec<DefaultOf>,
-    /// The types that [`Op::Refine`] checks, with the kind of the register.
-    pub(super) refined: Vec<(TypeId, Kind)>,
+    pub(super) refined: Vec<Refined>,
+    pub(super) callbacks: Vec<Callback>,
     /// The locals that the first registers hold when the unit starts. A
     /// parameter that no register can hold has no kind, and the unit does
     /// not read it.

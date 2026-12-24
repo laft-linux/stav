@@ -1845,6 +1845,17 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
+    /// Checks and charges for the list of `start..end` as building it does.
+    fn charge_range(&mut self, start: i64, end: i64, at: SourceSpan) -> R<()> {
+        let len = i128::from(end) - i128::from(start);
+        let len = u64::try_from(len.max(0)).unwrap_or(u64::MAX);
+        self.reserve(len, at)?;
+        if len > 0 {
+            self.check_cancelled(at)?;
+        }
+        self.collection(usize::try_from(len).unwrap_or(usize::MAX), 1, at)
+    }
+
     pub(crate) fn new_list(&mut self, items: Vec<Val>, at: SourceSpan) -> R<Val> {
         let (depth, size) = self.extent(&items, 0, at)?;
         self.collection(items.len(), depth, at)?;

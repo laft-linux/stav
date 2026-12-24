@@ -1057,6 +1057,33 @@ fn a_cancelled_call_returns_its_record() {
     assert_eq!(error.record.calls()[0].function, "ns/rules.probe");
 }
 
+#[test]
+fn a_deadline_that_passes_during_a_loop_stops_it() {
+    let text =
+        "fn total(n: Int) -> Int = fold(range(0, n), 0, fn(s: Int, i: Int) = (s + i) % 1009)\n";
+    let loader = MemoryLoader::new().with_file("app/loop.stav", text);
+    let host = Host::new(loader);
+    let root = RootSpec::library(vec!["app/loop.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("it prepares");
+    let mut opts = CallOptions::default();
+    opts.limits.steps = u64::MAX;
+    opts.limits.collection_len = u64::MAX;
+    opts.limits.value_bytes = u64::MAX;
+    opts.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
+    let diagnostics = program
+        .function::<(i64,), i64>("total")
+        .expect("`total` takes an `Int`")
+        .call(&opts, (20_000_000,))
+        .expect_err("the deadline passes before the loop ends");
+    let first = &diagnostics.iter().next().unwrap().diagnostic;
+    assert_eq!(first.code, "E0616", "{diagnostics}");
+    let callback = text.find("(s + i)").expect("the callback has a body");
+    assert!(first.span.start as usize >= callback, "{diagnostics}");
+}
+
 fn steps_for(program: &stav::Program, address: &str, steps: u64) -> Result<i64, String> {
     let mut opts = CallOptions::default();
     opts.limits.steps = steps;

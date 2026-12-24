@@ -757,7 +757,7 @@ impl<'c> Eval<'c> {
 
     /// Checks the argument `index` against the parameter type `own` of the
     /// function, then against what the called expression adds.
-    fn refine_argument(
+    pub(super) fn refine_argument(
         &mut self,
         through: Through<'_>,
         index: usize,
@@ -780,7 +780,7 @@ impl<'c> Eval<'c> {
     /// Checks `value`, which the called function checked for its own type
     /// `own`, against what the type of the called expression adds. The value
     /// is the argument `index`, or the result without one.
-    fn refine_through(
+    pub(super) fn refine_through(
         &mut self,
         through: Through<'_>,
         index: Option<usize>,

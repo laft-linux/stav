@@ -2,15 +2,18 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::super::call::in_call;
+use super::super::call::{Through, in_call};
 use super::super::env::Env;
 use super::super::expr::Cx;
 use super::super::val::Val;
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
-use super::code::{Code, DefaultOf, Info, NO_BLOCK, Op, Test, WINDOW, cell_float, float_cell};
+use super::code::{
+    Code, DefaultOf, Info, Label, NO_BLOCK, Op, Refined, Role, Test, WINDOW, cell_float, float_cell,
+};
 use super::{Frame, Machine};
 use crate::ast::BinaryOp;
 use crate::check::decls::GlobalKind;
+use crate::check::model::UnitId;
 use crate::check::types::GlobalId;
 use crate::span::{SourceSpan, Span};
 
@@ -103,18 +106,16 @@ impl<'c> Eval<'c> {
                     break Ok(cell);
                 }
                 Exit::Outside => self.instruction(machine, &mut at),
-                Exit::Block => {
-                    let frames = machine.frames.len();
-                    self.with_calls(&machine.frames[bottom..frames], |eval| {
-                        eval.open_block(&mut machine.clock, &mut at)
-                    })
+                Exit::Block | Exit::Limit | Exit::Failed => {
+                    let calls = self.show_calls(&machine.frames[bottom..], &at);
+                    let next = match exit {
+                        Exit::Block => self.open_block(&mut machine.clock, &mut at),
+                        Exit::Limit => Err(self.past_limit(&at)),
+                        _ => Err(self.failed(&machine.cells, &at)),
+                    };
+                    self.calls.truncate(calls);
+                    next
                 }
-                Exit::Limit => {
-                    Err(self.with_calls(&machine.frames[bottom..], |eval| eval.past_limit(&at)))
-                }
-                Exit::Failed => Err(self.with_calls(&machine.frames[bottom..], |eval| {
-                    eval.failed(&machine.cells, &at)
-                })),
             };
             if let Err(stop) = next {
                 break Err(stop);
@@ -124,29 +125,43 @@ impl<'c> Eval<'c> {
         result
     }
 
-    /// Adds the calls of `frames` to those that a diagnostic names, and
-    /// returns how many there were.
-    fn show_calls(&mut self, frames: &[Frame<'c>]) -> usize {
+    /// Adds the calls of `frames`, and the callbacks around the place, to
+    /// those that a diagnostic names. Returns how many there were.
+    fn show_calls(&mut self, frames: &[Frame<'c>], at: &Place<'c, '_>) -> usize {
         let before = self.calls.len();
         let shown = &frames[frames.len().saturating_sub(SHOWN_CALLS)..];
-        self.calls.extend(shown.iter().filter_map(|frame| {
-            let Op::Call { call, .. } = *frame.code.ops.get(frame.pc)? else {
-                return None;
+        for frame in shown {
+            let (Some(&Op::Call { call, .. }), Some(info)) =
+                (frame.code.ops.get(frame.pc), frame.code.infos.get(frame.pc))
+            else {
+                continue;
             };
-            let function = frame.code.calls.get(call as usize)?.function;
-            let at = frame.code.infos.get(frame.pc)?.at;
-            Some((Called::Function(function), source(frame.code, at)))
-        }));
+            self.show_callbacks(frame.code, info.label);
+            if let Some(call) = frame.code.calls.get(call as usize) {
+                let called = Called::Function(call.function);
+                self.calls.push((called, source(frame.code, info.at)));
+            }
+        }
+        // The entry that a limit stops at can come before the instruction.
+        let block = at.careful.and_then(|(block, counted)| {
+            let block = at.code.blocks.get(block as usize)?;
+            (counted < block.len).then_some(block.label)
+        });
+        let label = block.or(at.info().map(|info| info.label));
+        self.show_callbacks(at.code, label.unwrap_or_default());
         before
     }
 
-    /// Runs `work` with the calls of `frames` among those that a diagnostic
-    /// names.
-    fn with_calls<T>(&mut self, frames: &[Frame<'c>], work: impl FnOnce(&mut Self) -> T) -> T {
-        let before = self.show_calls(frames);
-        let result = work(self);
-        self.calls.truncate(before);
-        result
+    fn show_callbacks(&mut self, code: &Code, mut label: Label) {
+        let first = self.calls.len();
+        while let Some(callback) = usize::from(label)
+            .checked_sub(1)
+            .and_then(|index| code.callbacks.get(index))
+        {
+            self.calls.push((Called::Lambda, source(code, callback.at)));
+            label = callback.around;
+        }
+        self.calls[first..].reverse();
     }
 
     /// Runs `work`, which is no part of the loop, for the instruction at the
@@ -163,7 +178,7 @@ impl<'c> Eval<'c> {
         let nesting = self.nesting;
         let inside = at.nest.saturating_add(u32::from(info.depth));
         let place = source(at.code, info.at);
-        let calls = self.show_calls(&machine.frames[at.bottom..]);
+        let calls = self.show_calls(&machine.frames[at.bottom..], at);
         self.steps = at.steps;
         self.nesting = inside;
         // What runs inside takes the storage above this window.
@@ -201,11 +216,22 @@ impl<'c> Eval<'c> {
                 (dst, kind, value)
             }
             Op::Refine(reg, refined) => {
-                let Some(&(ty, kind)) = code.refined.get(refined as usize) else {
+                let Some(&refined) = code.refined.get(refined as usize) else {
                     return Err(self.no_end(at));
                 };
-                let value = kind.value(cell(machine, usize::from(reg)));
-                self.outside(machine, at, |eval, place| eval.refine(ty, &value, place))?;
+                let value = refined.kind.value(cell(machine, usize::from(reg)));
+                self.outside(machine, at, |eval, place| {
+                    eval.refine_as(refined, &value, place)
+                })?;
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Range(start, end) => {
+                let start = cell(machine, usize::from(start));
+                let end = cell(machine, usize::from(end));
+                self.outside(machine, at, |eval, place| {
+                    eval.charge_range(start, end, place)
+                })?;
                 at.pc += 1;
                 return Ok(());
             }
@@ -280,6 +306,31 @@ impl<'c> Eval<'c> {
         *slot = value;
         at.pc += 1;
         Ok(())
+    }
+
+    /// Checks a value against a type as the walk does for its role.
+    fn refine_as(&mut self, refined: Refined, value: &Val, at: SourceSpan) -> R<()> {
+        let Refined { ty, role, .. } = refined;
+        let through = |ty| Through {
+            ty,
+            // Only the places of written arguments are looked up in it.
+            place: (UnitId::new(0), at.file),
+            args: &[],
+        };
+        match role {
+            Role::Value => self.refine(ty, value, at),
+            Role::Argument { through: f, index } => {
+                self.refine_argument(through(f), index, ty, value, at)
+            }
+            Role::Result { through: f, body } => {
+                if let Some(span) = body {
+                    let body = SourceSpan { span, ..at };
+                    self.refine(ty, value, body)
+                        .map_err(|stop| in_call(stop, at))?;
+                }
+                self.refine_through(through(f), None, ty, value, at)
+            }
+        }
     }
 
     /// Returns the error for code that the compiler does not write.
@@ -392,6 +443,14 @@ impl<'c> Eval<'c> {
                         set_float!(dst, cell_float(r!(a)) / cell_float(r!(b)));
                     }
                     Op::NegFloat(dst, a) => r!(dst) = float_cell(-cell_float(r!(a))),
+                    Op::Loop { counter, end, to } => {
+                        let next = r!(counter).wrapping_add(1);
+                        r!(counter) = next;
+                        if next < r!(end) {
+                            pc = to as usize;
+                            continue;
+                        }
+                    }
                     Op::Jump { to } => {
                         pc = to as usize;
                         continue;
@@ -494,7 +553,9 @@ impl<'c> Eval<'c> {
                         }
                         break Exit::Outside;
                     }
-                    Op::Refine(..) | Op::Default(..) | Op::Unchecked(_) => break Exit::Outside,
+                    Op::Range(..) | Op::Refine(..) | Op::Default(..) | Op::Unchecked(_) => {
+                        break Exit::Outside;
+                    }
                 }
                 pc += 1;
             };

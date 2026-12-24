@@ -13,7 +13,8 @@
 //!
 //! Most expressions of a configuration run once, and compiling one takes
 //! longer than walking it. So a unit is walked at its first run and compiled
-//! at its second one, over all evaluations of a program.
+//! at its second one, over all evaluations of a program. A loop over a `range`
+//! is compiled at its first run.
 
 mod code;
 mod compile;
@@ -29,7 +30,9 @@ use super::expr::Cx;
 use super::val::Val;
 use super::{Eval, R, grow};
 use crate::ast::Expr;
+use crate::check::builtins::Builtin;
 use crate::check::decls::GlobalKind;
+use crate::check::model::{CallFact, Callee, Fact, Meaning};
 use crate::check::types::GlobalId;
 use crate::span::SourceSpan;
 
@@ -60,7 +63,15 @@ struct Frame<'c> {
 impl<'c> Eval<'c> {
     /// Evaluates an expression that can run again, like [`Eval::expr`].
     pub(crate) fn unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
-        let code = self.code(cx, e);
+        match self.compiled(cx, e, self.forced) {
+            Some(result) => result,
+            None => self.expr(cx, e),
+        }
+    }
+
+    /// Runs the code of an expression, if it has some.
+    fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>, forced: Option<bool>) -> Option<R<Val>> {
+        let code = self.code(cx, e, forced)?;
         let inputs = |code: &'c Code| {
             code.inputs
                 .iter()
@@ -69,10 +80,38 @@ impl<'c> Eval<'c> {
                     _ => None,
                 })
         };
-        match code.and_then(|code| self.start(code, inputs(code), cx.frames)) {
-            Some(result) => result,
-            None => self.expr(cx, e),
+        self.start(code, inputs(code), cx.frames)
+    }
+
+    /// Runs the call `e` of a built-in, which the walk has just entered, when
+    /// it loops over a `range`. Its callback runs many times, so the code pays
+    /// at the first run.
+    pub(crate) fn loop_unit(
+        &mut self,
+        cx: &Cx<'_>,
+        e: Expr<'c>,
+        fact: &CallFact,
+    ) -> Option<R<Val>> {
+        let Callee::Builtin(Builtin::Fold | Builtin::Any | Builtin::All) = fact.callee else {
+            return None;
+        };
+        let list = fact.args.first().copied().flatten()?;
+        let Fact::Expr(list) = self.fact(cx.unit, list) else {
+            return None;
+        };
+        let Meaning::Call(list) = &list.meaning else {
+            return None;
+        };
+        if list.callee != Callee::Builtin(Builtin::Range) {
+            return None;
         }
+        // The code counts the call itself again.
+        self.steps -= 1;
+        self.nesting -= 1;
+        let result = self.compiled(cx, e, Some(self.forced.unwrap_or(true)));
+        self.steps += u64::from(result.is_none());
+        self.nesting += 1;
+        result
     }
 
     /// Evaluates an expression that runs again only when a loop around its
@@ -96,7 +135,7 @@ impl<'c> Eval<'c> {
         }
         let checked = self.c;
         let cell = checked.cells.function(g, checked.globals.len())?;
-        let code = self.found(cell, |eval| {
+        let code = self.found(cell, self.forced, |eval| {
             let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
                 return Err(Refusal::Unsupported);
             };
@@ -111,7 +150,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the code of the unit `e`, compiling it when that pays.
-    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<&'c Code> {
+    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>, forced: Option<bool>) -> Option<&'c Code> {
         if self.validation.is_some() {
             return None;
         }
@@ -120,7 +159,7 @@ impl<'c> Eval<'c> {
         let cell = checked
             .cells
             .node((cx.unit.index(), checked.units.len()), node)?;
-        self.found(cell, |eval| compile(eval, cx, e, &Inputs::Free))
+        self.found(cell, forced, |eval| compile(eval, cx, e, &Inputs::Free))
     }
 
     /// Returns the code of `cell`, for which `compile` is called when that
@@ -128,9 +167,10 @@ impl<'c> Eval<'c> {
     fn found(
         &mut self,
         cell: &'c Cell,
+        forced: Option<bool>,
         compile: impl FnOnce(&mut Self) -> Result<Code, Refusal>,
     ) -> Option<&'c Code> {
-        match cell.find(self.forced) {
+        match cell.find(forced) {
             Found::Code(code) => Some(code),
             Found::Walk => None,
             Found::Compile => match compile(self) {

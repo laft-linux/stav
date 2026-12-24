@@ -9,10 +9,11 @@
 use super::super::Eval;
 use super::super::expr::Cx;
 use super::code::{
-    BLOCK, Block, Call, Code, DefaultOf, Entry, Info, Kind, NO_BLOCK, Op, Reg, Test, WINDOW,
-    float_cell,
+    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, NO_BLOCK, Op, Refined,
+    Reg, Role, Test, WINDOW, float_cell,
 };
 use crate::ast::{self, BinaryOp, Expr, LiteralKind, UnaryOp};
+use crate::check::builtins::Builtin;
 use crate::check::decls::{FnSig, GlobalKind};
 use crate::check::model::{CallFact, Callee, Fact, LetFact, LocalId, Meaning, UnitId};
 use crate::check::types::{GlobalId, Type, TypeId, Types};
@@ -66,6 +67,8 @@ struct Compiler<'e, 'c> {
     next: usize,
     /// The nesting of the expression being compiled.
     depth: u16,
+    /// The callback being compiled.
+    label: Label,
     /// The index of the `Charge` of the open block.
     open: Option<usize>,
     nodes: u32,
@@ -92,6 +95,7 @@ pub(super) fn compile<'c>(
             calls: Vec::new(),
             defaults: Vec::new(),
             refined: Vec::new(),
+            callbacks: Vec::new(),
             inputs: Vec::new(),
             result,
             span: e.syntax().span(),
@@ -101,6 +105,7 @@ pub(super) fn compile<'c>(
         locals: Vec::new(),
         next: 0,
         depth: 0,
+        label: 0,
         open: None,
         nodes: 0,
     };
@@ -155,11 +160,11 @@ impl<'c> Compiler<'_, 'c> {
         while let Some(node) = work.pop() {
             self.count_node()?;
             match self.eval.fact(self.unit, node.index()) {
-                Fact::Expr(fact) => {
-                    if let Meaning::Local(id) = fact.meaning {
-                        read.push(id);
-                    }
-                }
+                Fact::Expr(fact) => match &fact.meaning {
+                    Meaning::Local(id) => read.push(*id),
+                    Meaning::Binds(ids) => bound.extend(ids),
+                    _ => {}
+                },
                 Fact::Let(LetFact::Local(id)) => bound.push(*id),
                 _ => {}
             }
@@ -200,7 +205,12 @@ impl<'c> Compiler<'_, 'c> {
         if self.open.is_none() {
             let first = index(self.code.entries.len())?;
             self.open = Some(self.code.ops.len());
-            self.code.blocks.push(Block { first, len: 0 });
+            let label = self.label;
+            self.code.blocks.push(Block {
+                first,
+                len: 0,
+                label,
+            });
             self.emit(Op::Charge { steps: 0, depth: 0 }, at)?;
         }
         if let Some(block) = self.code.blocks.last_mut() {
@@ -237,6 +247,7 @@ impl<'c> Compiler<'_, 'c> {
             block,
             before,
             depth: self.depth,
+            label: self.label,
         });
         Ok(())
     }
@@ -489,10 +500,185 @@ impl<'c> Compiler<'_, 'c> {
     /// refinement.
     fn refine(&mut self, reg: Reg, kind: Kind, ty: TypeId, at: Span) -> C<()> {
         if self.eval.is_refined(ty) {
-            self.code.refined.push((ty, kind));
-            let refined = index(self.code.refined.len())? - 1;
-            self.emit(Op::Refine(reg, refined), at)?;
+            let role = Role::Value;
+            self.check(reg, Refined { ty, kind, role }, at)?;
+        }
+        Ok(())
+    }
+
+    fn check(&mut self, reg: Reg, refined: Refined, at: Span) -> C<()> {
+        self.code.refined.push(refined);
+        let refined = index(self.code.refined.len())? - 1;
+        self.emit(Op::Refine(reg, refined), at)?;
+        self.close();
+        Ok(())
+    }
+
+    /// Compiles a call of a built-in that runs a callback for each number of
+    /// a `range`, which is not built.
+    fn builtin(&mut self, b: Builtin, args: &[Option<usize>], at: Span, dst: Reg) -> C<Kind> {
+        let args = args.iter().copied().map(|node| {
+            let node = node.ok_or(Refusal::Unsupported)?;
+            let e = self.eval.expr_at(self.unit, node);
+            e.map_err(|_| Refusal::Unsupported)
+        });
+        let args = args.collect::<C<Vec<Expr<'c>>>>()?;
+        let (range, start, f) = match (b, args.as_slice()) {
+            (Builtin::Fold, &[range, start, f]) => (range, Some(start), f),
+            (Builtin::Any | Builtin::All, &[range, f]) => (range, None, f),
+            _ => return Err(Refusal::Unsupported),
+        };
+        let (counter, end) = (self.register()?, self.register()?);
+        self.range(range, counter, end)?;
+        // The body can read `dst`, so the result moves there at the end.
+        let acc = self.register()?;
+        let kind = match start {
+            Some(start) => self.into(start, acc)?,
+            None => {
+                self.emit(Op::Load(acc, i32::from(b == Builtin::All)), at)?;
+                Kind::Bool
+            }
+        };
+        self.counted(f)?;
+        let empty = Op::JumpInt {
+            test: Test::Le,
+            a: end,
+            b: counter,
+            to: 0,
+        };
+        let mut done = self.jump(empty, at)?;
+        let body = index(self.code.ops.len())?;
+        let given = match start {
+            Some(_) => vec![(acc, kind), (counter, Kind::Int)],
+            None => vec![(counter, Kind::Int)],
+        };
+        self.callback(f, &given, (acc, kind), at)?;
+        if start.is_none() {
+            let (a, k, to) = (acc, 0, 0);
+            let decided = match b {
+                Builtin::Any => Op::JumpNeK { a, k, to },
+                _ => Op::JumpEqK { a, k, to },
+            };
+            done.append(&mut self.jump(decided, at)?);
+        }
+        let to = body;
+        self.emit(Op::Loop { counter, end, to }, at)?;
+        self.land(&done)?;
+        self.emit(Op::Move(dst, acc), at)?;
+        Ok(kind)
+    }
+
+    /// Compiles the bounds of a call of `range`, and its charges.
+    fn range(&mut self, e: Expr<'c>, start: Reg, end: Reg) -> C<()> {
+        let (Expr::Call(_), Meaning::Call(fact)) = (e, self.meaning(e)?.1) else {
+            return Err(Refusal::Unsupported);
+        };
+        let (Callee::Builtin(Builtin::Range), &[Some(from), Some(to)]) =
+            (fact.callee, fact.args.as_slice())
+        else {
+            return Err(Refusal::Unsupported);
+        };
+        self.nested(e, |c| {
+            for (node, reg) in [(from, start), (to, end)] {
+                let bound = c.eval.expr_at(c.unit, node);
+                let bound = bound.map_err(|_| Refusal::Unsupported)?;
+                if c.into(bound, reg)? != Kind::Int {
+                    return Err(Refusal::Unsupported);
+                }
+            }
+            c.emit(Op::Range(start, end), e.syntax().span())?;
+            c.close();
+            Ok(())
+        })
+    }
+
+    /// Compiles one call of the callback `f` of a built-in at `at`, with the
+    /// arguments in the registers `given`.
+    fn callback(
+        &mut self,
+        f: Expr<'c>,
+        given: &[(Reg, Kind)],
+        (dst, result): (Reg, Kind),
+        at: Span,
+    ) -> C<()> {
+        let checked = self.eval.c;
+        let types = &checked.types;
+        let (through, meaning) = self.meaning(f)?;
+        let Type::Fn(asked, asked_ret) = types.get(types.peel(through)) else {
+            return Err(Refusal::Unsupported);
+        };
+        let (own, ret, body): (Vec<TypeId>, _, _) = match (f, meaning) {
+            (Expr::Lambda(lambda), Meaning::Binds(ids)) => {
+                let Type::Fn(_, ret) = types.get(through) else {
+                    return Err(Refusal::Unsupported);
+                };
+                let own = ids.iter().map(|&id| self.eval.local_type(self.unit, id));
+                let body = lambda.body().ok_or(Refusal::Unsupported)?;
+                (own.collect(), *ret, Some((ids, body)))
+            }
+            (Expr::Name(_), Meaning::Global(g)) => match &checked.globals[g.index()].kind {
+                GlobalKind::Fn(sig) if sig.unchecked.is_none() => {
+                    (sig.params.iter().map(|p| p.ty).collect(), sig.ret, None)
+                }
+                _ => return Err(Refusal::Unsupported),
+            },
+            _ => return Err(Refusal::Unsupported),
+        };
+        let fits = own.len() == given.len()
+            && asked.len() == given.len()
+            && kind(types, ret) == Some(result)
+            && own
+                .iter()
+                .zip(given)
+                .all(|(&ty, given)| kind(types, ty) == Some(given.1));
+        if !fits {
+            return Err(Refusal::Unsupported);
+        }
+        for (index, (&ty, &(reg, kind))) in own.iter().zip(given).enumerate() {
+            if self.eval.is_refined(ty) || self.eval.is_refined(asked[index]) {
+                let role = Role::Argument { through, index };
+                self.check(reg, Refined { ty, kind, role }, at)?;
+            }
+        }
+        if let Some((ids, body)) = body {
+            let around = self.label;
+            self.code.callbacks.push(Callback { at, around });
+            let label = Label::try_from(self.code.callbacks.len());
+            self.label = label.map_err(|_| Refusal::Unsupported)?;
+            let scope = self.locals.len();
+            let params = ids.iter().zip(given);
+            self.locals
+                .extend(params.map(|(&id, &(reg, kind))| (id, reg, kind)));
+            let found = self.into(body, dst)?;
+            self.locals.truncate(scope);
             self.close();
+            self.label = around;
+            if found != result {
+                return Err(Refusal::Unsupported);
+            }
+        } else if let &Meaning::Global(function) = meaning {
+            let next = self.next;
+            let args = Reg::try_from(next).map_err(|_| Refusal::Unsupported)?;
+            for &(reg, _) in given {
+                let arg = self.register()?;
+                self.emit(Op::Move(arg, reg), at)?;
+            }
+            self.next = next;
+            self.code.calls.push(Call {
+                function,
+                args: given.iter().map(|given| given.1).collect(),
+                result,
+                depth: self.depth,
+            });
+            let call = index(self.code.calls.len())? - 1;
+            self.emit(Op::Call { dst, args, call }, at)?;
+            self.close();
+        }
+        if self.eval.is_refined(*asked_ret) {
+            let body = body.map(|(_, body)| body.syntax().span());
+            let role = Role::Result { through, body };
+            let (ty, kind) = (ret, result);
+            self.check(dst, Refined { ty, kind, role }, at)?;
         }
         Ok(())
     }
@@ -501,8 +687,10 @@ impl<'c> Compiler<'_, 'c> {
     /// the order of the parameters, each followed by its refinement.
     fn call(&mut self, fact: &'c CallFact, at: Span, dst: Reg) -> C<Kind> {
         let checked = self.eval.c;
-        let Callee::Global(g) = fact.callee else {
-            return Err(Refusal::Unsupported);
+        let g = match fact.callee {
+            Callee::Global(g) => g,
+            Callee::Builtin(b) => return self.builtin(b, &fact.args, at, dst),
+            _ => return Err(Refusal::Unsupported),
         };
         let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
             return Err(Refusal::Unsupported);

@@ -113,7 +113,10 @@ impl<'c> Eval<'c> {
                 None => Err(self.bug(cx.file, at.span, "parentheses are empty")),
             },
             Expr::Call(call) => match meaning {
-                Meaning::Call(fact) => self.call(cx, call, fact, at, None),
+                Meaning::Call(fact) => match self.loop_unit(cx, e, fact) {
+                    Some(result) => result,
+                    None => self.call(cx, call, fact, at, None),
+                },
                 Meaning::Path { .. } => self.path_value(meaning, at),
                 _ => Err(self.bug(cx.file, at.span, "a call has no callee")),
             },
