@@ -3,18 +3,31 @@
 //! A unit is one expression in one checked role, such as the body of a
 //! function. [`compile`] turns a unit into instructions for registers without
 //! tags, because the checker knows the type of every expression, and [`run`]
-//! runs them. A unit that the machine cannot run is walked as a whole by
-//! [`Eval::expr`], and so is every expression of a validation.
+//! runs them.
+//!
+//! Expressions have two evaluators, this machine and the walk over the syntax
+//! tree, [`Eval::expr`]. The machine is faster for an expression that runs
+//! again, but compiling one takes longer than walking it, and most
+//! expressions of a configuration run once. So a unit is walked at its first
+//! run and compiled at its second one, over all evaluations of a program. A
+//! loop over a `range` is compiled at its first run. The walk also runs every
+//! expression of a validation, where a value can be unknown, and the units
+//! that the compiler refuses, such as one that needs more registers than an
+//! instruction can name.
 //!
 //! Nothing but time tells the two apart. The machine charges the same steps
-//! at the same places, stops where the walk stops, and gives the same
-//! diagnostics. It counts the steps of a run of expressions at once, and
-//! [`run`] says how it stays exact when one of them stops the evaluation.
+//! and bytes at the same places, stops where the walk stops, and gives the
+//! same diagnostics. Three things keep them equal:
 //!
-//! Most expressions of a configuration run once, and compiling one takes
-//! longer than walking it. So a unit is walked at its first run and compiled
-//! at its second one, over all evaluations of a program. A loop over a `range`
-//! is compiled at its first run.
+//! - The functions of the walk do most of the work that charges or builds,
+//!   and [`Op::Run`](code::Op::Run) calls them. The machine has code of its
+//!   own for what is frequent and small: numbers, jumps, loops, calls, the
+//!   pieces of lists and texts, and reads of fields and elements. It counts
+//!   the steps of a run of expressions at once, and [`run`] says how it stays
+//!   exact when one of them stops the evaluation.
+//! - The tests run programs with each of the two alone and compare the
+//!   complete records, also under limits that strike on the way.
+//! - The fuzz target `machine` does the same for arbitrary programs.
 
 mod code;
 mod compile;

@@ -429,7 +429,7 @@ fn structs_are_built_as_the_walk_builds_them() {
         "let x: Box<Int> = Box { item = a, more = 6 / a } in (x with { item = 1 }).item + (x.more ?? a)",
         "if (Pair { a = a }) == (Pair { a = 1, b = 7 }) { 1 } else { 0 }",
     ] {
-        // A default or a check that reads `self` is still walked.
+        // A default or a check that reads `self` is walked.
         let holds = match body.contains("Low") || body.contains("Span") {
             true => runs,
             false => compiles,
@@ -478,7 +478,7 @@ fn structs_go_through_calls_and_loops() {
         "count(Low { note = a }) ?? -1",
         "sum(3, Pair { a = a })",
     ] {
-        // A default or a check that reads `self` is still walked.
+        // A default or a check that reads `self` is walked.
         let holds = match body.contains("Low") || body.contains("Span") {
             true => runs,
             false => compiles,
