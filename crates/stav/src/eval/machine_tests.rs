@@ -273,6 +273,21 @@ fn a_function_can_have_more_parameters_than_the_window() {
 }
 
 #[test]
+fn arguments_can_cross_the_end_of_the_window() {
+    for locals in 246..=257 {
+        let bindings: Vec<String> = (0..locals)
+            .map(|i| format!("n{i} = a + {i}, s{i} = \"#{{a}}\""))
+            .collect();
+        compiled(&format!(
+            "#! library\n#! call f [1]\n\
+             fn join(x: Int, s: Str, y: Int, t: Str, z: Int) -> Str = \"#{{x}}#{{s}}#{{y}}#{{t}}#{{z}}\"\n\
+             fn f(a: Int) -> Str = let {} in join(a, \"s\", a + 1, \"t\", a + 2) ++ s1\n",
+            bindings.join(", ")
+        ));
+    }
+}
+
+#[test]
 fn a_unit_can_nest_and_capture_more_than_the_window() {
     let nested = (0..200).fold("a".to_owned(), |inner, _| format!("{{ k = {inner} }}"));
     compiled(&format!(
@@ -334,6 +349,16 @@ fn a_literal_in_a_statement_runs_code_only_for_its_parts() {
     let one = units("[Point { x = 1 }]");
     assert_eq!(units("[Point { x = 1 }, { x = 2, name = \"q\" }]"), one);
     assert!(units("[Point { x = base + 1 }, { x = 2, name = \"#{base * 3}\" }]") > one);
+    assert!(units("[1]") < units("[base * 1]"));
+}
+
+#[test]
+fn alternatives_can_bind_their_names_in_any_order() {
+    compiled(
+        "#! library\n#! call f [2]\n#! call f [-2]\ntype E = left(x: Int, y: Int) | right(y: Int, x: Int)\n\
+         fn f(a: Int) -> Int = let e: E = if a > 0 { left(a, 7) } else { right(9, a) } in \
+         match e { left(x = p, y = q) | right(y = q, x = p) if p < q => p * 10 + q, _ => 0 }\n",
+    );
 }
 
 #[test]
