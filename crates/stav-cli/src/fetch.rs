@@ -1052,31 +1052,36 @@ fn publish_tree(root: &Path, target: &Path) -> Result<(), FetchError> {
 /// holds the manifest, otherwise its single top-level directory when that
 /// holds the manifest, which is what an archive of one directory holds.
 fn package_root(tree: &Path) -> Result<PathBuf, FetchError> {
-    let archived_manifest =
-        |dir: &Path| match exact_entry_metadata(&dir.join(stav::manifest::FILE_NAME)) {
-            Ok(entry) => Ok(entry.is_file()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        };
-    if archived_manifest(tree)? {
-        return Ok(tree.to_path_buf());
-    }
+    let holds = |dir: &Path, name: &str| match exact_entry_metadata(&dir.join(name)) {
+        Ok(entry) => Ok(entry.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    let mut roots = vec![tree.to_path_buf()];
     let mut entries = fs::read_dir(tree)?;
-    let only = entries.next().transpose()?;
-    if let Some(entry) = &only
+    if let Some(only) = entries.next().transpose()?
         && entries.next().is_none()
-        && entry.file_type()?.is_dir()
-        && archived_manifest(&entry.path())?
+        && only.file_type()?.is_dir()
     {
-        return Ok(entry.path());
+        roots.push(only.path());
     }
+    let mut legacy = false;
+    for root in roots {
+        if holds(&root, stav::manifest::FILE_NAME)? {
+            return Ok(root);
+        }
+        legacy |= holds(&root, "stav.pkg")?;
+    }
+    let help = match legacy {
+        true => {
+            "the manifest `stav.pkg` was renamed to `stav.pkg.stav`, so use an archive that holds it under the new name"
+        }
+        false => "pack the directory that holds `stav.pkg.stav`, or the files of that directory",
+    };
     Err(FetchError::Code(
         "E0725",
         "the archive has no package root".to_owned(),
-        Some(
-            "pack the directory that holds `stav.pkg.stav`, or the files of that directory"
-                .to_owned(),
-        ),
+        Some(help.to_owned()),
     ))
 }
 

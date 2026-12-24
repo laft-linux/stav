@@ -948,6 +948,28 @@ fn a_wrapper_directory_becomes_the_package_root() {
 }
 
 #[test]
+fn an_archive_with_the_old_manifest_name_says_that_it_was_renamed() {
+    for name in ["stav.pkg", "greet-1.0.0/stav.pkg"] {
+        let temp = TempDir::new();
+        let error = unpack(
+            &new_cache(&temp),
+            A_URL,
+            &archive(&[(name, A, FILE)]),
+            &FetchLimits::default(),
+            None,
+        )
+        .expect_err("the archive has no manifest of the new name");
+        let FetchError::Code("E0725", _, Some(help)) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            help.contains("`stav.pkg` was renamed to `stav.pkg.stav`"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
 fn an_archive_without_a_package_root_is_e0725() {
     for files in [
         vec![

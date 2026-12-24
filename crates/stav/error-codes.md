@@ -3039,6 +3039,8 @@ deps.docs.url = "https://github.com/someone/docs/archive/v0.4.0.tar.gz"
 
 Pack the directory that holds `stav.pkg.stav`, as `tar -czf docs-0.4.0.tar.gz docs`, or its contents, as `tar -C docs -czf docs-0.4.0.tar.gz .`. Both give the same package, since the hash covers the package root and not the archive.
 
+An archive of an older package can hold the manifest under its old name `stav.pkg`. The help says so then. Use a later release of the package, or rename the file in its source and publish a new archive.
+
 ### E0726
 
 A package declares a dependency by `path`. Only the manifest of the program may do that: a package that was downloaded, or one read from a directory, may not name a directory of the machine that checks it. `stav fetch` reports it for the manifest of a package it reads, and every check reports it again for the manifest of a package in the cache, so that a lock alone cannot bring one in.
