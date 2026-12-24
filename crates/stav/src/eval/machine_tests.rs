@@ -810,6 +810,68 @@ fn an_early_result_is_checked_like_any_other() {
     );
 }
 
+#[test]
+fn function_values_are_made_and_called_as_the_walk_does() {
+    let types = "\
+fn make(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 12 / (x - n)
+fn still(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 5
+fn twice(f: Fn(Int) -> Int, n: Int) -> Int = f(f(n)) + 1
+fn double(n: Int) -> Int = n * 2
+fn small(n: Int where ..4) -> Int where ..7 = n * 2
+fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
+";
+    for body in [
+        "make(a)(3)",
+        "twice(make(a), 7) + twice(double, a) + twice(still(a), a)",
+        "twice(small, a)",
+        "let f = fn(x: Int) = x + a / (a - 1) in map(l, f)[0] + f(2)",
+        "let k = 2, f = fn(x: Int) = fn(y: Int) = x * k + y / a in f(3)(4)",
+        "(if a > 1 { double } else { make(5) })(a)",
+        "fold(map(l, make), 0, fn(s: Int, f: Fn(Int) -> Int) = s + f(9))",
+        "let f: Fn(Int, Int) -> Int = fn(s: Int, n: Int) = s + n / a in fold(l, 1, f)",
+        "let big = fn(n: Int) = n > a in len(filter(l, big)) + (if any(l, big) || all(l, big) { 1 } else { 0 })",
+        "let f = fn(n: Int) = 6 / n in fold(sortBy(l, f), 0, fn(s: Int, n: Int) = s * 10 + n)",
+        "let f: Fn(Int) -> Option<Int> = fn(n: Int) -> Option<Int> = 1 + try half(n) in (f(a) ?? 7) + (map(l, f)[0] ?? 8)",
+        "match a { 1 => 0, n if (fn(x: Int) = x > n)(2) => 3, n => (fn(x: Int) = x / n)(4) }",
+        "fold(l, 0, fn(s: Int, n: Int) = let f = fn(x: Int) = x + s + n in f(1))",
+        "len([for n in l if (fn(x: Int) = x > a)(n) -> fn(x: Int) = x + n])",
+    ] {
+        compiles(
+            &format!("{types}fn f(a: Int, l: List<Int>) -> Int = {body}"),
+            &[
+                "[0, [3, 1]]",
+                "[1, [2, 4, 1]]",
+                "[2, [4, 0]]",
+                "[5, [1, 1]]",
+            ],
+        );
+    }
+}
+
+#[test]
+fn host_functions_are_called_as_the_walk_calls_them() {
+    for body in [
+        "app.add(a, 6 / (a - 1)) + app.priced(a)",
+        "app.add(app.priced(a), app.add(a, app.now()))",
+        "app.refuse(a) + app.panics(a - 2)",
+        "app.trips(a) + 1",
+        "app.trips_and_costs(a)",
+        "app.read(\"n#{a}\") + app.total([a, app.priced(a * 100), 2])",
+        "len(app.word(a)) + len(app.words(a)) + (app.pick(a) ?? 0)",
+        "fold(l, 0, app.add) + len(map(l, app.priced)) + len(filter(l, app.flag))",
+        "fold(l, 0, fn(s: Int, n: Int) = app.add(s, app.priced(n)))",
+        "let f: Fn(Int) -> Int = app.priced in f(a) + (if a > 1 { app.panics } else { app.refuse })(a)",
+        "let start: Option<Int> = 0 in (fold(l, start, fn(s: Option<Int>, n: Int) -> Option<Int> = app.add(app.priced(n), app.add(n, (try s) + try app.pick(n)))) ?? 9)",
+    ] {
+        let text = format!(
+            "#! host\n#! library\n#! script\n#! call f [0, [1]]\n#! call f [1, [3, 2]]\n#! call f [2, [2, 5, 0, 4]]\nimport \"host/app\" as app\nfn f(a: Int, l: List<Int>) -> Int = {body}\n"
+        );
+        take_refusals();
+        assert!(same(&text) > 0, "the machine does not run\n{text}");
+        assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {

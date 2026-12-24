@@ -3,14 +3,15 @@
 
 use std::rc::Rc;
 
-use super::super::call::Field;
-use super::super::val::{Holds, Seq, Size, StructVal, Val};
+use super::super::call::{Field, Through};
+use super::super::val::{FnVal, Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
 use super::code::{Kind, Made, Operand, Work};
 use super::run::Place;
 use crate::ast::BinaryOp;
-use crate::check::types::StructId;
+use crate::check::model::{Fact, Meaning, UnitId};
+use crate::check::types::{StructId, TypeId};
 use crate::span::SourceSpan;
 
 impl<'c> Eval<'c> {
@@ -115,6 +116,37 @@ impl<'c> Eval<'c> {
                 let payload = given.as_ref().map(|given| (args, given.clone()));
                 self.new_variant_set(sum, variant, payload, at)
             }
+            Work::Lambda(unit, node) => {
+                let env = self.machine.envs.last().cloned();
+                let env = env.ok_or_else(|| self.wrong(at))?;
+                Ok(Val::Fn(Rc::new(FnVal::Lambda { unit, node, env })))
+            }
+            Work::HostFn(id) => Ok(Val::Fn(Rc::new(FnVal::Host(id)))),
+            Work::Apply(unit, node, ty) => {
+                let args_at = match self.fact(unit, node) {
+                    Fact::Expr(fact) => match &fact.meaning {
+                        Meaning::Call(call) => &call.args[..],
+                        _ => return Err(self.wrong(at)),
+                    },
+                    _ => return Err(self.wrong(at)),
+                };
+                self.applied_to(args, (ty, unit, args_at), at)
+            }
+            Work::Each(unit, ty) => self.applied_to(args, (ty, unit, &[]), at),
+            Work::Hosted(ty) => {
+                let value = args.first().ok_or_else(|| self.wrong(at))?;
+                let value = self.host_value(ty, value, at)?;
+                self.machine.hosted.push(value);
+                Ok(Val::None)
+            }
+            Work::HostCall(id, ref spans) => {
+                let count = self.c.host_fns.function(id).params.len();
+                let first = self.machine.hosted.len().checked_sub(count);
+                let first = first.ok_or_else(|| self.wrong(at))?;
+                let given = self.machine.hosted.split_off(first);
+                let spans = spans.iter().map(|&span| SourceSpan { span, ..at });
+                self.host_call(id, given, args.into_iter().zip(spans), at)
+            }
             Work::Rethrow(ret) => match args.first() {
                 Some(Val::Variant(v)) => self.rethrown(v, ret, at),
                 _ => Err(self.wrong(at)),
@@ -202,6 +234,25 @@ impl<'c> Eval<'c> {
                 let value = args.into_iter().next().unwrap_or(Val::None);
                 self.returned(value, declared, (body, ret), at)
             }
+        }
+    }
+
+    /// Calls the first of `args` with the others.
+    fn applied_to(
+        &mut self,
+        args: Vec<Val>,
+        (ty, unit, args_at): (TypeId, UnitId, &[Option<usize>]),
+        at: SourceSpan,
+    ) -> R<Val> {
+        let through = Through {
+            ty,
+            place: (unit, at.file),
+            args: args_at,
+        };
+        let mut args = args.into_iter();
+        match args.next() {
+            Some(Val::Fn(f)) => self.apply(&f, args.collect(), through, at),
+            _ => Err(self.bug(at.file, at.span, "a called value is not a function")),
         }
     }
 

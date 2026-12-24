@@ -5,11 +5,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::call::{Through, in_call};
-use super::super::env::Env;
+use super::super::env::{Env, Slot, bind};
 use super::super::expr::Cx;
 use super::super::pattern::variant_fields;
 use super::super::val::{Holds, MapVal, Seq, Size, Val};
-use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
+use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop};
 use super::code::{
     Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
     cell_float, float_cell,
@@ -17,7 +17,7 @@ use super::code::{
 use super::{Frame, Machine};
 use crate::ast::BinaryOp;
 use crate::check::decls::GlobalKind;
-use crate::check::model::UnitId;
+use crate::check::model::{LocalId, UnitId};
 use crate::check::types::GlobalId;
 use crate::span::{SourceSpan, Span};
 
@@ -45,7 +45,7 @@ pub(super) struct Place<'c, 'f> {
     /// How many frames wait below this run.
     bottom: usize,
     /// The blocks that `self` names in the outermost frame of the run.
-    around: &'f [merge::Frame],
+    around: &'f Cx<'f>,
 }
 
 impl<'c> Place<'c, '_> {
@@ -88,10 +88,14 @@ impl<'c> Eval<'c> {
         machine: &mut Machine<'c>,
         code: &'c Code,
         (base, vals): (usize, usize),
-        around: &[merge::Frame],
+        around: &Cx<'_>,
     ) -> R<Val> {
         let (bottom, callers) = (machine.frames.len(), machine.callers.len());
         let (texts, maps) = (machine.texts.len(), machine.maps.len());
+        let (hosted, envs) = (machine.hosted.len(), machine.envs.len());
+        if code.keeps {
+            machine.envs.push(around.env.clone());
+        }
         let mut at = Place {
             code,
             pc: 0,
@@ -133,6 +137,8 @@ impl<'c> Eval<'c> {
         machine.callers.truncate(callers);
         machine.texts.truncate(texts);
         machine.maps.truncate(maps);
+        machine.hosted.truncate(hosted);
+        machine.envs.truncate(envs);
         result
     }
 
@@ -223,7 +229,7 @@ impl<'c> Eval<'c> {
         let (dst, kind, value) = match op {
             Op::Global(dst, kind, g) => {
                 let around = match machine.frames.len() == at.bottom {
-                    true => at.around,
+                    true => at.around.frames,
                     false => &[],
                 };
                 let value = self.outside(machine, at, |eval, place| {
@@ -283,11 +289,29 @@ impl<'c> Eval<'c> {
                 at.pc += 1;
                 return Ok(());
             }
-            Op::Forget { texts, maps } => {
-                let kept = machine.texts.len().saturating_sub(texts.into());
-                machine.texts.truncate(kept);
-                let kept = machine.maps.len().saturating_sub(maps.into());
-                machine.maps.truncate(kept);
+            Op::Scope => {
+                machine.envs.push(Env::default());
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Bind(reg, kind, local) => {
+                let value = read(machine, usize::from(reg), kind, false);
+                let Some(env) = machine.envs.last() else {
+                    return Err(self.no_end(at));
+                };
+                let env = bind(env, LocalId(local), Slot::Ready(value));
+                machine.envs.push(env);
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Forget(open) => {
+                fn forget<T>(all: &mut Vec<T>, open: u8) {
+                    all.truncate(all.len().saturating_sub(open.into()));
+                }
+                forget(&mut machine.texts, open.texts);
+                forget(&mut machine.maps, open.maps);
+                forget(&mut machine.hosted, open.hosted);
+                forget(&mut machine.envs, open.envs);
                 at.pc += 1;
                 return Ok(());
             }
@@ -432,6 +456,10 @@ impl<'c> Eval<'c> {
     /// The careful form counts each entry of a block just before the
     /// instruction that comes after it, so that a limit strikes at the entry
     /// and what comes before the entry happens first.
+    ///
+    /// It is never part of [`Eval::run_code`], whose own values took registers
+    /// from the loop: recursive calls then ran a tenth more instructions.
+    #[inline(never)]
     fn spin<const CAREFUL: bool>(&self, machine: &mut Machine<'c>, at: &mut Place<'c, '_>) -> Exit {
         let cancel = self.cancel.as_deref().unwrap_or(&NEVER);
         let limit = match self.deadline {
@@ -744,7 +772,9 @@ impl<'c> Eval<'c> {
                     | Op::Default(..)
                     | Op::OpenMap
                     | Op::Never
-                    | Op::Forget { .. }
+                    | Op::Forget(_)
+                    | Op::Scope
+                    | Op::Bind(..)
                     | Op::Release(..)
                     | Op::Leave(_)
                     | Op::Unchecked(_) => {

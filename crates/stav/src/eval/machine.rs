@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use self::code::{Cell, Code, Found, Kind, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
-use super::env::{Slot, lookup};
+use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
 use super::val::{Key, Val};
 use super::{Eval, R, grow};
@@ -37,6 +37,7 @@ use crate::check::builtins::Builtin;
 use crate::check::decls::GlobalKind;
 use crate::check::model::{CallFact, Callee, Fact, Meaning};
 use crate::check::types::GlobalId;
+use crate::host_fn::HostValue;
 use crate::span::SourceSpan;
 
 /// The storage of the machine in one evaluation.
@@ -53,6 +54,10 @@ pub(crate) struct Machine<'c> {
     texts: Vec<String>,
     /// The maps that are being built, innermost last.
     maps: Vec<BTreeMap<Key, Val>>,
+    /// The converted arguments of host calls, innermost last.
+    hosted: Vec<HostValue>,
+    /// The environments of the code that keeps one, innermost last.
+    envs: Vec<Env>,
     /// The first cell that no frame uses.
     top: usize,
     /// The calls that wait for the frame that runs, innermost last.
@@ -136,7 +141,7 @@ impl<'c> Eval<'c> {
                     _ => None,
                 })
         };
-        self.start(code, inputs(code), cx.frames)
+        self.start(code, inputs(code), cx)
     }
 
     /// Runs the call `e` of a built-in, which the walk has just entered, when
@@ -208,7 +213,13 @@ impl<'c> Eval<'c> {
             file: code.file,
             span: code.span,
         };
-        Some((self.start(code, args.iter().map(Some), &[])?, at))
+        let cx = Cx {
+            unit: code.unit,
+            file: code.file,
+            env: Env::default(),
+            frames: &[],
+        };
+        Some((self.start(code, args.iter().map(Some), &cx)?, at))
     }
 
     /// Returns the code of the unit `e`, compiling it when that pays.
@@ -237,7 +248,7 @@ impl<'c> Eval<'c> {
             Found::Walk => None,
             Found::Compile => match compile(self) {
                 Ok(code) => cell.publish(Some(code)),
-                Err(Refusal::Unsupported) => {
+                Err(Refusal::Unsupported | Refusal::Captured) => {
                     #[cfg(test)]
                     crate::work::note_refusal();
                     cell.publish(None)
@@ -254,7 +265,7 @@ impl<'c> Eval<'c> {
         &mut self,
         code: &'c Code,
         inputs: impl Iterator<Item = Option<&'v Val>>,
-        around: &[super::merge::Frame],
+        around: &Cx<'_>,
     ) -> Option<R<Val>> {
         let mut machine = std::mem::take(&mut self.machine);
         let base = machine.top;

@@ -223,7 +223,7 @@ impl<'c> Eval<'c> {
 
     /// Converts the value of one argument of a host function to the form the
     /// closure receives.
-    fn host_value(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<HostValue> {
+    pub(super) fn host_value(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<HostValue> {
         if matches!(self.c.types.get(self.c.types.peel(ty)), Type::Opaque(_)) {
             let Val::Capability(capability) = value else {
                 return Err(self.bug(
@@ -301,7 +301,7 @@ impl<'c> Eval<'c> {
     /// a value of the declared result type. It charges the cost the host
     /// declared, or 1 plus the size of the arguments. A host error is
     /// `E0618` and a panic in the host, which is caught here, is `E0615`.
-    fn host_call(
+    pub(super) fn host_call(
         &mut self,
         id: HostId,
         args: Vec<HostValue>,

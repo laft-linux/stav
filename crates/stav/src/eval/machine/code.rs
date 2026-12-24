@@ -9,7 +9,7 @@ use crate::ast::BinaryOp;
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
 use crate::check::model::{LocalId, UnitId};
-use crate::check::types::{GlobalId, StructId, SumId, SymbolId, TypeId};
+use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
 
@@ -231,11 +231,12 @@ pub(super) enum Op {
         literal: u16,
         to: u32,
     },
-    /// Forgets the innermost open texts and maps, for a `try` that leaves them.
-    Forget {
-        texts: u8,
-        maps: u8,
-    },
+    /// Forgets the innermost of what is open.
+    Forget(Unfinished),
+    /// Starts the environment of a function, which binds nothing.
+    Scope,
+    /// Adds the environment that also binds a local to a register.
+    Bind(Reg, Kind, u32),
     /// Releases the values of the registers from the first to before the
     /// second.
     Release(Reg, Reg),
@@ -347,6 +348,19 @@ pub(super) struct Call {
     pub(super) depth: u16,
 }
 
+/// How much is open of what the machine keeps beside the registers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Unfinished {
+    /// Texts that are being written.
+    pub(super) texts: u8,
+    /// Maps that are being built.
+    pub(super) maps: u8,
+    /// Arguments of host functions.
+    pub(super) hosted: u8,
+    /// Environments, each of which binds one local more than the one before.
+    pub(super) envs: u8,
+}
+
 /// A literal that a pattern compares with a value.
 #[derive(Debug)]
 pub(super) enum Like {
@@ -414,6 +428,21 @@ pub(super) enum Work {
     FnName(GlobalId),
     /// Makes a symbol of a string.
     Symbol(SymbolId),
+    /// Makes a lambda, a node of the unit, with the innermost environment.
+    Lambda(UnitId, usize),
+    HostFn(HostId),
+    /// Calls the first operand, an expression of this type, as the call at this
+    /// node of the unit does.
+    Apply(UnitId, usize, TypeId),
+    /// Calls the first operand, an expression of this type, for an element.
+    Each(UnitId, TypeId),
+    /// Converts an argument of a host function to its parameter type, and
+    /// keeps it for the call.
+    Hosted(TypeId),
+    /// Calls a host function with the arguments that are kept. The operands
+    /// are the values at these places, when the function has a cost of its
+    /// own.
+    HostCall(HostId, Vec<Span>),
     /// Builds a variant. Those with payload say which fields are given.
     Variant(SumId, usize, Option<Vec<bool>>),
     /// Makes the `err` of a `try` one of the type that it returns into.
@@ -513,6 +542,9 @@ pub(crate) struct Code {
     pub(super) sites: Vec<Site>,
     pub(super) texts: Vec<Box<str>>,
     pub(super) likes: Vec<Like>,
+    /// Whether the code keeps an environment beside its registers, because it
+    /// makes a value that captures one.
+    pub(super) keeps: bool,
     /// How many registers of the second stack a frame has.
     pub(super) vals: usize,
     /// The locals that the first registers of the two stacks hold when the
@@ -521,6 +553,7 @@ pub(crate) struct Code {
     pub(super) result: Kind,
     /// The place of the whole unit.
     pub(super) span: Span,
+    pub(super) unit: UnitId,
     pub(super) file: FileId,
     pub(super) edition: Edition,
 }
