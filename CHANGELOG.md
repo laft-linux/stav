@@ -1,4 +1,292 @@
 
+## [0.6.0](https://github.com/laft-linux/stav/compare/v0.5.0...v0.6.0) - 2026-12-24
+
+### ⛰️  Features
+
+- *(check)* Infer types without refinements - ([9dcf21a](https://github.com/laft-linux/stav/commit/9dcf21a0d0226ba674c7fd7cf85132da76d558be))
+- *(check)* Warn about a `let` that nothing reads - ([2b3c38b](https://github.com/laft-linux/stav/commit/2b3c38baa3f28773d8daca37b2d164601f633c71))
+- *(check)* Warn about ${name} where the name is a binding - ([be944c1](https://github.com/laft-linux/stav/commit/be944c1f0ff6190c52b36c8779291de3e1d65191))
+- *(check)* Say what to write for unsupported syntax - ([1527f61](https://github.com/laft-linux/stav/commit/1527f6183f271e2b00a25fe82b23244907d56427))
+- *(check)* Let the host set the largest source file - ([7c7b66d](https://github.com/laft-linux/stav/commit/7c7b66ddf6545bf7deb9100ba3be5e43624beecf))
+- *(cli)* [**breaking**] Read constructs of several lines in stav repl - ([e1dd636](https://github.com/laft-linux/stav/commit/e1dd636074338cd83d78914a162d4b6d825bfb9a))
+
+  In piped input of `stav repl`, an incomplete line joins
+  the next one, where it was an error.
+
+- *(cli)* Evaluate again after a change with stav eval --watch - ([d460f53](https://github.com/laft-linux/stav/commit/d460f5313a551fc3e59b483433c3914617c804fc))
+- *(cli)* Import YAML documents with stav import - ([410efb6](https://github.com/laft-linux/stav/commit/410efb6d708aaecd14cc2e11a6f002f7014fbb91))
+- *(cli)* Import TOML documents with stav import - ([ff3c873](https://github.com/laft-linux/stav/commit/ff3c873914d753fdb9dac12e11e43686599db5bd))
+- *(cli)* Add stav import for JSON - ([aceb304](https://github.com/laft-linux/stav/commit/aceb30465c85362d045b7ab50ec09682878ab87e))
+- *(cli)* Repair line ends and byte order marks in `stav fmt` - ([c80f916](https://github.com/laft-linux/stav/commit/c80f916b1e5af47cee68265946952655829339a5))
+- *(cli)* Write a first program with `stav init` - ([c1b682e](https://github.com/laft-linux/stav/commit/c1b682eec9159fd1509f58448775092771ad2a45))
+- *(cli)* Set the largest source file of check and eval - ([e2ac8a8](https://github.com/laft-linux/stav/commit/e2ac8a8434ed3965024e11131895eeabc708b043))
+- *(cli)* [**breaking**] Validate files that name a host interface - ([df7e7b8](https://github.com/laft-linux/stav/commit/df7e7b8ed39310d25481aaec66cedecf223346d9))
+
+  Stav check of a file that names an interface may fail
+  where it passed. Host::interface refuses a host whose interface could
+  not be read back.
+
+- *(cli)* Edit, recall and complete constructs in stav repl - ([7be6207](https://github.com/laft-linux/stav/commit/7be62072197ffc95e1068374c865b5abbf5f8561))
+- *(cli)* Print the type of an expression in stav repl - ([2f4af2e](https://github.com/laft-linux/stav/commit/2f4af2e6c0fd8949da9689c9591e6453ce7f8d9f))
+- *(cli)* Read JSON without losing keys or numbers - ([05f0988](https://github.com/laft-linux/stav/commit/05f0988f0a9699948375f065ee54882468d47c93))
+- *(cli)* Show the first 20 errors of a run - ([06e5aa2](https://github.com/laft-linux/stav/commit/06e5aa2d60c112c90987d8140acc47d455416034))
+- *(cli)* Set the largest source file of fmt - ([3478b8d](https://github.com/laft-linux/stav/commit/3478b8d5ba92209fc53f3a04f8550670a591a274))
+- *(cli)* [**breaking**] Read a program from standard input - ([22d53a4](https://github.com/laft-linux/stav/commit/22d53a40e927f10dbcad806c4f282219b4110324))
+
+  `stav check -` and `stav eval -` no longer read a file
+  with the name `-`, which is now written `./-`.
+
+- *(cli,lsp)* Name the host file stav.host.stav - ([22535ef](https://github.com/laft-linux/stav/commit/22535efe10f15e4e49494922d931354623102a26))
+- *(eval)* Help with a list that a fold copies - ([04e17a2](https://github.com/laft-linux/stav/commit/04e17a22d44e46d41155c002daa26e6e46ec8510))
+- *(eval)* Validate the known entries beside an unknown key - ([d087ec9](https://github.com/laft-linux/stav/commit/d087ec948c10c5bb39cca88ab96ff2a64160f394))
+- *(eval)* Keep what a possible statement cannot change - ([1c39cca](https://github.com/laft-linux/stav/commit/1c39cca7836ead3a630cef8081b5b376f88dc48c))
+- *(lsp)* Rename a declaration in every open program - ([72ece5c](https://github.com/laft-linux/stav/commit/72ece5c0c490b95f38f19d5e1db39c67eb6393be))
+- *(lsp)* Show the signature of the call being written - ([36cc8a2](https://github.com/laft-linux/stav/commit/36cc8a226a11f8fe8120e1bc73095bcef98be3bf))
+- *(lsp)* Find references - ([a2a98c2](https://github.com/laft-linux/stav/commit/a2a98c285c3fbe29b2166da7dc9dc1982b2df8a0))
+- *(lsp)* Offer the fixes as code actions - ([870b910](https://github.com/laft-linux/stav/commit/870b910e27960acc369539a7994ac8378ec06be9))
+- *(lsp)* Check against the unsaved text of an open interface - ([2c8b2f7](https://github.com/laft-linux/stav/commit/2c8b2f77d439aaca305b9e6783bd6b17ab888a47))
+- *(lsp)* Send the document version with diagnostics - ([e40405a](https://github.com/laft-linux/stav/commit/e40405af3c02294ea12f23e9c7065e0503629ab1))
+- *(packages)* Let a package name the oldest Stav it works with - ([ebd6cad](https://github.com/laft-linux/stav/commit/ebd6cad46c935a3ad299d7a04306433ded25a5ff))
+- Feat(check): give diagnostics fixes that are known to work
+ `Checked::fixes` returns the edits that remove a diagnostic, for a name
+with one close candidate, a help that says all of what to write and a
+binding that nothing reads. Each one is checked before it is returned.
+`stav check` writes them as `fixes` in its JSON diagnostics. - ([f9921e5](https://github.com/laft-linux/stav/commit/f9921e556e89baeb01ef0be9b81ba8be0a6c962c))
+- Feat(eval): read data documents straight into Rust types
+ Checked::data_reader prepares a schema, and DataReader::read reads the
+documents that render_stav writes without a check and an evaluation.
+Lenient keeps a refused map entry without failing the whole document. - ([0f53736](https://github.com/laft-linux/stav/commit/0f537366aa610602fe503b00996805da027ace50))
+- Feat(eval): validate programs with unknown host values
+ Checked::validate evaluates a program without its application and
+reports an error only when every evaluation of it would fail. A new
+fuzz target compares it with evaluations under several hosts. - ([0f8e823](https://github.com/laft-linux/stav/commit/0f8e8230d613d260894b64aefc620b161fbb2d22))
+
+### 🐛 Bug Fixes
+
+- *(call)* Find functions that take maps with refined keys - ([cfe4d2b](https://github.com/laft-linux/stav/commit/cfe4d2b637ea464207bc6a54f8102fe1f54c07bd))
+- *(check)* Grow the stack for nested expressions - ([6559550](https://github.com/laft-linux/stav/commit/6559550948a0f144765d39a514b4095bac4acbde))
+- *(check)* Show a type in a message up to a bounded length - ([be9c444](https://github.com/laft-linux/stav/commit/be9c4442c6e77a37572a6560f7f46ca539d89f01))
+- *(check)* Walk the types of a call once for each caller - ([3c6624f](https://github.com/laft-linux/stav/commit/3c6624f14774c2e38fd087651b0814e36ace4117))
+- *(check)* Spell out the name of a type when it is read - ([2bc0bdc](https://github.com/laft-linux/stav/commit/2bc0bdc06572493102bee114fcb515c4e0afeb1e))
+- *(check)* Visit a part that a type repeats once - ([5f44d9e](https://github.com/laft-linux/stav/commit/5f44d9e7e1d77a5a1f788f85af89bfffbbf530a1))
+- *(check)* Follow a chain of declarations once - ([267c0f1](https://github.com/laft-linux/stav/commit/267c0f136d8393b9d478b071e8d90dc4b19ec47c))
+- *(check)* Report a message once for a file with two roles - ([81c1efe](https://github.com/laft-linux/stav/commit/81c1efe98f8ed7d1e767a01c67dafce64a18fe64))
+- *(cli)* Say that an old archive has a renamed manifest - ([db59381](https://github.com/laft-linux/stav/commit/db59381381a29a0383374e5525b04394289a2244))
+- *(cli)* Take late imports and long constructs in stav repl - ([53d5813](https://github.com/laft-linux/stav/commit/53d58138be19b9154de156763ab09aa4e45fff9c))
+- *(cli)* Show what was typed in the errors of stav repl - ([95919c4](https://github.com/laft-linux/stav/commit/95919c4ca81feb069fee84f5b2fd5efb21ddbf1d))
+- *(cli)* Cut a long line around the spans of an error - ([09bdc93](https://github.com/laft-linux/stav/commit/09bdc935a087705b5f8662b4763d62cba1474d9d))
+- *(cli)* Build stav repl with Rust 1.89 - ([6987b0a](https://github.com/laft-linux/stav/commit/6987b0acb99e9635a6984ea3e6a9e2f30985b633))
+- *(cli)* Show at most 160 columns of a source line - ([7f16533](https://github.com/laft-linux/stav/commit/7f16533ddfa1b1ec4332e5a0e076ad569ed6f4ed))
+- *(cli)* Write each diagnostic in one piece - ([6611b91](https://github.com/laft-linux/stav/commit/6611b912e2c34bbcb945d45693892062c8b4e948))
+- *(eval)* [**breaking**] Check calls through a function value by its type - ([689ea1c](https://github.com/laft-linux/stav/commit/689ea1c6aa715bff1e5f7b88fd695dee42a19d32))
+
+  A call through a function value checks the arguments
+  and the result against the function type of the called expression, or of
+  the argument of a built-in function. A program that breaks a refinement
+  in such a type now fails with E0803. No frozen corpus program changes.
+
+- *(eval)* Copy a list that a single contribution sets - ([19cb775](https://github.com/laft-linux/stav/commit/19cb77511332c0c70e9c13911e71ce48548e70dc))
+- *(eval)* Drop the parts of nested literals without recursion - ([91a7077](https://github.com/laft-linux/stav/commit/91a70770b8cb680571cfacc2cb63fc21932565e2))
+- *(eval)* [**breaking**] Count the path of each symbol before copying it - ([17f89c8](https://github.com/laft-linux/stav/commit/17f89c87b94b54c1f79bba22c36a7e3dbd5d07f4))
+
+  Each symbol in the output counts 256 bytes and the
+  bytes of its path, type and text for `value_bytes`. An evaluation under
+  a low limit can stop with `E0612` where it passed before.
+
+- *(eval)* Release the storage of repeated set elements - ([3d15191](https://github.com/laft-linux/stav/commit/3d15191a163130927669173a80b5627336b87e09))
+- *(eval)* [**breaking**] Count keys, names and merged data before copying them - ([542fc30](https://github.com/laft-linux/stav/commit/542fc303b7d94764fcfa4f66e83dc42c3000fdbb))
+
+  The collections that a merge of `Data` reads, the label
+  of a block and the key of an entry each time their statement runs, the
+  type name of a parsed variant, the names of selected fields and a
+  reference that names no block count for `value_bytes`. An evaluation
+  under a low limit can stop with `E0611` or `E0612` where it passed
+  before.
+
+- *(eval)* [**breaking**] Count the storage of each collection - ([32d4256](https://github.com/laft-linux/stav/commit/32d4256abadfb4c3c0a6287b1e810b0c26d79a2a))
+
+  Each list, set, map, struct and variant payload that
+  evaluation builds counts 128 bytes for `value_bytes`, beside 16 for each
+  element. An evaluation under a low limit can stop with `E0612` where it
+  passed before.
+
+- *(eval)* Spell out only the type names a value holds - ([19e0d6c](https://github.com/laft-linux/stav/commit/19e0d6c38915bfe9c0cf28f4798751bed4c5bbb0))
+- *(eval)* [**breaking**] Count the rebuilding of a generic result - ([e05cdf0](https://github.com/laft-linux/stav/commit/e05cdf053f42bfc1f01a2d09714f869ecfce3524))
+
+  The result of a call whose type names an instantiation
+  of a generic type counts like the other copies of values. An evaluation
+  under a low limit can stop with `E0611` or `E0612` where it passed
+  before.
+
+- *(eval)* [**breaking**] Count the reading of long strings - ([93cf968](https://github.com/laft-linux/stav/commit/93cf968c8883748a2785acad9b029374cd6cfb7d))
+
+  A string of 64 bytes or more that is compared, sorted,
+  looked up, given to a built-in function or checked against a refinement
+  counts a step for each 64 bytes. An evaluation under a low limit can stop
+  with `E0611` where it passed before.
+
+- *(eval)* [**breaking**] Count the names of types in the bytes of a value - ([0dd6b29](https://github.com/laft-linux/stav/commit/0dd6b296176a3aa743022f5361b1ace8d540ede4))
+
+  The names of types, fields and variants of a value that
+  leaves the evaluation count for `value_bytes`. An evaluation under a low
+  limit can stop with `E0612` where it passed before.
+
+- *(eval)* [**breaking**] Count the bytes of the contributions a value splits into - ([1cdddbf](https://github.com/laft-linux/stav/commit/1cdddbf4d5701432a73fdf8d5e584f3a2c2fd0c4))
+
+  Each contribution that a value splits into counts 768
+  bytes for `value_bytes`, 24 for each step of its path and the bytes of
+  its key. An evaluation under a low limit can stop with `E0612` where
+  it passed before.
+
+- *(eval)* [**breaking**] Count the bytes of a value that leaves the evaluation - ([03d69ad](https://github.com/laft-linux/stav/commit/03d69ad014d8809437678095df4ba11371108d26))
+
+  The output, host arguments, call results, prepared
+  values and the argument of `toJson` count for `value_bytes`, 256 bytes
+  for each part and the bytes of its text. An evaluation under a low
+  limit can stop with `E0612` where it passed before.
+
+- *(eval)* [**breaking**] Charge a step for each pair of parts that is compared - ([55db786](https://github.com/laft-linux/stav/commit/55db786f86340b161589740985304752581b6196))
+
+  Evaluations take more steps, and a comparison whose
+  values expand past the step limit is E0611.
+
+- *(eval)* [**breaking**] Charge a step for each part that leaves the evaluation - ([2b198e9](https://github.com/laft-linux/stav/commit/2b198e9e61d0adfc99795c5cf12e32629c80de3c))
+
+  Evaluations take more steps, and a value whose
+  repeated parts expand past the step limit is E0611.
+
+- *(eval)* [**breaking**] Charge a step for each part that a type check visits - ([4120bb9](https://github.com/laft-linux/stav/commit/4120bb97a968b6d8ad4b959b0762394d9927d3c1))
+
+  A program takes one more step for each part of a value
+  that it checks against a refined type, and can reach a low step limit
+  with E0611.
+
+- *(eval)* [**breaking**] Charge a step for each part that a split visits - ([d94b59a](https://github.com/laft-linux/stav/commit/d94b59a6872955ba7c2b574f27e0898c88ccbb63))
+
+  A program takes one more step for each part of a value
+  that it contributes, and can reach a low step limit with E0611.
+
+- *(eval)* Refuse JSON text over the string limit before writing it - ([3a71f34](https://github.com/laft-linux/stav/commit/3a71f34b9b9573710f6e08105651e8075e7e97fa))
+- *(eval)* Compare two parts that values share once - ([cb6c240](https://github.com/laft-linux/stav/commit/cb6c240a6df9d229769a58efe3bdc8bf723920d6))
+- *(eval)* Stop the merge of a shared value at the step limit - ([0f38e71](https://github.com/laft-linux/stav/commit/0f38e71fc5472d64920df5f7a3e9656001f9accc))
+- *(eval)* Check a shared value once for each type - ([c5f760b](https://github.com/laft-linux/stav/commit/c5f760b2c90d9aa996258d7235de3fa2d717082a))
+- *(eval)* [**breaking**] Check a record update against its declared type - ([4d9f773](https://github.com/laft-linux/stav/commit/4d9f7738e31fb23a133e6cec079ec5024aed3b0f))
+
+  A record update that breaks a refinement of the type of
+  its base stops with E0803. No program of the frozen corpus changes its
+  result.
+
+- *(eval)* Check overlapping selections once - ([0c1ee0f](https://github.com/laft-linux/stav/commit/0c1ee0fa5d1b4213e4f11c741420627c76cee13f))
+- *(eval)* [**breaking**] Check the arguments of a refinement predicate - ([8545508](https://github.com/laft-linux/stav/commit/8545508dbb9584f21a9155f8693d01a22d060294))
+
+  A refinement whose predicate gets an argument that breaks
+  the refinement of its parameter stops with E0803. No program of the frozen
+  corpus changes its result.
+
+- *(eval)* [**breaking**] Check the refinements that a type argument adds - ([ae507c1](https://github.com/laft-linux/stav/commit/ae507c1a514496a41b0fa6f25ca333870d37a4f5))
+
+  A value inside a generic struct or sum type, such as
+  `Result`, that breaks a refinement of the type it is given stops with
+  E0803. No program of the frozen corpus changes its result.
+
+- *(eval)* [**breaking**] Check refinements inside values from the host - ([bfc415f](https://github.com/laft-linux/stav/commit/bfc415f94c96be068ddc371fb9c31a938f8ba15f))
+
+  A host value, a result of a host function or an argument
+  of a call from the host stops with E0803 when a field inside it breaks
+  its refinement. No program of the frozen corpus changes its result.
+
+- *(eval)* [**breaking**] Check the refinements on the keys of maps - ([7a9d482](https://github.com/laft-linux/stav/commit/7a9d482547464bb81997d0df8786e9d6507dac2d))
+
+  A map with a key that breaks the refinement of its key
+  type now stops with E0803, also when `parseJson` or `parseToml` reads it.
+  No program of the frozen corpus changes its result.
+
+- *(eval)* Name no useless priority for values that cannot merge - ([18ad05c](https://github.com/laft-linux/stav/commit/18ad05c4dca8aaf90e89acc939a89f4a376558b9))
+- *(eval)* Name a priority in help only where it settles - ([4683c31](https://github.com/laft-linux/stav/commit/4683c3100fb6af8a6a5eed8d0885907cfe45d80e))
+- *(lsp)* End the server when its input ends - ([63983ee](https://github.com/laft-linux/stav/commit/63983ee6f65edb8bb11afa5d00280485360294e5))
+- *(lsp)* Analyze an entry whose root struct is an alias - ([67ee370](https://github.com/laft-linux/stav/commit/67ee370842da048812bcc82920e46b60ad624577))
+- *(lsp)* Read an entry open under a linked name from its buffer - ([6545725](https://github.com/laft-linux/stav/commit/654572522e5720aa1c7e9b34ad60b7fe127972b6))
+- *(lsp)* Refresh the open files that read a changed file - ([1ba04d9](https://github.com/laft-linux/stav/commit/1ba04d95934ab680af6fad2af5b3e6e43695e683))
+- Walk deeply nested types on a small stack - ([48dd34c](https://github.com/laft-linux/stav/commit/48dd34c731207cd508fb093d5ec8db61474a56bc))
+- Read source nested to the limit on a small stack - ([8032461](https://github.com/laft-linux/stav/commit/803246152c11fca9415ca103e8f55fd4257cdef4))
+- Read a relative interface without a user directory - ([edcb111](https://github.com/laft-linux/stav/commit/edcb1111e0fb3f8d38d768e916aa7a2de47bd685))
+
+### 🚜 Refactor
+
+- *(eval)* Delete the walk of compound expressions - ([63f5dd6](https://github.com/laft-linux/stav/commit/63f5dd6c53380eec79090c3d804dd2bd2310a911))
+- *(eval)* Stop where a unit breaks an invariant - ([1d6d0ce](https://github.com/laft-linux/stav/commit/1d6d0ced01ddc8a3d0af3cc479d342807cbd9c15))
+
+### 📚 Documentation
+
+- *(eval)* Say why expressions have two evaluators - ([5fc2385](https://github.com/laft-linux/stav/commit/5fc238512ab56f27f36937aea9b7e5800d6808cb))
+- *(stav)* Correct the peak of the recipes example - ([c7a3239](https://github.com/laft-linux/stav/commit/c7a323937a234c8e52a33bcd4cf117c647f89e81))
+
+### ⚡ Performance
+
+- *(check)* Find types without a value in one pass - ([22459bf](https://github.com/laft-linux/stav/commit/22459bfba9c5cb1f79aaf49f5efb293e1fb42271))
+- *(check)* Find the maps of references without copied paths - ([59b6cc1](https://github.com/laft-linux/stav/commit/59b6cc19c11e0fbdd2e09b2682cd6d4fcac636a1))
+- *(check)* Share source texts and walk tokens in place - ([798b007](https://github.com/laft-linux/stav/commit/798b007eecb2075bfdfd90332f8e064faeeb258f))
+- *(check)* Look up only the field that a statement names - ([41ea0c4](https://github.com/laft-linux/stav/commit/41ea0c48c2a422f295c7436e5cf72adbd7d1f7c9))
+- *(check)* Find a field or a variant by a search in order - ([45d3aec](https://github.com/laft-linux/stav/commit/45d3aecb8a9848e3441c8cc63738b02316efd913))
+- *(cli)* Allocate with mimalloc in musl builds - ([fe88591](https://github.com/laft-linux/stav/commit/fe885916332ce1d868aeeb80de311d13be7624d5))
+- *(data)* Search for a given field onward from the last one - ([428b72d](https://github.com/laft-linux/stav/commit/428b72d6a56b6dd50a4533a6d9c34a2d6ce482b3))
+- *(eval)* Write a known value without looking at marks - ([b3c2561](https://github.com/laft-linux/stav/commit/b3c2561d96993c9b462c042ac2cc7798c1baa371))
+- *(eval)* Run what evaluations still walked as units - ([1ff7ba7](https://github.com/laft-linux/stav/commit/1ff7ba74e704653d75bb4cc761dbf239afedc91f))
+- *(eval)* Emit instructions of the window directly - ([430421f](https://github.com/laft-linux/stav/commit/430421f15aebf60ff2342a9741d4e43b1263e7a9))
+- *(eval)* Run validations on the register machine - ([fca1dbe](https://github.com/laft-linux/stav/commit/fca1dbeed90d8d2432a2d0cd2119a60020dec6a3))
+- *(eval)* Build a literal of a statement part by part - ([befa46a](https://github.com/laft-linux/stav/commit/befa46a7283d8fe537cff38c556d7cd04a2b0405))
+- *(eval)* Compile units of any size on the machine - ([b9f897c](https://github.com/laft-linux/stav/commit/b9f897c789b140ea6d09a2506cf5cef1b698b749))
+- *(eval)* Compile every unit at its first run - ([0d5c255](https://github.com/laft-linux/stav/commit/0d5c2557cf0e47161348236a7f28aba24ea8a2ac))
+- *(eval)* Never compile a unit that is one literal or name - ([07e6d96](https://github.com/laft-linux/stav/commit/07e6d9612193a0acca8cf341c115ece7733314fa))
+- *(eval)* Lend the storage of the machine without copying it - ([b5a2480](https://github.com/laft-linux/stav/commit/b5a24805205188e6fdcfd3265387969376ea4e4a))
+- *(eval)* Compile every unit to the same tables - ([e7b4506](https://github.com/laft-linux/stav/commit/e7b45061d661956f1d36aa0fdf2e1550859e0d32))
+- *(eval)* Find the free locals of a unit in one range of nodes - ([6b9fd07](https://github.com/laft-linux/stav/commit/6b9fd0793258794e7bc46ac2ea7e5526e530b730))
+- *(eval)* Run calls that leave out an optional argument - ([68905d8](https://github.com/laft-linux/stav/commit/68905d8a2d8c1608bfcc665e4b4aa0f9099106d5))
+- *(eval)* Run paths, named alternatives and keys on the machine - ([191671c](https://github.com/laft-linux/stav/commit/191671c7d9a5a1ab5e1ecf874a26d828aef6bc7f))
+- *(eval)* Run code that makes parts on the machine - ([8a58522](https://github.com/laft-linux/stav/commit/8a585227f6b3bd9ac1bb0184482a04f232524079))
+- *(eval)* Run code that reads self on the machine - ([4723366](https://github.com/laft-linux/stav/commit/4723366aa40581f7a8febb4dbdbe267ec68105b1))
+- *(eval)* Run function values and host calls on the machine - ([d2d3b53](https://github.com/laft-linux/stav/commit/d2d3b534a478986df7665b69a8e79dff267d6cf3))
+- *(eval)* Run variants, match and try on the machine - ([e0d1dff](https://github.com/laft-linux/stav/commit/e0d1dff4ba2cbda2528efc4fbc8d81ff1b881afb))
+- *(eval)* Run strings and maps on the machine - ([d53b280](https://github.com/laft-linux/stav/commit/d53b280ae70e896e51ff595f6c5f58f65617a5bb))
+- *(eval)* Run lists and their loops on the machine - ([1d2dc22](https://github.com/laft-linux/stav/commit/1d2dc2210c66f56657a326c8887aa23a98795b0e))
+- *(eval)* Run structs and options on the machine - ([aeab3fc](https://github.com/laft-linux/stav/commit/aeab3fcc3eb769f0b283af2e7e3cda5ad464c762))
+- *(eval)* Count the block after a call without a dispatch - ([29b4ea3](https://github.com/laft-linux/stav/commit/29b4ea31a0eae90a62a0f9968375bf8934313258))
+- *(eval)* Compile callbacks into loops over a range - ([1cad352](https://github.com/laft-linux/stav/commit/1cad3522c6d6182910c674f0a9f98b1a87739dda))
+- *(eval)* Call functions of numbers without native stack - ([7410cb2](https://github.com/laft-linux/stav/commit/7410cb26dc977e3231ff0f9f74140749c4096a6f))
+- *(eval)* Compile expressions of numbers that run again - ([0ee2d54](https://github.com/laft-linux/stav/commit/0ee2d54e9d141db5f407e1976beae1c58cdc65d0))
+- *(eval)* Skip passes over attributes that cannot matter - ([ef80e14](https://github.com/laft-linux/stav/commit/ef80e14d50267b9a158326641b54098522718dc7))
+- *(eval)* Free the contributions before the output is built - ([83024b3](https://github.com/laft-linux/stav/commit/83024b3421297beaa217329db8d086d58dee5dad))
+- *(eval)* Keep the places of a value in flat lists - ([4faac4c](https://github.com/laft-linux/stav/commit/4faac4c9343a5784267cde0e39e224798ddbcae7))
+- *(eval)* Order attributes without a graph if none read `self` - ([9ca8bca](https://github.com/laft-linux/stav/commit/9ca8bcaee3a4d79fae5249327bba123744d06e2d))
+- *(eval)* Look up shared steps of contribution paths once - ([2edcbb5](https://github.com/laft-linux/stav/commit/2edcbb55e9f76535596f7698e30893b8ce298699))
+- *(eval)* Size the paths of a split and the fields of the output - ([5eeb13e](https://github.com/laft-linux/stav/commit/5eeb13eedb4d7bf00a9a8942ae7d1f0e49db60d0))
+- *(eval)* Record many contributions to one attribute with sets - ([f9b02cf](https://github.com/laft-linux/stav/commit/f9b02cfd83e5ba17c7ac49c9b1818f1929adfaa4))
+- *(lexer)* Scan runs of plain bytes without decoding them - ([3d554fd](https://github.com/laft-linux/stav/commit/3d554fddd7f3f55c75fdf08b2069148bc585b3b5))
+- *(parser)* Remember the token the grammar sees next - ([c23d89c](https://github.com/laft-linux/stav/commit/c23d89c013142b153ec85469fd480a07768bdde7))
+- *(render)* Prove a data document with the reader - ([45e4035](https://github.com/laft-linux/stav/commit/45e403550a1ca4317724823fd8ae76c02e5cbb27))
+- *(stav)* Find a column without counting from the line start - ([87ad942](https://github.com/laft-linux/stav/commit/87ad942ca906bf80bf9b0bfea7837734f48147ac))
+- *(syntax)* Keep tokens and tree in 32-bit lists - ([c92fbcd](https://github.com/laft-linux/stav/commit/c92fbcdd2bb6415bd7c8b2651b93fae3b4336de5))
+
+### 🧪 Testing
+
+- *(call)* Start the first calls of a program together - ([8804456](https://github.com/laft-linux/stav/commit/8804456e9c71bee18f4a428588bf5129cca044e1))
+- *(call)* Time a cancelled call by its fastest attempt - ([78b6d0d](https://github.com/laft-linux/stav/commit/78b6d0defc147f30eb5dae29bb594b1602327a40))
+- *(cli)* Compare only the settings that a terminal has - ([1e6a46f](https://github.com/laft-linux/stav/commit/1e6a46f980bd242449da69966fae000a889d8ff5))
+- *(cli)* Fail when an interrupted command goes on - ([9f1dda3](https://github.com/laft-linux/stav/commit/9f1dda3645e22b75ce70959f593cec2c191812e7))
+- *(cli)* Give the nesting test a stack for unoptimized builds - ([df90d42](https://github.com/laft-linux/stav/commit/df90d42403c35079e6cab141446d12a905ec436d))
+- *(eval)* Hold the machine to recorded results - ([b2dd5cf](https://github.com/laft-linux/stav/commit/b2dd5cf1a0d505eef3a8bc1d164755c31b8f62e6))
+- *(eval)* Cover arguments across the end of the window - ([6dfd60a](https://github.com/laft-linux/stav/commit/6dfd60a2e0ab096bf8b4d3518e4d9c3bcecb24c8))
+- *(eval)* Reuse the register of a local that ended - ([8fec8b0](https://github.com/laft-linux/stav/commit/8fec8b0684423b3d0dafecf69951a9d4ec0b9cd0))
+- *(eval)* Hold the names around a part to the walk - ([87b0ee1](https://github.com/laft-linux/stav/commit/87b0ee1a804ad44ec289f74e232104e9326c2dd1))
+- *(eval)* Record what each program gives and costs - ([9b4118b](https://github.com/laft-linux/stav/commit/9b4118b930024d98d3a3e8608785cfc28bf3cbe2))
+- *(eval)* Hold the data reader to a budget and document it - ([2236da6](https://github.com/laft-linux/stav/commit/2236da6501bb7ef231dc031625a77d924d56baac))
+- *(fuzz)* Hold the machine to the walk - ([34f4fb0](https://github.com/laft-linux/stav/commit/34f4fb097fac500db27a1f27a16891e1222ebaa6))
+- *(stav)* Measure how each construct scales - ([9c47218](https://github.com/laft-linux/stav/commit/9c472180ff1bb2a59f394e22d28e160d8aeb07a5))
+
+### Build
+
+- Keep the release profile in the workspace - ([2b33ef5](https://github.com/laft-linux/stav/commit/2b33ef5616e4272c1725660cd69f20f4a57b6493))
+
 ## [0.5.0](https://github.com/laft-linux/stav/compare/v0.4.0...v0.5.0) - 2026-12-21
 
 ### ⛰️  Features
