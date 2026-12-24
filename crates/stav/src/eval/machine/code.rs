@@ -1,9 +1,11 @@
 //! The code of the machine: its instructions, the tables that only an error
 //! or a limit reads, and the cells that share a unit between evaluations.
 
+use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::super::expr::Cx;
 use super::super::val::Val;
 use crate::ast::BinaryOp;
 use crate::check::FileId;
@@ -337,7 +339,7 @@ pub(super) enum Role {
 }
 
 /// A call of a named function.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Call {
     pub(super) function: GlobalId,
     pub(super) args: Vec<Kind>,
@@ -362,7 +364,7 @@ pub(super) struct Unfinished {
 }
 
 /// A literal that a pattern compares with a value.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Like {
     None,
     Bool(bool),
@@ -393,11 +395,25 @@ pub(super) enum Made {
     Key(Option<SumId>),
 }
 
+/// A part of [`Code::operands`] or of [`Code::chars`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Slice {
+    pub(super) start: u32,
+    pub(super) end: u32,
+}
+
+impl Slice {
+    fn range(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
 /// Work that charges or builds, which the functions of the walk do.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Site {
     pub(super) work: Work,
-    pub(super) args: Vec<Operand>,
+    /// The operands, a part of [`Code::operands`].
+    pub(super) args: Slice,
 }
 
 /// A value that [`Op::Run`] reads.
@@ -410,7 +426,7 @@ pub(super) struct Operand {
 }
 
 /// What [`Op::Run`] does with its operands.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Work {
     /// Builds a struct without checks from all of its fields, in order.
     Whole(StructId),
@@ -420,8 +436,9 @@ pub(super) enum Work {
     /// Copies the struct in the first operand with other values for the
     /// fields at these indices.
     With(StructId, Vec<usize>),
-    /// Makes a value of a text that the source gives.
-    Literal(Box<str>, Made),
+    /// Makes a value of a text that the source gives, a part of
+    /// [`Code::chars`].
+    Literal(Slice, Made),
     /// Makes a value of the innermost open text, and closes it.
     Made(Made),
     Bytes(Box<[u8]>),
@@ -536,7 +553,10 @@ pub(super) struct Entry {
 }
 
 /// A compiled unit: one expression in one checked role.
-#[derive(Debug)]
+///
+/// Its tables are as few allocations as it has kinds of parts, and the
+/// compiler writes all units to the same ones.
+#[derive(Debug, Clone)]
 pub(crate) struct Code {
     pub(super) ops: Vec<Op>,
     /// One for each instruction.
@@ -549,7 +569,12 @@ pub(crate) struct Code {
     pub(super) refined: Vec<Refined>,
     pub(super) callbacks: Vec<Callback>,
     pub(super) sites: Vec<Site>,
-    pub(super) texts: Vec<Box<str>>,
+    /// The operands of all sites.
+    pub(super) operands: Vec<Operand>,
+    /// All constant texts, one after the other.
+    pub(super) chars: String,
+    /// The parts of [`Code::chars`] that [`Op::Text`] adds.
+    pub(super) texts: Vec<Slice>,
     pub(super) likes: Vec<Like>,
     /// Whether the code keeps an environment beside its registers, because it
     /// makes a value that captures one.
@@ -567,7 +592,69 @@ pub(crate) struct Code {
     pub(super) edition: Edition,
 }
 
+impl Default for Code {
+    fn default() -> Self {
+        Self {
+            ops: Vec::with_capacity(16),
+            infos: Vec::with_capacity(16),
+            blocks: Vec::with_capacity(4),
+            entries: Vec::with_capacity(16),
+            consts: Vec::new(),
+            calls: Vec::new(),
+            defaults: Vec::new(),
+            refined: Vec::new(),
+            callbacks: Vec::new(),
+            sites: Vec::new(),
+            operands: Vec::new(),
+            chars: String::new(),
+            texts: Vec::new(),
+            likes: Vec::new(),
+            keeps: false,
+            vals: 0,
+            inputs: Vec::new(),
+            result: Kind::Val,
+            span: Span { start: 0, end: 0 },
+            unit: UnitId::new(0),
+            file: FileId::new(0),
+            edition: Edition::FIRST,
+        }
+    }
+}
+
 impl Code {
+    /// Empties the code for the unit of `cx` whose expression is at `span`,
+    /// and keeps its storage.
+    pub(super) fn reset(&mut self, cx: &Cx<'_>, span: Span, edition: Edition) {
+        self.ops.clear();
+        self.infos.clear();
+        self.blocks.clear();
+        self.entries.clear();
+        self.consts.clear();
+        self.calls.clear();
+        self.defaults.clear();
+        self.refined.clear();
+        self.callbacks.clear();
+        self.sites.clear();
+        self.operands.clear();
+        self.chars.clear();
+        self.texts.clear();
+        self.likes.clear();
+        self.inputs.clear();
+        (self.keeps, self.vals, self.result) = (false, 0, Kind::Val);
+        (self.unit, self.file) = (cx.unit, cx.file);
+        (self.span, self.edition) = (span, edition);
+    }
+
+    /// Returns the operands of a site.
+    pub(super) fn args(&self, site: &Site) -> &[Operand] {
+        self.operands.get(site.args.range()).unwrap_or_default()
+    }
+
+    /// Returns a constant text.
+    pub(super) fn text(&self, text: Slice) -> &str {
+        self.chars.get(text.range()).unwrap_or_default()
+    }
+
     /// Returns the entries of a block.
     pub(super) fn block(&self, block: u32) -> &[Entry] {
         self.blocks
@@ -618,10 +705,11 @@ impl Cell {
         }
     }
 
-    /// Publishes the code of the unit, and returns the one that stays.
-    pub(super) fn publish(&self, code: Option<Code>) -> Option<&Code> {
+    /// Publishes a copy of the code of the unit, which takes no more storage
+    /// than it needs, and returns the one that stays.
+    pub(super) fn publish(&self, code: Option<&Code>) -> Option<&Code> {
         // An error means that another thread was first with the same code.
-        let _ = self.code.set(code.map(Box::new));
+        let _ = self.code.set(code.map(|code| Box::new(code.clone())));
         self.code.get()?.as_deref()
     }
 }

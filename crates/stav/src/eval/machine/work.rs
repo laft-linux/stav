@@ -9,7 +9,7 @@ use super::super::expr::Cx;
 use super::super::val::{FnVal, Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
-use super::code::{Kind, Made, Operand, Work};
+use super::code::{Code, Kind, Made, Operand, Work};
 use super::run::Place;
 use crate::ast::{BinaryOp, Expr};
 use crate::check::model::{Fact, Meaning, UnitId};
@@ -85,7 +85,7 @@ impl<'c> Eval<'c> {
     /// a run has something `around` it, and only that code can read `self`.
     pub(super) fn work(
         &mut self,
-        work: &Work,
+        (code, work): (&Code, &Work),
         args: Vec<Val>,
         around: Option<&Cx<'_>>,
         at: SourceSpan,
@@ -109,7 +109,7 @@ impl<'c> Eval<'c> {
                 };
                 self.updated(&base, id, fields.iter().copied().zip(args), at)
             }
-            Work::Literal(ref text, made) => self.made(&**text, made, at),
+            Work::Literal(text, made) => self.made(code.text(text), made, at),
             Work::Made(made) => {
                 let text = self.machine.texts.pop();
                 let text = text.ok_or_else(|| self.wrong(at))?;

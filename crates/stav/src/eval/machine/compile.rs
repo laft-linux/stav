@@ -11,7 +11,7 @@ use super::super::env::{Env, Slot, lookup};
 use super::super::expr::Cx;
 use super::code::{
     BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Like, Made, NO_BLOCK,
-    Op, Operand, Refined, Reg, Role, Site, Test, Unfinished, WINDOW, Work, float_cell,
+    Op, Operand, Refined, Reg, Role, Site, Slice, Test, Unfinished, WINDOW, Work, float_cell,
 };
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, Pattern, StrPart, UnaryOp};
 use crate::check::FileId;
@@ -128,7 +128,7 @@ struct Around {
 struct Compiler<'e, 'c> {
     eval: &'e mut Eval<'c>,
     unit: UnitId,
-    code: Code,
+    code: &'e mut Code,
     /// The locals in scope, innermost last.
     locals: Vec<(LocalId, Reg, Kind)>,
     /// The locals that are evaluated for each read.
@@ -148,15 +148,16 @@ struct Compiler<'e, 'c> {
     nodes: u32,
 }
 
-/// Compiles the expression `e` of `cx`.
+/// Compiles the expression `e` of `cx` to `code`, whose storage is used again.
 pub(super) fn compile<'c>(
     eval: &mut Eval<'c>,
     cx: &Cx<'_>,
     e: Expr<'c>,
     inputs: &Inputs<'_>,
-) -> C<Code> {
-    match compile_as(eval, cx, e, inputs, false) {
-        Err(Refusal::Captured) => compile_as(eval, cx, e, inputs, true),
+    code: &mut Code,
+) -> C<()> {
+    match compile_as(eval, cx, e, (inputs, false), code) {
+        Err(Refusal::Captured) => compile_as(eval, cx, e, (inputs, true), code),
         done => done,
     }
 }
@@ -166,9 +167,9 @@ fn compile_as<'c>(
     eval: &mut Eval<'c>,
     cx: &Cx<'_>,
     e: Expr<'c>,
-    inputs: &Inputs<'_>,
-    keeps: bool,
-) -> C<Code> {
+    (inputs, keeps): (&Inputs<'_>, bool),
+    code: &mut Code,
+) -> C<()> {
     // A call in other code expects the declared result of a function.
     let ty = match inputs {
         Inputs::Function(sig) => sig.ret,
@@ -180,31 +181,12 @@ fn compile_as<'c>(
         Inputs::Function(_) => Op::ReturnVal,
         Inputs::Free => Op::Leave,
     };
+    code.reset(cx, e.syntax().span(), e.syntax().edition());
+    (code.keeps, code.result) = (keeps, result);
     let mut compiler = Compiler {
         eval,
         unit: cx.unit,
-        code: Code {
-            ops: Vec::new(),
-            infos: Vec::new(),
-            blocks: Vec::new(),
-            entries: Vec::new(),
-            consts: Vec::new(),
-            calls: Vec::new(),
-            defaults: Vec::new(),
-            refined: Vec::new(),
-            callbacks: Vec::new(),
-            sites: Vec::new(),
-            texts: Vec::new(),
-            likes: Vec::new(),
-            keeps,
-            vals: 0,
-            inputs: Vec::new(),
-            result,
-            span: e.syntax().span(),
-            unit: cx.unit,
-            file: cx.file,
-            edition: e.syntax().edition(),
-        },
+        code,
         locals: Vec::new(),
         late: Vec::new(),
         next: Next { cells: 0, vals: 0 },
@@ -231,7 +213,7 @@ fn compile_as<'c>(
     };
     compiler.emit(end, e.syntax().span())?;
     compiler.close();
-    Ok(compiler.code)
+    Ok(())
 }
 
 impl<'c> Compiler<'_, 'c> {
@@ -570,7 +552,11 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Emits work that the functions of the walk do, and ends the block,
     /// because it charges on its own.
-    fn run(&mut self, work: Work, args: Vec<Operand>, dst: (Reg, Kind), at: Span) -> C<()> {
+    fn run(&mut self, work: Work, args: &[Operand], dst: (Reg, Kind), at: Span) -> C<()> {
+        let start = index(self.code.operands.len())?;
+        self.code.operands.extend_from_slice(args);
+        let end = index(self.code.operands.len())?;
+        let args = Slice { start, end };
         self.code.sites.push(Site { work, args });
         let site = index(self.code.sites.len())? - 1;
         self.emit(Op::Run(dst.0, dst.1, site), at)?;
@@ -714,7 +700,7 @@ impl<'c> Compiler<'_, 'c> {
                     Expr::Part(_) => Work::Part(self.unit, node),
                     _ => Work::Lambda(self.unit, node),
                 };
-                self.nested(e, |c| c.run(work, Vec::new(), (dst, Kind::Val), at))?;
+                self.nested(e, |c| c.run(work, &[], (dst, Kind::Val), at))?;
                 Ok(Kind::Val)
             }
             Expr::Match(m) => self.nested(e, |c| c.choice(m, ty, dst)),
@@ -763,7 +749,7 @@ impl<'c> Compiler<'_, 'c> {
                 let len = crate::bytes::decoded_len(text).ok_or(Refusal::Unsupported)?;
                 let mut bytes = Vec::with_capacity(len);
                 crate::bytes::decode_into(text, &mut bytes).ok_or(Refusal::Unsupported)?;
-                self.run(Work::Bytes(bytes.into()), Vec::new(), (dst, Kind::Val), at)?;
+                self.run(Work::Bytes(bytes.into()), &[], (dst, Kind::Val), at)?;
                 return Ok(Kind::Val);
             }
             Some(LiteralKind::None) => {
@@ -781,14 +767,14 @@ impl<'c> Compiler<'_, 'c> {
     fn named(&mut self, e: Expr<'c>, meaning: &Meaning, ty: TypeId, dst: Reg) -> C<Kind> {
         let work = meant(meaning)?;
         let (kind, at) = (self.kind(ty)?, e.syntax().span());
-        self.nested(e, |c| c.run(work, Vec::new(), (dst, kind), at))?;
+        self.nested(e, |c| c.run(work, &[], (dst, kind), at))?;
         Ok(kind)
     }
 
     /// Compiles a name whose text is the value.
     fn word(&mut self, text: &str, made: Made, e: Expr<'c>, dst: Reg) -> C<Kind> {
-        let (work, at) = (Work::Literal(text.into(), made), e.syntax().span());
-        self.run(work, Vec::new(), (dst, Kind::Val), at)?;
+        let (work, at) = (self.word_of(text, made)?, e.syntax().span());
+        self.run(work, &[], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -870,7 +856,7 @@ impl<'c> Compiler<'_, 'c> {
             true => Work::Whole(id),
             false => Work::Struct(id, fields),
         };
-        self.run(work, values, (dst, Kind::Val), at)?;
+        self.run(work, &values, (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -883,7 +869,7 @@ impl<'c> Compiler<'_, 'c> {
         let (fields, mut values) = self.fields(id, fields.entries().collect())?;
         values.insert(0, base);
         let at = with.syntax().span();
-        self.run(Work::With(id, fields), values, (dst, Kind::Val), at)?;
+        self.run(Work::With(id, fields), &values, (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -1022,7 +1008,7 @@ impl<'c> Compiler<'_, 'c> {
                     ret,
                     spans,
                 };
-                self.run(work, values, (dst, kind), at)?;
+                self.run(work, &values, (dst, kind), at)?;
                 Ok(kind)
             }
         }
@@ -1153,7 +1139,7 @@ impl<'c> Compiler<'_, 'c> {
             _ => Work::List,
         };
         let out = self.given((out, Kind::Val));
-        self.run(work, vec![out], (dst, Kind::Val), at)?;
+        self.run(work, &[out], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -1335,7 +1321,7 @@ impl<'c> Compiler<'_, 'c> {
             _ => Work::List,
         };
         let out = self.given((out, Kind::Val));
-        self.run(work, vec![out], (dst, Kind::Val), at)?;
+        self.run(work, &[out], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -1399,13 +1385,11 @@ impl<'c> Compiler<'_, 'c> {
                 }
                 (Key::Name(name), Some(meaning)) => {
                     let work = match *meaning {
-                        Meaning::Symbol(id) => Work::Literal(name.text().into(), Made::Symbol(id)),
-                        Meaning::RefLabel(to) => {
-                            Work::Literal(name.text().into(), Made::Reference(to))
-                        }
+                        Meaning::Symbol(id) => c.word_of(name.text(), Made::Symbol(id))?,
+                        Meaning::RefLabel(to) => c.word_of(name.text(), Made::Reference(to))?,
                         _ => meant(meaning)?,
                     };
-                    c.run(work, Vec::new(), (into, Kind::Val), key.span())?;
+                    c.run(work, &[], (into, Kind::Val), key.span())?;
                 }
                 (key, _) => c.key(key, sum, into)?,
             }
@@ -1446,8 +1430,8 @@ impl<'c> Compiler<'_, 'c> {
         let made = Made::Key(sum);
         match key {
             Key::Name(token) => {
-                let work = Work::Literal(token.text().into(), made);
-                self.run(work, Vec::new(), (dst, Kind::Val), key.span())
+                let work = self.word_of(token.text(), made)?;
+                self.run(work, &[], (dst, Kind::Val), key.span())
             }
             Key::Str(string) => self.string(string, made, dst),
         }
@@ -1463,29 +1447,29 @@ impl<'c> Compiler<'_, 'c> {
         at: Span,
     ) -> C<()> {
         let value = self.operand(value)?;
-        let args = vec![self.given((name, Kind::Val)), self.given(value)];
+        let args = [self.given((name, Kind::Val)), self.given(value)];
         let work = Work::Insert { key, computed };
-        self.run(work, args, (name, Kind::Val), at)
+        self.run(work, &args, (name, Kind::Val), at)
     }
 
     /// Compiles a string, whose text becomes what `made` says.
     fn string(&mut self, string: ast::Str<'c>, made: Made, dst: Reg) -> C<()> {
         let at = string.syntax().span();
-        let mut constant = String::new();
+        let mut start = self.code.chars.len();
         let mut open = false;
         for part in string.parts() {
             match part {
-                StrPart::Text(token) => constant.push_str(token.text()),
+                StrPart::Text(token) => self.code.chars.push_str(token.text()),
                 StrPart::Escape(token) => {
                     let c = ast::unescape(token.text());
-                    constant.push(c.ok_or(Refusal::Unsupported)?);
+                    self.code.chars.push(c.ok_or(Refusal::Unsupported)?);
                 }
                 StrPart::Interp(part) => {
                     if !open {
                         self.open_text(at)?;
                     }
                     open = true;
-                    self.text(&mut constant, at)?;
+                    self.text(start, at)?;
                     let next = self.next;
                     let (reg, kind) = self.operand(part.expr().ok_or(Refusal::Unsupported)?)?;
                     self.emit(Op::Piece(reg, kind), at)?;
@@ -1493,20 +1477,21 @@ impl<'c> Compiler<'_, 'c> {
                         self.emit(Op::Nothing(reg), at)?;
                     }
                     self.next = next;
+                    start = self.code.chars.len();
                 }
             }
         }
         // Only a new string checks the length on its own.
         if !open && matches!(made, Made::Str | Made::Key(None)) {
-            let work = Work::Literal(constant.into(), made);
-            return self.run(work, Vec::new(), (dst, Kind::Val), at);
+            let work = Work::Literal(self.since(start)?, made);
+            return self.run(work, &[], (dst, Kind::Val), at);
         }
         if !open {
             self.open_text(at)?;
         }
-        self.text(&mut constant, at)?;
+        self.text(start, at)?;
         self.unfinished.texts -= 1;
-        self.run(Work::Made(made), Vec::new(), (dst, Kind::Val), at)
+        self.run(Work::Made(made), &[], (dst, Kind::Val), at)
     }
 
     fn open_text(&mut self, at: Span) -> C<()> {
@@ -1523,17 +1508,32 @@ impl<'c> Compiler<'_, 'c> {
 
     fn close_map(&mut self, dst: Reg, at: Span) -> C<Kind> {
         self.unfinished.maps -= 1;
-        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
+        self.run(Work::Entries, &[], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
-    /// Adds a constant to the open text, and empties it.
-    fn text(&mut self, constant: &mut String, at: Span) -> C<()> {
-        if constant.is_empty() {
+    /// Returns the constant text that was written after `start`.
+    fn since(&self, start: usize) -> C<Slice> {
+        Ok(Slice {
+            start: index(start)?,
+            end: index(self.code.chars.len())?,
+        })
+    }
+
+    /// Returns the work that makes a value of `text`.
+    fn word_of(&mut self, text: &str, made: Made) -> C<Work> {
+        let start = self.code.chars.len();
+        self.code.chars.push_str(text);
+        Ok(Work::Literal(self.since(start)?, made))
+    }
+
+    /// Adds the constant text that was written after `start` to the open text.
+    fn text(&mut self, start: usize, at: Span) -> C<()> {
+        if start == self.code.chars.len() {
             return Ok(());
         }
-        let text = std::mem::take(constant);
-        self.code.texts.push(text.into());
+        let text = self.since(start)?;
+        self.code.texts.push(text);
         let text = index(self.code.texts.len())? - 1;
         self.emit(Op::Text(text), at)
     }
@@ -1614,7 +1614,7 @@ impl<'c> Compiler<'_, 'c> {
             (None, None) => return Err(Refusal::Unsupported),
         };
         let kind = self.kind(ty)?;
-        self.run(work, args, (dst, kind), at)?;
+        self.run(work, &args, (dst, kind), at)?;
         Ok(kind)
     }
 
@@ -1622,9 +1622,9 @@ impl<'c> Compiler<'_, 'c> {
     fn concat(&mut self, binary: ast::BinaryExpr<'c>, dst: Reg) -> C<Kind> {
         let (_, _, lhs, rhs) = parts(binary)?;
         let (a, b) = (self.operand(lhs)?, self.operand(rhs)?);
-        let args = vec![self.given(a), self.given(b)];
+        let args = [self.given(a), self.given(b)];
         let at = binary.syntax().span();
-        self.run(Work::Concat, args, (dst, Kind::Val), at)?;
+        self.run(Work::Concat, &args, (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -1675,7 +1675,7 @@ impl<'c> Compiler<'_, 'c> {
                     kind,
                     last: (reg, kind) == (dst, result) && kind == Kind::Val,
                 }));
-                return self.run(Work::Each(self.unit, ty), args, (dst, result), at);
+                return self.run(Work::Each(self.unit, ty), &args, (dst, result), at);
             }
         };
         let checked = self.eval.c;
@@ -1792,7 +1792,7 @@ impl<'c> Compiler<'_, 'c> {
                 let e = e.map_err(|_| Refusal::Unsupported)?;
                 let text = self.operand_as(e, Kind::Val)?;
                 let (text, at) = (self.given(text), e.syntax().span());
-                self.run(Work::Symbol(id), vec![text], (dst, Kind::Val), at)?;
+                self.run(Work::Symbol(id), &[text], (dst, Kind::Val), at)?;
                 return Ok(Kind::Val);
             }
             Callee::Value => return self.through_value(e, fact, at, dst),
@@ -1844,7 +1844,7 @@ impl<'c> Compiler<'_, 'c> {
                 ret,
             };
             let value = self.given((dst, result));
-            self.run(work, vec![value], (dst, result), at)?;
+            self.run(work, &[value], (dst, result), at)?;
         }
         if result != wanted {
             self.convert((dst, result), wanted, wanted_dst, at)?;
@@ -1910,7 +1910,7 @@ impl<'c> Compiler<'_, 'c> {
         }
         let kind = self.kind(fact.ret)?;
         let work = Work::Apply(self.unit, e.syntax().index(), ty);
-        self.run(work, args, (dst, kind), at)?;
+        self.run(work, &args, (dst, kind), at)?;
         Ok(kind)
     }
 
@@ -1937,7 +1937,7 @@ impl<'c> Compiler<'_, 'c> {
                 ..value
             };
             let nothing = (self.register(Kind::Val)?, Kind::Val);
-            self.run(Work::Hosted(param), vec![once], nothing, span)?;
+            self.run(Work::Hosted(param), &[once], nothing, span)?;
             let open = &mut self.unfinished.hosted;
             *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
             if costs {
@@ -1947,7 +1947,7 @@ impl<'c> Compiler<'_, 'c> {
         }
         self.unfinished.hosted = hosted;
         let kind = self.kind(fact.ret)?;
-        self.run(Work::HostCall(id, spans), values, (dst, kind), at)?;
+        self.run(Work::HostCall(id, spans), &values, (dst, kind), at)?;
         Ok(kind)
     }
 
@@ -1975,7 +1975,7 @@ impl<'c> Compiler<'_, 'c> {
             given = Some(nodes.iter().map(Option::is_some).collect());
         }
         let work = Work::Variant(sum, variant, given);
-        self.run(work, args, (dst, Kind::Val), at)?;
+        self.run(work, &args, (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -2222,7 +2222,7 @@ impl<'c> Compiler<'_, 'c> {
         let variant = u16::try_from(error).map_err(|_| Refusal::Unsupported)?;
         let fine = self.jump(Op::JumpNotVariant { a, variant, to }, at)?;
         let early = self.register(Kind::Val)?;
-        self.run(Work::Rethrow(ret), vec![given], (early, Kind::Val), at)?;
+        self.run(Work::Rethrow(ret), &[given], (early, Kind::Val), at)?;
         self.leave(early, at)?;
         self.land(&fine)?;
         let read = Op::Payload {
@@ -2435,9 +2435,9 @@ impl<'c> Compiler<'_, 'c> {
                 true => Work::Equal,
                 false => Work::Order(op),
             };
-            let args = vec![self.given((a, kind)), self.given((b, other))];
+            let args = [self.given((a, kind)), self.given((b, other))];
             let holds = self.register(Kind::Bool)?;
-            self.run(work, args, (holds, Kind::Bool), at)?;
+            self.run(work, &args, (holds, Kind::Bool), at)?;
             let (k, to) = (0, 0);
             return self.jump(
                 match when == (op != BinaryOp::NotEq) {

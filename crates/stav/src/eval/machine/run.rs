@@ -358,18 +358,18 @@ impl<'c> Eval<'c> {
                     return Err(self.no_end(at));
                 };
                 if let Work::Whole(id) = site.work
-                    && let Some(value) = self.quick_struct(id, &site.args, machine, at)
+                    && let Some(value) = self.quick_struct(id, code.args(site), machine, at)
                 {
                     machine.vals[vals + usize::from(dst)] = value;
                     at.pc += 1;
                     return Ok(());
                 }
-                let args = site.args.iter();
+                let args = code.args(site).iter();
                 let args = args.map(|arg| read(machine, usize::from(arg.reg), arg.kind, arg.last));
                 let args = args.collect();
                 let around = at.outermost(machine);
                 let value = self.outside(machine, at, |eval, place| {
-                    eval.work(&site.work, args, around, place)
+                    eval.work((code, &site.work), args, around, place)
                 })?;
                 (dst, kind, value)
             }
@@ -813,7 +813,7 @@ impl<'c> Eval<'c> {
         let before = text.len();
         match op {
             Op::Text(piece) => match code.texts.get(piece as usize) {
-                Some(piece) => text.push_str(piece),
+                Some(&piece) => text.push_str(code.text(piece)),
                 None => return false,
             },
             Op::Piece(reg, Kind::Val) => match vals.and_then(|vals| vals.get(usize::from(reg))) {

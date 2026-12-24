@@ -1259,6 +1259,8 @@ pub(crate) struct Eval<'c> {
     /// The state of a validation, or none in an evaluation.
     pub(crate) validation: Option<Validation>,
     machine: machine::Machine<'c>,
+    /// The storage that the compiler of the machine writes to.
+    spare: Option<Box<machine::Code>>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
     /// Whether every unit is compiled at its first run, or none ever, for the
@@ -1330,6 +1332,7 @@ impl<'c> Eval<'c> {
             selection: Selection::default(),
             validation: None,
             machine: machine::Machine::default(),
+            spare: None,
             loops: 0,
             #[cfg(any(test, fuzzing))]
             forced: crate::work::forced(),

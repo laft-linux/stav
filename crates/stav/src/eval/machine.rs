@@ -34,12 +34,12 @@ mod compile;
 mod run;
 mod work;
 
-pub(crate) use self::code::Cells;
+pub(crate) use self::code::{Cells, Code};
 pub(super) use self::run::divide;
 
 use std::collections::BTreeMap;
 
-use self::code::{Cell, Code, Found, Kind, WINDOW};
+use self::code::{Cell, Found, Kind, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
@@ -215,12 +215,12 @@ impl<'c> Eval<'c> {
         }
         let checked = self.c;
         let cell = checked.cells.function(g, checked.globals.len())?;
-        let code = self.found(cell, self.forced, |eval| {
+        let code = self.found(cell, self.forced, |eval, code| {
             let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
                 return Err(Refusal::Unsupported);
             };
             let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Unsupported)?;
-            compile(eval, &cx, body, &Inputs::Function(sig))
+            compile(eval, &cx, body, &Inputs::Function(sig), code)
         })?;
         let at = SourceSpan {
             file: code.file,
@@ -245,7 +245,9 @@ impl<'c> Eval<'c> {
         let cell = checked
             .cells
             .node((cx.unit.index(), checked.units.len()), node)?;
-        self.found(cell, forced, |eval| compile(eval, cx, e, &Inputs::Free))
+        self.found(cell, forced, |eval, code| {
+            compile(eval, cx, e, &Inputs::Free, code)
+        })
     }
 
     /// Returns the code of `cell`, for which `compile` is called when that
@@ -254,13 +256,13 @@ impl<'c> Eval<'c> {
         &mut self,
         cell: &'c Cell,
         forced: Option<bool>,
-        compile: impl FnOnce(&mut Self) -> Result<Code, Refusal>,
+        compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
     ) -> Option<&'c Code> {
         match cell.find(forced) {
             Found::Code(code) => Some(code),
             Found::Walk => None,
-            Found::Compile => match compile(self) {
-                Ok(code) => cell.publish(Some(code)),
+            Found::Compile => match self.compiling(compile) {
+                Ok(()) => cell.publish(self.spare.as_deref()),
                 Err(Refusal::Unsupported | Refusal::Captured) => {
                     #[cfg(test)]
                     crate::work::note_refusal();
@@ -269,6 +271,18 @@ impl<'c> Eval<'c> {
                 Err(Refusal::Cancelled) => None,
             },
         }
+    }
+
+    /// Calls `compile` with the code that the last unit was written to, and
+    /// keeps it for the next one.
+    fn compiling(
+        &mut self,
+        compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let mut code = self.spare.take().unwrap_or_default();
+        let result = compile(self, &mut code);
+        self.spare = Some(code);
+        result
     }
 
     /// Runs `code` with `inputs` in its first registers. Returns `None`
