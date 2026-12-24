@@ -161,6 +161,8 @@ Any client for the Language Server Protocol works. The server needs:
 
 It counts positions in UTF-16 code units, the protocol's default, and in UTF-8 bytes when the client offers them. It needs no initialization options.
 
+For highlighting without the server, the repository has a TextMate grammar in [`editors/textmate`](https://github.com/laft-linux/stav/tree/main/editors/textmate).
+
 ## Options
 
 `stav lsp` takes three options, which go after `lsp` in the command the editor runs:

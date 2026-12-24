@@ -12,7 +12,7 @@ const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 rmSync(join(root, 'dist'), { recursive: true, force: true })
 mkdirSync(join(root, 'dist'))
 copyFileSync(
-  join(root, '../../docs/.vitepress/stav.tmLanguage.json'),
+  join(root, '../textmate/stav.tmLanguage.json'),
   join(root, 'dist/stav.tmLanguage.json'),
 )
 await Bun.build({

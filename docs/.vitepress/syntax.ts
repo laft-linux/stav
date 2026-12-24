@@ -1,6 +1,6 @@
 import type { LanguageRegistration, ThemeRegistration } from 'shiki'
 
-import grammar from './stav.tmLanguage.json'
+import grammar from '../../editors/textmate/stav.tmLanguage.json'
 
 /** The TextMate grammar of Stav, registered with Shiki as `stav`. */
 export const stavLanguage = { ...grammar, name: 'stav', aliases: ['stv'] } as unknown as LanguageRegistration
