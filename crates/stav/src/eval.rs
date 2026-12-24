@@ -1472,6 +1472,7 @@ impl<'c> Eval<'c> {
     /// A built-in function that walks a collection is one step of the
     /// evaluation, so without this a token tripped during it would be
     /// observed only when it returns.
+    #[inline]
     pub(crate) fn loop_check(&self, index: usize, at: SourceSpan) -> R<()> {
         if index.is_multiple_of(4096) {
             self.check_cancelled(at)
@@ -1805,6 +1806,10 @@ impl<'c> Eval<'c> {
         let (mut depth, mut size) = (0, Size::scalar(text));
         for (i, item) in items.into_iter().enumerate() {
             self.loop_check(i, at)?;
+            if let Val::Int(_) = item {
+                size.parts = size.parts.saturating_add(1);
+                continue;
+            }
             depth = depth.max(item.depth());
             let inner = self.size(item);
             size.parts = size.parts.saturating_add(inner.parts);
@@ -1866,6 +1871,20 @@ impl<'c> Eval<'c> {
             size,
             holds,
         })))
+    }
+
+    /// Finishes `list`, whose elements were added one by one, as
+    /// [`Eval::new_list`] does.
+    fn finish_list(&mut self, mut list: Rc<Seq>, at: SourceSpan) -> R<Val> {
+        let (depth, size) = self.extent(&list.items, 0, at)?;
+        self.collection(list.items.len(), depth, at)?;
+        match Rc::get_mut(&mut list) {
+            Some(seq) => {
+                (seq.depth, seq.size) = (depth, size);
+                Ok(Val::List(list))
+            }
+            None => Err(self.bug(at.file, at.span, "a list is shared before it is built")),
+        }
     }
 
     /// Builds a set from elements in any order. One that holds an unknown may

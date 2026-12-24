@@ -134,25 +134,31 @@ impl<'c> Eval<'c> {
     }
 
     /// Runs the call `e` of a built-in, which the walk has just entered, when
-    /// it loops over a `range`. Its callback runs many times, so the code pays
-    /// at the first run.
+    /// it loops over a `range`, or over what `map` and `filter` make of one.
+    /// Its callback runs many times, so the code pays at the first run.
     pub(crate) fn loop_unit(
         &mut self,
         cx: &Cx<'_>,
         e: Expr<'c>,
         fact: &CallFact,
     ) -> Option<R<Val>> {
-        let Callee::Builtin(Builtin::Fold | Builtin::Any | Builtin::All) = fact.callee else {
-            return None;
-        };
-        let list = fact.args.first().copied().flatten()?;
-        let Fact::Expr(list) = self.fact(cx.unit, list) else {
-            return None;
-        };
-        let Meaning::Call(list) = &list.meaning else {
-            return None;
-        };
-        if list.callee != Callee::Builtin(Builtin::Range) {
+        let mut from = fact;
+        while from.callee != Callee::Builtin(Builtin::Range) {
+            let Callee::Builtin(
+                Builtin::Fold | Builtin::Any | Builtin::All | Builtin::Map | Builtin::Filter,
+            ) = from.callee
+            else {
+                return None;
+            };
+            let Fact::Expr(list) = self.fact(cx.unit, from.args.first().copied().flatten()?) else {
+                return None;
+            };
+            let Meaning::Call(list) = &list.meaning else {
+                return None;
+            };
+            from = list;
+        }
+        if std::ptr::eq(from, fact) {
             return None;
         }
         // The code counts the call itself again.

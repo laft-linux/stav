@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::val::Val;
 use crate::ast::BinaryOp;
 use crate::check::FileId;
+use crate::check::builtins::Builtin;
 use crate::check::model::{LocalId, UnitId};
 use crate::check::types::{GlobalId, StructId, TypeId};
 use crate::edition::Edition;
@@ -165,6 +166,44 @@ pub(super) enum Op {
         optional: bool,
         index: u16,
     },
+    /// Starts a list, or with `pairs` a map, that only this register holds.
+    Open {
+        dst: Reg,
+        pairs: bool,
+        len: u32,
+    },
+    /// Adds a value to a list that [`Op::Open`] started.
+    Push {
+        to: Reg,
+        value: Reg,
+        kind: Kind,
+    },
+    /// Adds an entry to a map that [`Op::Open`] started.
+    PushEntry {
+        to: Reg,
+        key: Reg,
+        key_kind: Kind,
+        value: Reg,
+        value_kind: Kind,
+    },
+    /// Counts the elements or entries of a collection.
+    Length(Reg, Reg),
+    /// Reads the element of a list or set at an index.
+    Item {
+        dst: Reg,
+        kind: Kind,
+        from: Reg,
+        index: Reg,
+    },
+    /// Reads the entry of a map at an index.
+    Entry {
+        key: Reg,
+        key_kind: Kind,
+        value: Reg,
+        value_kind: Kind,
+        from: Reg,
+        index: Reg,
+    },
     /// Jumps when a value of the second stack is `none`.
     JumpNone {
         a: Reg,
@@ -296,6 +335,29 @@ pub(super) enum Work {
     /// Copies the struct in the first operand with other values for the
     /// fields at these indices.
     With(StructId, Vec<usize>),
+    /// Finishes a list that the loop or the literal built.
+    List,
+    /// Makes a set of the elements of such a list.
+    Set,
+    /// Makes a map of the entries of a map that a loop built.
+    Map,
+    /// Sorts the values of such a map by their keys, and makes a list of
+    /// them.
+    SortBy,
+    /// Reads the element at an index or a key.
+    Index,
+    /// Copies a part of a list, a string or bytes, between the bounds that are
+    /// given.
+    Slice { start: bool, end: bool },
+    /// Joins two lists, strings or byte sequences.
+    Concat,
+    /// Applies a built-in that calls no function value.
+    Builtin {
+        builtin: Builtin,
+        ret: TypeId,
+        /// The places of the arguments.
+        spans: Vec<Span>,
+    },
     /// Compares two values with `==`.
     Equal,
     /// Compares two values with `<`, `<=`, `>` or `>=`.

@@ -276,7 +276,10 @@ fn queue(value: Val, work: &mut Vec<Work>) {
 
 impl Drop for Seq {
     fn drop(&mut self) {
-        drop_items(std::mem::take(&mut self.items));
+        // A list of numbers needs no list of work.
+        if self.items.iter().any(Val::nests) {
+            drop_items(std::mem::take(&mut self.items));
+        }
     }
 }
 

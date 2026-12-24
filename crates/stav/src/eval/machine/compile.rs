@@ -65,6 +65,27 @@ struct Next {
 /// The instructions whose jump waits for its place.
 type Jumps = Vec<usize>;
 
+/// What a loop runs over.
+enum Source {
+    /// The numbers between two registers.
+    Range(Reg, Reg),
+    /// The collection in a register of the second stack.
+    Items(Reg),
+}
+
+/// A loop that is being compiled.
+struct Each {
+    /// The next number or index.
+    counter: Reg,
+    end: Reg,
+    /// The collection, unless the loop runs over a `range`.
+    items: Option<Reg>,
+    /// The first instruction that runs for each item.
+    body: u32,
+    /// The jumps out of the loop.
+    done: Jumps,
+}
+
 struct Compiler<'e, 'c> {
     eval: &'e mut Eval<'c>,
     unit: UnitId,
@@ -457,6 +478,12 @@ impl<'c> Compiler<'_, 'c> {
                 }
                 _ => Err(Refusal::Unsupported),
             },
+            Expr::List(list) => self.nested(e, |c| c.list(list, ty, dst)),
+            Expr::ListComp(comp) => match meaning {
+                Meaning::Binds(ids) => self.nested(e, |c| c.comprehension(comp, ids, ty, dst)),
+                _ => Err(Refusal::Unsupported),
+            },
+            Expr::Index(index) => self.nested(e, |c| c.indexed(index, ty, dst)),
             Expr::Map(map) => match meaning {
                 Meaning::Struct(id) => self.nested(e, |c| {
                     let given = c.fields(*id, map.entries().collect())?;
@@ -484,7 +511,7 @@ impl<'c> Compiler<'_, 'c> {
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem,
                 ) => self.nested(e, |c| c.arithmetic(binary, dst)),
                 Some(BinaryOp::Coalesce) => self.nested(e, |c| c.coalesce(binary, ty, dst)),
-                Some(BinaryOp::Concat) => Err(Refusal::Unsupported),
+                Some(BinaryOp::Concat) => self.nested(e, |c| c.concat(binary, dst)),
                 _ => self.truth(e, dst),
             },
             Expr::Unary(unary) => match unary.op() {
@@ -744,48 +771,72 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
-    /// Compiles a call of a built-in that runs a callback for each number of
-    /// a `range`, which is not built.
-    fn builtin(&mut self, b: Builtin, args: &[Option<usize>], at: Span, dst: Reg) -> C<Kind> {
-        let args = args.iter().copied().map(|node| {
+    /// Compiles a call of a built-in.
+    fn builtin(&mut self, b: Builtin, fact: &CallFact, at: Span, dst: Reg) -> C<Kind> {
+        let args = fact.args.iter().copied().map(|node| {
             let node = node.ok_or(Refusal::Unsupported)?;
             let e = self.eval.expr_at(self.unit, node);
             e.map_err(|_| Refusal::Unsupported)
         });
         let args = args.collect::<C<Vec<Expr<'c>>>>()?;
-        let (range, start, f) = match (b, args.as_slice()) {
-            (Builtin::Fold, &[range, start, f]) => (range, Some(start), f),
-            (Builtin::Any | Builtin::All, &[range, f]) => (range, None, f),
-            _ => return Err(Refusal::Unsupported),
-        };
-        let (counter, end) = (self.register(Kind::Int)?, self.register(Kind::Int)?);
-        self.range(range, counter, end)?;
-        // The body can read `dst`, so the result moves there at the end.
-        let checked = self.eval.c;
-        let through = checked.types.peel(self.meaning(f)?.0);
-        let kind = match (start, checked.types.get(through)) {
-            (Some(_), Type::Fn(asked, _)) => {
-                self.kind(*asked.first().ok_or(Refusal::Unsupported)?)?
+        match (b, args.as_slice()) {
+            (Builtin::Fold, &[from, start, f]) => self.fold((from, Some(start), f), b, at, dst),
+            (Builtin::Any | Builtin::All, &[from, f]) => self.fold((from, None, f), b, at, dst),
+            (
+                Builtin::Map
+                | Builtin::Filter
+                | Builtin::SortBy
+                | Builtin::MapValues
+                | Builtin::FilterMap,
+                &[from, f],
+            ) => self.gather((from, f), b, at, dst),
+            _ => {
+                let kind = self.kind(fact.ret)?;
+                let mut values = Vec::with_capacity(args.len());
+                for &arg in &args {
+                    let value = self.operand(arg)?;
+                    values.push(self.given(value));
+                }
+                let spans = args.iter().map(|arg| arg.syntax().span()).collect();
+                let (builtin, ret) = (b, fact.ret);
+                let work = Work::Builtin {
+                    builtin,
+                    ret,
+                    spans,
+                };
+                self.run(work, values, (dst, kind), at)?;
+                Ok(kind)
             }
-            _ => Kind::Bool,
+        }
+    }
+
+    /// Compiles `fold`, or `any` and `all`, which have no start value.
+    fn fold(
+        &mut self,
+        (from, start, f): (Expr<'c>, Option<Expr<'c>>, Expr<'c>),
+        b: Builtin,
+        at: Span,
+        dst: Reg,
+    ) -> C<Kind> {
+        let source = self.source(from)?;
+        let asked = self.asked(f)?;
+        let kind = match start {
+            Some(_) => self.kind(*asked.first().ok_or(Refusal::Unsupported)?)?,
+            None => Kind::Bool,
         };
+        // The body can read `dst`, so the result moves there at the end.
         let acc = self.register(kind)?;
         match start {
             Some(start) => self.fill(start, kind, acc)?,
             None => self.emit(Op::Load(acc, i32::from(b == Builtin::All)), at)?,
         }
         self.counted(f)?;
-        let empty = Op::JumpInt {
-            test: Test::Le,
-            a: end,
-            b: counter,
-            to: 0,
-        };
-        let mut done = self.jump(empty, at)?;
-        let body = index(self.code.ops.len())?;
+        let mut each = self.each(source, at)?;
+        let item = self.kind(*asked.last().ok_or(Refusal::Unsupported)?)?;
+        let item = (self.item(&each, item, at)?, item);
         let given = match start {
-            Some(_) => vec![(acc, kind), (counter, Kind::Int)],
-            None => vec![(counter, Kind::Int)],
+            Some(_) => vec![(acc, kind), item],
+            None => vec![item],
         };
         self.callback(f, &given, (acc, kind), at)?;
         if start.is_none() {
@@ -794,13 +845,362 @@ impl<'c> Compiler<'_, 'c> {
                 Builtin::Any => Op::JumpNeK { a, k, to },
                 _ => Op::JumpEqK { a, k, to },
             };
-            done.append(&mut self.jump(decided, at)?);
+            each.done.append(&mut self.jump(decided, at)?);
         }
-        let to = body;
-        self.emit(Op::Loop { counter, end, to }, at)?;
-        self.land(&done)?;
+        self.next_item(&each, at)?;
+        self.finish(&each, &[item], at)?;
         self.convert((acc, kind), kind, dst, at)?;
         Ok(kind)
+    }
+
+    /// Compiles a built-in that builds a collection from the results of its
+    /// callback.
+    fn gather(
+        &mut self,
+        (from, f): (Expr<'c>, Expr<'c>),
+        b: Builtin,
+        at: Span,
+        dst: Reg,
+    ) -> C<Kind> {
+        let source = self.source(from)?;
+        self.counted(f)?;
+        let pairs = matches!(b, Builtin::MapValues | Builtin::FilterMap);
+        let out = self.register(Kind::Val)?;
+        let keyed = pairs || b == Builtin::SortBy;
+        self.emit(
+            Op::Open {
+                dst: out,
+                pairs: keyed,
+                len: 0,
+            },
+            at,
+        )?;
+        let each = self.each(source, at)?;
+        let mut given = Vec::new();
+        for ty in self.asked(f)? {
+            given.push(self.kind(ty)?);
+        }
+        let given = match (pairs, given.as_slice()) {
+            (true, &[key, value]) => {
+                let (key, value) = self.entry_of(&each, (key, value), at)?;
+                vec![key, value]
+            }
+            (false, &[item]) => vec![(self.item(&each, item, at)?, item)],
+            _ => return Err(Refusal::Unsupported),
+        };
+        let through = self.eval.c.types.peel(self.meaning(f)?.0);
+        let Type::Fn(_, ret) = self.eval.c.types.get(through) else {
+            return Err(Refusal::Unsupported);
+        };
+        let result = self.kind(*ret)?;
+        let result = (self.register(result)?, result);
+        self.callback(f, &given, result, at)?;
+        let skip = match b {
+            Builtin::Filter | Builtin::FilterMap => {
+                let (a, k, to) = (result.0, 0, 0);
+                self.jump(Op::JumpEqK { a, k, to }, at)?
+            }
+            _ => Vec::new(),
+        };
+        let ((key, key_kind), (value, value_kind)) = match b {
+            Builtin::MapValues => (given[0], result),
+            Builtin::FilterMap => (given[0], given[1]),
+            Builtin::SortBy => (result, given[0]),
+            Builtin::Map => (result, result),
+            _ => (given[0], given[0]),
+        };
+        let push = match keyed {
+            true => Op::PushEntry {
+                to: out,
+                key,
+                key_kind,
+                value,
+                value_kind,
+            },
+            false => Op::Push {
+                to: out,
+                value,
+                kind: value_kind,
+            },
+        };
+        self.emit(push, at)?;
+        if !skip.is_empty() {
+            self.land(&skip)?;
+        }
+        self.next_item(&each, at)?;
+        self.finish(&each, &given, at)?;
+        let work = match b {
+            Builtin::MapValues | Builtin::FilterMap => Work::Map,
+            Builtin::SortBy => Work::SortBy,
+            _ => Work::List,
+        };
+        let out = self.given((out, Kind::Val));
+        self.run(work, vec![out], (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
+    }
+
+    /// Returns the types of the arguments that the called expression `f`
+    /// takes.
+    fn asked(&self, f: Expr<'c>) -> C<Vec<TypeId>> {
+        let types = &self.eval.c.types;
+        match types.get(types.peel(self.meaning(f)?.0)) {
+            Type::Fn(asked, _) => Ok(asked.clone()),
+            _ => Err(Refusal::Unsupported),
+        }
+    }
+
+    /// Compiles what a loop runs over. A `range` is not built.
+    fn source(&mut self, e: Expr<'c>) -> C<Source> {
+        if let (Expr::Call(_), Meaning::Call(fact)) = (e, self.meaning(e)?.1)
+            && fact.callee == Callee::Builtin(Builtin::Range)
+        {
+            let (counter, end) = (self.register(Kind::Int)?, self.register(Kind::Int)?);
+            self.range(e, counter, end)?;
+            return Ok(Source::Range(counter, end));
+        }
+        let (reg, kind) = self.operand(e)?;
+        match kind {
+            Kind::Val => Ok(Source::Items(reg)),
+            _ => Err(Refusal::Unsupported),
+        }
+    }
+
+    /// Starts a loop over `source`. What follows runs for each item.
+    fn each(&mut self, source: Source, at: Span) -> C<Each> {
+        let (counter, end, items) = match source {
+            Source::Range(counter, end) => (counter, end, None),
+            Source::Items(items) => {
+                let (counter, end) = (self.register(Kind::Int)?, self.register(Kind::Int)?);
+                self.emit(Op::Load(counter, 0), at)?;
+                self.emit(Op::Length(end, items), at)?;
+                (counter, end, Some(items))
+            }
+        };
+        let empty = Op::JumpInt {
+            test: Test::Le,
+            a: end,
+            b: counter,
+            to: 0,
+        };
+        let done = self.jump(empty, at)?;
+        Ok(Each {
+            counter,
+            end,
+            items,
+            body: index(self.code.ops.len())?,
+            done,
+        })
+    }
+
+    /// Returns the register with the item of the loop.
+    fn item(&mut self, each: &Each, kind: Kind, at: Span) -> C<Reg> {
+        let index = each.counter;
+        let op = match (each.items, kind) {
+            (None, Kind::Int) => return Ok(index),
+            (None, Kind::Val) => {
+                let dst = self.register(kind)?;
+                self.emit(Op::Box(dst, index, Kind::Int), at)?;
+                return Ok(dst);
+            }
+            (None, _) => return Err(Refusal::Unsupported),
+            (Some(from), kind) => Op::Item {
+                dst: self.register(kind)?,
+                kind,
+                from,
+                index,
+            },
+        };
+        self.emit(op, at)?;
+        match op {
+            Op::Item { dst, .. } => Ok(dst),
+            _ => Err(Refusal::Unsupported),
+        }
+    }
+
+    /// Returns the registers with the key and the value of the loop over a
+    /// map.
+    fn entry_of(
+        &mut self,
+        each: &Each,
+        (key_kind, value_kind): (Kind, Kind),
+        at: Span,
+    ) -> C<((Reg, Kind), (Reg, Kind))> {
+        let from = each.items.ok_or(Refusal::Unsupported)?;
+        let (key, value) = (self.register(key_kind)?, self.register(value_kind)?);
+        let op = Op::Entry {
+            key,
+            key_kind,
+            value,
+            value_kind,
+            from,
+            index: each.counter,
+        };
+        self.emit(op, at)?;
+        Ok(((key, key_kind), (value, value_kind)))
+    }
+
+    /// Goes back to the start of the loop while it has items.
+    fn next_item(&mut self, each: &Each, at: Span) -> C<()> {
+        let (counter, end, to) = (each.counter, each.end, each.body);
+        self.emit(Op::Loop { counter, end, to }, at)?;
+        self.close();
+        Ok(())
+    }
+
+    /// Ends the loop, and releases the items `last` and what it ran over.
+    fn finish(&mut self, each: &Each, last: &[(Reg, Kind)], at: Span) -> C<()> {
+        self.land(&each.done)?;
+        let items = each.items.map(|items| (items, Kind::Val));
+        for reg in last.iter().copied().chain(items) {
+            if self.given(reg).last {
+                self.emit(Op::Nothing(reg.0), at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compiles a list or a set literal.
+    fn list(&mut self, list: ast::List<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+        let at = list.syntax().span();
+        let out = self.register(Kind::Val)?;
+        let items: Vec<Expr<'c>> = list.items().collect();
+        let len = index(items.len())?;
+        self.emit(
+            Op::Open {
+                dst: out,
+                pairs: false,
+                len,
+            },
+            at,
+        )?;
+        for item in items {
+            self.push(out, item, at)?;
+        }
+        self.sequence(out, ty, at, dst)
+    }
+
+    /// Compiles `e` and adds its value to the list in `out`.
+    fn push(&mut self, out: Reg, e: Expr<'c>, at: Span) -> C<()> {
+        let (next, kind) = (self.next, self.kind_of(e)?);
+        let value = self.register(kind)?;
+        self.into(e, value)?;
+        let to = out;
+        self.emit(Op::Push { to, value, kind }, at)?;
+        self.next = next;
+        Ok(())
+    }
+
+    /// Finishes the list in `out` as a value of the type `ty`.
+    fn sequence(&mut self, out: Reg, ty: TypeId, at: Span, dst: Reg) -> C<Kind> {
+        let types = &self.eval.c.types;
+        let work = match types.get(types.peel(ty)) {
+            Type::Set(_) => Work::Set,
+            _ => Work::List,
+        };
+        let out = self.given((out, Kind::Val));
+        self.run(work, vec![out], (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
+    }
+
+    /// Compiles a list comprehension.
+    fn comprehension(
+        &mut self,
+        comp: ast::ListComp<'c>,
+        ids: &[LocalId],
+        ty: TypeId,
+        dst: Reg,
+    ) -> C<Kind> {
+        let at = comp.syntax().span();
+        let (Some(from), Some(value)) = (comp.source(), comp.value()) else {
+            return Err(Refusal::Unsupported);
+        };
+        let types = &self.eval.c.types;
+        let map = matches!(types.get(types.peel(self.meaning(from)?.0)), Type::Map(..));
+        let source = self.source(from)?;
+        let out = self.register(Kind::Val)?;
+        self.emit(
+            Op::Open {
+                dst: out,
+                pairs: false,
+                len: 0,
+            },
+            at,
+        )?;
+        let each = self.each(source, at)?;
+        let kinds = ids.iter().map(|&id| {
+            let ty = self.eval.local_type(self.unit, id);
+            self.kind(ty)
+        });
+        let kinds = kinds.collect::<C<Vec<Kind>>>()?;
+        let given = match *kinds.as_slice() {
+            [key, value] if map => {
+                let (key, value) = self.entry_of(&each, (key, value), at)?;
+                vec![key, value]
+            }
+            [Kind::Int, item] if each.items.is_some() => {
+                let index = self.register(Kind::Int)?;
+                self.emit(Op::Move(index, each.counter), at)?;
+                vec![(index, Kind::Int), (self.item(&each, item, at)?, item)]
+            }
+            [item] if !map => vec![(self.item(&each, item, at)?, item)],
+            _ => return Err(Refusal::Unsupported),
+        };
+        let scope = self.locals.len();
+        let locals = ids.iter().zip(&given);
+        self.locals
+            .extend(locals.map(|(&id, &(reg, kind))| (id, reg, kind)));
+        let skip = match comp.guard() {
+            Some(guard) => self.branch(guard, false)?,
+            None => Vec::new(),
+        };
+        self.push(out, value, at)?;
+        if !skip.is_empty() {
+            self.land(&skip)?;
+        }
+        self.locals.truncate(scope);
+        self.next_item(&each, at)?;
+        self.finish(&each, &given, at)?;
+        self.sequence(out, ty, at, dst)
+    }
+
+    /// Compiles an index or a slice.
+    fn indexed(&mut self, e: ast::IndexExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+        let at = e.syntax().span();
+        let base = self.operand(e.base().ok_or(Refusal::Unsupported)?)?;
+        let mut args = vec![self.given(base)];
+        let work = match (e.slice(), e.index()) {
+            (Some((start, end)), _) => {
+                for bound in [start, end] {
+                    // A bound that is left out keeps the place of the other.
+                    let bound = match bound {
+                        Some(bound) => self.operand(bound)?,
+                        None => (self.register(Kind::Int)?, Kind::Int),
+                    };
+                    args.push(self.given(bound));
+                }
+                let (start, end) = (start.is_some(), end.is_some());
+                Work::Slice { start, end }
+            }
+            (None, Some(key)) => {
+                let key = self.operand(key)?;
+                args.push(self.given(key));
+                Work::Index
+            }
+            (None, None) => return Err(Refusal::Unsupported),
+        };
+        let kind = self.kind(ty)?;
+        self.run(work, args, (dst, kind), at)?;
+        Ok(kind)
+    }
+
+    /// Compiles `++`.
+    fn concat(&mut self, binary: ast::BinaryExpr<'c>, dst: Reg) -> C<Kind> {
+        let (_, _, lhs, rhs) = parts(binary)?;
+        let (a, b) = (self.operand(lhs)?, self.operand(rhs)?);
+        let args = vec![self.given(a), self.given(b)];
+        let at = binary.syntax().span();
+        self.run(Work::Concat, args, (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
     }
 
     /// Compiles the bounds of a call of `range`, and its charges.
@@ -926,7 +1326,7 @@ impl<'c> Compiler<'_, 'c> {
         let checked = self.eval.c;
         let g = match fact.callee {
             Callee::Global(g) => g,
-            Callee::Builtin(b) => return self.builtin(b, &fact.args, at, dst),
+            Callee::Builtin(b) => return self.builtin(b, fact, at, dst),
             _ => return Err(Refusal::Unsupported),
         };
         let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
@@ -1089,7 +1489,9 @@ impl<'c> Compiler<'_, 'c> {
                 let inner = unary.operand().ok_or(Refusal::Unsupported)?;
                 self.nested(e, |c| c.branch(inner, !when))
             }
-            Expr::Binary(binary) if binary.op() != Some(BinaryOp::Coalesce) => {
+            Expr::Binary(binary)
+                if !matches!(binary.op(), Some(BinaryOp::Coalesce | BinaryOp::Concat)) =>
+            {
                 let (op, op_at, lhs, rhs) = parts(binary)?;
                 self.nested(e, |c| match op {
                     BinaryOp::And | BinaryOp::Or => {

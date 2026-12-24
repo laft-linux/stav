@@ -516,6 +516,105 @@ fn options_are_compared_and_replaced() {
     }
 }
 
+/// Holds `body`, an expression of an integer `a`, a list of integers `l`, a
+/// list of strings `t` and a map `m`, to the walk, and fails when a part of it
+/// is walked.
+fn collects(ret: &str, body: &str) {
+    compiles(
+        &format!(
+            "{STRUCTS}{LISTS}fn f(a: Int, l: List<Int>, t: List<Str>, m: Map<Str, Int>) -> {ret} = {body}"
+        ),
+        &[
+            "[0, [], [], {}]",
+            "[1, [3, 1, 2], [\"b\", \"a\"], { \"x\": 1 }]",
+            "[2, [2, 2, 0, 5], [\"\", \"long enough\", \"b\"], { \"y\": 3, \"x\": 0, \"z\": 2 }]",
+        ],
+    );
+}
+
+const LISTS: &str = "\
+fn double(n: Int) -> Int = n * 2
+fn small(n: Int) -> Int where ..9 = n * 4
+fn sizes(rows: List<List<Int>>) -> List<Int> = map(rows, fn(row: List<Int>) = len(row))
+";
+
+#[test]
+fn lists_are_built_as_the_walk_builds_them() {
+    for body in [
+        "[a, 6 / a, a + 1]",
+        "[]",
+        "l ++ [a] ++ l[1..]",
+        "l[a..] ++ l[..a] ++ l[a..a + 1]",
+        "[l[a], l[a - 1], l[0]]",
+        "let x = [a, a], y = x in x ++ y",
+        "map(l, fn(n: Int) = 6 / (n - a))",
+        "map(l, double)",
+        "map(l, small)",
+        "map(range(0, a), fn(n: Int) = n * a)",
+        "map(range(a, 3), double)",
+        "filter(l, fn(n: Int) = n > a)",
+        "filter(range(0, 9), fn(n: Int) = n % 2 == a)",
+        "sizes([l, [a], [], l ++ l])",
+        "map(filter(map(l, double), fn(n: Int) = n > 2), fn(n: Int) = n - a)",
+        "fold(l, [a], fn(all: List<Int>, n: Int) = all ++ [n])",
+        "fold(l, [], fn(all: List<Int>, n: Int) = if n > 1 { all ++ all ++ [n] } else { [] })",
+        "map(l, fn(n: Int) = fold(l, n, fn(x: Int, y: Int) = x + y * n))",
+        "map(t, fn(s: Str) = len(s))",
+        "map([Pair { a = a }, Pair { a = 3, b = 1 / a }], fn(p: Pair) = p.a + p.b)",
+        "sortBy(l, fn(n: Int) = 0 - n)",
+        "sortBy(l, fn(n: Int) = 6 / n)",
+        "[for n in l -> n + a]",
+        "[for i, n in l if i != 1 -> n / i]",
+        "[for n in range(0, a) -> n * a]",
+        "[for k, v in m if v > 0 -> v]",
+        "map([l, [a]], fn(row: List<Int>) = first(row) ?? row[0])",
+        "sort(unique(reverse(l))) ++ flatten([l, l])",
+        "if any(l, fn(n: Int) = n == a) || all(l, fn(n: Int) = n < 3) { l } else { [] }",
+        "if contains(l, a) { l } else { [a] }",
+        "toList(toSet(l)) ++ values(m)",
+    ] {
+        collects("List<Int>", body);
+    }
+}
+
+#[test]
+fn other_collections_are_built_as_the_walk_builds_them() {
+    for (ret, body) in [
+        ("Set<Int>", "[a, 1, 1, 6 / a]"),
+        ("Set<Int>", "[for n in l -> n % 2]"),
+        ("List<Option<Int>>", "[a, none, get(l, a), last(l)]"),
+        ("List<Option<Int>>", "map(l, fn(n: Int) -> Option<Int> = n)"),
+        (
+            "Map<Str, Int>",
+            "mapValues(m, fn(k: Str, v: Int) = v + len(k) / a)",
+        ),
+        (
+            "Map<Str, Int>",
+            "filterMap(m, fn(k: Str, v: Int) = v > a || len(k) == a)",
+        ),
+        (
+            "Map<Str, List<Int>>",
+            "mapValues(m, fn(k: Str, v: Int) = l ++ [v])",
+        ),
+        (
+            "List<Str>",
+            "filter(t, fn(s: Str) = len(s) != a) ++ keys(m)",
+        ),
+        ("List<Str>", "[t[0], t[a][1..], t[1] ++ t[a]]"),
+        (
+            "Bool",
+            "l == [3, 1, 2] || t[a] < t[0] || (get(m, t[0]) ?? 1) == m[t[0]]",
+        ),
+        ("List<Pair>", "map(l, fn(n: Int) = Pair { a = n, b = a })"),
+        (
+            "List<List<Int>>",
+            "map(l, fn(n: Int) = map(range(0, n), fn(k: Int) = k * n))",
+        ),
+    ] {
+        collects(ret, body);
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {

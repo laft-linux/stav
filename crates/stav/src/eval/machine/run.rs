@@ -1,11 +1,12 @@
 //! The loop of the machine, and everything that stops it.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::call::{Through, in_call};
 use super::super::env::Env;
 use super::super::expr::Cx;
-use super::super::val::Val;
+use super::super::val::{Holds, MapVal, Seq, Size, Val};
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
 use super::code::{
     Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
@@ -658,12 +659,34 @@ impl<'c> Eval<'c> {
                             continue;
                         }
                     }
+                    // Loops over numbers go around the slower `shuffle`.
+                    Op::Item {
+                        dst,
+                        kind,
+                        from,
+                        index,
+                    } if kind != Kind::Val => {
+                        let from = machine.vals.get(vals + usize::from(from));
+                        set!(dst, from.and_then(|from| item_cell(from, r!(index), kind)));
+                    }
+                    Op::Push { to, value, kind } if kind != Kind::Val => {
+                        let to = machine.vals.get_mut(vals + usize::from(to));
+                        if to.and_then(|to| push_cell(to, r!(value), kind)).is_none() {
+                            break Exit::Failed;
+                        }
+                    }
                     Op::Nothing(..)
                     | Op::Copy(..)
                     | Op::Take(..)
                     | Op::Box(..)
                     | Op::Unbox(..)
-                    | Op::Field { .. } => {
+                    | Op::Field { .. }
+                    | Op::Open { .. }
+                    | Op::Push { .. }
+                    | Op::PushEntry { .. }
+                    | Op::Length(..)
+                    | Op::Item { .. }
+                    | Op::Entry { .. } => {
                         if shuffle(op, r, &mut machine.vals[vals..]).is_none() {
                             break Exit::Failed;
                         }
@@ -842,10 +865,53 @@ fn copy(value: &Val, vals: &mut [Val], to: usize) {
     }
 }
 
+/// Returns the register contents of the element of a list or set at `index`.
+#[inline(never)]
+fn item_cell(from: &Val, index: i64, kind: Kind) -> Option<i64> {
+    let (Val::List(s) | Val::Set(s)) = from else {
+        return None;
+    };
+    kind.cell(s.items.get(usize::try_from(index).ok()?)?)
+}
+
+/// Returns the elements of a list that [`Op::Open`] started.
+fn open_list(list: &mut Val) -> Option<&mut Vec<Val>> {
+    match list {
+        Val::List(list) => Some(&mut Rc::get_mut(list)?.items),
+        _ => None,
+    }
+}
+
+/// Adds what a register holds to a list that [`Op::Open`] started.
+#[inline(never)]
+fn push_cell(to: &mut Val, cell: i64, kind: Kind) -> Option<()> {
+    let items = open_list(to)?;
+    match kind {
+        Kind::Int => items.push(Val::Int(cell)),
+        kind => items.push(kind.value(cell)),
+    }
+    Some(())
+}
+
 /// Runs an instruction that moves a value to or from the second stack.
 /// Returns `None` for a value that the checker promised otherwise.
 #[inline(never)]
 fn shuffle(op: Op, cells: &mut [i64; WINDOW], vals: &mut [Val]) -> Option<()> {
+    let read = |cells: &[i64; WINDOW], vals: &mut [Val], reg: Reg, kind: Kind| {
+        let reg = usize::from(reg);
+        Some(match kind {
+            Kind::Val => std::mem::replace(vals.get_mut(reg)?, Val::None),
+            kind => kind.value(cells[reg]),
+        })
+    };
+    let write = |cells: &mut [i64; WINDOW], vals: &mut [Val], dst: Reg, kind: Kind, value: &Val| {
+        let dst = usize::from(dst);
+        match kind {
+            Kind::Val => *vals.get_mut(dst)? = value.clone(),
+            kind => cells[dst] = kind.cell(value)?,
+        }
+        Some(())
+    };
     let take = |vals: &mut [Val], reg: Reg| {
         let value = vals.get_mut(usize::from(reg))?;
         Some(std::mem::replace(value, Val::None))
@@ -877,10 +943,96 @@ fn shuffle(op: Op, cells: &mut [i64; WINDOW], vals: &mut [Val]) -> Option<()> {
             Val::None if optional => (dst, Val::None),
             _ => return None,
         },
+        Op::Open { dst, pairs, len } => (dst, open(pairs, len as usize)),
+        Op::Push { to, value, kind } => {
+            let value = read(cells, vals, value, kind)?;
+            open_list(vals.get_mut(usize::from(to))?)?.push(value);
+            return Some(());
+        }
+        Op::PushEntry {
+            to,
+            key,
+            key_kind,
+            value,
+            value_kind,
+        } => {
+            let key = read(cells, vals, key, key_kind)?;
+            let value = read(cells, vals, value, value_kind)?;
+            let Val::Map(map) = vals.get_mut(usize::from(to))? else {
+                return None;
+            };
+            Rc::get_mut(map)?.entries.push((key, value));
+            return Some(());
+        }
+        Op::Length(dst, a) => {
+            let len = match vals.get(usize::from(a))? {
+                Val::List(s) | Val::Set(s) => s.items.len(),
+                Val::Map(m) => m.entries.len(),
+                _ => return None,
+            };
+            cells[usize::from(dst)] = i64::try_from(len).ok()?;
+            return Some(());
+        }
+        Op::Item {
+            dst,
+            kind,
+            from,
+            index,
+        } => {
+            let index = usize::try_from(cells[usize::from(index)]).ok()?;
+            let (Val::List(s) | Val::Set(s)) = vals.get(usize::from(from))? else {
+                return None;
+            };
+            let item = s.items.get(index)?;
+            if kind != Kind::Val {
+                cells[usize::from(dst)] = kind.cell(item)?;
+                return Some(());
+            }
+            (dst, item.clone())
+        }
+        Op::Entry {
+            key,
+            key_kind,
+            value,
+            value_kind,
+            from,
+            index,
+        } => {
+            let index = usize::try_from(cells[usize::from(index)]).ok()?;
+            let Val::Map(map) = vals.get(usize::from(from))? else {
+                return None;
+            };
+            // The clone keeps the map while its entry is written beside it.
+            let map = Rc::clone(map);
+            let (k, v) = map.entries.get(index)?;
+            write(cells, vals, key, key_kind, k)?;
+            write(cells, vals, value, value_kind, v)?;
+            return Some(());
+        }
         _ => return None,
     };
     *vals.get_mut(usize::from(dst))? = value;
     Some(())
+}
+
+/// Starts a collection with room for `len` parts. What it takes of the limits
+/// is counted when it is complete.
+fn open(pairs: bool, len: usize) -> Val {
+    let (depth, size, holds) = (0, Size::scalar(0), Holds::Known);
+    match pairs {
+        true => Val::Map(Rc::new(MapVal {
+            entries: Vec::with_capacity(len),
+            depth,
+            size,
+            holds,
+        })),
+        false => Val::List(Rc::new(Seq {
+            items: Vec::with_capacity(len),
+            depth,
+            size,
+            holds,
+        })),
+    }
 }
 
 fn source(code: &Code, span: Span) -> SourceSpan {

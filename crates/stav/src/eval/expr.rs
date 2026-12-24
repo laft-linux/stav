@@ -705,14 +705,19 @@ impl<'c> Eval<'c> {
                 Some(e) => Some(self.expr(cx, e)?),
                 None => None,
             };
-            return self.sliced(cx, base, [start, end], at);
+            return self.sliced(base, [start, end], at);
         }
         let Some(key) = index.index() else {
             return Err(self.bug(cx.file, at.span, "an index is incomplete"));
         };
         let key = self.expr(cx, key)?;
-        self.charge_texts([&key], at)?;
-        match (&base, &key) {
+        self.indexed(&base, &key, at)
+    }
+
+    /// Returns the element of `base` at `key`.
+    pub(super) fn indexed(&mut self, base: &Val, key: &Val, at: SourceSpan) -> R<Val> {
+        self.charge_texts([key], at)?;
+        match (base, key) {
             (Val::Unknown, _) | (_, Val::Unknown) => Ok(Val::Unknown),
             (Val::List(list), Val::Int(i)) => usize::try_from(*i)
                 .ok()
@@ -736,19 +741,13 @@ impl<'c> Eval<'c> {
                 )
                 .with_help("use `get(map, key)` for an `Option`")
             }),
-            _ => Err(self.bug(cx.file, at.span, "an index has the wrong types")),
+            _ => Err(self.bug(at.file, at.span, "an index has the wrong types")),
         }
     }
 
     /// Evaluates a slice of a list, string or byte sequence. A bound left out is the
     /// start or the end of the collection.
-    fn sliced(
-        &mut self,
-        cx: &Cx<'_>,
-        base: Val,
-        bounds: [Option<Val>; 2],
-        at: SourceSpan,
-    ) -> R<Val> {
+    pub(super) fn sliced(&mut self, base: Val, bounds: [Option<Val>; 2], at: SourceSpan) -> R<Val> {
         if [Some(&base), bounds[0].as_ref(), bounds[1].as_ref()]
             .into_iter()
             .flatten()
@@ -766,7 +765,7 @@ impl<'c> Eval<'c> {
         let start = start.unwrap_or(Val::Int(0));
         let end = end.unwrap_or(Val::Int(len));
         let (Val::Int(start), Val::Int(end)) = (&start, &end) else {
-            return Err(self.bug(cx.file, at.span, "a slice has the wrong bounds"));
+            return Err(self.bug(at.file, at.span, "a slice has the wrong bounds"));
         };
         let out_of_range = || {
             self.stop(
@@ -794,7 +793,7 @@ impl<'c> Eval<'c> {
                 let text: String = s.chars().skip(start).take(end - start).collect();
                 self.new_str(text, at)
             }
-            _ => Err(self.bug(cx.file, at.span, "a slice has the wrong base")),
+            _ => Err(self.bug(at.file, at.span, "a slice has the wrong base")),
         }
     }
 
@@ -996,32 +995,37 @@ impl<'c> Eval<'c> {
             BinaryOp::LtEq => Ok(Val::Bool(a.order(&b).is_le())),
             BinaryOp::Gt => Ok(Val::Bool(a.order(&b).is_gt())),
             BinaryOp::GtEq => Ok(Val::Bool(a.order(&b).is_ge())),
-            BinaryOp::Concat => match (&a, &b) {
-                (Val::Bytes(x), Val::Bytes(y)) => {
-                    let len = x
-                        .len()
-                        .checked_add(y.len())
-                        .ok_or_else(|| self.size_limit(at))?;
-                    let mut bytes = self.byte_buffer(len, at)?;
-                    bytes.extend_from_slice(x);
-                    bytes.extend_from_slice(y);
-                    Ok(Val::Bytes(Rc::new(bytes)))
-                }
-                (Val::Str(x), Val::Str(y)) => {
-                    self.reserve_str(x.len().saturating_add(y.len()), at)?;
-                    self.new_str(format!("{x}{y}"), at)
-                }
-                (Val::List(x), Val::List(y)) => {
-                    let len = x.items.len().saturating_add(y.items.len());
-                    self.reserve(u64::try_from(len).unwrap_or(u64::MAX), at)?;
-                    let mut items = Vec::with_capacity(len);
-                    items.extend(x.items.iter().cloned());
-                    items.extend(y.items.iter().cloned());
-                    self.new_list(items, at)
-                }
-                _ => Err(self.bug(cx.file, op_at.span, "`++` has the wrong operands")),
-            },
+            BinaryOp::Concat => self.concat(&a, &b, at),
             _ => self.arithmetic(op, &a, &b, op_at, binary.syntax().edition()),
+        }
+    }
+
+    /// Applies `++` at the place of the whole expression.
+    pub(super) fn concat(&mut self, a: &Val, b: &Val, at: SourceSpan) -> R<Val> {
+        match (a, b) {
+            (Val::Bytes(x), Val::Bytes(y)) => {
+                let len = x
+                    .len()
+                    .checked_add(y.len())
+                    .ok_or_else(|| self.size_limit(at))?;
+                let mut bytes = self.byte_buffer(len, at)?;
+                bytes.extend_from_slice(x);
+                bytes.extend_from_slice(y);
+                Ok(Val::Bytes(Rc::new(bytes)))
+            }
+            (Val::Str(x), Val::Str(y)) => {
+                self.reserve_str(x.len().saturating_add(y.len()), at)?;
+                self.new_str(format!("{x}{y}"), at)
+            }
+            (Val::List(x), Val::List(y)) => {
+                let len = x.items.len().saturating_add(y.items.len());
+                self.reserve(u64::try_from(len).unwrap_or(u64::MAX), at)?;
+                let mut items = Vec::with_capacity(len);
+                items.extend(x.items.iter().cloned());
+                items.extend(y.items.iter().cloned());
+                self.new_list(items, at)
+            }
+            _ => Err(self.bug(at.file, at.span, "`++` has the wrong operands")),
         }
     }
 

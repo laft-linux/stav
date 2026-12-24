@@ -39,6 +39,38 @@ impl<'c> Eval<'c> {
             return result;
         }
         match b {
+            Builtin::Map
+            | Builtin::Filter
+            | Builtin::Any
+            | Builtin::All
+            | Builtin::Fold
+            | Builtin::MapValues
+            | Builtin::FilterMap
+            | Builtin::SortBy => {
+                let through = Through {
+                    ty: match args.last() {
+                        Some(Some(node)) => self.static_type(cx.unit, *node),
+                        _ => TypeId::ERROR,
+                    },
+                    place: (cx.unit, cx.file),
+                    args: &[],
+                };
+                self.higher_order(b, values, through, at)
+            }
+            _ => self.applied(b, values, &spans, ret, at),
+        }
+    }
+
+    /// Applies a built-in function that calls no function value.
+    pub(super) fn applied(
+        &mut self,
+        b: Builtin,
+        values: Vec<Val>,
+        spans: &[SourceSpan],
+        ret: TypeId,
+        at: SourceSpan,
+    ) -> R<Val> {
+        match b {
             Builtin::DecodeUtf8 => {
                 let (Some(Val::Bytes(bytes)), Some(sum)) =
                     (values.first(), self.c.types.as_sum(ret))
@@ -58,35 +90,17 @@ impl<'c> Eval<'c> {
                 };
                 self.text_variant(sum, index, text, at)
             }
-            Builtin::Map
-            | Builtin::Filter
-            | Builtin::Any
-            | Builtin::All
-            | Builtin::Fold
-            | Builtin::MapValues
-            | Builtin::FilterMap
-            | Builtin::SortBy => {
-                let through = Through {
-                    ty: match args.last() {
-                        Some(Some(node)) => self.static_type(cx.unit, *node),
-                        _ => TypeId::ERROR,
-                    },
-                    place: (cx.unit, cx.file),
-                    args: &[],
-                };
-                self.higher_order(b, values, through, at)
-            }
             Builtin::ParseJson | Builtin::ParseToml => {
                 let Type::Sum(result) = self.c.types.get(self.c.types.peel(ret)).clone() else {
-                    return Err(self.bug(cx.file, at.span, "a parse does not give a `Result`"));
+                    return Err(self.bug(at.file, at.span, "a parse does not give a `Result`"));
                 };
                 let Some((parsed, _)) = self.c.types.result_parts(ret) else {
-                    return Err(self.bug(cx.file, at.span, "a parse has no type to give"));
+                    return Err(self.bug(at.file, at.span, "a parse has no type to give"));
                 };
                 let parsed = self.c.types.resolve(parsed);
                 self.parse(b, values, result, parsed, at)
             }
-            _ => self.first_order(b, values, &spans, at),
+            _ => self.first_order(b, values, spans, at),
         }
     }
 
@@ -174,9 +188,7 @@ impl<'c> Eval<'c> {
                     }
                     keyed.push((key, item.clone()));
                 }
-                self.charge_texts(keyed.iter().map(|(key, _)| key), at)?;
-                self.sort_by(&mut keyed, at, |(a, _), (b, _)| a.order(b))?;
-                self.new_list(keyed.into_iter().map(|(_, item)| item).collect(), at)
+                self.sorted(keyed, at)
             }
             _ => {
                 let (Val::List(list), Val::Fn(f)) = (&a, &b0) else {
@@ -205,7 +217,14 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Applies a built-in function that calls no function value.
+    /// Returns the list of the values in `keyed`, in the order of their keys.
+    pub(super) fn sorted(&mut self, mut keyed: Vec<(Val, Val)>, at: SourceSpan) -> R<Val> {
+        self.charge_texts(keyed.iter().map(|(key, _)| key), at)?;
+        self.sort_by(&mut keyed, at, |(a, _), (b, _)| a.order(b))?;
+        self.new_list(keyed.into_iter().map(|(_, item)| item).collect(), at)
+    }
+
+    /// Applies a built-in function whose result is no `Result`.
     fn first_order(
         &mut self,
         b: Builtin,
@@ -495,9 +514,12 @@ impl<'c> Eval<'c> {
                 let len = u64::try_from(i128::from(end) - i128::from(start)).unwrap_or(u64::MAX);
                 self.reserve(len, at)?;
                 let mut items = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-                for (i, value) in (start..end).enumerate() {
-                    self.loop_check(i, at)?;
-                    items.push(Val::Int(value));
+                let mut next = start;
+                while next < end {
+                    self.check_cancelled(at)?;
+                    let stop = next.saturating_add(4096).min(end);
+                    items.extend((next..stop).map(Val::Int));
+                    next = stop;
                 }
                 self.new_list(items, at)
             }
@@ -585,7 +607,7 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn wrong(&self, at: SourceSpan) -> super::Stop {
+    pub(super) fn wrong(&self, at: SourceSpan) -> super::Stop {
         self.bug(
             at.file,
             at.span,

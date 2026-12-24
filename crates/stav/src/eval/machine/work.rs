@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use super::super::call::Field;
-use super::super::val::{Holds, Size, StructVal, Val};
+use super::super::val::{Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
 use super::code::{Kind, Operand, Work};
@@ -99,6 +99,50 @@ impl<'c> Eval<'c> {
                 };
                 self.updated(&base, id, fields.iter().copied().zip(args), at)
             }
+            Work::List => match args.into_iter().next() {
+                Some(Val::List(list)) => self.finish_list(list, at),
+                _ => Err(self.wrong(at)),
+            },
+            Work::Set => {
+                let mut list = self.built(args, at)?;
+                self.new_set(std::mem::take(&mut list.items), at)
+            }
+            Work::Map | Work::SortBy => {
+                let Some(Val::Map(map)) = args.into_iter().next() else {
+                    return Err(self.wrong(at));
+                };
+                let mut map = Rc::try_unwrap(map).map_err(|_| self.wrong(at))?;
+                let mut entries = std::mem::take(&mut map.entries);
+                if matches!(work, Work::SortBy) {
+                    return self.sorted(entries, at);
+                }
+                entries.shrink_to_fit();
+                self.new_map(entries, at)
+            }
+            Work::Index => {
+                let [base, key] = self.two(&args, at)?;
+                self.indexed(base, key, at)
+            }
+            Work::Slice { start, end } => {
+                let mut args = args.into_iter();
+                let base = args.next().ok_or_else(|| self.wrong(at))?;
+                let start = args.next().filter(|_| start);
+                let end = args.next().filter(|_| end);
+                self.sliced(base, [start, end], at)
+            }
+            Work::Concat => {
+                let [a, b] = self.two(&args, at)?;
+                self.concat(a, b, at)
+            }
+            Work::Builtin {
+                builtin,
+                ret,
+                ref spans,
+            } => {
+                let spans = spans.iter().map(|&span| SourceSpan { span, ..at });
+                let spans: Vec<SourceSpan> = spans.collect();
+                self.applied(builtin, args, &spans, ret, at)
+            }
             Work::Equal => {
                 let [a, b] = self.two(&args, at)?;
                 Ok(Val::Bool(self.equals(a, b, at)?))
@@ -122,6 +166,14 @@ impl<'c> Eval<'c> {
                 let value = args.into_iter().next().unwrap_or(Val::None);
                 self.returned(value, declared, (body, ret), at)
             }
+        }
+    }
+
+    /// Returns the list that a loop built.
+    fn built(&self, args: Vec<Val>, at: SourceSpan) -> R<Seq> {
+        match args.into_iter().next() {
+            Some(Val::List(list)) => Rc::try_unwrap(list).map_err(|_| self.wrong(at)),
+            _ => Err(self.wrong(at)),
         }
     }
 
