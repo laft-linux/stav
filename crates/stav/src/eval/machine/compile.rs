@@ -6,13 +6,17 @@
 //! compiler trusts a fact only as far as the instructions need no more: what
 //! it does not expect, it refuses, and the walk runs the unit.
 
+use std::borrow::Cow;
+
 use super::super::Eval;
 use super::super::env::{Env, Slot, lookup};
 use super::super::expr::Cx;
 use super::code::{
     BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Like, Made, NO_BLOCK,
-    Op, Operand, Refined, Reg, Role, Site, Slice, Test, Unfinished, WINDOW, Work, float_cell,
+    Op, Open, Operand, PASSAGE, Refined, Reg, Register, Role, Site, Slice, Test, WINDOW, Work,
+    float_cell,
 };
+use super::far::Far;
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, Pattern, StrPart, UnaryOp};
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
@@ -60,6 +64,15 @@ fn kind(types: &Types, ty: TypeId) -> Option<Kind> {
     }
 }
 
+/// How much is open of what the machine keeps beside the registers.
+#[derive(Clone, Copy, Default)]
+struct Unfinished {
+    texts: u32,
+    maps: u32,
+    hosted: u32,
+    envs: u32,
+}
+
 /// The first registers of the two stacks that hold nothing.
 #[derive(Clone, Copy)]
 struct Next {
@@ -73,9 +86,9 @@ type Jumps = Vec<usize>;
 /// What a loop runs over.
 enum Source {
     /// The numbers between two registers.
-    Range(Reg, Reg),
+    Range(Register, Register),
     /// The collection in a register of the second stack.
-    Items(Reg),
+    Items(Register),
 }
 
 /// The callback of a loop.
@@ -84,7 +97,7 @@ enum Called<'c> {
     /// It runs without a value for the function.
     InPlace(Expr<'c>),
     /// The function is in a register, from an expression of this type.
-    Value(Reg, TypeId),
+    Value(Register, TypeId),
 }
 
 /// Returns the work that gives the value of a name.
@@ -103,10 +116,10 @@ fn meant(meaning: &Meaning) -> C<Work> {
 /// A loop that is being compiled.
 struct Each {
     /// The next number or index.
-    counter: Reg,
-    end: Reg,
+    counter: Register,
+    end: Register,
     /// The collection, unless the loop runs over a `range`.
-    items: Option<Reg>,
+    items: Option<Register>,
     /// The first instruction that runs for each item.
     body: u32,
     /// The jumps out of the loop.
@@ -116,7 +129,7 @@ struct Each {
 /// Where a `try` in a callback that runs in place goes with its value.
 struct Around {
     /// The result of the callback.
-    dst: (Reg, Kind),
+    dst: (Register, Kind),
     /// The registers that the body does not write.
     vals: usize,
     /// What is open around the body.
@@ -130,8 +143,10 @@ struct Compiler<'e, 'c> {
     unit: UnitId,
     code: &'e mut Code,
     /// The locals in scope, innermost last.
-    locals: Vec<(LocalId, Reg, Kind)>,
-    /// The locals that are evaluated for each read.
+    locals: Vec<(LocalId, Register, Kind)>,
+    /// Whether a local has the register of the second stack at an index.
+    named: Vec<bool>,
+    /// The locals that are evaluated for each read, in order.
     late: Vec<LocalId>,
     next: Next,
     /// The nesting of the expression being compiled.
@@ -141,7 +156,7 @@ struct Compiler<'e, 'c> {
     /// The callbacks around the expression, innermost last.
     around: Vec<Around>,
     /// How a `try` outside them leaves the unit.
-    leave: fn(Reg) -> Op,
+    leave: fn(Register) -> Op<Register>,
     unfinished: Unfinished,
     /// The index of the `Charge` of the open block.
     open: Option<usize>,
@@ -177,7 +192,7 @@ fn compile_as<'c>(
     };
     let result = kind(&eval.c.types, ty).ok_or(Refusal::Unsupported)?;
     let leave = match inputs {
-        Inputs::Function(sig) if eval.is_refined(sig.ret) => Op::ReturnRefined,
+        Inputs::Function(sig) if eval.is_refined(sig.ret) => |a| Op::ReturnRefined(a, Kind::Val),
         Inputs::Function(_) => Op::ReturnVal,
         Inputs::Free => Op::Leave,
     };
@@ -188,6 +203,7 @@ fn compile_as<'c>(
         unit: cx.unit,
         code,
         locals: Vec::new(),
+        named: Vec::new(),
         late: Vec::new(),
         next: Next { cells: 0, vals: 0 },
         depth: 0,
@@ -207,7 +223,9 @@ fn compile_as<'c>(
     let (reg, _) = compiler.operand_as(e, result)?;
     compiler.forget(Unfinished::default(), e.syntax().span())?;
     let end = match inputs {
-        Inputs::Function(sig) if compiler.eval.is_refined(sig.ret) => Op::ReturnRefined(reg),
+        Inputs::Function(sig) if compiler.eval.is_refined(sig.ret) => {
+            Op::ReturnRefined(reg, result)
+        }
         _ if result == Kind::Val => Op::ReturnVal(reg),
         _ => Op::Return(reg),
     };
@@ -236,9 +254,32 @@ impl<'c> Compiler<'_, 'c> {
             let kind = self.kind(ty)?;
             let reg = self.register(kind)?;
             self.code.inputs.push((id, kind));
-            self.locals.push((id, reg, kind));
+            self.name(id, reg, kind);
         }
         Ok(())
+    }
+
+    /// Brings a local into scope.
+    fn name(&mut self, id: LocalId, reg: Register, kind: Kind) {
+        self.locals.push((id, reg, kind));
+        if kind == Kind::Val {
+            let reg = reg as usize;
+            if self.named.len() <= reg {
+                self.named.resize(reg + 1, false);
+            }
+            self.named[reg] = true;
+        }
+    }
+
+    /// Ends the locals after the first `scope`, and returns them.
+    fn unname(&mut self, scope: usize) -> Vec<(LocalId, Register, Kind)> {
+        let ended = self.locals.split_off(scope);
+        for &(_, reg, kind) in &ended {
+            if kind == Kind::Val {
+                self.named[reg as usize] = false;
+            }
+        }
+        ended
     }
 
     /// Adds the locals after the first `scope` to the environment, when the
@@ -249,8 +290,7 @@ impl<'c> Compiler<'_, 'c> {
         }
         for index in scope..self.locals.len() {
             let (id, reg, kind) = self.locals[index];
-            let open = &mut self.unfinished.envs;
-            *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
+            self.unfinished.envs += 1;
             self.emit(Op::Bind(reg, kind, id.0), at)?;
         }
         Ok(())
@@ -259,20 +299,21 @@ impl<'c> Compiler<'_, 'c> {
     /// Forgets what is open beyond `kept`.
     fn forget(&mut self, kept: Unfinished, at: Span) -> C<()> {
         let now = self.unfinished;
-        let open = Unfinished {
-            texts: now.texts - kept.texts,
-            maps: now.maps - kept.maps,
-            hosted: now.hosted - kept.hosted,
-            envs: now.envs - kept.envs,
-        };
-        match open == Unfinished::default() {
-            true => Ok(()),
-            false => self.emit(Op::Forget(open), at),
+        for (what, open) in [
+            (Open::Texts, now.texts - kept.texts),
+            (Open::Maps, now.maps - kept.maps),
+            (Open::Hosted, now.hosted - kept.hosted),
+            (Open::Envs, now.envs - kept.envs),
+        ] {
+            if open != 0 {
+                self.add(Op::Forget(what, open), at)?;
+            }
         }
+        Ok(())
     }
 
     /// Ends the environments that were added after there were `kept`.
-    fn unbind(&mut self, kept: u8, at: Span) -> C<()> {
+    fn unbind(&mut self, kept: u32, at: Span) -> C<()> {
         let envs = kept;
         let kept = Unfinished {
             envs,
@@ -335,9 +376,7 @@ impl<'c> Compiler<'_, 'c> {
         let (ty, meaning) = self.meaning(e)?;
         match (e, meaning) {
             (Expr::Paren(paren), _) => self.kind_of(paren.expr().ok_or(Refusal::Unsupported)?),
-            (Expr::Name(_), Meaning::Local(id)) if !self.late.contains(id) => {
-                Ok(self.local(*id)?.1)
-            }
+            (Expr::Name(_), Meaning::Local(id)) if !self.is_late(*id) => Ok(self.local(*id)?.1),
             (Expr::Call(_), Meaning::Call(fact)) => self.kind(fact.ret),
             (Expr::Literal(literal), _) => Ok(match literal.kind() {
                 Some(LiteralKind::Int) if self.kind(ty)? != Kind::Float => Kind::Int,
@@ -350,18 +389,17 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Takes the next register of the stack for `kind`.
-    fn register(&mut self, kind: Kind) -> C<Reg> {
-        let next = match kind {
-            Kind::Val => &mut self.next.vals,
-            _ => &mut self.next.cells,
+    fn register(&mut self, kind: Kind) -> C<Register> {
+        let (next, most) = match kind {
+            Kind::Val => (&mut self.next.vals, &mut self.code.vals),
+            _ => (&mut self.next.cells, &mut self.code.cells),
         };
-        // The last one stays free, so that the next one always fits a window.
-        if *next + 1 >= WINDOW {
-            return Err(Refusal::Unsupported);
+        if *next == PASSAGE {
+            *next = WINDOW;
         }
-        let reg = Reg::try_from(*next).map_err(|_| Refusal::Unsupported)?;
+        let reg = index(*next)?;
         *next += 1;
-        self.code.vals = self.code.vals.max(self.next.vals);
+        *most = (*most).max(*next);
         Ok(reg)
     }
 
@@ -380,7 +418,7 @@ impl<'c> Compiler<'_, 'c> {
                 len: 0,
                 label,
             });
-            self.emit(Op::Charge { steps: 0, depth: 0 }, at)?;
+            self.add(Op::Charge { steps: 0, depth: 0 }, at)?;
         }
         if let Some(block) = self.code.blocks.last_mut() {
             block.len += 1;
@@ -405,7 +443,36 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
-    fn emit(&mut self, op: Op, at: Span) -> C<()> {
+    /// Adds an instruction, with those that move the registers past the window
+    /// that it uses.
+    fn emit(&mut self, op: Op<Register>, at: Span) -> C<()> {
+        let mut far = Vec::new();
+        let op = op.near(&mut far);
+        if far.is_empty() {
+            return self.add(op, at);
+        }
+        self.add_far(op, &far, at)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_far(&mut self, op: Op, far: &[Far], at: Span) -> C<()> {
+        for op in far.iter().filter_map(Far::before) {
+            self.add(op, at)?;
+        }
+        self.add(op, at)?;
+        // The value of a jump stays in the passage until the next one comes.
+        let jumps = matches!(
+            op,
+            Op::JumpNone { .. } | Op::JumpNotVariant { .. } | Op::JumpUnlike { .. }
+        );
+        for op in far.iter().filter_map(Far::after).filter(|_| !jumps) {
+            self.add(op, at)?;
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, op: Op, at: Span) -> C<()> {
         let (block, before) = match (self.open, self.code.blocks.last()) {
             (Some(_), Some(block)) => (index(self.code.blocks.len())? - 1, block.len),
             _ => (NO_BLOCK, 0),
@@ -422,7 +489,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Emits a jump whose place is not known yet, which ends the block.
-    fn jump(&mut self, op: Op, at: Span) -> C<Jumps> {
+    fn jump(&mut self, op: Op<Register>, at: Span) -> C<Jumps> {
         self.emit(op, at)?;
         self.close();
         Ok(vec![self.code.ops.len() - 1])
@@ -470,21 +537,27 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
+    /// Returns whether a local is evaluated for each read.
+    fn is_late(&self, id: LocalId) -> bool {
+        self.late.binary_search(&id).is_ok()
+    }
+
     /// Returns the register of a local of the unit.
-    fn local(&self, id: LocalId) -> C<(Reg, Kind)> {
-        self.locals
-            .iter()
-            .rev()
-            .find(|(local, ..)| *local == id)
+    fn local(&self, id: LocalId) -> C<(Register, Kind)> {
+        // The checker numbers the locals of an outer scope first.
+        let found = self.locals.binary_search_by_key(&id, |local| local.0).ok();
+        let found = found.or_else(|| self.locals.iter().rposition(|local| local.0 == id));
+        let local = found.and_then(|index| self.locals.get(index));
+        local
             .map(|&(_, reg, kind)| (reg, kind))
             .ok_or(Refusal::Unsupported)
     }
 
     /// Compiles `e` and returns the register that holds its value: the one of
     /// the local that it names, or a new one.
-    fn operand(&mut self, e: Expr<'c>) -> C<(Reg, Kind)> {
+    fn operand(&mut self, e: Expr<'c>) -> C<(Register, Kind)> {
         match (e, self.meaning(e)?.1) {
-            (Expr::Name(_), Meaning::Local(id)) if !self.late.contains(id) => {
+            (Expr::Name(_), Meaning::Local(id)) if !self.is_late(*id) => {
                 let id = *id;
                 self.nested(e, |c| c.local(id))
             }
@@ -502,7 +575,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles `e` like [`Compiler::operand`], into a register for `want`.
-    fn operand_as(&mut self, e: Expr<'c>, want: Kind) -> C<(Reg, Kind)> {
+    fn operand_as(&mut self, e: Expr<'c>, want: Kind) -> C<(Register, Kind)> {
         if self.kind_of(e)? == want {
             return self.operand(e);
         }
@@ -513,7 +586,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles `e` like [`Compiler::into`], into a register for `want`. A
     /// number is also a value of an `Option` and of a type parameter.
-    fn fill(&mut self, e: Expr<'c>, want: Kind, dst: Reg) -> C<()> {
+    fn fill(&mut self, e: Expr<'c>, want: Kind, dst: Register) -> C<()> {
         let found = self.kind_of(e)?;
         if found == want {
             self.into(e, dst)?;
@@ -528,7 +601,13 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Copies a register to one of another kind.
-    fn convert(&mut self, (reg, found): (Reg, Kind), want: Kind, dst: Reg, at: Span) -> C<()> {
+    fn convert(
+        &mut self,
+        (reg, found): (Register, Kind),
+        want: Kind,
+        dst: Register,
+        at: Span,
+    ) -> C<()> {
         let op = match (found, want) {
             (Kind::Val, Kind::Val) => Op::Take(dst, reg),
             (found, want) if found == want => Op::Move(dst, reg),
@@ -541,25 +620,28 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Returns a register as an operand of [`Op::Run`]. A register that no
     /// local has is read once.
-    fn given(&self, (reg, kind): (Reg, Kind)) -> Operand {
-        let local = |local: &(LocalId, Reg, Kind)| local.1 == reg && local.2 == Kind::Val;
+    fn given(&self, (reg, kind): (Register, Kind)) -> Operand {
+        let named = || self.named.get(reg as usize) == Some(&true);
         Operand {
             reg,
             kind,
-            last: kind == Kind::Val && !self.locals.iter().any(local),
+            last: kind == Kind::Val && !named(),
         }
     }
 
     /// Emits work that the functions of the walk do, and ends the block,
     /// because it charges on its own.
-    fn run(&mut self, work: Work, args: &[Operand], dst: (Reg, Kind), at: Span) -> C<()> {
+    fn run(&mut self, work: Work, args: &[Operand], dst: (Register, Kind), at: Span) -> C<()> {
         let start = index(self.code.operands.len())?;
         self.code.operands.extend_from_slice(args);
         let end = index(self.code.operands.len())?;
         let args = Slice { start, end };
         self.code.sites.push(Site { work, args });
         let site = index(self.code.sites.len())? - 1;
-        self.emit(Op::Run(dst.0, dst.1, site), at)?;
+        match Reg::try_from(dst.0) {
+            Ok(reg) => self.add(Op::Run(reg, dst.1, site), at)?,
+            Err(_) => self.emit(Op::Run(dst.0, dst.1, site), at)?,
+        }
         self.close();
         Ok(())
     }
@@ -568,7 +650,7 @@ impl<'c> Compiler<'_, 'c> {
     ///
     /// Each path through the code writes `dst` with its last instruction, so
     /// `dst` can be a register that `e` reads.
-    fn into(&mut self, e: Expr<'c>, dst: Reg) -> C<Kind> {
+    fn into(&mut self, e: Expr<'c>, dst: Register) -> C<Kind> {
         let (ty, meaning) = self.meaning(e)?;
         let next = self.next;
         let found = match e {
@@ -581,9 +663,7 @@ impl<'c> Compiler<'_, 'c> {
                     let inner = paren.expr().ok_or(Refusal::Unsupported)?;
                     self.nested(e, |c| c.into(inner, dst))
                 }
-                (_, Meaning::Local(id)) if self.late.contains(id) => {
-                    self.named(e, meaning, ty, dst)
-                }
+                (_, Meaning::Local(id)) if self.is_late(*id) => self.named(e, meaning, ty, dst),
                 (_, Meaning::Local(id)) => self.nested(e, |c| {
                     let (reg, kind) = c.local(*id)?;
                     let op = match kind {
@@ -721,7 +801,7 @@ impl<'c> Compiler<'_, 'c> {
         Ok(found)
     }
 
-    fn literal(&mut self, literal: ast::Literal<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn literal(&mut self, literal: ast::Literal<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let at = literal.syntax().span();
         let text = literal.token().map_or("", |t| t.text());
         let kind = kind(&self.eval.c.types, ty);
@@ -764,7 +844,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles a name of a variant without payload, of a function, of a field
     /// of `self` or of a local that is evaluated for each read.
-    fn named(&mut self, e: Expr<'c>, meaning: &Meaning, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn named(&mut self, e: Expr<'c>, meaning: &Meaning, ty: TypeId, dst: Register) -> C<Kind> {
         let work = meant(meaning)?;
         let (kind, at) = (self.kind(ty)?, e.syntax().span());
         self.nested(e, |c| c.run(work, &[], (dst, kind), at))?;
@@ -772,13 +852,13 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a name whose text is the value.
-    fn word(&mut self, text: &str, made: Made, e: Expr<'c>, dst: Reg) -> C<Kind> {
+    fn word(&mut self, text: &str, made: Made, e: Expr<'c>, dst: Register) -> C<Kind> {
         let (work, at) = (self.word_of(text, made)?, e.syntax().span());
         self.run(work, &[], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
-    fn load(&mut self, dst: Reg, cell: i64, at: Span) -> C<()> {
+    fn load(&mut self, dst: Register, cell: i64, at: Span) -> C<()> {
         let op = match i32::try_from(cell) {
             Ok(small) => Op::Load(dst, small),
             Err(_) => {
@@ -795,7 +875,7 @@ impl<'c> Compiler<'_, 'c> {
         e: Expr<'c>,
         (field, optional): (usize, bool),
         ty: TypeId,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let Expr::Field(access) = e else {
             return Err(Refusal::Unsupported);
@@ -805,18 +885,46 @@ impl<'c> Compiler<'_, 'c> {
         if found != Kind::Val || (optional && kind != Kind::Val) {
             return Err(Refusal::Unsupported);
         }
+        self.member((dst, kind), base, (field, optional), e.syntax().span())?;
+        if self.given((base, found)).last {
+            self.emit(Op::Nothing(base), e.syntax().span())?;
+        }
+        Ok(kind)
+    }
+
+    /// Reads the part of a struct at an index.
+    fn member(
+        &mut self,
+        (dst, kind): (Register, Kind),
+        base: Register,
+        (field, optional): (usize, bool),
+        at: Span,
+    ) -> C<()> {
+        let Ok(index) = u16::try_from(field) else {
+            return self.far_member((dst, kind), base, (field, optional), at);
+        };
         let op = Op::Field {
             dst,
             base,
             kind,
             optional,
-            index: u16::try_from(field).map_err(|_| Refusal::Unsupported)?,
+            index,
         };
-        self.emit(op, e.syntax().span())?;
-        if self.given((base, found)).last {
-            self.emit(Op::Nothing(base), e.syntax().span())?;
-        }
-        Ok(kind)
+        self.emit(op, at)
+    }
+
+    /// Reads the part of a struct or a variant at an index that no instruction
+    /// has room for.
+    fn far_member(
+        &mut self,
+        dst: (Register, Kind),
+        reg: Register,
+        (index, optional): (usize, bool),
+        at: Span,
+    ) -> C<()> {
+        let (kind, last) = (Kind::Val, false);
+        let work = Work::Member { index, optional };
+        self.run(work, &[Operand { reg, kind, last }], dst, at)
     }
 
     /// Compiles the values that a literal or a record update of the struct
@@ -830,10 +938,11 @@ impl<'c> Compiler<'_, 'c> {
         let checked = self.eval.c;
         let (mut fields, mut values) = (Vec::new(), Vec::new());
         for entry in entries {
-            let (Some(Key::Name(name)), Some(value)) = (entry.key(), entry.value()) else {
+            let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 return Err(Refusal::Unsupported);
             };
-            let field = checked.types.structure(id).field(name.text());
+            let name = self.field_name(key)?;
+            let field = checked.types.structure(id).field(&name);
             let (field, def) = field.ok_or(Refusal::Unsupported)?;
             let found = self.operand(value)?;
             self.refine(found.0, found.1, def.ty, value.syntax().span())?;
@@ -843,12 +952,30 @@ impl<'c> Compiler<'_, 'c> {
         Ok((fields, values))
     }
 
+    /// Returns the name of a field that a literal sets. A limit applies to
+    /// the length of one that is a string.
+    fn field_name(&mut self, key: Key<'c>) -> C<Cow<'c, str>> {
+        let string = match key {
+            Key::Name(token) => return Ok(Cow::Borrowed(token.text())),
+            Key::Str(string) => string,
+        };
+        let name = string.value().ok_or(Refusal::Unsupported)?;
+        let (at, before) = (string.syntax().span(), self.unfinished);
+        let start = self.code.chars.len();
+        self.code.chars.push_str(&name);
+        self.open_text(at)?;
+        self.text(start, at)?;
+        self.forget(before, at)?;
+        self.unfinished = before;
+        Ok(Cow::Owned(name))
+    }
+
     fn structure(
         &mut self,
         id: StructId,
         (fields, values): (Vec<usize>, Vec<Operand>),
         at: Span,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let def = self.eval.c.types.structure(id);
         let whole = def.checks.is_empty() && fields.iter().copied().eq(0..def.fields.len());
@@ -860,7 +987,7 @@ impl<'c> Compiler<'_, 'c> {
         Ok(Kind::Val)
     }
 
-    fn update(&mut self, id: StructId, with: ast::WithExpr<'c>, dst: Reg) -> C<Kind> {
+    fn update(&mut self, id: StructId, with: ast::WithExpr<'c>, dst: Register) -> C<Kind> {
         let (Some(base), Some(fields)) = (with.base(), with.fields()) else {
             return Err(Refusal::Unsupported);
         };
@@ -874,7 +1001,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles `a ?? b`, whose right side runs only for `none`.
-    fn coalesce(&mut self, binary: ast::BinaryExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn coalesce(&mut self, binary: ast::BinaryExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let (_, at, lhs, rhs) = parts(binary)?;
         let kind = self.kind(ty)?;
         let left = self.register(Kind::Val)?;
@@ -907,7 +1034,7 @@ impl<'c> Compiler<'_, 'c> {
         self.nested(e, |_| Ok(()))
     }
 
-    fn arithmetic(&mut self, binary: ast::BinaryExpr<'c>, dst: Reg) -> C<Kind> {
+    fn arithmetic(&mut self, binary: ast::BinaryExpr<'c>, dst: Register) -> C<Kind> {
         let (op, at, lhs, rhs) = parts(binary)?;
         let (a, kind) = self.operand(lhs)?;
         let constant = self
@@ -946,7 +1073,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a read of a top-level `let`, which has the type `ty`.
-    fn global(&mut self, e: Expr<'c>, g: GlobalId, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn global(&mut self, e: Expr<'c>, g: GlobalId, ty: TypeId, dst: Register) -> C<Kind> {
         let kind = self.kind(ty)?;
         let op = Op::Global(dst, kind, index(g.index())?);
         self.nested(e, |c| {
@@ -959,7 +1086,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles the check of a register against `ty`, when it has a
     /// refinement.
-    fn refine(&mut self, reg: Reg, kind: Kind, ty: TypeId, at: Span) -> C<()> {
+    fn refine(&mut self, reg: Register, kind: Kind, ty: TypeId, at: Span) -> C<()> {
         if self.eval.is_refined(ty) {
             let role = Role::Value;
             self.check(reg, Refined { ty, kind, role }, at)?;
@@ -967,16 +1094,16 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
-    fn check(&mut self, reg: Reg, refined: Refined, at: Span) -> C<()> {
+    fn check(&mut self, reg: Register, refined: Refined, at: Span) -> C<()> {
         self.code.refined.push(refined);
-        let refined = index(self.code.refined.len())? - 1;
-        self.emit(Op::Refine(reg, refined), at)?;
+        let index = index(self.code.refined.len())? - 1;
+        self.emit(Op::Refine(reg, refined.kind, index), at)?;
         self.close();
         Ok(())
     }
 
     /// Compiles a call of a built-in.
-    fn builtin(&mut self, b: Builtin, fact: &CallFact, at: Span, dst: Reg) -> C<Kind> {
+    fn builtin(&mut self, b: Builtin, fact: &CallFact, at: Span, dst: Register) -> C<Kind> {
         let args = fact.args.iter().copied().map(|node| {
             let node = node.ok_or(Refusal::Unsupported)?;
             let e = self.eval.expr_at(self.unit, node);
@@ -1020,9 +1147,9 @@ impl<'c> Compiler<'_, 'c> {
         (from, start, f): (Expr<'c>, Option<Expr<'c>>, Expr<'c>),
         b: Builtin,
         at: Span,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
-        let source = self.source(from)?;
+        let source = self.source(from, false)?;
         let asked = self.asked(f)?;
         let kind = match start {
             Some(_) => self.kind(*asked.first().ok_or(Refusal::Unsupported)?)?,
@@ -1064,9 +1191,9 @@ impl<'c> Compiler<'_, 'c> {
         (from, f): (Expr<'c>, Expr<'c>),
         b: Builtin,
         at: Span,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
-        let source = self.source(from)?;
+        let source = self.source(from, false)?;
         let (types, called) = (self.meaning(f)?.0, self.called(f)?);
         let pairs = matches!(b, Builtin::MapValues | Builtin::FilterMap);
         let out = self.register(Kind::Val)?;
@@ -1172,10 +1299,12 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
-    /// Compiles what a loop runs over. A `range` is not built.
-    fn source(&mut self, e: Expr<'c>) -> C<Source> {
+    /// Compiles what a loop runs over. A `range` is not built, unless the loop
+    /// also reads `positions`.
+    fn source(&mut self, e: Expr<'c>, positions: bool) -> C<Source> {
         if let (Expr::Call(_), Meaning::Call(fact)) = (e, self.meaning(e)?.1)
             && fact.callee == Callee::Builtin(Builtin::Range)
+            && !positions
         {
             let (counter, end) = (self.register(Kind::Int)?, self.register(Kind::Int)?);
             self.range(e, counter, end)?;
@@ -1216,7 +1345,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Returns the register with the item of the loop.
-    fn item(&mut self, each: &Each, kind: Kind, at: Span) -> C<Reg> {
+    fn item(&mut self, each: &Each, kind: Kind, at: Span) -> C<Register> {
         let index = each.counter;
         let op = match (each.items, kind) {
             (None, Kind::Int) => return Ok(index),
@@ -1247,7 +1376,7 @@ impl<'c> Compiler<'_, 'c> {
         each: &Each,
         (key_kind, value_kind): (Kind, Kind),
         at: Span,
-    ) -> C<((Reg, Kind), (Reg, Kind))> {
+    ) -> C<((Register, Kind), (Register, Kind))> {
         let from = each.items.ok_or(Refusal::Unsupported)?;
         let (key, value) = (self.register(key_kind)?, self.register(value_kind)?);
         let op = Op::Entry {
@@ -1265,13 +1394,20 @@ impl<'c> Compiler<'_, 'c> {
     /// Goes back to the start of the loop while it has items.
     fn next_item(&mut self, each: &Each, at: Span) -> C<()> {
         let (counter, end, to) = (each.counter, each.end, each.body);
-        self.emit(Op::Loop { counter, end, to }, at)?;
+        if counter.max(end) as usize >= WINDOW {
+            // The counter has to be stored before the jump.
+            self.emit(Op::AddK(counter, counter, 1), at)?;
+            let (test, a, b) = (Test::Lt, counter, end);
+            self.emit(Op::JumpInt { test, a, b, to }, at)?;
+        } else {
+            self.emit(Op::Loop { counter, end, to }, at)?;
+        }
         self.close();
         Ok(())
     }
 
     /// Ends the loop, and releases the items `last` and what it ran over.
-    fn finish(&mut self, each: &Each, last: &[(Reg, Kind)], at: Span) -> C<()> {
+    fn finish(&mut self, each: &Each, last: &[(Register, Kind)], at: Span) -> C<()> {
         self.land(&each.done)?;
         let items = each.items.map(|items| (items, Kind::Val));
         for reg in last.iter().copied().chain(items) {
@@ -1283,7 +1419,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a list or a set literal.
-    fn list(&mut self, list: ast::List<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn list(&mut self, list: ast::List<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let at = list.syntax().span();
         let out = self.register(Kind::Val)?;
         let items: Vec<Expr<'c>> = list.items().collect();
@@ -1303,7 +1439,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles `e` and adds its value to the list in `out`.
-    fn push(&mut self, out: Reg, e: Expr<'c>, at: Span) -> C<()> {
+    fn push(&mut self, out: Register, e: Expr<'c>, at: Span) -> C<()> {
         let (next, kind) = (self.next, self.kind_of(e)?);
         let value = self.register(kind)?;
         self.into(e, value)?;
@@ -1314,7 +1450,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Finishes the list in `out` as a value of the type `ty`.
-    fn sequence(&mut self, out: Reg, ty: TypeId, at: Span, dst: Reg) -> C<Kind> {
+    fn sequence(&mut self, out: Register, ty: TypeId, at: Span, dst: Register) -> C<Kind> {
         let types = &self.eval.c.types;
         let work = match types.get(types.peel(ty)) {
             Type::Set(_) => Work::Set,
@@ -1331,13 +1467,13 @@ impl<'c> Compiler<'_, 'c> {
         comp: ast::ListComp<'c>,
         ids: &[LocalId],
         ty: TypeId,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let at = comp.syntax().span();
         let (Some(from), Some(value)) = (comp.source(), comp.value()) else {
             return Err(Refusal::Unsupported);
         };
-        let source = self.source(from)?;
+        let source = self.source(from, ids.len() == 2)?;
         let out = self.register(Kind::Val)?;
         self.emit(
             Op::Open {
@@ -1359,14 +1495,14 @@ impl<'c> Compiler<'_, 'c> {
         comp: ast::MapComp<'c>,
         (ids, meaning): (&[LocalId], Option<&'c Meaning>),
         ty: TypeId,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let at = comp.syntax().span();
         let (Some(from), Some(key), Some(value)) = (comp.source(), comp.key(), comp.value()) else {
             return Err(Refusal::Unsupported);
         };
         let sum = self.key_sum(ty);
-        let source = self.source(from)?;
+        let source = self.source(from, ids.len() == 2)?;
         self.open_map(at)?;
         self.elements((source, from), ids, comp.guard(), at, |c| {
             let into = c.register(Kind::Val)?;
@@ -1399,7 +1535,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a map literal.
-    fn map(&mut self, map: ast::Map<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn map(&mut self, map: ast::Map<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let at = map.syntax().span();
         let sum = self.key_sum(ty);
         self.open_map(at)?;
@@ -1426,7 +1562,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles the text of a key of a map.
-    fn key(&mut self, key: Key<'c>, sum: Option<SumId>, dst: Reg) -> C<()> {
+    fn key(&mut self, key: Key<'c>, sum: Option<SumId>, dst: Register) -> C<()> {
         let made = Made::Key(sum);
         match key {
             Key::Name(token) => {
@@ -1441,7 +1577,7 @@ impl<'c> Compiler<'_, 'c> {
     /// to the open map.
     fn entry_with(
         &mut self,
-        name: Reg,
+        name: Register,
         value: Expr<'c>,
         (key, computed): (Span, bool),
         at: Span,
@@ -1453,7 +1589,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a string, whose text becomes what `made` says.
-    fn string(&mut self, string: ast::Str<'c>, made: Made, dst: Reg) -> C<()> {
+    fn string(&mut self, string: ast::Str<'c>, made: Made, dst: Register) -> C<()> {
         let at = string.syntax().span();
         let mut start = self.code.chars.len();
         let mut open = false;
@@ -1495,18 +1631,16 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     fn open_text(&mut self, at: Span) -> C<()> {
-        let open = &mut self.unfinished.texts;
-        *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
-        self.emit(Op::OpenText, at)
+        self.unfinished.texts += 1;
+        self.add(Op::OpenText, at)
     }
 
     fn open_map(&mut self, at: Span) -> C<()> {
-        let open = &mut self.unfinished.maps;
-        *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
-        self.emit(Op::OpenMap, at)
+        self.unfinished.maps += 1;
+        self.add(Op::OpenMap, at)
     }
 
-    fn close_map(&mut self, dst: Reg, at: Span) -> C<Kind> {
+    fn close_map(&mut self, dst: Register, at: Span) -> C<Kind> {
         self.unfinished.maps -= 1;
         self.run(Work::Entries, &[], (dst, Kind::Val), at)?;
         Ok(Kind::Val)
@@ -1535,7 +1669,7 @@ impl<'c> Compiler<'_, 'c> {
         let text = self.since(start)?;
         self.code.texts.push(text);
         let text = index(self.code.texts.len())? - 1;
-        self.emit(Op::Text(text), at)
+        self.add(Op::Text(text), at)
     }
 
     /// Compiles a loop that runs `body` with the locals `ids` for each element
@@ -1570,9 +1704,9 @@ impl<'c> Compiler<'_, 'c> {
             _ => return Err(Refusal::Unsupported),
         };
         let (scope, envs) = (self.locals.len(), self.unfinished.envs);
-        let locals = ids.iter().zip(&given);
-        self.locals
-            .extend(locals.map(|(&id, &(reg, kind))| (id, reg, kind)));
+        for (&id, &(reg, kind)) in ids.iter().zip(&given) {
+            self.name(id, reg, kind);
+        }
         self.bind(scope, at)?;
         let skip = match guard {
             Some(guard) => self.branch(guard, false)?,
@@ -1582,14 +1716,14 @@ impl<'c> Compiler<'_, 'c> {
         if !skip.is_empty() {
             self.land(&skip)?;
         }
-        self.locals.truncate(scope);
+        self.unname(scope);
         self.unbind(envs, at)?;
         self.next_item(&each, at)?;
         self.finish(&each, &given, at)
     }
 
     /// Compiles an index or a slice.
-    fn indexed(&mut self, e: ast::IndexExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn indexed(&mut self, e: ast::IndexExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let at = e.syntax().span();
         let base = self.operand(e.base().ok_or(Refusal::Unsupported)?)?;
         let mut args = vec![self.given(base)];
@@ -1619,7 +1753,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles `++`.
-    fn concat(&mut self, binary: ast::BinaryExpr<'c>, dst: Reg) -> C<Kind> {
+    fn concat(&mut self, binary: ast::BinaryExpr<'c>, dst: Register) -> C<Kind> {
         let (_, _, lhs, rhs) = parts(binary)?;
         let (a, b) = (self.operand(lhs)?, self.operand(rhs)?);
         let args = [self.given(a), self.given(b)];
@@ -1629,7 +1763,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles the bounds of a call of `range`, and its charges.
-    fn range(&mut self, e: Expr<'c>, start: Reg, end: Reg) -> C<()> {
+    fn range(&mut self, e: Expr<'c>, start: Register, end: Register) -> C<()> {
         let (Expr::Call(_), Meaning::Call(fact)) = (e, self.meaning(e)?.1) else {
             return Err(Refusal::Unsupported);
         };
@@ -1657,8 +1791,8 @@ impl<'c> Compiler<'_, 'c> {
     fn callback(
         &mut self,
         f: Called<'c>,
-        given: &[(Reg, Kind)],
-        (dst, result): (Reg, Kind),
+        given: &[(Register, Kind)],
+        (dst, result): (Register, Kind),
         at: Span,
     ) -> C<()> {
         let f = match f {
@@ -1720,12 +1854,11 @@ impl<'c> Compiler<'_, 'c> {
         if let Some((ids, body)) = body {
             let around = self.label;
             self.code.callbacks.push(Callback { at, around });
-            let label = Label::try_from(self.code.callbacks.len());
-            self.label = label.map_err(|_| Refusal::Unsupported)?;
+            self.label = index(self.code.callbacks.len())?;
             let scope = self.locals.len();
-            let params = ids.iter().zip(given);
-            self.locals
-                .extend(params.map(|(&id, &(reg, kind))| (id, reg, kind)));
+            for (&id, &(reg, kind)) in ids.iter().zip(given) {
+                self.name(id, reg, kind);
+            }
             let envs = self.unfinished.envs;
             self.bind(scope, at)?;
             self.around.push(Around {
@@ -1739,12 +1872,13 @@ impl<'c> Compiler<'_, 'c> {
             self.next = next;
             let jumps = self.around.pop().map(|around| around.jumps);
             self.land(&jumps.unwrap_or_default())?;
-            self.locals.truncate(scope);
+            self.unname(scope);
             self.unbind(envs, at)?;
             self.label = around;
         } else if let &Meaning::Global(function) = meaning {
             let next = self.next;
-            let (args, vals) = self.window()?;
+            let window = self.window(given.len());
+            let mut args = Vec::with_capacity(given.len());
             for &(reg, kind) in given {
                 let arg = self.register(kind)?;
                 let op = match kind {
@@ -1752,18 +1886,10 @@ impl<'c> Compiler<'_, 'c> {
                     _ => Op::Move(arg, reg),
                 };
                 self.emit(op, at)?;
+                args.push((arg, kind));
             }
             self.next = next;
-            self.code.calls.push(Call {
-                function,
-                args: given.iter().map(|given| given.1).collect(),
-                vals,
-                result,
-                depth: self.depth,
-            });
-            let call = index(self.code.calls.len())? - 1;
-            self.emit(Op::Call { dst, args, call }, at)?;
-            self.close();
+            self.enter(function, &args, window, (dst, result), at)?;
         }
         if self.eval.is_refined(*asked_ret) {
             let body = body.map(|(_, body)| body.syntax().span());
@@ -1776,7 +1902,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles a call of a named function. The arguments are evaluated in
     /// the order of the parameters, each followed by its refinement.
-    fn call(&mut self, (e, fact): (Expr<'c>, &'c CallFact), at: Span, dst: Reg) -> C<Kind> {
+    fn call(&mut self, (e, fact): (Expr<'c>, &'c CallFact), at: Span, dst: Register) -> C<Kind> {
         let checked = self.eval.c;
         let g = match fact.callee {
             Callee::Global(g) => g,
@@ -1811,25 +1937,15 @@ impl<'c> Compiler<'_, 'c> {
             true => dst,
             false => self.register(result)?,
         };
-        let (first, vals) = self.window()?;
+        let window = self.window(sig.params.len());
         let mut args = Vec::with_capacity(sig.params.len());
         for (i, param) in sig.params.iter().enumerate() {
             let node = fact.args.get(i).copied().flatten();
             let file = checked.globals[g.index()].file;
-            args.push(self.argument(param, node, (file, false), at)?.1);
+            args.push(self.argument(param, node, (file, false), at)?);
         }
-        self.code.calls.push(Call {
-            function: g,
-            args,
-            vals,
-            result,
-            depth: self.depth,
-        });
-        let call = index(self.code.calls.len())? - 1;
         let (dst, wanted_dst) = (returned, dst);
-        let args = first;
-        self.emit(Op::Call { dst, args, call }, at)?;
-        self.close();
+        self.enter(g, &args, window, (dst, result), at)?;
         let (ret, body) = (fact.ret, fact.body_ret);
         let refined = self.eval.is_refined(ret);
         if refined && result != Kind::Val {
@@ -1860,7 +1976,7 @@ impl<'c> Compiler<'_, 'c> {
         node: Option<usize>,
         (file, once): (FileId, bool),
         at: Span,
-    ) -> C<(Reg, Kind)> {
+    ) -> C<(Register, Kind)> {
         let kind = self.kind(param.ty)?;
         let reg = self.register(kind)?;
         let place = match (node, param.default) {
@@ -1879,7 +1995,7 @@ impl<'c> Compiler<'_, 'c> {
                     once,
                 });
                 let default = index(self.code.defaults.len())? - 1;
-                self.emit(Op::Default(reg, default), at)?;
+                self.emit(Op::Default(reg, kind, default), at)?;
                 self.close();
                 at
             }
@@ -1895,7 +2011,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a call of a function value.
-    fn through_value(&mut self, e: Expr<'c>, fact: &CallFact, at: Span, dst: Reg) -> C<Kind> {
+    fn through_value(&mut self, e: Expr<'c>, fact: &CallFact, at: Span, dst: Register) -> C<Kind> {
         let Expr::Call(call) = e else {
             return Err(Refusal::Unsupported);
         };
@@ -1916,7 +2032,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles a call of a host function. Each argument is converted before
     /// the next one is evaluated.
-    fn host_call(&mut self, id: HostId, fact: &CallFact, at: Span, dst: Reg) -> C<Kind> {
+    fn host_call(&mut self, id: HostId, fact: &CallFact, at: Span, dst: Register) -> C<Kind> {
         let function = self.eval.c.host_fns.function(id);
         let costs = function.callable.cost.is_some();
         if fact.args.len() != function.params.len() {
@@ -1938,8 +2054,7 @@ impl<'c> Compiler<'_, 'c> {
             };
             let nothing = (self.register(Kind::Val)?, Kind::Val);
             self.run(Work::Hosted(param), &[once], nothing, span)?;
-            let open = &mut self.unfinished.hosted;
-            *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
+            self.unfinished.hosted += 1;
             if costs {
                 values.push(value);
                 spans.push(span);
@@ -1957,7 +2072,7 @@ impl<'c> Compiler<'_, 'c> {
         (sum, variant): (SumId, usize),
         fact: &CallFact,
         at: Span,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let checked = self.eval.c;
         let def = checked.types.sum(sum);
@@ -1980,7 +2095,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a `match`: the tests of each arm jump to the next one.
-    fn choice(&mut self, m: ast::MatchExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn choice(&mut self, m: ast::MatchExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let at = m.syntax().span();
         let scrutinee = m.scrutinee().ok_or(Refusal::Unsupported)?;
         let kind = self.kind(ty)?;
@@ -2017,9 +2132,7 @@ impl<'c> Compiler<'_, 'c> {
             self.land(&fails)?;
             // A test can fail after an earlier one took a value.
             if (arm.guard().is_some() || fails.len() > 1) && self.next.vals > next.vals {
-                let reg = |next: usize| Reg::try_from(next).map_err(|_| Refusal::Unsupported);
-                let release = Op::Release(reg(next.vals)?, reg(self.next.vals)?);
-                self.emit(release, at)?;
+                self.release_from(next.vals, at)?;
             }
             self.next = next;
             if fails.is_empty() {
@@ -2027,7 +2140,7 @@ impl<'c> Compiler<'_, 'c> {
             }
         }
         if !fails.is_empty() {
-            self.emit(Op::Never, at)?;
+            self.add(Op::Never, at)?;
         }
         self.land(&ends)?;
         if self.given(value).last {
@@ -2039,8 +2152,8 @@ impl<'c> Compiler<'_, 'c> {
     /// Moves the locals `found` to the registers that `names` has for them.
     fn renamed(
         &mut self,
-        found: &[(LocalId, Reg, Kind)],
-        names: &[(LocalId, Reg, Kind)],
+        found: &[(LocalId, Register, Kind)],
+        names: &[(LocalId, Register, Kind)],
         at: Span,
     ) -> C<()> {
         if found.len() != names.len() {
@@ -2062,7 +2175,12 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles the tests of `pattern` on a value of the type `ty`, and binds
     /// its names. Returns the jumps that are taken when it does not match.
-    fn pattern(&mut self, pattern: Pattern<'c>, (reg, kind): (Reg, Kind), ty: TypeId) -> C<Jumps> {
+    fn pattern(
+        &mut self,
+        pattern: Pattern<'c>,
+        (reg, kind): (Register, Kind),
+        ty: TypeId,
+    ) -> C<Jumps> {
         self.count_node()?;
         let at = pattern.syntax().span();
         match (pattern, self.eval.fact(self.unit, pattern.syntax().index())) {
@@ -2074,14 +2192,16 @@ impl<'c> Compiler<'_, 'c> {
                 for alternative in or.alternatives() {
                     self.land(&fails)?;
                     fails = self.pattern(alternative, (reg, kind), ty)?;
-                    let found = self.locals.split_off(scope);
+                    let found = self.unname(scope);
                     match &names {
                         None => names = Some(found),
                         Some(names) => self.renamed(&found, names, at)?,
                     }
                     matched.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
                 }
-                self.locals.append(&mut names.unwrap_or_default());
+                for (id, reg, kind) in names.unwrap_or_default() {
+                    self.name(id, reg, kind);
+                }
                 // The last alternative fails after the jump that ends it.
                 self.land(&fails)?;
                 let fails = self.jump(Op::Jump { to: 0 }, at)?;
@@ -2107,7 +2227,7 @@ impl<'c> Compiler<'_, 'c> {
                     _ => return Err(Refusal::Unsupported),
                 };
                 self.emit(op, at)?;
-                self.locals.push((*id, dst, into));
+                self.name(*id, dst, into);
                 Ok(fails)
             }
             (
@@ -2118,14 +2238,13 @@ impl<'c> Compiler<'_, 'c> {
                     fields,
                 }),
             ) if kind == Kind::Val => {
-                let number = u16::try_from(*variant).map_err(|_| Refusal::Unsupported)?;
-                let (a, to) = (reg, 0);
-                let test = Op::JumpNotVariant {
-                    a,
-                    variant: number,
-                    to,
+                let mut fails = match u16::try_from(*variant) {
+                    Ok(variant) => {
+                        let (a, to) = (reg, 0);
+                        self.jump(Op::JumpNotVariant { a, variant, to }, at)?
+                    }
+                    Err(_) => self.fails(Work::Is(*variant), reg, at)?,
                 };
-                let mut fails = self.jump(test, at)?;
                 let Pattern::Variant(pattern) = pattern else {
                     return Ok(fails);
                 };
@@ -2141,15 +2260,21 @@ impl<'c> Compiler<'_, 'c> {
                     };
                     let kind = self.kind(ty)?;
                     let dst = self.register(kind)?;
-                    let read = Op::Payload {
-                        dst,
-                        kind,
-                        from: reg,
-                        index: u16::try_from(field).map_err(|_| Refusal::Unsupported)?,
-                    };
-                    self.emit(read, at)?;
+                    match u16::try_from(field) {
+                        Ok(index) => {
+                            let from = reg;
+                            let read = Op::Payload {
+                                dst,
+                                kind,
+                                from,
+                                index,
+                            };
+                            self.emit(read, at)?;
+                        }
+                        Err(_) => self.far_member((dst, kind), reg, (field, false), at)?,
+                    }
                     match (local, nested) {
-                        (Some(id), _) => self.locals.push((id, dst, kind)),
+                        (Some(id), _) => self.name(id, dst, kind),
                         (None, Some(nested)) => {
                             fails.append(&mut self.pattern(nested, (dst, kind), ty)?);
                         }
@@ -2162,14 +2287,23 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
+    /// Compiles a jump that is taken when the test `work` of a value fails.
+    fn fails(&mut self, work: Work, reg: Register, at: Span) -> C<Jumps> {
+        let (kind, last) = (Kind::Val, false);
+        let a = self.register(Kind::Bool)?;
+        self.run(work, &[Operand { reg, kind, last }], (a, Kind::Bool), at)?;
+        self.jump(Op::JumpEqK { a, k: 0, to: 0 }, at)
+    }
+
     /// Compiles a jump that is taken when a value is not `like`.
-    fn unlike(&mut self, (a, kind): (Reg, Kind), like: Like, at: Span) -> C<Jumps> {
+    fn unlike(&mut self, (a, kind): (Register, Kind), like: Like, at: Span) -> C<Jumps> {
         let to = 0;
         let cell = match (kind, &like) {
             (Kind::Val, _) => {
+                let Ok(literal) = u16::try_from(self.code.likes.len()) else {
+                    return self.fails(Work::Like(like), a, at);
+                };
                 self.code.likes.push(like);
-                let literal = self.code.likes.len() - 1;
-                let literal = u16::try_from(literal).map_err(|_| Refusal::Unsupported)?;
                 return self.jump(Op::JumpUnlike { a, literal, to }, at);
             }
             (Kind::Int, &Like::Int(value)) => value,
@@ -2192,7 +2326,7 @@ impl<'c> Compiler<'_, 'c> {
         t: ast::TryExpr<'c>,
         (ret, result): (TypeId, bool),
         ty: TypeId,
-        dst: Reg,
+        dst: Register,
     ) -> C<Kind> {
         let at = t.syntax().span();
         let kind = self.kind(ty)?;
@@ -2239,7 +2373,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Ends the callback or function around a `try` with the value in `early`.
-    fn leave(&mut self, early: Reg, at: Span) -> C<()> {
+    fn leave(&mut self, early: Register, at: Span) -> C<()> {
         let outer = self
             .around
             .last()
@@ -2255,8 +2389,7 @@ impl<'c> Compiler<'_, 'c> {
             return Err(Refusal::Unsupported);
         }
         self.emit(Op::Take(dst, early), at)?;
-        let reg = |next: usize| Reg::try_from(next).map_err(|_| Refusal::Unsupported);
-        self.emit(Op::Release(reg(vals)?, reg(self.next.vals)?), at)?;
+        self.release_from(vals, at)?;
         let jumps = self.jump(Op::Jump { to: 0 }, at)?;
         if let Some(around) = self.around.last_mut() {
             around.jumps.extend(jumps);
@@ -2264,14 +2397,67 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
-    /// Returns the first free registers, which become the first ones of the
-    /// function that is called next.
-    fn window(&self) -> C<(Reg, Reg)> {
-        let reg = |next: usize| Reg::try_from(next).map_err(|_| Refusal::Unsupported);
-        Ok((reg(self.next.cells)?, reg(self.next.vals)?))
+    /// Releases the registers of the second stack from `first` on.
+    fn release_from(&mut self, first: usize, at: Span) -> C<()> {
+        let mut from = first;
+        while from < self.next.vals {
+            let len = u16::try_from(self.next.vals - from).unwrap_or(u16::MAX);
+            let slot = index(from)?;
+            self.add(Op::Release { from: slot, len }, at)?;
+            from += usize::from(len);
+        }
+        Ok(())
     }
 
-    fn conditional(&mut self, branch: ast::IfExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    /// Returns the first free registers, which become the first ones of the
+    /// function that is called next. Returns `None` when `args` arguments can
+    /// be too many for the window.
+    fn window(&self, args: usize) -> Option<(Reg, Reg)> {
+        let next = |next: usize| match next + args <= PASSAGE {
+            true => Reg::try_from(next).ok(),
+            false => None,
+        };
+        Some((next(self.next.cells)?, next(self.next.vals)?))
+    }
+
+    /// Calls a function whose arguments are in the registers that come next, or
+    /// anywhere without a window.
+    fn enter(
+        &mut self,
+        function: GlobalId,
+        args: &[(Register, Kind)],
+        window: Option<(Reg, Reg)>,
+        (dst, kind): (Register, Kind),
+        at: Span,
+    ) -> C<()> {
+        let Some((first, vals)) = window else {
+            let args = args.iter().map(|&(reg, kind)| {
+                let last = true;
+                Operand { reg, kind, last }
+            });
+            let args: Vec<Operand> = args.collect();
+            return self.run(Work::Call(function), &args, (dst, kind), at);
+        };
+        self.code.calls.push(Call {
+            function,
+            args: args.iter().map(|arg| arg.1).collect(),
+            vals,
+            result: kind,
+            depth: self.depth,
+        });
+        let (args, call) = (first, index(self.code.calls.len())? - 1);
+        let op = Op::Call {
+            dst,
+            kind,
+            args,
+            call,
+        };
+        self.emit(op, at)?;
+        self.close();
+        Ok(())
+    }
+
+    fn conditional(&mut self, branch: ast::IfExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let (Some(condition), Some(then), Some(otherwise)) = (
             branch.condition(),
             branch.then_branch(),
@@ -2289,7 +2475,7 @@ impl<'c> Compiler<'_, 'c> {
         Ok(kind)
     }
 
-    fn bindings(&mut self, l: ast::LetExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+    fn bindings(&mut self, l: ast::LetExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let (scope, envs) = (self.locals.len(), self.unfinished.envs);
         for binding in l.bindings() {
             let Fact::Let(LetFact::Local(id)) = self.eval.fact(self.unit, binding.syntax().index())
@@ -2304,7 +2490,7 @@ impl<'c> Compiler<'_, 'c> {
             if binding.ty().is_some() {
                 self.refine(reg, found, ty, value.syntax().span())?;
             }
-            self.locals.push((*id, reg, found));
+            self.name(*id, reg, found);
             self.bind(self.locals.len() - 1, value.syntax().span())?;
         }
         let kind = self.kind(ty)?;
@@ -2316,7 +2502,7 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Ends the locals after the first `scope`, and releases their values.
     fn release(&mut self, scope: usize, at: Span) -> C<()> {
-        for (_, reg, kind) in self.locals.split_off(scope) {
+        for (_, reg, kind) in self.unname(scope) {
             if kind == Kind::Val {
                 self.emit(Op::Nothing(reg), at)?;
             }
@@ -2325,7 +2511,7 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     /// Compiles a condition whose value is needed.
-    fn truth(&mut self, e: Expr<'c>, dst: Reg) -> C<Kind> {
+    fn truth(&mut self, e: Expr<'c>, dst: Register) -> C<Kind> {
         let at = e.syntax().span();
         let fails = self.branch(e, false)?;
         self.emit(Op::Load(dst, 1), at)?;
@@ -2457,7 +2643,7 @@ impl<'c> Compiler<'_, 'c> {
     fn compare(
         &mut self,
         op: BinaryOp,
-        (a, b): (Reg, Reg),
+        (a, b): (Register, Register),
         kind: Kind,
         when: bool,
         at: Span,

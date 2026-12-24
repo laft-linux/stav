@@ -11,7 +11,7 @@ use super::super::pattern::variant_fields;
 use super::super::val::{Holds, MapVal, Seq, Size, Val};
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop};
 use super::code::{
-    Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
+    Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Open, Refined, Reg, Role, Test, WINDOW, Work,
     cell_float, float_cell,
 };
 use super::{Frame, Machine};
@@ -175,7 +175,7 @@ impl<'c> Eval<'c> {
 
     fn show_callbacks(&mut self, code: &Code, mut label: Label) {
         let first = self.calls.len();
-        while let Some(callback) = usize::from(label)
+        while let Some(callback) = (label as usize)
             .checked_sub(1)
             .and_then(|index| code.callbacks.get(index))
         {
@@ -204,7 +204,7 @@ impl<'c> Eval<'c> {
         self.nesting = inside;
         // What runs inside takes the storage above this window.
         self.machine.swap(machine);
-        self.machine.top = at.base + WINDOW;
+        self.machine.top = at.base + at.code.cells;
         let result = work(self, place);
         self.machine.swap(machine);
         self.calls.truncate(calls);
@@ -238,7 +238,7 @@ impl<'c> Eval<'c> {
                 })?;
                 (dst, kind, value)
             }
-            Op::Refine(reg, refined) => {
+            Op::Refine(reg, _, refined) => {
                 let Some(&refined) = code.refined.get(refined as usize) else {
                     return Err(self.no_end(at));
                 };
@@ -260,7 +260,7 @@ impl<'c> Eval<'c> {
                 at.pc += 1;
                 return Ok(());
             }
-            Op::Default(dst, default) => {
+            Op::Default(dst, _, default) => {
                 let Some(&DefaultOf {
                     unit,
                     node,
@@ -305,21 +305,47 @@ impl<'c> Eval<'c> {
                 at.pc += 1;
                 return Ok(());
             }
-            Op::Forget(open) => {
-                fn forget<T>(all: &mut Vec<T>, open: u8) {
-                    all.truncate(all.len().saturating_sub(open.into()));
+            Op::Forget(open, count) => {
+                let kept = |len: usize| len.saturating_sub(count as usize);
+                match open {
+                    Open::Texts => machine.texts.truncate(kept(machine.texts.len())),
+                    Open::Maps => machine.maps.truncate(kept(machine.maps.len())),
+                    Open::Hosted => machine.hosted.truncate(kept(machine.hosted.len())),
+                    Open::Envs => machine.envs.truncate(kept(machine.envs.len())),
                 }
-                forget(&mut machine.texts, open.texts);
-                forget(&mut machine.maps, open.maps);
-                forget(&mut machine.hosted, open.hosted);
-                forget(&mut machine.envs, open.envs);
                 at.pc += 1;
                 return Ok(());
             }
-            Op::Release(from, to) => {
-                let registers = vals + usize::from(from)..vals + usize::from(to);
-                for value in machine.vals.get_mut(registers).into_iter().flatten() {
-                    *value = Val::None;
+            Op::Release { from, len } => {
+                let released = machine.vals.iter_mut().skip(vals + from as usize);
+                released
+                    .take(len.into())
+                    .for_each(|value| *value = Val::None);
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Fetch {
+                dst,
+                kind,
+                last,
+                from,
+            } => (dst, kind, read(machine, from as usize, kind, last)),
+            Op::Store { from, kind, to } => {
+                let value = read(machine, usize::from(from), kind, true);
+                let to = to as usize;
+                match kind.cell(&value) {
+                    Some(cell) => {
+                        let to = base + to;
+                        if machine.cells.len() <= to {
+                            machine.cells.resize(base + code.cells, 0);
+                        }
+                        machine.cells[to] = cell;
+                    }
+                    None => {
+                        if let Some(slot) = machine.vals.get_mut(vals + to) {
+                            *slot = value;
+                        }
+                    }
                 }
                 at.pc += 1;
                 return Ok(());
@@ -334,7 +360,9 @@ impl<'c> Eval<'c> {
                 self.outside(machine, at, |eval, place| eval.checked_fn(g, place))?;
                 return Err(self.no_end(at));
             }
-            Op::Call { dst, args, call } => {
+            Op::Call {
+                dst, args, call, ..
+            } => {
                 let Some(call) = code.calls.get(call as usize) else {
                     return Err(self.no_end(at));
                 };
@@ -364,7 +392,7 @@ impl<'c> Eval<'c> {
                     return Ok(());
                 }
                 let args = code.args(site).iter();
-                let args = args.map(|arg| read(machine, usize::from(arg.reg), arg.kind, arg.last));
+                let args = args.map(|arg| read(machine, arg.reg as usize, arg.kind, arg.last));
                 let args = args.collect();
                 let around = at.outermost(machine);
                 let value = self.outside(machine, at, |eval, place| {
@@ -372,7 +400,7 @@ impl<'c> Eval<'c> {
                 })?;
                 (dst, kind, value)
             }
-            Op::ReturnRefined(reg) => {
+            Op::ReturnRefined(reg, _) => {
                 let value = read(machine, usize::from(reg), code.result, true);
                 let body = source(code, code.span);
                 let Some(frame) = machine.frames.pop() else {
@@ -644,7 +672,9 @@ impl<'c> Eval<'c> {
                             None => break Exit::Outside,
                         }
                     }
-                    Op::Call { dst, args, call } => {
+                    Op::Call {
+                        dst, args, call, ..
+                    } => {
                         let Some(call) = code.calls.get(call as usize) else {
                             break Exit::Failed;
                         };
@@ -714,7 +744,7 @@ impl<'c> Eval<'c> {
                         }
                         continue 'frame;
                     }
-                    Op::ReturnRefined(a) => {
+                    Op::ReturnRefined(a, _) => {
                         if !machine.frames.is_empty() {
                             break Exit::Outside;
                         }
@@ -775,10 +805,12 @@ impl<'c> Eval<'c> {
                     | Op::Default(..)
                     | Op::OpenMap
                     | Op::Never
-                    | Op::Forget(_)
+                    | Op::Forget(..)
                     | Op::Scope
                     | Op::Bind(..)
-                    | Op::Release(..)
+                    | Op::Release { .. }
+                    | Op::Fetch { .. }
+                    | Op::Store { .. }
                     | Op::Leave(_)
                     | Op::Unchecked(_) => {
                         break Exit::Outside;

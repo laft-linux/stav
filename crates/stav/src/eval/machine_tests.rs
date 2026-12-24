@@ -203,14 +203,135 @@ fn a_block_ends_after_256_entries() {
     runs(&format!("fn f(a: Int) -> Int = {deep} * 2"), &["[1]"]);
 }
 
+/// Returns `body` inside more bindings of each kind than the window holds, so
+/// that all of its registers are past it.
+fn crowded(body: &str) -> String {
+    let bindings: Vec<String> = (0..300)
+        .map(|i| format!("n{i} = a + {i}, s{i} = \"s#{{a}}\""))
+        .collect();
+    format!("let {} in {body}", bindings.join(", "))
+}
+
 #[test]
-fn a_unit_with_too_many_registers_is_walked() {
-    let bindings: Vec<String> = (0..300).map(|i| format!("x{i} = a + {i}")).collect();
+fn registers_past_the_window_hold_every_kind_of_value() {
+    for body in [
+        "n299 * n7 - (n280 / (a - 2)) + -n270 % 7 + (n260 - 5) * 3",
+        "if (toFloat(n290) / 2.0 - 1.5) * -2.5 + 0.25 < toFloat(a) && s299 != s0 { 1 } else { 9223372036854775807 - a }",
+        "match s299 { \"s1\" => 7, \"s2\" => 9, _ => len(s280) }",
+        "let o: Option<Int> = if a > 1 { n299 } else { none } in match o { none => -1, 301 => 5, x => x + 100000 }",
+        "let o: Option<Int> = if a > 1 { n299 } else { none } in o ?? n280",
+        "fold(range(a, 9), n299, fn(sum, i) = sum + i * n298) + len([for i, x in range(3, 9) if x > 3 -> i + x + n290])",
+        "len(toJson([for i, x in [n299, n298] -> \"#{i}#{s299}#{x}\"]))",
+        "len({ for k, v in { \"#{s299}\" = n299, b = n298 } if v > 3 -> \"#{k}!\" = v * 2 })",
+        "len(values(mapValues({ \"#{s299}\" = n299 }, fn(k, v) = \"#{k}#{v}#{s298}\")))",
+        "fold(sortBy(filter(map([n299, n1, n298], fn(x) = x - n290), fn(x) = x != 8), fn(x) = -x), 1, fn(a, x) = a * 3 + x)",
+        "add(n299, add(n298, n297)) + fold([n1, n2], 0, add) + (fn(x: Int) = x + n299 + len(s298))(n296)",
+        "(Point { x = n299, y = toFloat(n298) } with { x = n1 }).x + pick(square(side = n299)) + pick(dot)",
+        "pick(try half(n299)) + 1",
+        "len(toJson(let g = fn(y: Int) = map([n299, y], fn(z) = z + n298 + y) in g(n290)))",
+        "[n299, n298][n0 - a] + { \"#{s299}\" = n5 }[s280] + len(s299[0..1]) + len([s299] ++ [s298])",
+    ] {
+        let result = match body.contains("try") {
+            true => "Option<Int>",
+            false => "Int",
+        };
+        let text = format!(
+            "#! library\n#! call f [1]\n#! call f [2]\n\
+             struct Point {{ x: Int, y: Float, z: Str = \"z\" }}\n\
+             type Shape = dot | square(side: Int, tag: Str = \"t\") | none_of(p: Option<Point>)\n\
+             fn pick(s: Shape) -> Int = match s {{ dot => 3, square(side = 5, ..) => 4, square(side, ..) => side, none_of(..) => 5 }}\n\
+             fn half(n: Int) -> Option<Shape> = if n % 2 == 0 {{ square(side = n) }} else {{ none }}\n\
+             fn add(x: Int, y: Int) -> Int = x + y\n\
+             fn f(a: Int) -> {result} = {}\n",
+            crowded(body)
+        );
+        compiled(&text);
+    }
+}
+
+/// Holds a program to the walk, and fails when a unit is walked.
+fn compiled(text: &str) {
+    take_refusals();
+    assert!(same(text) > 0, "the machine does not run\n{text}");
+    assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
+}
+
+#[test]
+fn a_function_can_have_more_parameters_than_the_window() {
+    let params = |of: &dyn Fn(usize) -> String| (0..600).map(of).collect::<Vec<_>>().join(", ");
+    let declared = params(&|i| match i % 2 {
+        0 => format!("p{i}: Int = {i}"),
+        _ => format!("p{i}: Str = \"#{{{i}}}\""),
+    });
+    compiled(&format!(
+        "#! library\n#! call f [1]\n#! call g [2]\n\
+         type Many = many({declared}) | few\n\
+         fn all({declared}) -> Str = \"#{{p0}} #{{p1}} #{{p502}} #{{p503}} #{{p598}} #{{p599}}\"\n\
+         fn f(a: Int) -> Str = all(a) ++ all(p598 = a + 1, p599 = \"x\")\n\
+         fn g(a: Int) -> Str = let m: Many = many(p598 = a) in match m == many() {{ true => \"same\", false => \"#{{toJson([m])}}\" }}\n",
+    ));
+}
+
+#[test]
+fn a_unit_can_nest_and_capture_more_than_the_window() {
+    let nested = (0..200).fold("a".to_owned(), |inner, _| format!("{{ k = {inner} }}"));
+    compiled(&format!(
+        "#! library\n#! call f [1]\nfn f(a: Int) -> Data = {nested}\n"
+    ));
+    compiled(&format!(
+        "#! library\n#! call f [1]\nfn g(a: Int) -> Fn(Int) -> Int = {}\n\
+         fn f(a: Int) -> Int = g(a)(2)\n",
+        crowded("if n299 > 2 { fn(x: Int) = x + n299 + len(s298) } else { fn(x: Int) = n2 }")
+    ));
+}
+
+#[test]
+fn a_unit_can_name_more_parts_than_sixteen_bits_count() {
+    let many = |of: &dyn Fn(usize) -> String| (0..65_540).map(of).collect::<Vec<_>>().join(", ");
     let text = format!(
-        "#! library\n#! call f [1]\nfn f(a: Int) -> Int = let {} in x7\n",
-        bindings.join(", ")
+        "#! library\n#! call f [1]\n#! call g [1]\n#! call h [\"k65539\"]\n\
+         type V = {}\nstruct S {{ {} }}\n\
+         fn f(a: Int) -> Int = let v: V = if a > 1 {{ v3 }} else {{ v65539 }} in \
+         match v {{ v65539 => a, _ => fail(\"another variant\") }}\n\
+         fn g(a: Int) -> Int = let s = S {{ f65539 = a }} in \
+         if (s.f65538 ?? 3) + (s.f65539 ?? 5) == 4 {{ 0 }} else {{ fail(\"another field\") }}\n\
+         fn h(a: Str) -> Int = match a ++ \"\" {{ {}, _ => fail(\"no arm\") }}\n",
+        many(&|i| format!("v{i}")).replace(", ", " | "),
+        many(&|i| format!("f{i}: Option<Int>")),
+        many(&|i| format!(
+            "\"k{i}\" => {}",
+            if i == 65_539 {
+                "1"
+            } else {
+                "fail(\"another arm\")"
+            }
+        )),
     );
-    assert_eq!(same(&text), 0);
+    let detail = Detail {
+        strikes: 0,
+        fields: 0,
+    };
+    take_refusals();
+    let (phases, units) = forcing(true, || record(&text, detail).expect("the program checks"));
+    assert_eq!((units > 0, take_refusals()), (true, 0));
+    assert!(phases.iter().all(|phase| phase.outcome.starts_with("ok")));
+}
+
+#[test]
+fn a_field_can_be_named_by_a_string() {
+    compiled(
+        "#! library\n#! call f [1]\nstruct P { x: Int, long: Str }\n\
+         fn f(a: Int) -> Str = let p: P = { \"x\" = a + 1, \"long\" = \"l\" } in \
+         \"#{(p with { \"x\" = p.x * 2 }).x}#{P { \"l\\u{6f}ng\" = \"m\", x = 1 }.long}\"\n",
+    );
+}
+
+#[test]
+fn a_loop_over_a_range_can_read_positions() {
+    compiled(
+        "#! library\n#! call f [2]\n#! call f [9]\nfn f(a: Int) -> List<Int> =\n  \
+         [for i, x in range(a, 6) if x != 4 -> i * 10 + x] ++ values({ for i, x in range(a, 5) -> \"#{i}\" = x })\n",
+    );
 }
 
 #[test]

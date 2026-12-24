@@ -6,6 +6,7 @@ use std::rc::Rc;
 use super::super::call::{Field, Through};
 use super::super::env::Env;
 use super::super::expr::Cx;
+use super::super::pattern::variant_fields;
 use super::super::val::{FnVal, Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
@@ -40,7 +41,7 @@ impl<'c> Eval<'c> {
         for arg in args {
             let inner = match arg.kind {
                 Kind::Val => {
-                    let value = vals.get(usize::from(arg.reg))?;
+                    let value = vals.get(arg.reg as usize)?;
                     depth = depth.max(value.depth());
                     self.size(value)
                 }
@@ -63,7 +64,7 @@ impl<'c> Eval<'c> {
         self.bytes = bytes;
         let mut fields = Vec::with_capacity(args.len());
         for arg in args {
-            let reg = usize::from(arg.reg);
+            let reg = arg.reg as usize;
             fields.push(match arg.kind {
                 Kind::Val if arg.last => std::mem::replace(vals.get_mut(reg)?, Val::None),
                 Kind::Val => vals.get(reg)?.clone(),
@@ -121,6 +122,23 @@ impl<'c> Eval<'c> {
                 Some(Val::Str(text)) => self.symbol(id, &text, at),
                 _ => Err(self.wrong(at)),
             },
+            Work::Call(g) => self.call_global(g, args, at),
+            Work::Member { index, optional } => {
+                let part = match args.first() {
+                    Some(Val::Struct(s)) => s.fields.get(index).cloned(),
+                    Some(Val::Variant(v)) => v.fields.get(index).cloned(),
+                    Some(Val::None) if optional => Some(Val::None),
+                    _ => None,
+                };
+                part.ok_or_else(|| self.wrong(at))
+            }
+            Work::Is(variant) => {
+                let of = args
+                    .first()
+                    .and_then(|value| variant_fields(value, variant));
+                Ok(Val::Bool(of.is_some()))
+            }
+            Work::Like(ref like) => Ok(Val::Bool(args.first().is_some_and(|v| like.holds(v)))),
             Work::Variant(sum, variant, ref given) => {
                 let payload = given.as_ref().map(|given| (args, given.clone()));
                 self.new_variant_set(sum, variant, payload, at)

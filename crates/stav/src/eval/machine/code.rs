@@ -17,8 +17,16 @@ use crate::span::Span;
 /// A register of the window of a frame.
 pub(super) type Reg = u8;
 
+/// A register of a frame, which has as many as its code needs. An instruction
+/// names only those of the window.
+pub(super) type Register = u32;
+
 /// The number of registers of a window.
 pub(super) const WINDOW: usize = 256;
+
+/// The first of the registers at the end of the window that no value stays in.
+/// The values of registers past the window pass through them.
+pub(super) const PASSAGE: usize = WINDOW - 4;
 
 /// The most entries of a block, which bounds the work between two looks at
 /// the cancellation flag.
@@ -72,192 +80,211 @@ pub(super) fn cell_float(cell: i64) -> f64 {
 
 /// An instruction. The first register is the one it writes, and `to` is the
 /// index of the instruction that a jump goes on at.
+///
+/// The compiler names registers by [`Register`], and [`Op::with`] gives the
+/// instruction that the machine runs.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Op {
+pub(super) enum Op<R = Reg> {
     /// Opens a block: counts `steps` entries, the deepest of which nests
     /// `depth` levels inside the frame.
     Charge {
         steps: u16,
         depth: u16,
     },
-    Load(Reg, i32),
+    Load(R, i32),
     /// Loads a constant of the pool.
-    Const(Reg, u32),
-    Move(Reg, Reg),
-    Add(Reg, Reg, Reg),
-    Sub(Reg, Reg, Reg),
-    Mul(Reg, Reg, Reg),
+    Const(R, u32),
+    Move(R, R),
+    Add(R, R, R),
+    Sub(R, R, R),
+    Mul(R, R, R),
     /// Divides and rounds as the edition of the file says.
-    Div(Reg, Reg, Reg),
-    Rem(Reg, Reg, Reg),
-    AddK(Reg, Reg, i32),
-    SubK(Reg, Reg, i32),
-    MulK(Reg, Reg, i32),
+    Div(R, R, R),
+    Rem(R, R, R),
+    AddK(R, R, i32),
+    SubK(R, R, i32),
+    MulK(R, R, i32),
     /// Gives the remainder of a division by a constant other than zero.
-    RemK(Reg, Reg, i32),
-    Neg(Reg, Reg),
-    AddFloat(Reg, Reg, Reg),
-    SubFloat(Reg, Reg, Reg),
-    MulFloat(Reg, Reg, Reg),
-    DivFloat(Reg, Reg, Reg),
-    NegFloat(Reg, Reg),
+    RemK(R, R, i32),
+    Neg(R, R),
+    AddFloat(R, R, R),
+    SubFloat(R, R, R),
+    MulFloat(R, R, R),
+    DivFloat(R, R, R),
+    NegFloat(R, R),
     Jump {
         to: u32,
     },
     /// Jumps when the comparison of two integers holds.
     JumpInt {
         test: Test,
-        a: Reg,
-        b: Reg,
+        a: R,
+        b: R,
         to: u32,
     },
     /// Jumps when the comparison of two floats holds.
     JumpFloat {
         test: Test,
-        a: Reg,
-        b: Reg,
+        a: R,
+        b: R,
         to: u32,
     },
     JumpLtK {
-        a: Reg,
+        a: R,
         k: i16,
         to: u32,
     },
     JumpGeK {
-        a: Reg,
+        a: R,
         k: i16,
         to: u32,
     },
     JumpEqK {
-        a: Reg,
+        a: R,
         k: i16,
         to: u32,
     },
     JumpNeK {
-        a: Reg,
+        a: R,
         k: i16,
         to: u32,
     },
     /// Charges for a `range` that a loop runs over without building it. The
     /// bounds are in two registers.
-    Range(Reg, Reg),
+    Range(R, R),
     /// Adds one to a register, and jumps back when it is below `end`.
     Loop {
-        counter: Reg,
-        end: Reg,
+        counter: R,
+        end: R,
         to: u32,
     },
     /// Puts `none` in a register of the second stack, which releases what it
     /// held.
-    Nothing(Reg),
+    Nothing(R),
     /// Copies a value of the second stack.
-    Copy(Reg, Reg),
+    Copy(R, R),
     /// Moves a value of the second stack.
-    Take(Reg, Reg),
+    Take(R, R),
     /// Copies a number or a `Bool` to the second stack.
-    Box(Reg, Reg, Kind),
+    Box(R, R, Kind),
     /// Copies a number or a `Bool` from the second stack.
-    Unbox(Reg, Reg, Kind),
+    Unbox(R, R, Kind),
     /// Reads a field of a struct. With `optional`, `none` has the field
     /// `none`.
     Field {
-        dst: Reg,
-        base: Reg,
+        dst: R,
+        base: R,
         kind: Kind,
         optional: bool,
         index: u16,
     },
     /// Starts a list, or with `pairs` a map, that only this register holds.
     Open {
-        dst: Reg,
+        dst: R,
         pairs: bool,
         len: u32,
     },
     /// Adds a value to a list that [`Op::Open`] started.
     Push {
-        to: Reg,
-        value: Reg,
+        to: R,
+        value: R,
         kind: Kind,
     },
     /// Adds an entry to a map that [`Op::Open`] started.
     PushEntry {
-        to: Reg,
-        key: Reg,
+        to: R,
+        key: R,
         key_kind: Kind,
-        value: Reg,
+        value: R,
         value_kind: Kind,
     },
     /// Counts the elements or entries of a collection.
-    Length(Reg, Reg),
+    Length(R, R),
     /// Reads the element of a list or set at an index.
     Item {
-        dst: Reg,
+        dst: R,
         kind: Kind,
-        from: Reg,
-        index: Reg,
+        from: R,
+        index: R,
     },
     /// Reads the entry of a map at an index.
     Entry {
-        key: Reg,
+        key: R,
         key_kind: Kind,
-        value: Reg,
+        value: R,
         value_kind: Kind,
-        from: Reg,
-        index: Reg,
+        from: R,
+        index: R,
     },
     /// Starts a text that is written piece by piece.
     OpenText,
     /// Adds a constant to the innermost open text.
     Text(u32),
     /// Adds the text of a value to the innermost open text.
-    Piece(Reg, Kind),
+    Piece(R, Kind),
     /// Starts a map whose entries are ordered as they come.
     OpenMap,
     /// Reads the payload field `index` of a variant.
     Payload {
-        dst: Reg,
+        dst: R,
         kind: Kind,
-        from: Reg,
+        from: R,
         index: u16,
     },
     /// Jumps when a value is not the variant with this index.
     JumpNotVariant {
-        a: Reg,
+        a: R,
         variant: u16,
         to: u32,
     },
     /// Jumps when a value is not this literal of a pattern.
     JumpUnlike {
-        a: Reg,
+        a: R,
         literal: u16,
         to: u32,
     },
-    /// Forgets the innermost of what is open.
-    Forget(Unfinished),
+    /// Forgets this many of the innermost that are open.
+    Forget(Open, u32),
     /// Starts the environment of a function, which binds nothing.
     Scope,
     /// Adds the environment that also binds a local to a register.
-    Bind(Reg, Kind, u32),
-    /// Releases the values of the registers from the first to before the
-    /// second.
-    Release(Reg, Reg),
+    Bind(R, Kind, u32),
+    /// Releases the values of `len` registers.
+    Release {
+        from: Register,
+        len: u16,
+    },
+    /// Brings the value of a register past the window into it. The `last` read
+    /// of one moves it.
+    Fetch {
+        dst: R,
+        kind: Kind,
+        last: bool,
+        from: Register,
+    },
+    /// Moves a value to a register past the window.
+    Store {
+        from: R,
+        kind: Kind,
+        to: Register,
+    },
     /// Leaves the function around the unit with a value.
-    Leave(Reg),
+    Leave(R),
     /// Fails, where the checker says that nothing comes.
     Never,
     /// Jumps when a value of the second stack is `none`.
     JumpNone {
-        a: Reg,
+        a: R,
         to: u32,
     },
     /// Does the work of [`Code::sites`] at an index.
-    Run(Reg, Kind, u32),
+    Run(R, Kind, u32),
     /// Reads a top-level `let`, by its identifier, which can evaluate it.
-    Global(Reg, Kind, u32),
+    Global(R, Kind, u32),
     /// Checks a register against a type with a refinement.
-    Refine(Reg, u32),
+    Refine(R, Kind, u32),
     /// Evaluates the default of a parameter.
-    Default(Reg, u32),
+    Default(R, Kind, u32),
     /// Stops at the call of a function whose body the checker left unchecked,
     /// by its identifier.
     Unchecked(u32),
@@ -265,17 +292,18 @@ pub(super) enum Op {
     /// and those of the second stack from [`Call::vals`] on. They become the
     /// first ones of its windows.
     Call {
-        dst: Reg,
+        dst: R,
+        kind: Kind,
         args: Reg,
         call: u32,
     },
     /// Ends the unit with the value of a register.
-    Return(Reg),
+    Return(R),
     /// Ends the unit with a value of the second stack.
-    ReturnVal(Reg),
+    ReturnVal(R),
     /// Ends the unit in a function whose result type has a refinement, which
     /// the caller checks.
-    ReturnRefined(Reg),
+    ReturnRefined(R, Kind),
 }
 
 /// A comparison. The others swap the operands of one of these.
@@ -305,7 +333,7 @@ pub(super) struct Info {
 }
 
 /// The number of a callback in [`Code::callbacks`], or zero for none.
-pub(super) type Label = u16;
+pub(super) type Label = u32;
 
 /// The call of a lambda that is compiled into the loop of a built-in.
 #[derive(Debug, Clone, Copy)]
@@ -349,17 +377,17 @@ pub(super) struct Call {
     pub(super) depth: u16,
 }
 
-/// How much is open of what the machine keeps beside the registers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Unfinished {
+/// What the machine keeps beside the registers while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Open {
     /// Texts that are being written.
-    pub(super) texts: u8,
+    Texts,
     /// Maps that are being built.
-    pub(super) maps: u8,
+    Maps,
     /// Arguments of host functions.
-    pub(super) hosted: u8,
+    Hosted,
     /// Environments, each of which binds one local more than the one before.
-    pub(super) envs: u8,
+    Envs,
 }
 
 /// A literal that a pattern compares with a value.
@@ -418,7 +446,7 @@ pub(super) struct Site {
 /// A value that [`Op::Run`] reads.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Operand {
-    pub(super) reg: Reg,
+    pub(super) reg: Register,
     pub(super) kind: Kind,
     /// Whether nothing reads the register again, so that the value moves.
     pub(super) last: bool,
@@ -444,6 +472,18 @@ pub(super) enum Work {
     FnName(GlobalId),
     /// Makes a symbol of a string.
     Symbol(SymbolId),
+    /// Calls a function with more arguments than the window has room for.
+    Call(GlobalId),
+    /// Reads the part of a struct or a variant at an index that no
+    /// instruction has room for. With `optional`, `none` has the part `none`.
+    Member {
+        index: usize,
+        optional: bool,
+    },
+    /// Returns whether the operand is the variant with this index.
+    Is(usize),
+    /// Returns whether the operand is this literal of a pattern.
+    Like(Like),
     /// Makes a lambda, a node of the unit, with the innermost environment.
     Lambda(UnitId, usize),
     /// Evaluates a `part { }`, a node of the unit, with the innermost
@@ -578,6 +618,8 @@ pub(crate) struct Code {
     /// Whether the code keeps an environment beside its registers, because it
     /// makes a value that captures one.
     pub(super) keeps: bool,
+    /// How many cells a frame has, which are those of the window at least.
+    pub(super) cells: usize,
     /// How many registers of the second stack a frame has.
     pub(super) vals: usize,
     /// The locals that the first registers of the two stacks hold when the
@@ -609,6 +651,7 @@ impl Default for Code {
             texts: Vec::new(),
             likes: Vec::new(),
             keeps: false,
+            cells: WINDOW,
             vals: 0,
             inputs: Vec::new(),
             result: Kind::Val,
@@ -639,7 +682,8 @@ impl Code {
         self.texts.clear();
         self.likes.clear();
         self.inputs.clear();
-        (self.keeps, self.vals, self.result) = (false, 0, Kind::Val);
+        (self.keeps, self.result) = (false, Kind::Val);
+        (self.cells, self.vals) = (WINDOW, 0);
         (self.unit, self.file) = (cx.unit, cx.file);
         (self.span, self.edition) = (span, edition);
     }

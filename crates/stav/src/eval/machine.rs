@@ -10,10 +10,9 @@
 //! run again, such as that of a function, is kept for all evaluations of a
 //! program. The code of a statement outside a loop runs once in an evaluation
 //! and is not kept, so it takes no memory. The walk runs a unit that is one
-//! literal or name, which costs less than starting the machine, and a unit that
-//! the compiler refuses, such as one that needs more registers than an
-//! instruction can name. It also runs every expression of a validation, where a
-//! value can be unknown.
+//! literal or name, which costs less than starting the machine. It also runs
+//! every expression of a validation, where a value can be unknown, and a unit
+//! whose facts the compiler does not expect.
 //!
 //! Nothing but time tells the two apart. The machine charges the same steps
 //! and bytes at the same places, stops where the walk stops, and gives the
@@ -31,6 +30,7 @@
 
 mod code;
 mod compile;
+mod far;
 mod run;
 mod work;
 
@@ -39,7 +39,7 @@ pub(super) use self::run::divide;
 
 use std::collections::BTreeMap;
 
-use self::code::{Cell, Found, Kind, WINDOW};
+use self::code::{Cell, Found, Kind, PASSAGE, Reg, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
@@ -90,7 +90,7 @@ struct Frame<'k> {
     /// The nesting around the frame.
     nest: u32,
     /// The register of the frame that receives the result.
-    dst: code::Reg,
+    dst: Reg,
 }
 
 // None of these is part of the loop of the machine, which gets slower for
@@ -167,6 +167,13 @@ fn inputs<'v>(code: &'v Code, env: &'v Env) -> impl Iterator<Item = Option<&'v V
         Some(Slot::Ready(value)) => Some(value),
         _ => None,
     })
+}
+
+/// Returns the registers from `first` on that can hold an input.
+fn inhabited<T>(registers: &mut [T], first: usize) -> impl Iterator<Item = &mut T> {
+    let registers = registers.iter_mut().skip(first).enumerate();
+    registers
+        .filter_map(|(slot, register)| (!(PASSAGE..WINDOW).contains(&slot)).then_some(register))
 }
 
 impl<'c> Eval<'c> {
@@ -341,27 +348,29 @@ impl<'c> Eval<'c> {
         let mut machine = Machine::default();
         self.machine.swap(&mut machine);
         let base = self.machine.top;
-        if machine.cells.len() < base + WINDOW {
-            machine.cells.resize(base + WINDOW, 0);
+        if machine.cells.len() < base + code.cells {
+            machine.cells.resize(base + code.cells, 0);
         }
         let vals = machine.vals.len();
         machine.vals.resize_with(vals + code.vals, || Val::None);
-        let mut cells = machine.cells.iter_mut().skip(base);
-        let mut free = machine.vals.iter_mut().skip(vals);
         let mut inputs = inputs;
-        let loaded = code.inputs.iter().all(|(_, kind)| {
-            let Some(value) = inputs.next().flatten() else {
-                return false;
-            };
-            match kind {
-                Kind::Val => free.next().map(|slot| *slot = value.clone()),
-                kind => kind
-                    .cell(value)
-                    .zip(cells.next())
-                    .map(|(cell, slot)| *slot = cell),
-            }
-            .is_some()
-        });
+        let loaded = {
+            let mut cells = inhabited(&mut machine.cells, base);
+            let mut free = inhabited(&mut machine.vals, vals);
+            code.inputs.iter().all(|(_, kind)| {
+                let Some(value) = inputs.next().flatten() else {
+                    return false;
+                };
+                match kind {
+                    Kind::Val => free.next().map(|slot| *slot = value.clone()),
+                    kind => kind
+                        .cell(value)
+                        .zip(cells.next())
+                        .map(|(cell, slot)| *slot = cell),
+                }
+                .is_some()
+            })
+        };
         #[cfg(test)]
         crate::work::note_run(loaded);
         let result =
