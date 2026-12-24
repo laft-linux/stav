@@ -26,6 +26,7 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 libc = { version = "0.2.191", default-features = false }
 liblzma = { version = "0.4.9", default-features = false, features = ["static"] }
 insta = { version = "1.49.0", default-features = false }
+mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 nix = { version = "0.31.4", default-features = false, features = ["fs"] }
 normpath = { version = "1.5.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

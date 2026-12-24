@@ -32,6 +32,12 @@ use clap::{Parser, Subcommand};
 
 use crate::report::{Color, Emitter, MessageFormat};
 
+/// With the allocator of musl a file of one megabyte takes twice as long. This
+/// one takes a seventh more memory for it.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Formats, type checks and evaluates Stav programs.
 #[derive(Debug, Parser)]
 #[command(name = "stav", version = env!("STAV_VERSION"))]
