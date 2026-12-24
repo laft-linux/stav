@@ -126,6 +126,7 @@ impl Machine<'_> {
 
     /// Writes a value to the register `dst` of the frame whose windows start
     /// at `base` and `vals`. Returns `None` when it is of another kind.
+    #[inline(always)]
     fn put(
         &mut self,
         (base, vals): (usize, usize),
@@ -138,16 +139,12 @@ impl Machine<'_> {
             return Some(());
         }
         let cell = base + dst as usize;
-        if matches!(value, Val::Unknown) {
-            if self.unknown.len() <= cell {
-                self.unknown.resize(cell + 1, false);
-            }
-            self.unknown[cell] = true;
-            return Some(());
+        let unknown = matches!(value, Val::Unknown);
+        if unknown || !self.unknown.is_empty() {
+            self.mark(cell, unknown);
         }
-        // A cell past the marks is known.
-        if let Some(mark) = self.unknown.get_mut(cell) {
-            *mark = false;
+        if unknown {
+            return Some(());
         }
         let value = kind.cell(&value)?;
         // The window of a call in the loop does not reach past the first
@@ -157,6 +154,17 @@ impl Machine<'_> {
         }
         self.cells[cell] = value;
         Some(())
+    }
+
+    /// Notes whether a cell is unknown. One past the marks is known.
+    #[cold]
+    fn mark(&mut self, cell: usize, unknown: bool) {
+        if unknown && self.unknown.len() <= cell {
+            self.unknown.resize(cell + 1, false);
+        }
+        if let Some(mark) = self.unknown.get_mut(cell) {
+            *mark = unknown;
+        }
     }
 
     /// Makes a frame of `len` values from the value `first` on, for a caller
