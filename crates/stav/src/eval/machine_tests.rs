@@ -346,6 +346,16 @@ fn a_field_can_be_named_by_a_string() {
 }
 
 #[test]
+fn a_register_is_free_again_after_the_local_that_had_it() {
+    compiled(
+        "#! library\n#! call f [2]\nfn f(a: Int) -> Int =\n  \
+         (let s = \"#{a}\", t = s ++ s, u = t ++ s, v = u ++ s, w = v ++ s in len(w)) \
+         + len(let t: Set<Int> = [for i in [a, 1, a] -> i] in t) \
+         + len(sortBy([a, 1], fn(x) = -x)) + len(mapValues({ \"#{a}\" = a }, fn(k, v) = k))\n",
+    );
+}
+
+#[test]
 fn a_loop_over_a_range_can_read_positions() {
     compiled(
         "#! library\n#! call f [2]\n#! call f [9]\nfn f(a: Int) -> List<Int> =\n  \
