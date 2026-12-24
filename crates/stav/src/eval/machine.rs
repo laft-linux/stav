@@ -234,10 +234,23 @@ impl<'c> Eval<'c> {
     /// Evaluates an expression that runs again only when a loop around its
     /// statement does, like [`Eval::expr`].
     pub(crate) fn statement_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
+        // The parts of a literal are units of their own. Code for the whole of
+        // a large one took up to 14 MB, and as much time as its value.
+        let parts = matches!(e, Expr::List(_) | Expr::Map(_) | Expr::StructLit(_));
+        if is_leaf(e) || (parts && self.loops == 0) {
+            return self.expr(cx, e);
+        }
+        self.compound(cx, e)
+    }
+
+    /// Does what [`Eval::statement_unit`] does for an expression with parts.
+    /// The frame that the compiler needs is not set up for each literal.
+    #[inline(never)]
+    fn compound(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         if self.loops != 0 {
             return self.unit(cx, e);
         }
-        if self.validation.is_some() || self.forced == Some(false) || is_leaf(e) {
+        if self.validation.is_some() || self.forced == Some(false) {
             return self.expr(cx, e);
         }
         let mut code = self.spare.take().unwrap_or_default();

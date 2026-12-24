@@ -318,6 +318,25 @@ fn a_unit_can_name_more_parts_than_sixteen_bits_count() {
 }
 
 #[test]
+fn a_literal_in_a_statement_runs_code_only_for_its_parts() {
+    let units = |value: &str| {
+        let text = format!(
+            "struct Point {{ x: Int, name: Str = \"p\" }}\nstruct Root {{ out: Int = 0, any: Data = none }}\n\
+             let base = 2\nlet data = {value}\nout = len(data)\nany = {{ list = [1, base * 7], n = -base }}\n"
+        );
+        compiled(&text);
+        let whole = Detail {
+            strikes: 0,
+            fields: 0,
+        };
+        forcing(true, || record(&text, whole).expect("the program checks")).1
+    };
+    let one = units("[Point { x = 1 }]");
+    assert_eq!(units("[Point { x = 1 }, { x = 2, name = \"q\" }]"), one);
+    assert!(units("[Point { x = base + 1 }, { x = 2, name = \"#{base * 3}\" }]") > one);
+}
+
+#[test]
 fn a_field_can_be_named_by_a_string() {
     compiled(
         "#! library\n#! call f [1]\nstruct P { x: Int, long: Str }\n\

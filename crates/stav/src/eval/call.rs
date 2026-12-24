@@ -945,7 +945,7 @@ impl<'c> Eval<'c> {
                     parts.push((name, Written { span, parts: inner }));
                     value
                 }
-                None => self.expr(cx, value)?,
+                None => self.statement_unit(cx, value)?,
             };
             self.refine(ty, &value, value_at)?;
             fields[index] = Field::Ready(value);

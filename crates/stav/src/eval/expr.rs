@@ -252,7 +252,7 @@ impl<'c> Eval<'c> {
     fn list(&mut self, cx: &Cx<'_>, list: ast::List<'c>, ty: TypeId, at: SourceSpan) -> R<Val> {
         let items = list
             .items()
-            .map(|item| self.expr(cx, item))
+            .map(|item| self.statement_unit(cx, item))
             .collect::<R<Vec<Val>>>()?;
         self.sequence(items, ty, at)
     }
@@ -834,7 +834,7 @@ impl<'c> Eval<'c> {
                     parts.push((name, Written { span, parts: inner }));
                     value
                 }
-                _ => self.expr(cx, value)?,
+                _ => self.statement_unit(cx, value)?,
             };
             self.step(at)?;
             self.insert(&mut entries, (key, value), false, key_at)?;
