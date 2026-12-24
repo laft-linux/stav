@@ -1898,9 +1898,10 @@ impl<'c> Eval<'c> {
     fn finish_list(&mut self, mut list: Rc<Seq>, at: SourceSpan) -> R<Val> {
         let (depth, size) = self.extent(&list.items, 0, at)?;
         self.collection(list.items.len(), depth, at)?;
+        let holds = self.holds(&list.items);
         match Rc::get_mut(&mut list) {
             Some(seq) => {
-                (seq.depth, seq.size) = (depth, size);
+                (seq.depth, seq.size, seq.holds) = (depth, size, holds);
                 Ok(Val::List(list))
             }
             None => Err(self.bug(at.file, at.span, "a list is shared before it is built")),

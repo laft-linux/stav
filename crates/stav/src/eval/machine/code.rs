@@ -297,6 +297,26 @@ pub(super) enum Op<R = Reg> {
         args: Reg,
         call: u32,
     },
+    /// Gives up when a register is unknown, or with `deep` when its value
+    /// holds an unknown. This and the ones up to [`Op::Matches`] are only in
+    /// the code of a validation.
+    Known {
+        a: R,
+        kind: Kind,
+        deep: bool,
+    },
+    /// Makes the first register unknown when the other one holds an unknown.
+    Mix(R, R, Kind),
+    /// Makes a register unknown.
+    Unknown(R, Kind),
+    /// Jumps when a value of the second stack is unknown.
+    JumpUnknown {
+        a: R,
+        to: u32,
+    },
+    /// Writes whether a value matches the pattern of [`Unsure::tested`] at an
+    /// index, and fills the registers of its names when it does.
+    Matches(R, u32),
     /// Ends the unit with the value of a register.
     Return(R),
     /// Ends the unit with a value of the second stack.
@@ -304,6 +324,86 @@ pub(super) enum Op<R = Reg> {
     /// Ends the unit in a function whose result type has a refinement, which
     /// the caller checks.
     ReturnRefined(R, Kind),
+}
+
+impl Op {
+    /// Returns whether an unknown operand leaves the instruction without a
+    /// result, which only happens in the code of a validation.
+    pub(super) fn can_give_up(self) -> bool {
+        matches!(
+            self,
+            Op::JumpInt { .. }
+                | Op::JumpFloat { .. }
+                | Op::JumpLtK { .. }
+                | Op::JumpGeK { .. }
+                | Op::JumpEqK { .. }
+                | Op::JumpNeK { .. }
+                | Op::JumpNone { .. }
+                | Op::JumpNotVariant { .. }
+                | Op::Known { .. }
+        )
+    }
+}
+
+/// How the code of a validation goes on when an instruction depends on an
+/// unknown value.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Unsure {
+    /// The instructions that can give up, in order.
+    pub(super) places: Vec<GivesUp>,
+    pub(super) ways: Vec<Way>,
+    /// The nodes that the ways leave out.
+    pub(super) skipped: Vec<usize>,
+    pub(super) tested: Vec<Tested>,
+}
+
+/// An instruction that can give up.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GivesUp {
+    pub(super) pc: u32,
+    /// The index of its way.
+    pub(super) way: u32,
+    /// What is open at the instruction.
+    pub(super) open: Unfinished,
+}
+
+/// What giving up the value of an expression leads to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Way {
+    /// The part of [`Unsure::skipped`] that does not run.
+    pub(super) skipped: Slice,
+    pub(super) then: Then,
+    /// The way that ends the function around the expression, which a `try` in
+    /// the skipped nodes may do.
+    pub(super) level: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Then {
+    /// The expression around this one, whose way this is, is unknown too.
+    Up(u32),
+    /// A register is unknown, and the code goes on at `to` with what is
+    /// `kept` of the open texts, maps and environments.
+    Give {
+        dst: Register,
+        kind: Kind,
+        to: u32,
+        kept: Unfinished,
+    },
+    /// The function around the expression ends.
+    Return,
+}
+
+/// A pattern that a validation tests.
+#[derive(Debug, Clone)]
+pub(super) struct Tested {
+    pub(super) node: usize,
+    pub(super) reg: Register,
+    pub(super) kind: Kind,
+    /// The type of the value.
+    pub(super) ty: TypeId,
+    /// The registers of the names that it binds.
+    pub(super) binds: Vec<(LocalId, Register, Kind)>,
 }
 
 /// A comparison. The others swap the operands of one of these.
@@ -390,6 +490,27 @@ pub(super) enum Open {
     Envs,
 }
 
+/// How much is open of what the machine keeps beside the registers.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Unfinished {
+    pub(super) texts: u32,
+    pub(super) maps: u32,
+    pub(super) hosted: u32,
+    pub(super) envs: u32,
+}
+
+impl Unfinished {
+    /// Returns what is open beyond `kept`.
+    pub(super) fn beyond(self, kept: Self) -> Self {
+        Self {
+            texts: self.texts.saturating_sub(kept.texts),
+            maps: self.maps.saturating_sub(kept.maps),
+            hosted: self.hosted.saturating_sub(kept.hosted),
+            envs: self.envs.saturating_sub(kept.envs),
+        }
+    }
+}
+
 /// A literal that a pattern compares with a value.
 #[derive(Debug, Clone)]
 pub(super) enum Like {
@@ -430,7 +551,7 @@ pub(super) struct Slice {
 }
 
 impl Slice {
-    fn range(self) -> Range<usize> {
+    pub(super) fn range(self) -> Range<usize> {
         self.start as usize..self.end as usize
     }
 }
@@ -615,6 +736,8 @@ pub(crate) struct Code {
     /// The parts of [`Code::chars`] that [`Op::Text`] adds.
     pub(super) texts: Vec<Slice>,
     pub(super) likes: Vec<Like>,
+    /// What only the code of a validation has.
+    pub(super) unsure: Option<Box<Unsure>>,
     /// Whether the code keeps an environment beside its registers, because it
     /// makes a value that captures one.
     pub(super) keeps: bool,
@@ -650,6 +773,7 @@ impl Default for Code {
             chars: String::new(),
             texts: Vec::new(),
             likes: Vec::new(),
+            unsure: None,
             keeps: false,
             cells: WINDOW,
             vals: 0,
@@ -681,6 +805,12 @@ impl Code {
         self.chars.clear();
         self.texts.clear();
         self.likes.clear();
+        if let Some(unsure) = &mut self.unsure {
+            unsure.places.clear();
+            unsure.ways.clear();
+            unsure.skipped.clear();
+            unsure.tested.clear();
+        }
         self.inputs.clear();
         (self.keeps, self.result) = (false, Kind::Val);
         (self.cells, self.vals) = (WINDOW, 0);

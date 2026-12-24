@@ -10,8 +10,11 @@
 //! run again, such as that of a function, is kept for all evaluations of a
 //! program. The code of a statement outside a loop runs once in an evaluation
 //! and is not kept, so it takes no memory. The walk runs a unit that is one
-//! literal or name, which costs less than starting the machine. It also runs
-//! every expression of a validation, where a value can be unknown.
+//! literal or name, which costs less than starting the machine.
+//!
+//! In a validation a value can be unknown, so it has code of its own, which
+//! says where an unknown value leads. [`unknown`] and one more form of the loop
+//! run that code, and an evaluation carries none of it.
 //!
 //! Nothing but time tells the two apart. The machine charges the same steps
 //! and bytes at the same places, stops where the walk stops, and gives the
@@ -25,12 +28,14 @@
 //!   exact when one of them stops the evaluation.
 //! - The tests run programs with each of the two alone and compare the
 //!   complete records, also under limits that strike on the way.
-//! - The fuzz target `machine` does the same for arbitrary programs.
+//! - The fuzz targets `machine` and `validator` do the same for arbitrary
+//!   programs.
 
 mod code;
 mod compile;
 mod far;
 mod run;
+mod unknown;
 mod work;
 
 pub(crate) use self::code::{Cells, Code};
@@ -38,7 +43,7 @@ pub(super) use self::run::divide;
 
 use std::collections::BTreeMap;
 
-use self::code::{Cell, Kind, PASSAGE, Reg, WINDOW};
+use self::code::{Cell, Kind, Open, PASSAGE, Reg, Register, WINDOW};
 use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
@@ -57,6 +62,8 @@ use crate::span::SourceSpan;
 pub(crate) struct Machine<'k> {
     /// The windows of the frames, which overlap where a caller keeps nothing.
     cells: Vec<i64>,
+    /// Which of the cells are unknown. Only a validation writes it.
+    unknown: Vec<bool>,
     /// The values that take more than a cell. Each frame has as many as its
     /// code says, so that what it held is released with it.
     vals: Vec<Val>,
@@ -100,6 +107,7 @@ impl Machine<'_> {
     /// back.
     fn swap(&mut self, other: &mut Machine<'_>) {
         std::mem::swap(&mut self.cells, &mut other.cells);
+        std::mem::swap(&mut self.unknown, &mut other.unknown);
         std::mem::swap(&mut self.vals, &mut other.vals);
         std::mem::swap(&mut self.callers, &mut other.callers);
         std::mem::swap(&mut self.texts, &mut other.texts);
@@ -107,6 +115,52 @@ impl Machine<'_> {
         std::mem::swap(&mut self.hosted, &mut other.hosted);
         std::mem::swap(&mut self.envs, &mut other.envs);
         std::mem::swap(&mut self.clock, &mut other.clock);
+    }
+
+    /// Drops this many of the innermost that are open.
+    fn forget(&mut self, open: Open, count: u32) {
+        let kept = |len: usize| len.saturating_sub(count as usize);
+        match open {
+            Open::Texts => self.texts.truncate(kept(self.texts.len())),
+            Open::Maps => self.maps.truncate(kept(self.maps.len())),
+            Open::Hosted => self.hosted.truncate(kept(self.hosted.len())),
+            Open::Envs => self.envs.truncate(kept(self.envs.len())),
+        }
+    }
+
+    /// Writes a value to the register `dst` of the frame whose windows start
+    /// at `base` and `vals`. Returns `None` when it is of another kind.
+    fn put(
+        &mut self,
+        (base, vals): (usize, usize),
+        dst: Register,
+        kind: Kind,
+        value: Val,
+    ) -> Option<()> {
+        if kind == Kind::Val {
+            *self.vals.get_mut(vals + dst as usize)? = value;
+            return Some(());
+        }
+        let cell = base + dst as usize;
+        if matches!(value, Val::Unknown) {
+            if self.unknown.len() <= cell {
+                self.unknown.resize(cell + 1, false);
+            }
+            self.unknown[cell] = true;
+            return Some(());
+        }
+        // A cell past the marks is known.
+        if let Some(mark) = self.unknown.get_mut(cell) {
+            *mark = false;
+        }
+        let value = kind.cell(&value)?;
+        // The window of a call in the loop does not reach past the first
+        // registers.
+        if self.cells.len() <= cell {
+            self.cells.resize(cell + 1, 0);
+        }
+        self.cells[cell] = value;
+        Some(())
     }
 
     /// Makes a frame of `len` values from the value `first` on, for a caller
@@ -256,7 +310,7 @@ impl<'c> Eval<'c> {
         if self.loops != 0 {
             return self.unit(cx, e);
         }
-        if self.validation.is_some() || self.forced == Some(false) {
+        if self.forced == Some(false) {
             return self.expr(cx, e);
         }
         let mut code = self.spare.take().unwrap_or_default();
@@ -288,11 +342,8 @@ impl<'c> Eval<'c> {
         g: GlobalId,
         args: &[Val],
     ) -> Option<(R<Val>, SourceSpan)> {
-        if self.validation.is_some() {
-            return None;
-        }
         let checked = self.c;
-        let cell = checked.cells.function(g, checked.globals.len())?;
+        let cell = self.cells().function(g, checked.globals.len())?;
         let global = &checked.globals[g.index()];
         let found = self.found(cell, |eval, code| {
             let GlobalKind::Fn(sig) = &global.kind else {
@@ -322,16 +373,21 @@ impl<'c> Eval<'c> {
         Some((self.start(code, args.iter().map(Some), &cx)?, at))
     }
 
+    /// Returns the cells of the evaluation or of the validation that runs.
+    fn cells(&self) -> &'c Cells {
+        match self.validation {
+            Some(_) => &self.c.validated,
+            None => &self.c.cells,
+        }
+    }
+
     /// Returns the code of the unit `e`, compiling it when it has none. Returns
     /// `None` when the unit has to be walked.
     fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Result<Option<&'c Code>, Refusal> {
-        if self.validation.is_some() {
-            return Ok(None);
-        }
         let checked = self.c;
         let node = (e.syntax().index(), e.syntax().tree().node_count());
-        let cell = checked
-            .cells
+        let cell = self
+            .cells()
             .node((cx.unit.index(), checked.units.len()), node);
         let Some(cell) = cell else {
             return Err(Refusal::NoFacts);
@@ -386,6 +442,11 @@ impl<'c> Eval<'c> {
                 Kind::Val => {
                     let slot = inhabited(&mut machine.vals, vals, &mut free);
                     slot.map(|slot| *slot = value.clone())
+                }
+                kind if code.unsure.is_some() => {
+                    let _ = inhabited(&mut machine.cells, base, &mut cell);
+                    let reg = Register::try_from(cell - 1).ok();
+                    reg.and_then(|reg| machine.put((base, vals), reg, *kind, value.clone()))
                 }
                 kind => {
                     let slot = inhabited(&mut machine.cells, base, &mut cell);

@@ -12,9 +12,9 @@ use super::super::Eval;
 use super::super::env::{Env, Slot, lookup};
 use super::super::expr::Cx;
 use super::code::{
-    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Like, Made, NO_BLOCK,
-    Op, Open, Operand, PASSAGE, Refined, Reg, Register, Role, Site, Slice, Test, WINDOW, Work,
-    float_cell,
+    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, GivesUp, Info, Kind, Label, Like, Made,
+    NO_BLOCK, Op, Open, Operand, PASSAGE, Refined, Reg, Register, Role, Site, Slice, Test, Tested,
+    Then, Unfinished, WINDOW, Way, Work, float_cell,
 };
 use super::far::Far;
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, Pattern, StrPart, UnaryOp};
@@ -86,15 +86,6 @@ fn kind(types: &Types, ty: TypeId) -> Option<Kind> {
         Type::Error => None,
         _ => Some(Kind::Val),
     }
-}
-
-/// How much is open of what the machine keeps beside the registers.
-#[derive(Clone, Copy, Default)]
-struct Unfinished {
-    texts: u32,
-    maps: u32,
-    hosted: u32,
-    envs: u32,
 }
 
 /// The first registers of the two stacks that hold nothing.
@@ -184,6 +175,13 @@ struct Compiler<'e, 'c> {
     unfinished: Unfinished,
     /// The index of the `Charge` of the open block.
     open: Option<usize>,
+    /// In the code of a validation, the way of an instruction that depends on
+    /// an unknown value.
+    way: u32,
+    /// The way that ends the callback or the unit around the expression.
+    level: u32,
+    /// Whether a `try` was compiled.
+    returns: bool,
     nodes: u32,
 }
 
@@ -222,6 +220,15 @@ fn compile_as<'c>(
         Inputs::Free => Op::Leave,
     };
     (code.keeps, code.result) = (keeps, result);
+    if eval.validation.is_some() {
+        // The first way ends the unit.
+        let end = Way {
+            skipped: Slice { start: 0, end: 0 },
+            then: Then::Return,
+            level: 0,
+        };
+        code.unsure.get_or_insert_default().ways.push(end);
+    }
     let mut compiler = Compiler {
         eval,
         unit: cx.unit,
@@ -236,6 +243,9 @@ fn compile_as<'c>(
         leave,
         unfinished: Unfinished::default(),
         open: None,
+        way: 0,
+        level: 0,
+        returns: false,
         nodes: 0,
     };
     compiler.inputs(e.syntax(), inputs, &cx.env)?;
@@ -255,6 +265,12 @@ fn compile_as<'c>(
     };
     compiler.emit(end, e.syntax().span())?;
     compiler.close();
+    if compiler.returns && compiler.validates() {
+        let early = compiler.register(Kind::Val)?;
+        compiler.arrive(0, (early, Kind::Val), Unfinished::default())?;
+        compiler.emit(leave(early), e.syntax().span())?;
+        compiler.close();
+    }
     Ok(())
 }
 
@@ -322,12 +338,12 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Forgets what is open beyond `kept`.
     fn forget(&mut self, kept: Unfinished, at: Span) -> C<()> {
-        let now = self.unfinished;
+        let now = self.unfinished.beyond(kept);
         for (what, open) in [
-            (Open::Texts, now.texts - kept.texts),
-            (Open::Maps, now.maps - kept.maps),
-            (Open::Hosted, now.hosted - kept.hosted),
-            (Open::Envs, now.envs - kept.envs),
+            (Open::Texts, now.texts),
+            (Open::Maps, now.maps),
+            (Open::Hosted, now.hosted),
+            (Open::Envs, now.envs),
         ] {
             if open != 0 {
                 self.add(Op::Forget(what, open), at)?;
@@ -467,6 +483,91 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
+    fn validates(&self) -> bool {
+        self.code.unsure.is_some()
+    }
+
+    /// Notes the nodes of expressions that do not run when an unknown value
+    /// decides about them.
+    fn skipped(&mut self, nodes: impl IntoIterator<Item = Expr<'c>>) -> C<Slice> {
+        self.skipped_nodes(nodes.into_iter().map(Expr::syntax))
+    }
+
+    fn skipped_nodes(&mut self, nodes: impl Iterator<Item = SyntaxNode<'c>>) -> C<Slice> {
+        let Some(unsure) = &mut self.code.unsure else {
+            return Ok(Slice { start: 0, end: 0 });
+        };
+        let start = index(unsure.skipped.len())?;
+        unsure.skipped.extend(nodes.map(SyntaxNode::index));
+        let end = index(unsure.skipped.len())?;
+        Ok(Slice { start, end })
+    }
+
+    /// Lets the instructions that follow leave out the nodes `skipped` when
+    /// they depend on an unknown value. Returns the way that they had before,
+    /// which the caller puts back. Only a validation has ways.
+    fn leaves_out(&mut self, skipped: Slice, then: Then) -> C<u32> {
+        let (before, level) = (self.way, self.level);
+        if let Some(unsure) = &mut self.code.unsure {
+            self.way = index(unsure.ways.len())?;
+            unsure.ways.push(Way {
+                skipped,
+                then,
+                level,
+            });
+        }
+        Ok(before)
+    }
+
+    /// Does what [`Compiler::leaves_out`] does for an expression whose value
+    /// is unknown then, up to [`Compiler::arrives`].
+    fn gives_up(&mut self, skipped: Slice) -> C<u32> {
+        self.leaves_out(skipped, Then::Return)
+    }
+
+    /// Lets the way that [`Compiler::gives_up`] began go on here with an
+    /// unknown in `dst`, and puts back the one `before`.
+    fn arrives(&mut self, before: u32, dst: (Register, Kind)) -> C<()> {
+        if self.validates() {
+            self.arrive(self.way, dst, self.unfinished)?;
+            self.way = before;
+        }
+        Ok(())
+    }
+
+    fn arrive(&mut self, way: u32, (dst, kind): (Register, Kind), kept: Unfinished) -> C<()> {
+        self.close();
+        let to = index(self.code.ops.len())?;
+        let ways = self.code.unsure.as_mut().map(|unsure| &mut unsure.ways);
+        if let Some(way) = ways.and_then(|ways| ways.get_mut(way as usize)) {
+            way.then = Then::Give {
+                dst,
+                kind,
+                to,
+                kept,
+            };
+        }
+        Ok(())
+    }
+
+    /// Gives up when the register is unknown, or with `deep` when it holds an
+    /// unknown.
+    fn known(&mut self, (a, kind): (Register, Kind), deep: bool, at: Span) -> C<()> {
+        match self.validates() {
+            true => self.emit(Op::Known { a, kind, deep }, at),
+            false => Ok(()),
+        }
+    }
+
+    /// Gives up when what a loop runs over is unknown.
+    fn known_source(&mut self, source: &Source, deep: bool, at: Span) -> C<()> {
+        match *source {
+            // The first jump of the loop looks at the bounds.
+            Source::Range(..) => Ok(()),
+            Source::Items(items) => self.known((items, Kind::Val), deep, at),
+        }
+    }
+
     /// Adds an instruction, with those that move the registers past the window
     /// that it uses.
     fn emit(&mut self, op: Op<Register>, at: Span) -> C<()> {
@@ -488,7 +589,10 @@ impl<'c> Compiler<'_, 'c> {
         // The value of a jump stays in the passage until the next one comes.
         let jumps = matches!(
             op,
-            Op::JumpNone { .. } | Op::JumpNotVariant { .. } | Op::JumpUnlike { .. }
+            Op::JumpNone { .. }
+                | Op::JumpNotVariant { .. }
+                | Op::JumpUnlike { .. }
+                | Op::JumpUnknown { .. }
         );
         for op in far.iter().filter_map(Far::after).filter(|_| !jumps) {
             self.add(op, at)?;
@@ -497,6 +601,15 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     fn add(&mut self, op: Op, at: Span) -> C<()> {
+        if let Some(unsure) = &mut self.code.unsure
+            && op.can_give_up()
+        {
+            unsure.places.push(GivesUp {
+                pc: index(self.code.ops.len())?,
+                way: self.way,
+                open: self.unfinished,
+            });
+        }
         let (block, before) = match (self.open, self.code.blocks.last()) {
             (Some(_), Some(block)) => (index(self.code.blocks.len())? - 1, block.len),
             _ => (NO_BLOCK, 0),
@@ -535,6 +648,7 @@ impl<'c> Compiler<'_, 'c> {
                     | Op::JumpNeK { to, .. }
                     | Op::JumpNone { to, .. }
                     | Op::JumpNotVariant { to, .. }
+                    | Op::JumpUnknown { to, .. }
                     | Op::JumpUnlike { to, .. },
                 ) => *to = here,
                 _ => return Err(Refusal::NoFacts),
@@ -750,14 +864,14 @@ impl<'c> Compiler<'_, 'c> {
             Expr::Index(index) => self.nested(e, |c| c.indexed(index, ty, dst)),
             Expr::Map(map) => match meaning {
                 Meaning::Struct(id) => self.nested(e, |c| {
-                    let given = c.fields(*id, map.entries().collect())?;
+                    let given = c.fields(*id, map.entries().collect(), None)?;
                     c.structure(*id, given, e.syntax().span(), dst)
                 }),
                 _ => self.nested(e, |c| c.map(map, ty, dst)),
             },
             Expr::StructLit(lit) => match meaning {
                 Meaning::Struct(id) => self.nested(e, |c| {
-                    let given = c.fields(*id, lit.entries().collect())?;
+                    let given = c.fields(*id, lit.entries().collect(), None)?;
                     c.structure(*id, given, e.syntax().span(), dst)
                 }),
                 _ => Err(Refusal::NoFacts),
@@ -953,11 +1067,13 @@ impl<'c> Compiler<'_, 'c> {
 
     /// Compiles the values that a literal or a record update of the struct
     /// `id` gives, each followed by the refinement of its field. Returns the
-    /// index of the field of each.
+    /// index of the field of each. The fields of an update are not checked when
+    /// its `base` is unknown.
     fn fields(
         &mut self,
         id: StructId,
         entries: Vec<ast::MapEntry<'c>>,
+        base: Option<Register>,
     ) -> C<(Vec<usize>, Vec<Operand>)> {
         let checked = self.eval.c;
         let (mut fields, mut values) = (Vec::new(), Vec::new());
@@ -969,7 +1085,17 @@ impl<'c> Compiler<'_, 'c> {
             let field = checked.types.structure(id).field(&name);
             let (field, def) = field.ok_or(Refusal::NoFacts)?;
             let found = self.operand(value)?;
-            self.refine(found.0, found.1, def.ty, value.syntax().span())?;
+            let at = value.syntax().span();
+            let unchecked = match base {
+                Some(a) if self.validates() && self.eval.is_refined(def.ty) => {
+                    self.jump(Op::JumpUnknown { a, to: 0 }, at)?
+                }
+                _ => Vec::new(),
+            };
+            self.refine(found.0, found.1, def.ty, at)?;
+            if !unchecked.is_empty() {
+                self.land(&unchecked)?;
+            }
             fields.push(field);
             values.push(self.given(found));
         }
@@ -1017,7 +1143,8 @@ impl<'c> Compiler<'_, 'c> {
         };
         let base = self.operand_as(base, Kind::Val)?;
         let base = self.given(base);
-        let (fields, mut values) = self.fields(id, fields.entries().collect())?;
+        let entries = fields.entries().collect();
+        let (fields, mut values) = self.fields(id, entries, Some(base.reg))?;
         values.insert(0, base);
         let at = with.syntax().span();
         self.run(Work::With(id, fields), &values, (dst, Kind::Val), at)?;
@@ -1030,12 +1157,15 @@ impl<'c> Compiler<'_, 'c> {
         let kind = self.kind(ty)?;
         let left = self.register(Kind::Val)?;
         self.fill(lhs, Kind::Val, left)?;
+        let skipped = self.skipped([rhs])?;
+        let way = self.gives_up(skipped)?;
         let none = self.jump(Op::JumpNone { a: left, to: 0 }, at)?;
         self.convert((left, Kind::Val), kind, dst, at)?;
         let end = self.jump(Op::Jump { to: 0 }, at)?;
         self.land(&none)?;
         self.fill(rhs, kind, dst)?;
         self.land(&end)?;
+        self.arrives(way, (dst, kind))?;
         Ok(kind)
     }
 
@@ -1186,6 +1316,10 @@ impl<'c> Compiler<'_, 'c> {
             None => self.emit(Op::Load(acc, i32::from(b == Builtin::All)), at)?,
         }
         let f = self.called(f)?;
+        let way = self.gives_up(Slice { start: 0, end: 0 })?;
+        self.known_source(&source, true, at)?;
+        self.known((acc, kind), true, at)?;
+        self.known_callee(f, at)?;
         let mut each = self.each(source, at)?;
         let item = self.kind(*asked.last().ok_or(Refusal::NoFacts)?)?;
         let item = (self.item(&each, item, at)?, item);
@@ -1194,6 +1328,7 @@ impl<'c> Compiler<'_, 'c> {
             None => vec![item],
         };
         self.callback(f, &given, (acc, kind), at)?;
+        self.known((acc, kind), true, at)?;
         if start.is_none() {
             let (a, k, to) = (acc, 0, 0);
             let decided = match b {
@@ -1205,6 +1340,7 @@ impl<'c> Compiler<'_, 'c> {
         self.next_item(&each, at)?;
         self.finish(&each, &[item], at)?;
         self.convert((acc, kind), kind, dst, at)?;
+        self.arrives(way, (dst, kind))?;
         Ok(kind)
     }
 
@@ -1230,6 +1366,9 @@ impl<'c> Compiler<'_, 'c> {
             },
             at,
         )?;
+        let way = self.gives_up(Slice { start: 0, end: 0 })?;
+        self.known_source(&source, true, at)?;
+        self.known_callee(called, at)?;
         let each = self.each(source, at)?;
         let mut given = Vec::new();
         for ty in self.asked(f)? {
@@ -1250,6 +1389,7 @@ impl<'c> Compiler<'_, 'c> {
         let result = self.kind(*ret)?;
         let result = (self.register(result)?, result);
         self.callback(called, &given, result, at)?;
+        self.known(result, true, at)?;
         let skip = match b {
             Builtin::Filter | Builtin::FilterMap => {
                 let (a, k, to) = (result.0, 0, 0);
@@ -1291,7 +1431,15 @@ impl<'c> Compiler<'_, 'c> {
         };
         let out = self.given((out, Kind::Val));
         self.run(work, &[out], (dst, Kind::Val), at)?;
+        self.arrives(way, (dst, Kind::Val))?;
         Ok(Kind::Val)
+    }
+
+    fn known_callee(&mut self, f: Called<'c>, at: Span) -> C<()> {
+        match f {
+            Called::Value(f, _) => self.known((f, Kind::Val), true, at),
+            Called::InPlace(_) => Ok(()),
+        }
     }
 
     /// Counts the callback `f`, or evaluates it when it is not a lambda that is
@@ -1507,10 +1655,15 @@ impl<'c> Compiler<'_, 'c> {
             },
             at,
         )?;
+        let skipped = self.skipped_nodes([comp.syntax()].into_iter())?;
+        let way = self.gives_up(skipped)?;
+        self.known_source(&source, false, at)?;
         self.elements((source, from), ids, comp.guard(), at, |c| {
             c.push(out, value, at)
         })?;
-        self.sequence(out, ty, at, dst)
+        let kind = self.sequence(out, ty, at, dst)?;
+        self.arrives(way, (dst, kind))?;
+        Ok(kind)
     }
 
     /// Compiles a map comprehension.
@@ -1527,6 +1680,9 @@ impl<'c> Compiler<'_, 'c> {
         };
         let sum = self.key_sum(ty);
         let source = self.source(from, ids.len() == 2)?;
+        let skipped = self.skipped_nodes([comp.syntax()].into_iter())?;
+        let way = self.gives_up(skipped)?;
+        self.known_source(&source, false, at)?;
         self.open_map(at)?;
         self.elements((source, from), ids, comp.guard(), at, |c| {
             let into = c.register(Kind::Val)?;
@@ -1553,9 +1709,12 @@ impl<'c> Compiler<'_, 'c> {
                 }
                 (key, _) => c.key(key, sum, into)?,
             }
+            c.known((into, Kind::Val), false, key.span())?;
             c.entry_with(into, value, (key.span(), true), key.span())
         })?;
-        self.close_map(dst, at)
+        let kind = self.close_map(None, dst, at)?;
+        self.arrives(way, (dst, kind))?;
+        Ok(kind)
     }
 
     /// Compiles a map literal.
@@ -1563,6 +1722,15 @@ impl<'c> Compiler<'_, 'c> {
         let at = map.syntax().span();
         let sum = self.key_sum(ty);
         self.open_map(at)?;
+        // A text in a key can be unknown, which leaves the whole map unknown.
+        let written = |entry: ast::MapEntry<'c>| match entry.key() {
+            Some(Key::Str(string)) => string.value().is_some(),
+            _ => true,
+        };
+        let flag = match map.entries().all(written) {
+            true => None,
+            false => self.flag(at)?,
+        };
         for entry in map.entries() {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 return Err(Refusal::Incomplete);
@@ -1570,10 +1738,29 @@ impl<'c> Compiler<'_, 'c> {
             let next = self.next;
             let into = self.register(Kind::Val)?;
             self.key(key, sum, into)?;
+            if let Some(flag) = flag {
+                self.emit(Op::Mix(flag, into, Kind::Val), at)?;
+            }
             self.entry_with(into, value, (key.span(), false), at)?;
             self.next = next;
         }
-        self.close_map(dst, at)
+        self.close_map(flag, dst, at)
+    }
+
+    /// Returns a register that becomes unknown when a part of the value that is
+    /// being built is. Only a validation has one.
+    fn flag(&mut self, at: Span) -> C<Option<Register>> {
+        if !self.validates() {
+            return Ok(None);
+        }
+        let flag = self.register(Kind::Bool)?;
+        self.emit(Op::Load(flag, 0), at)?;
+        Ok(Some(flag))
+    }
+
+    /// Returns the operand for a register of [`Compiler::flag`].
+    fn flagged(&self, flag: Option<Register>) -> Option<Operand> {
+        flag.map(|flag| self.given((flag, Kind::Bool)))
     }
 
     /// Returns the sum type whose variants are the keys of the map type `ty`.
@@ -1617,6 +1804,7 @@ impl<'c> Compiler<'_, 'c> {
         let at = string.syntax().span();
         let mut start = self.code.chars.len();
         let mut open = false;
+        let mut flag = None;
         for part in string.parts() {
             match part {
                 StrPart::Text(token) => self.code.chars.push_str(token.text()),
@@ -1627,11 +1815,15 @@ impl<'c> Compiler<'_, 'c> {
                 StrPart::Interp(part) => {
                     if !open {
                         self.open_text(at)?;
+                        flag = self.flag(at)?;
                     }
                     open = true;
                     self.text(start, at)?;
                     let next = self.next;
                     let (reg, kind) = self.operand(part.expr().ok_or(Refusal::Incomplete)?)?;
+                    if let Some(flag) = flag {
+                        self.emit(Op::Mix(flag, reg, kind), at)?;
+                    }
                     self.emit(Op::Piece(reg, kind), at)?;
                     if self.given((reg, kind)).last && kind == Kind::Val {
                         self.emit(Op::Nothing(reg), at)?;
@@ -1651,7 +1843,8 @@ impl<'c> Compiler<'_, 'c> {
         }
         self.text(start, at)?;
         self.unfinished.texts -= 1;
-        self.run(Work::Made(made), &[], (dst, Kind::Val), at)
+        let flag = self.flagged(flag);
+        self.run(Work::Made(made), flag.as_slice(), (dst, Kind::Val), at)
     }
 
     fn open_text(&mut self, at: Span) -> C<()> {
@@ -1664,9 +1857,10 @@ impl<'c> Compiler<'_, 'c> {
         self.add(Op::OpenMap, at)
     }
 
-    fn close_map(&mut self, dst: Register, at: Span) -> C<Kind> {
+    fn close_map(&mut self, flag: Option<Register>, dst: Register, at: Span) -> C<Kind> {
         self.unfinished.maps -= 1;
-        self.run(Work::Entries, &[], (dst, Kind::Val), at)?;
+        let flag = self.flagged(flag);
+        self.run(Work::Entries, flag.as_slice(), (dst, Kind::Val), at)?;
         Ok(Kind::Val)
     }
 
@@ -1892,10 +2086,15 @@ impl<'c> Compiler<'_, 'c> {
                 jumps: Vec::new(),
             });
             let next = self.next;
+            let level = self.level;
+            let way = self.gives_up(Slice { start: 0, end: 0 })?;
+            self.level = self.way;
             self.fill(body, result, dst)?;
             self.next = next;
             let jumps = self.around.pop().map(|around| around.jumps);
             self.land(&jumps.unwrap_or_default())?;
+            self.level = level;
+            self.arrives(way, (dst, result))?;
             self.unname(scope);
             self.unbind(envs, at)?;
             self.label = around;
@@ -1950,6 +2149,16 @@ impl<'c> Compiler<'_, 'c> {
             return Err(Refusal::NoFacts);
         };
         let (result, wanted) = (self.kind(sig.ret)?, self.kind(fact.ret)?);
+        if sig.unchecked.is_some() && self.validates() {
+            let next = self.next;
+            for node in fact.args.iter().flatten() {
+                let arg = self.eval.expr_at(self.unit, *node);
+                self.operand(arg.map_err(|_| Refusal::NoFacts)?)?;
+                self.next = next;
+            }
+            self.emit(Op::Unknown(dst, wanted), at)?;
+            return Ok(wanted);
+        }
         if sig.unchecked.is_some() {
             self.emit(Op::Unchecked(index(g.index())?), at)?;
             self.close();
@@ -2065,7 +2274,12 @@ impl<'c> Compiler<'_, 'c> {
         for (&param, node) in function.params.iter().zip(&fact.args) {
             let e = self.eval.expr_at(self.unit, node.ok_or(Refusal::NoFacts)?);
             let e = e.map_err(|_| Refusal::NoFacts)?;
+            let next = self.next;
             let value = self.operand(e)?;
+            if self.validates() {
+                self.next = next;
+                continue;
+            }
             let value = self.given(value);
             let span = e.syntax().span();
             let once = Operand {
@@ -2082,6 +2296,10 @@ impl<'c> Compiler<'_, 'c> {
         }
         self.unfinished.hosted = hosted;
         let kind = self.kind(fact.ret)?;
+        if self.validates() {
+            self.emit(Op::Unknown(dst, kind), at)?;
+            return Ok(kind);
+        }
         self.run(Work::HostCall(id, spans), &values, (dst, kind), at)?;
         Ok(kind)
     }
@@ -2123,13 +2341,22 @@ impl<'c> Compiler<'_, 'c> {
         let value = self.operand(scrutinee)?;
         let mut ends = Vec::new();
         let mut fails = Vec::new();
+        let mut skipped = self.skipped_nodes(m.arms().map(ast::MatchArm::syntax))?;
+        let way = self.gives_up(Slice { start: 0, end: 0 })?;
+        let whole = self.way;
         for arm in m.arms() {
+            // An arm that is not decided leaves out itself and the ones after it.
+            self.leaves_out(skipped, Then::Up(whole))?;
+            skipped.start += 1;
             let (Some(pattern), Some(result)) = (arm.pattern(), arm.value()) else {
                 return Err(Refusal::Incomplete);
             };
             let (scope, next) = (self.locals.len(), self.next);
             let envs = self.unfinished.envs;
-            fails = self.pattern(pattern, value, of)?;
+            fails = match self.validates() {
+                true => self.tested(pattern, value, of)?,
+                false => self.pattern(pattern, value, of)?,
+            };
             self.bind(scope, at)?;
             if let Some(guard) = arm.guard() {
                 let mut refused = self.branch(guard, false)?;
@@ -2163,6 +2390,8 @@ impl<'c> Compiler<'_, 'c> {
             self.add(Op::Never, at)?;
         }
         self.land(&ends)?;
+        self.way = whole;
+        self.arrives(way, (dst, kind))?;
         if self.given(value).last {
             self.emit(Op::Nothing(value.0), at)?;
         }
@@ -2191,6 +2420,66 @@ impl<'c> Compiler<'_, 'c> {
             self.emit(op, at)?;
         }
         Ok(())
+    }
+
+    /// Compiles a pattern of a validation, which the walk tests, because an
+    /// unknown part decides nothing before the other parts are tested.
+    fn tested(
+        &mut self,
+        pattern: Pattern<'c>,
+        (reg, kind): (Register, Kind),
+        ty: TypeId,
+    ) -> C<Jumps> {
+        self.count_node()?;
+        if let Pattern::Wildcard(_) = pattern {
+            return Ok(Vec::new());
+        }
+        let mut names = Vec::new();
+        self.names(pattern, &mut names);
+        let mut binds = Vec::with_capacity(names.len());
+        for id in names {
+            let kind = self.kind(self.eval.local_type(self.unit, id))?;
+            binds.push((id, self.register(kind)?, kind));
+        }
+        for &(id, reg, kind) in &binds {
+            self.name(id, reg, kind);
+        }
+        let matches = self.register(Kind::Bool)?;
+        let unsure = self.code.unsure.get_or_insert_default();
+        let tested = index(unsure.tested.len())?;
+        unsure.tested.push(Tested {
+            node: pattern.syntax().index(),
+            reg,
+            kind,
+            ty,
+            binds,
+        });
+        let (at, a) = (pattern.syntax().span(), matches);
+        self.emit(Op::Matches(a, tested), at)?;
+        self.jump(Op::JumpEqK { a, k: 0, to: 0 }, at)
+    }
+
+    /// Adds the names that `pattern` binds, in order.
+    fn names(&self, pattern: Pattern<'c>, names: &mut Vec<LocalId>) {
+        match (pattern, self.eval.fact(self.unit, pattern.syntax().index())) {
+            // Each alternative binds the same ones.
+            (Pattern::Or(or), _) => {
+                if let Some(first) = or.alternatives().next() {
+                    self.names(first, names);
+                }
+            }
+            (Pattern::Name(_), Fact::Pattern(PatternFact::Binder(id))) => names.push(*id),
+            (Pattern::Variant(parts), Fact::Pattern(PatternFact::Variant { fields, .. })) => {
+                for (part, &(_, local)) in parts.fields().zip(fields) {
+                    match (local, part.pattern()) {
+                        (Some(id), _) => names.push(id),
+                        (None, Some(nested)) => super::super::grow(|| self.names(nested, names)),
+                        (None, None) => {}
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Compiles the tests of `pattern` on a value of the type `ty`, and binds
@@ -2358,8 +2647,11 @@ impl<'c> Compiler<'_, 'c> {
         let value = self.operand_as(operand, Kind::Val)?;
         let given = self.given(value);
         let (a, to) = (value.0, 0);
+        self.returns = true;
+        let way = self.leaves_out(Slice { start: 0, end: 0 }, Then::Return)?;
         if !result {
             let none = self.jump(Op::JumpNone { a, to }, at)?;
+            self.way = way;
             match given.last || kind != Kind::Val {
                 true => self.convert(value, kind, dst, at)?,
                 false => self.emit(Op::Copy(dst, a), at)?,
@@ -2375,6 +2667,7 @@ impl<'c> Compiler<'_, 'c> {
         let (error, _) = error.ok_or(Refusal::NoFacts)?;
         let variant = u16::try_from(error).map_err(|_| Refusal::NoFacts)?;
         let fine = self.jump(Op::JumpNotVariant { a, variant, to }, at)?;
+        self.way = way;
         let early = self.register(Kind::Val)?;
         self.run(Work::Rethrow(ret), &[given], (early, Kind::Val), at)?;
         self.leave(early, at)?;
@@ -2485,6 +2778,8 @@ impl<'c> Compiler<'_, 'c> {
         ) else {
             return Err(Refusal::Incomplete);
         };
+        let skipped = self.skipped([then, otherwise])?;
+        let way = self.gives_up(skipped)?;
         let skip = self.branch(condition, false)?;
         let kind = self.kind(ty)?;
         self.fill(then, kind, dst)?;
@@ -2492,6 +2787,7 @@ impl<'c> Compiler<'_, 'c> {
         self.land(&skip)?;
         self.fill(otherwise, kind, dst)?;
         self.land(&end)?;
+        self.arrives(way, (dst, kind))?;
         Ok(kind)
     }
 
@@ -2533,12 +2829,14 @@ impl<'c> Compiler<'_, 'c> {
     /// Compiles a condition whose value is needed.
     fn truth(&mut self, e: Expr<'c>, dst: Register) -> C<Kind> {
         let at = e.syntax().span();
+        let way = self.gives_up(Slice { start: 0, end: 0 })?;
         let fails = self.branch(e, false)?;
         self.emit(Op::Load(dst, 1), at)?;
         let end = self.jump(Op::Jump { to: 0 }, at)?;
         self.land(&fails)?;
         self.emit(Op::Load(dst, 0), at)?;
         self.land(&end)?;
+        self.arrives(way, (dst, Kind::Bool))?;
         Ok(Kind::Bool)
     }
 
@@ -2564,7 +2862,10 @@ impl<'c> Compiler<'_, 'c> {
                     BinaryOp::And | BinaryOp::Or => {
                         // The value of the left side that decides the result.
                         let decides = op == BinaryOp::Or;
+                        let skipped = c.skipped([rhs])?;
+                        let way = c.leaves_out(skipped, Then::Up(c.way))?;
                         let mut decided = c.branch(lhs, decides)?;
+                        c.way = way;
                         let mut jumps = c.branch(rhs, when)?;
                         if decides == when {
                             jumps.append(&mut decided);
@@ -2607,6 +2908,7 @@ impl<'c> Compiler<'_, 'c> {
             let (a, kind) = self.operand(lhs)?;
             self.counted(rhs)?;
             if equality {
+                self.known((a, kind), false, at)?;
                 self.entry(at, 0)?;
             }
             let to = 0;
@@ -2654,6 +2956,9 @@ impl<'c> Compiler<'_, 'c> {
             );
         }
         if equality {
+            // The step of the operator only counts for known values.
+            self.known((a, kind), false, at)?;
+            self.known((b, kind), false, at)?;
             self.entry(at, 0)?;
         }
         self.compare(op, (a, b), kind, when, at)

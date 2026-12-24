@@ -11,9 +11,10 @@ use super::super::pattern::variant_fields;
 use super::super::val::{Holds, MapVal, Seq, Size, Val};
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop};
 use super::code::{
-    Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Open, Refined, Reg, Role, Test, WINDOW, Work,
+    Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
     cell_float, float_cell,
 };
+use super::unknown::{Step, unknown};
 use super::{Frame, Machine};
 use crate::ast::BinaryOp;
 use crate::check::decls::GlobalKind;
@@ -30,9 +31,9 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Where a run is.
 pub(super) struct Place<'k, 'f> {
-    code: &'k Code,
+    pub(super) code: &'k Code,
     /// The next instruction, or the one that stopped the loop.
-    pc: usize,
+    pub(super) pc: usize,
     /// The first cell of the window.
     pub(super) base: usize,
     /// The first register of the second stack.
@@ -41,7 +42,7 @@ pub(super) struct Place<'k, 'f> {
     nest: u32,
     pub(super) steps: u64,
     /// The block whose entries are counted one by one, with how many are.
-    careful: Option<(u32, u16)>,
+    pub(super) careful: Option<(u32, u16)>,
     /// What the outermost frame of the run is evaluated in.
     around: &'f Cx<'f>,
 }
@@ -67,7 +68,7 @@ impl<'k, 'f> Place<'k, 'f> {
 }
 
 /// What the careful mode has left of the blocks before a jump into other code.
-const COUNTED: (u32, u16) = (NO_BLOCK, 0);
+pub(super) const COUNTED: (u32, u16) = (NO_BLOCK, 0);
 
 /// Why the loop stopped.
 enum Exit {
@@ -81,6 +82,8 @@ enum Exit {
     Failed,
     /// The instruction at the place needs more than registers.
     Outside,
+    /// The instruction at the place depends on an unknown value.
+    Unknown,
 }
 
 impl<'c> Eval<'c> {
@@ -109,13 +112,15 @@ impl<'c> Eval<'c> {
             vals,
             nest: self.nesting,
             steps: self.steps,
-            careful: None,
+            // A validation leaves blocks in the middle, so it counts nothing ahead.
+            careful: code.unsure.is_some().then_some(COUNTED),
             around,
         };
         let result = loop {
             let exit = match at.careful {
-                None => self.spin::<false>(machine, &mut at),
-                Some(_) => self.spin::<true>(machine, &mut at),
+                None => self.spin::<false, false>(machine, &mut at),
+                Some(_) if at.code.unsure.is_some() => self.spin::<true, true>(machine, &mut at),
+                Some(_) => self.spin::<true, false>(machine, &mut at),
             };
             let next = match exit {
                 Exit::Done(value) => {
@@ -123,6 +128,7 @@ impl<'c> Eval<'c> {
                     break Ok(value);
                 }
                 Exit::Outside => self.instruction(machine, &mut at),
+                Exit::Unknown => self.give_up(machine, &mut at),
                 Exit::Block | Exit::Limit | Exit::Failed => {
                     let calls = self.show_calls(&machine.frames, &at);
                     let next = match exit {
@@ -225,6 +231,7 @@ impl<'c> Eval<'c> {
                 Some(value) => value.clone(),
                 None => Val::None,
             },
+            _ if machine.unknown.get(base + reg) == Some(&true) => Val::Unknown,
             kind => kind.value(machine.cells.get(base + reg).copied().unwrap_or_default()),
         };
         let Some(&op) = code.ops.get(at.pc) else {
@@ -306,13 +313,7 @@ impl<'c> Eval<'c> {
                 return Ok(());
             }
             Op::Forget(open, count) => {
-                let kept = |len: usize| len.saturating_sub(count as usize);
-                match open {
-                    Open::Texts => machine.texts.truncate(kept(machine.texts.len())),
-                    Open::Maps => machine.maps.truncate(kept(machine.maps.len())),
-                    Open::Hosted => machine.hosted.truncate(kept(machine.hosted.len())),
-                    Open::Envs => machine.envs.truncate(kept(machine.envs.len())),
-                }
+                machine.forget(open, count);
                 at.pc += 1;
                 return Ok(());
             }
@@ -332,20 +333,8 @@ impl<'c> Eval<'c> {
             } => (dst, kind, read(machine, from as usize, kind, last)),
             Op::Store { from, kind, to } => {
                 let value = read(machine, usize::from(from), kind, true);
-                let to = to as usize;
-                match kind.cell(&value) {
-                    Some(cell) => {
-                        let to = base + to;
-                        if machine.cells.len() <= to {
-                            machine.cells.resize(base + code.cells, 0);
-                        }
-                        machine.cells[to] = cell;
-                    }
-                    None => {
-                        if let Some(slot) = machine.vals.get_mut(vals + to) {
-                            *slot = value;
-                        }
-                    }
+                if machine.put((base, vals), to, kind, value).is_none() {
+                    return Err(self.no_end(at));
                 }
                 at.pc += 1;
                 return Ok(());
@@ -359,6 +348,14 @@ impl<'c> Eval<'c> {
                 let g = GlobalId::new(g as usize);
                 self.outside(machine, at, |eval, place| eval.checked_fn(g, place))?;
                 return Err(self.no_end(at));
+            }
+            Op::Matches(dst, tested) => {
+                let unsure = code.unsure.as_deref();
+                let Some(tested) = unsure.and_then(|u| u.tested.get(tested as usize)) else {
+                    return Err(self.no_end(at));
+                };
+                let value = read(machine, tested.reg as usize, tested.kind, false);
+                (dst, Kind::Bool, self.test(machine, at, tested, &value)?)
             }
             Op::Call {
                 dst, args, call, ..
@@ -385,6 +382,7 @@ impl<'c> Eval<'c> {
                     return Err(self.no_end(at));
                 };
                 if let Work::Whole(id) = site.work
+                    && code.unsure.is_none()
                     && let Some(value) = self.quick_struct(id, code.args(site), machine, at)
                 {
                     machine.vals[vals + usize::from(dst)] = value;
@@ -393,9 +391,14 @@ impl<'c> Eval<'c> {
                 }
                 let args = code.args(site).iter();
                 let args = args.map(|arg| read(machine, arg.reg as usize, arg.kind, arg.last));
-                let args = args.collect();
+                let args: Vec<Val> = args.collect();
                 let around = at.outermost(machine);
                 let value = self.outside(machine, at, |eval, place| {
+                    if code.unsure.is_some()
+                        && let Some(result) = eval.unknown_work(&site.work, &args, place)
+                    {
+                        return result;
+                    }
                     eval.work((code, &site.work), args, around, place)
                 })?;
                 (dst, kind, value)
@@ -432,18 +435,10 @@ impl<'c> Eval<'c> {
             }
             _ => return Err(self.no_end(at)),
         };
-        let dst = usize::from(dst);
-        let written = match kind {
-            Kind::Val => machine
-                .vals
-                .get_mut(at.vals + dst)
-                .map(|slot| *slot = value),
-            kind => kind
-                .cell(&value)
-                .zip(machine.cells.get_mut(at.base + dst))
-                .map(|(cell, slot)| *slot = cell),
-        };
-        if written.is_none() {
+        if machine
+            .put((at.base, at.vals), dst.into(), kind, value)
+            .is_none()
+        {
             return Err(self.no_end(at));
         }
         at.pc += 1;
@@ -476,7 +471,7 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the error for code that the compiler does not write.
-    fn no_end(&self, at: &Place<'_, '_>) -> Stop {
+    pub(super) fn no_end(&self, at: &Place<'_, '_>) -> Stop {
         let span = at.info().map_or(at.code.span, |info| info.at);
         self.bug(at.code.file, span, "an instruction cannot run")
     }
@@ -487,10 +482,13 @@ impl<'c> Eval<'c> {
     /// instruction that comes after it, so that a limit strikes at the entry
     /// and what comes before the entry happens first.
     ///
+    /// The form for a validation asks [`unknown`] about each instruction first,
+    /// and is always careful.
+    ///
     /// It is never part of [`Eval::run_code`], whose own values took registers
     /// from the loop: recursive calls then ran a tenth more instructions.
     #[inline(never)]
-    fn spin<'k, const CAREFUL: bool>(
+    fn spin<'k, const CAREFUL: bool, const VALIDATES: bool>(
         &self,
         machine: &mut Machine<'k>,
         at: &mut Place<'k, '_>,
@@ -524,6 +522,11 @@ impl<'c> Eval<'c> {
             let Some(r) = window.and_then(|w| <&mut [i64; WINDOW]>::try_from(w).ok()) else {
                 break Exit::Failed;
             };
+            if VALIDATES && machine.unknown.len() < end {
+                machine.unknown.resize(end * 2, false);
+            }
+            let marks = machine.unknown.get_mut(base..end);
+            let mut marks = marks.and_then(|m| <&mut [bool; WINDOW]>::try_from(m).ok());
             let ops = code.ops.as_slice();
             macro_rules! r {
                 ($reg:expr) => {
@@ -568,9 +571,28 @@ impl<'c> Eval<'c> {
                         break 'frame Exit::Limit;
                     }
                 }
+                if VALIDATES && let Some(marks) = marks.as_deref_mut() {
+                    match unknown(op, marks, r, &mut machine.vals[vals..]) {
+                        Step::Usual => {}
+                        Step::Done => {
+                            pc += 1;
+                            continue;
+                        }
+                        Step::Jump(to) => {
+                            pc = to as usize;
+                            continue;
+                        }
+                        Step::GiveUp => break Exit::Unknown,
+                    }
+                }
                 match op {
                     Op::Charge { steps: n, depth } => match fits(steps, n, nest, depth) {
                         Some(next) if !CAREFUL => steps = next,
+                        // The block fits, but a part of it may not run.
+                        Some(_) if VALIDATES => match code.infos.get(pc) {
+                            Some(info) => at.careful = Some((info.block, 0)),
+                            None => break Exit::Failed,
+                        },
                         _ => break Exit::Block,
                     },
                     Op::Load(dst, k) => r!(dst) = i64::from(k),
@@ -678,7 +700,11 @@ impl<'c> Eval<'c> {
                         let Some(call) = code.calls.get(call as usize) else {
                             break Exit::Failed;
                         };
-                        let Some(callee) = self.c.cells.compiled(call.function) else {
+                        let cells = match VALIDATES {
+                            true => &self.c.validated,
+                            false => &self.c.cells,
+                        };
+                        let Some(callee) = cells.compiled(call.function) else {
                             break Exit::Outside;
                         };
                         machine.frames.push(Frame {
@@ -704,8 +730,15 @@ impl<'c> Eval<'c> {
                     }
                     Op::Return(a) => {
                         let value = r!(a);
+                        let unknown = match marks.as_deref() {
+                            Some(marks) if VALIDATES => marks[usize::from(a)],
+                            _ => false,
+                        };
                         let Some(frame) = machine.frames.pop() else {
-                            break Exit::Done(code.result.value(value));
+                            break Exit::Done(match unknown {
+                                true => Val::Unknown,
+                                false => code.result.value(value),
+                            });
                         };
                         if code.vals != 0 {
                             vals = machine.release(vals, frame.code);
@@ -723,6 +756,10 @@ impl<'c> Eval<'c> {
                         match machine.cells.get_mut(base + usize::from(frame.dst)) {
                             Some(slot) => *slot = value,
                             None => break Exit::Failed,
+                        }
+                        if VALIDATES {
+                            let mark = machine.unknown.get_mut(base + usize::from(frame.dst));
+                            mark.into_iter().for_each(|mark| *mark = unknown);
                         }
                         continue 'frame;
                     }
@@ -750,6 +787,11 @@ impl<'c> Eval<'c> {
                         }
                         break Exit::Done(match code.result {
                             Kind::Val => machine.take(vals + usize::from(a)),
+                            _ if VALIDATES
+                                && marks.as_deref().is_some_and(|m| m[usize::from(a)]) =>
+                            {
+                                Val::Unknown
+                            }
                             kind => kind.value(r!(a)),
                         });
                     }
@@ -799,6 +841,9 @@ impl<'c> Eval<'c> {
                             break Exit::Failed;
                         }
                     }
+                    Op::Known { .. } | Op::Mix(..) | Op::Unknown(..) | Op::JumpUnknown { .. } => {
+                        break Exit::Failed;
+                    }
                     Op::Run(..)
                     | Op::Range(..)
                     | Op::Refine(..)
@@ -812,6 +857,7 @@ impl<'c> Eval<'c> {
                     | Op::Fetch { .. }
                     | Op::Store { .. }
                     | Op::Leave(_)
+                    | Op::Matches(..)
                     | Op::Unchecked(_) => {
                         break Exit::Outside;
                     }
@@ -920,7 +966,7 @@ impl<'c> Eval<'c> {
         let next = at.steps.saturating_add(u64::from(steps));
         let fits =
             next <= self.limits.steps && at.nest.saturating_add(u32::from(depth)) <= self.depth;
-        at.careful = match fits {
+        at.careful = match fits && at.code.unsure.is_none() {
             true => {
                 at.steps = next;
                 None
@@ -1054,7 +1100,7 @@ fn item_cell(from: &Val, index: i64, kind: Kind) -> Option<i64> {
 }
 
 /// Returns the elements of a list that [`Op::Open`] started.
-fn open_list(list: &mut Val) -> Option<&mut Vec<Val>> {
+pub(super) fn open_list(list: &mut Val) -> Option<&mut Vec<Val>> {
     match list {
         Val::List(list) => Some(&mut Rc::get_mut(list)?.items),
         _ => None,

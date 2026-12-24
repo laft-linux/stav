@@ -12,7 +12,7 @@ use crate::span::SourceSpan;
 
 /// Whether a value matches a pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Matched {
+pub(super) enum Matched {
     Yes,
     No,
     /// The pattern tests an unknown value.
@@ -74,7 +74,7 @@ impl<'c> Eval<'c> {
     /// `env` when it does. The value has the type `ty`. A name matches every
     /// value but `none`. So every pattern tests an unknown value, except for
     /// `_` and for a name when no value of the type is `none`.
-    fn matches(
+    pub(super) fn matches(
         &self,
         unit: UnitId,
         pattern: Pattern<'c>,

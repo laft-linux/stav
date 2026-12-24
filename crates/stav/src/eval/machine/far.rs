@@ -278,6 +278,17 @@ impl Op<Register> {
                 args,
                 call,
             },
+            Op::Known { a, kind, deep } => {
+                let a = name(a, kind, Read);
+                Op::Known { a, kind, deep }
+            }
+            Op::Mix(flag, a, kind) => Op::Mix(name(flag, CELL, Change), name(a, kind, Read), kind),
+            Op::Unknown(dst, kind) => Op::Unknown(name(dst, kind, Write), kind),
+            Op::JumpUnknown { a, to } => {
+                let a = name(a, Val, Read);
+                Op::JumpUnknown { a, to }
+            }
+            Op::Matches(dst, tested) => Op::Matches(name(dst, CELL, Write), tested),
             Op::Return(a) => Op::Return(name(a, CELL, Read)),
             Op::ReturnVal(a) => Op::ReturnVal(name(a, Val, Take)),
             Op::ReturnRefined(a, kind) => Op::ReturnRefined(name(a, kind, Take), kind),

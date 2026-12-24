@@ -27,12 +27,23 @@ fn lines(phases: &[Phase]) -> Vec<String> {
         .collect()
 }
 
+/// Fewer limits, for programs that count hundreds of steps before what they
+/// are about.
+const WIDE: Detail = Detail {
+    strikes: 4,
+    fields: 0,
+};
+
 /// Records `text` with the walk alone and with the machine, and fails when
 /// anything differs. Returns how many units the machine ran.
 fn same(text: &str) -> u64 {
-    let (walked, none) = forcing(false, || record(text, DETAIL).expect("the program checks"));
+    same_with(text, DETAIL)
+}
+
+fn same_with(text: &str, detail: Detail) -> u64 {
+    let (walked, none) = forcing(false, || record(text, detail).expect("the program checks"));
     assert_eq!(none, 0, "the walk uses no machine");
-    let (ran, runs) = forcing(true, || record(text, DETAIL).expect("the program checks"));
+    let (ran, runs) = forcing(true, || record(text, detail).expect("the program checks"));
     for (walked, ran) in lines(&walked).iter().zip(lines(&ran)) {
         assert_eq!(*walked, ran, "in\n{text}");
     }
@@ -1050,9 +1061,485 @@ fn host_functions_are_called_as_the_walk_calls_them() {
 
 /// Holds a program with a root to the walk, and fails when a unit is walked.
 fn evaluates(text: &str) {
+    evaluates_with(text, DETAIL);
+}
+
+fn evaluates_with(text: &str, detail: Detail) {
     take_refusals();
-    assert!(same(text) > 0, "the machine does not run\n{text}");
+    assert!(
+        same_with(text, detail) > 0,
+        "the machine does not run\n{text}"
+    );
     assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
+}
+
+/// Validates `body` with unknown values, and fails when a part of it is
+/// walked. It runs once with all of its registers in the window, and once with
+/// all of them past it.
+fn validates(result: &str, body: &str) {
+    let filling: Vec<String> = (0..260)
+        .map(|i| format!("n{i} = 1, t{i} = \"t\""))
+        .collect();
+    for (filling, detail) in [("", DETAIL), (&format!("{}, ", filling.join(", ")), WIDE)] {
+        given_unknowns(
+            (result, detail),
+            &format!(
+                "let {filling}k = k1, u = u1, x = x1, b = b1, s = s1, o = o1, w = w1, p = p1, r = r1 in {body}"
+            ),
+        );
+    }
+}
+
+/// Validates the function `f` with unknown arguments, and fails when a part of
+/// it is walked. Whether the result is known decides if the last binding fails.
+fn given_unknowns((result, detail): (&str, Detail), body: &str) {
+    let text = format!(
+        "#! host\n#! library\nimport \"host/app\" as app\n{UNKNOWNS}\
+        fn f(k1: Int, u1: Int, x1: Float, b1: Bool, s1: Str, o1: Option<Int>, w1: List<Str>, p1: Pair, r1: Result<Int, Str>) -> {result} = {body}\n\
+        let got = f(4, app.add(1, 2), 1.5 * (if app.flag(1) {{ 1.0 }} else {{ 2.0 }}), app.flag(2), app.word(3), app.pick(2), app.words(2), Pair {{ a = app.add(1, 1), b = 2 }}, parsed(app.add(1, 2)))\n\
+        let seen = if got == got {{ 1 / 0 }} else {{ 0 }}\n"
+    );
+    evaluates_with(&text, detail);
+}
+
+/// The window of a call holds known and unknown arguments, which lie before
+/// its end, across it and past it.
+#[test]
+fn arguments_across_the_end_of_the_window_can_be_unknown() {
+    for locals in 246..=257 {
+        let bindings: Vec<String> = (0..locals)
+            .map(|i| format!("n{i} = {i}, t{i} = \"t\""))
+            .collect();
+        for args in ["u1, s1, k1, \"t\", u1 + 1", "k1, \"s\", u1, s1, k1 + 1"] {
+            given_unknowns(
+                ("Int", WIDE),
+                &format!(
+                    "let g = fn(x: Int, s: Str, y: Int, t: Str, z: Int) -> List<Int> = [x, len(s), y, len(t), z], {} in sum5({args}) + 1 / (sum5({args}) - 9) + len(g({args}))",
+                    bindings.join(", ")
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wide_call_or_payload_can_hold_an_unknown() {
+    let params = |of: &dyn Fn(usize) -> String| (0..600).map(of).collect::<Vec<_>>().join(", ");
+    let declared = params(&|i| match i % 2 {
+        0 => format!("p{i}: Int = {i}"),
+        _ => format!("p{i}: Str = \"#{{{i}}}\""),
+    });
+    for body in [
+        "all(p598 = app.add(1, 1))",
+        "all(p2 = app.add(1, 1), p3 = app.word(1), p597 = app.word(1))",
+        "len(all(p598 = 2)) / 0",
+        "match Many.many(p598 = app.add(1, 1)) { many(p598 = 598, ..) => 1 / 0, _ => 1 }",
+        "match Many.many(p598 = app.add(1, 1)) { many(p598 = n, p596 = m, ..) => m / 0, _ => 0 }",
+        "match Many.many(p599 = app.word(1)) { many(p597 = t, p599 = v, ..) => len(t) / 0, _ => 0 }",
+    ] {
+        let text = format!(
+            "#! host\n#! library\nimport \"host/app\" as app\ntype Many = many({declared}) | few\n\
+             fn all({declared}) -> Str = \"#{{p0}} #{{p1}} #{{p502}} #{{p503}} #{{p598}} #{{p599}}\"\n\
+             let got = {body}\nlet seen = if got == got {{ 1 / 0 }} else {{ 0 }}\n"
+        );
+        evaluates_with(&text, WIDE);
+    }
+}
+
+/// Declarations for the functions of [`validates`].
+const UNKNOWNS: &str = "\
+type Small = Int where ..=60
+type Shape = dot | line(n: Int, name: Option<Str>) | both(a: Shape2, b: Int)
+type Shape2 = one | two(n: Int)
+struct Pair { a: Int, b: Small }
+fn parsed(n: Int) -> Result<Int, Str> = if n > 2 { ok(n) } else { err(\"small\") }
+fn opt(n: Int) -> Option<Int> = n
+fn small(n: Small) -> Small = n + 1
+fn both(a: Int, b: Int) -> Int = a * 2 + b
+fn sum5(x: Int, s: Str, y: Int, t: Str, z: Int) -> Int = x + len(s) + y + len(t) + z
+";
+
+#[test]
+fn numbers_and_conditions_can_be_unknown() {
+    for (result, body) in [
+        ("Int", "k * 2 + u"),
+        ("Int", "let v = u + 1 in k + 1"),
+        ("Int", "let v = u / 0 in v * 0 - (-v) % 3 + (0 - u) * 7 / u"),
+        ("Int", "let v = u / 0 in k / 0"),
+        ("Float", "-x * 2.0 + 1.0 - x / 0.0"),
+        ("Float", "let y = x + 1.0 in 1.0 / 0.0"),
+        ("Bool", "u == 3"),
+        ("Bool", "u != u"),
+        ("Bool", "u + 0 == k * 2 && k > 1"),
+        ("Bool", "k == 4 && u < 3"),
+        ("Bool", "k == 5 && u < 3"),
+        ("Bool", "k == 4 || u < 3 || 1 / 0 == 1"),
+        ("Bool", "(b && 1 / 0 == 1) || !(k > 1)"),
+        ("Bool", "!b == (x > 1.0)"),
+        ("Bool", "b == b"),
+        ("Bool", "s == \"a\" || s < \"b\""),
+        ("Bool", "p == p"),
+        ("Bool", "p.b == 2 && p.a == 2"),
+        ("Int", "if u > 2 { 1 / 0 } else { 2 / 0 }"),
+        ("Int", "if k > 2 { u } else { k }"),
+        ("Int", "if k > 2 { k } else { u }"),
+        (
+            "Int",
+            "(if (if b { k > 1 } else { true }) { 1 } else { 2 }) + (1 + 2) * k",
+        ),
+        (
+            "Int",
+            "if k > 1 && (b || k > 9) && 1 / 0 > 1 { 1 } else { 2 / 0 }",
+        ),
+        ("Int", "k + (if b { 1 } else { 2 }) + 1 / (k - 4)"),
+        ("Int", "o ?? 1 / 0"),
+        ("Int", "(if k > 1 { opt(k) } else { o }) ?? k / 0"),
+        ("Int", "let v: Small = u in v + small(u) + small(k)"),
+        ("Int", "small(u) + small(small(k * 20))"),
+        ("Int", "both(u, k / 0)"),
+        ("Int", "both(small(k), both(k, k)) + 1"),
+    ] {
+        validates(result, body);
+    }
+}
+
+#[test]
+fn a_try_that_is_left_out_ends_the_function() {
+    for (result, body) in [
+        (
+            "Option<Int>",
+            "let v = (if b { 1 } else { try o }) in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = match k { 1 => try o, 4 if b => 2, _ => 3 } in k / 0",
+        ),
+        ("Option<Int>", "let v = (try o) > 1 && k > 1 in k / 0"),
+        ("Option<Int>", "let v = opt(try o) ?? 3 in k / 0"),
+        ("Option<Int>", "let v = try o in k / 0"),
+        ("Result<Int, Str>", "let v = try r in ok(k / 0)"),
+        (
+            "Option<Int>",
+            "let v = (if b { try o } else { 2 }) in k / 0",
+        ),
+        ("Option<Int>", "let v = (if b { 1 } else { 2 }) in k / 0"),
+        (
+            "Option<Int>",
+            "let v = (if b && (try o) > 1 { 1 } else { 2 }) in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = b && ((try o) > 1 || k > 1) in k / 0",
+        ),
+        ("Option<Int>", "let v = o ?? (try o) in k / 0"),
+        (
+            "Option<Int>",
+            "let v = [for i in w if i == \"a\" -> try o] in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = [for i in range(0, (try opt(k)) + u) -> i] in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = [for i in [1, 2] if i > u -> i + (try opt(k))] in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = { for i in [1, 2] -> \"a#{u}\" = try opt(i) } in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = match u { 1 => 2, n if n > (try opt(k)) => 3, _ => 4 } in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = match u { 1 => 2, _ => try opt(k) } in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = match k { 4 if b => 1, 4 => try o, _ => 3 } in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = match k { 4 => 1, 5 if b => try o, _ => 3 } in k / 0",
+        ),
+        (
+            "Option<Int>",
+            "let v = if b { fn(n: Int) -> Option<Int> = try opt(n) } else { opt } in k / 0",
+        ),
+        (
+            "Int",
+            "fold([1, 2], opt(0), fn(a: Option<Int>, n: Int) -> Option<Int> = (try a) + (if b { try o } else { 1 })) ?? k / 0",
+        ),
+        (
+            "Int",
+            "(fold([1, 2], opt(0), fn(a: Option<Int>, n: Int) -> Option<Int> = let v = (if b { try a } else { 1 }) in 1 / 0) ?? 2) + k",
+        ),
+        (
+            "List<Int>",
+            "[k, len(map([1, 2], fn(n: Int) -> Option<Int> = let t = \"#{n}#{if b { try o } else { 1 }}\" in n)), 1 / (k - 4)]",
+        ),
+    ] {
+        validates(result, body);
+    }
+}
+
+#[test]
+fn loops_end_at_the_first_unknown() {
+    for (result, body) in [
+        (
+            "Int",
+            "fold(range(0, k), 0, fn(a: Int, i: Int) = a + i) + 1 / (k - 4)",
+        ),
+        ("Int", "fold(range(0, u), k, fn(a: Int, i: Int) = 1 / 0)"),
+        ("Int", "fold(range(0, k), u, fn(a: Int, i: Int) = 1 / 0)"),
+        (
+            "Int",
+            "fold(range(0, k), 0, fn(a: Int, i: Int) = if i < 2 { a } else { a + u + (1 / (i - 3)) })",
+        ),
+        ("Int", "fold([1, u, 3], 0, fn(a: Int, i: Int) = 1 / 0)"),
+        ("Int", "fold(w, 0, fn(a: Int, i: Str) = 1 / 0)"),
+        ("Int", "fold([1, 2], 0, app.add)"),
+        ("Int", "fold([1, 2], 0, both) + fold([1, 2], u, both)"),
+        ("Int", "fold([1, 2], 0, if b { both } else { app.add })"),
+        ("Int", "fold([1, 2], 0, if k > 1 { both } else { app.add })"),
+        (
+            "Int",
+            "len(fold([1, 2], [0], fn(a: List<Int>, i: Int) = a ++ [i * u]))",
+        ),
+        (
+            "Pair",
+            "fold([1, 2], p, fn(a: Pair, i: Int) = Pair { a = i, b = a.b })",
+        ),
+        ("List<Int>", "map([1, 2], fn(i: Int) = i * u)"),
+        ("List<Int>", "map([1, 2], fn(i: Int) = i * k)"),
+        ("List<Int>", "map([u, 2], fn(i: Int) = 1 / 0)"),
+        (
+            "Int",
+            "len(filter([1, 2, 3], fn(i: Int) = i < 2 || i == u))",
+        ),
+        (
+            "Bool",
+            "any([1, 2, 3], fn(i: Int) = i == 2 || (i > 2 && b))",
+        ),
+        ("Bool", "any([1, 2, 3], fn(i: Int) = i == u)"),
+        ("Bool", "all([1, 2, 3], fn(i: Int) = i < 2 && k > i)"),
+        ("Bool", "all([1, 2, 3], fn(i: Int) = b)"),
+        (
+            "List<Int>",
+            "sortBy([3, 1, 2], fn(i: Int) = if i == 1 { u } else { i })",
+        ),
+        ("List<Int>", "sortBy([3, 1, 2], fn(i: Int) = -i)"),
+        (
+            "Map<Str, Int>",
+            "mapValues({ a = 1, b = 2 }, fn(n: Str, v: Int) = v + u)",
+        ),
+        (
+            "Map<Str, Int>",
+            "mapValues({ a = 1, b = u }, fn(n: Str, v: Int) = 1 / 0)",
+        ),
+        (
+            "Map<Str, Int>",
+            "filterMap({ a = 1, b = 2 }, fn(n: Str, v: Int) = v == 1 && b)",
+        ),
+        (
+            "Map<Str, Int>",
+            "filterMap({ a = 1, b = 2 }, fn(n: Str, v: Int) = v == 1)",
+        ),
+        ("List<Int>", "[for i in [1, u, 3] -> i * 2]"),
+        ("Int", "len([for i in [1, u, 3] -> i * 2]) + 1 / (k - 4)"),
+        ("Int", "len([for i in w -> 1 / 0])"),
+        ("Int", "len([for i in range(0, u) -> 1 / 0])"),
+        ("Int", "len([for i in [1, 2] if i > 1 && b -> i]) + 1 / 0"),
+        (
+            "Int",
+            "len([for n, v in { a = 1, b = u } if n == \"b\" -> v]) / 0",
+        ),
+        ("Int", "len([for n, v in { a = 1, b = u } if v == 1 -> v])"),
+        ("Int", "len([for n, v in [k, u] if n == 1 -> v]) / 0"),
+        ("Map<Str, Int>", "{ for i in [1, 2] -> \"a#{i}\" = u + i }"),
+        ("Int", "len({ for i in [1, 2] -> \"a#{i}\" = u + i }) / 0"),
+        ("Int", "len({ for i in [1, 2] -> \"a#{i * u}\" = 1 / 0 })"),
+        ("Int", "len({ for i in w -> i = 1 / 0 })"),
+        ("Int", "len({ for i in [s, \"a\"] -> i = 1 / 0 })"),
+    ] {
+        validates(result, body);
+    }
+}
+
+#[test]
+fn values_can_hold_an_unknown() {
+    for (result, body) in [
+        ("Str", "\"a#{u}b#{k}\""),
+        ("Str", "\"a#{k}#{s}#{x}#{b}\" ++ \"b#{1 / (k - 4)}\""),
+        ("Str", "\"#{\"#{s}\"}\" ++ \"b\""),
+        ("Int", "len(\"#{k}\" ++ s) + k"),
+        ("Int", "len([u, k]) / 0"),
+        ("Int", "[u, k][1]"),
+        ("Int", "[u, k][0]"),
+        ("Int", "[u, k][u]"),
+        ("Int", "[u, k][5]"),
+        ("Int", "{ a = u, b = 1 }[\"b\"] / 0"),
+        ("Int", "{ a = u, b = 1 }[s]"),
+        ("List<Int>", "[u, k, 3][1..]"),
+        ("List<Int>", "[u, k, 3][u..2]"),
+        ("Str", "s[0..1]"),
+        ("Int", "len([u] ++ [k]) / 0"),
+        ("Int", "len(w ++ [\"a\"])"),
+        ("Bool", "nonEmpty([u])"),
+        ("Bool", "nonEmpty(s)"),
+        ("Bool", "contains([u, 1], 1)"),
+        ("Int", "fail(\"no #{u}\")"),
+        ("Int", "p.a"),
+        ("Int", "p.b + 1 / 0"),
+        ("Pair", "p with { b = 90 }"),
+        ("Pair", "p with { b = u }"),
+        ("Pair", "p with { a = 1 }"),
+        (
+            "Pair",
+            "(if b { p } else { Pair { a = 1, b = 2 } }) with { b = 90 }",
+        ),
+        (
+            "Pair",
+            "(if b { p } else { Pair { a = 1, b = 2 } }) with { b = 90, a = 1 / 0 }",
+        ),
+        ("Pair", "Pair { a = k, b = 90 }"),
+        ("Map<Str, Int>", "{ \"a#{k}\" = 1, \"a4\" = u }"),
+        ("Map<Str, Int>", "{ \"a#{u}\" = 1, b = 1, b2 = 2 }"),
+        ("Map<Str, Int>", "{ \"a#{u}\" = 1, \"b#{k}\" = 1, b4 = 2 }"),
+        ("Map<Str, Int>", "{ \"a#{u}\" = 1 / 0, b = 1 }"),
+        ("Int", "(if b { both } else { both })(1 / (k - 3), 2)"),
+        ("Int", "(if b { both } else { both })(1 / 0, 2)"),
+        ("Int", "(if k > 1 { both } else { app.add })(u, 2)"),
+        ("Int", "app.add(1 / 0, 2)"),
+        ("Int", "app.total([1, 2]) + app.add(u, k)"),
+        ("Int", "(fn(n: Int) = n + u)(1) + (fn(n: Int) = n + k)(1)"),
+        ("Int", "let g = fn(n: Int) = n * 2 in g(u) + g(k)"),
+        (
+            "Int",
+            "match Shape.line(u) { line(n = n, ..) => 1 / 0, _ => 2 }",
+        ),
+        ("Int", "len(toSet([1, u])) + 1"),
+    ] {
+        validates(result, body);
+    }
+}
+
+#[test]
+fn a_part_past_sixteen_bits_can_be_unknown() {
+    let fields: Vec<String> = (0..65_540).map(|i| format!("f{i}: Option<Int>")).collect();
+    let text = format!(
+        "#! host\nimport \"host/app\" as app\nstruct S {{ {} }}\nstruct Root {{ n: Int = 0 }}\n\
+         fn read(s: Option<S>) -> Int = s?.f65539 ?? 1 / 0\nn = read(if app.flag(1) {{ none }} else {{ none }})\n",
+        fields.join(", ")
+    );
+    let once = Detail {
+        strikes: 0,
+        fields: 0,
+    };
+    evaluates_with(&text, once);
+}
+
+/// The parts of a literal in a statement are units of their own, also in a
+/// validation.
+#[test]
+fn a_literal_in_a_statement_can_hold_an_unknown() {
+    for body in [
+        "let data = [Point { x = u + 1 }, { x = 2, name = \"#{u}\" }]\nout = len(data)\nlet seen = if out_of(data) == 9 { 1 / 0 } else { 0 }",
+        "let data = { a = [1, u * 7], b = [2 * 3] }\nlet seen = data[\"b\"][0] / 0",
+        "for i in [1, 2] {\n  list = [i * u, i / (i - 1)]\n}",
+        "for w in app.words(2) {\n  list = [len(w), 1 / 0]\n}",
+        "list = [for i in [1, u] if i == 1 -> i * 2]\nout = if u > 1 { 1 / 0 } else { 2 }",
+        "any = { list = [1, u * 7], n = -u }\npoint = { x = u, name = \"a\" ++ app.word(1) }\npoint.x = 3 + 4",
+        "out = (Point { x = 1 } with { x = u / 0 }).x\nlist = [1 / 0]",
+    ] {
+        evaluates(&format!(
+            "#! host\nimport \"host/app\" as app\nstruct Point {{ x: Int, name: Str = \"p\" }}\n\
+             struct Root {{ out: Int = 0, list: List<Int> = [], any: Data = none, point: Option<Point> }}\n\
+             fn out_of(points: List<Point>) -> Int = fold(points, 0, fn(n: Int, p: Point) = n + p.x)\n\
+             let u = app.add(1, 2)\n{body}\n"
+        ));
+    }
+}
+
+/// An unknown inside a text, a map or a function leaves what is around it as
+/// it was.
+#[test]
+fn an_unknown_part_leaves_the_known_value_around_it() {
+    for (result, body) in [
+        (
+            "Int",
+            r##"if "a#{len(["x#{u}"])}b" == "a1b" { u } else { 1 / 0 }"##,
+        ),
+        (
+            "Int",
+            r##"if "a#{len([map([1, 2], fn(n: Int) -> Option<Int> = let t = "#{n}#{if b { try o } else { 1 }}" in n)])}b" == "a1b" { u } else { 1 / 0 }"##,
+        ),
+        (
+            "Map<Str, Map<Str, Int>>",
+            r##"{ for j in [1, 2] -> "k#{j}" = { for i in [1, 2] if b -> "x#{i}" = i } }"##,
+        ),
+        (
+            "Int",
+            r##"len({ for j in [1, 2] -> "k#{j}" = { for i in [1, 2] if b -> "x#{i}" = i } }) / 0"##,
+        ),
+        (
+            "Int",
+            r##"len({ for j in [1, 2] -> "k#{j}" = { "x#{u}" = j } }) / 0"##,
+        ),
+        (
+            "Int",
+            "let g = [fold([1], opt(0), fn(a: Option<Int>, n: Int) -> Option<Int> = let h = fn(m: Int) = m + n, t = (if b { try o } else { 1 }) in h(t))], z = fn(m: Int) = m + k in z(len(g)) / 0",
+        ),
+    ] {
+        validates(result, body);
+    }
+}
+
+#[test]
+fn a_pattern_decides_only_what_is_known() {
+    for (result, body) in [
+        ("Int", "match u { 1 => 1 / 0, _ => 2 / 0 }"),
+        ("Int", "match u { n => 1 / 0 }"),
+        ("Int", "match u { n if n > 2 => 1 / 0, _ => 2 }"),
+        ("Int", "match k { 1 => 1 / 0, 4 if b => 2, _ => 3 / 0 }"),
+        ("Int", "match k { 1 if b => 1, _ => 3 / 0 }"),
+        ("Int", "match o { none => 1, v => 2 / 0 }"),
+        ("Int", "match o { v if v > 1 => 1, _ => 2 / 0 }"),
+        ("Int", "match r { ok(value = v) => v, err(..) => 1 / 0 }"),
+        ("Int", "match s { \"a\" | \"b\" => 1, _ => 2 }"),
+        (
+            "Int",
+            "match (if k > 1 { Shape.line(u, \"x\") } else { dot }) { line(n = 1, ..) => 1, line(name = none, ..) => 2, _ => 3 }",
+        ),
+        (
+            "Int",
+            "match (if k > 1 { Shape.line(u, \"x\") } else { dot }) { line(n = 1, name = none) => 1, line(n = n, name = v) => k / 0, _ => 3 }",
+        ),
+        (
+            "Int",
+            "match (if k > 1 { Shape.line(u, \"x\") } else { dot }) { dot => 1, line(n = n, name = v) => n, _ => 3 }",
+        ),
+        (
+            "Int",
+            "match (if k > 1 { Shape.both(two(u), k) } else { dot }) { both(a = one, ..) => 1, both(a = two(n = 3), b = 5) => 2, both(a = two(n = n), b = c) => c / 0, _ => 4 }",
+        ),
+        (
+            "Int",
+            "match (if k > 1 { Shape.both(two(u), k) } else { dot }) { both(a = two(n = n), b = 4) if n > 1 => 1, _ => 4 / 0 }",
+        ),
+        (
+            "Int",
+            "let g = (match k { 4 if b => fn(n: Int) = n, m => fn(n: Int) = n + m }) in g(1)",
+        ),
+        (
+            "Int",
+            "let v = 1, g = (match k { m if m > u => fn(n: Int) = n + m, _ => fn(n: Int) = n + v }), h = fn(n: Int) = n + v in h(1) / 0",
+        ),
+    ] {
+        validates(result, body);
+    }
 }
 
 /// A root whose fields are read through `self`.

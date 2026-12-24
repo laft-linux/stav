@@ -138,6 +138,8 @@ pub struct Checked {
     pub(crate) document_reader: std::sync::OnceLock<(Edition, Option<crate::DataReader>)>,
     /// The code of the expressions that evaluations ran more than once.
     pub(crate) cells: crate::eval::machine::Cells,
+    /// The code of a validation, which looks for unknown values.
+    pub(crate) validated: crate::eval::machine::Cells,
 }
 
 impl Checked {
@@ -811,6 +813,7 @@ fn check_loaded(
         prelude: parts.prelude,
         document_reader: std::sync::OnceLock::new(),
         cells: crate::eval::machine::Cells::default(),
+        validated: crate::eval::machine::Cells::default(),
     }
 }
 
