@@ -1263,8 +1263,8 @@ pub(crate) struct Eval<'c> {
     spare: Option<Box<machine::Code>>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
-    /// Whether every unit is compiled at its first run, or none ever, for the
-    /// tests that hold the machine to the walk.
+    /// Holds `false` when no unit is compiled, for the tests that hold the
+    /// machine to the walk.
     forced: Option<bool>,
 }
 

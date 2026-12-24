@@ -3,7 +3,6 @@
 
 use std::ops::Range;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::expr::Cx;
 use super::super::val::Val;
@@ -645,6 +644,12 @@ impl Code {
         (self.span, self.edition) = (span, edition);
     }
 
+    /// Returns whether the storage is worth keeping for the next unit. A large
+    /// literal needs far more than any other one.
+    pub(super) fn is_small(&self) -> bool {
+        self.infos.capacity() <= 4096 && self.chars.capacity() <= 65536
+    }
+
     /// Returns the operands of a site.
     pub(super) fn args(&self, site: &Site) -> &[Operand] {
         self.operands.get(site.args.range()).unwrap_or_default()
@@ -673,8 +678,6 @@ impl Code {
 /// result stays. None waits for another.
 #[derive(Debug, Default)]
 pub(crate) struct Cell {
-    /// Whether the unit ran before it was compiled.
-    ran: AtomicBool,
     /// The code, or none for a unit that the machine cannot run.
     code: OnceLock<Option<Box<Code>>>,
 }
@@ -682,26 +685,19 @@ pub(crate) struct Cell {
 /// What a cell says about its unit.
 pub(super) enum Found<'c> {
     Code(&'c Code),
-    /// The unit is walked, because the machine cannot run it or because this
-    /// is its first run.
+    /// The unit is walked, because the machine cannot run it.
     Walk,
-    /// The unit is worth compiling.
+    /// The unit was not compiled yet.
     Compile,
 }
 
 impl Cell {
-    /// Returns what to do for a run of the unit. Most units run once, and
-    /// compiling one takes longer than walking it, so it waits for the
-    /// second run. `forced` compiles it at once or never.
-    pub(super) fn find(&self, forced: Option<bool>) -> Found<'_> {
-        if forced == Some(false) {
-            return Found::Walk;
-        }
+    /// Returns what to do for a run of the unit.
+    pub(super) fn find(&self) -> Found<'_> {
         match self.code.get() {
             Some(Some(code)) => Found::Code(code),
             Some(None) => Found::Walk,
-            None if forced.is_some() || self.ran.swap(true, Ordering::Relaxed) => Found::Compile,
-            None => Found::Walk,
+            None => Found::Compile,
         }
     }
 

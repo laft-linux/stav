@@ -1,4 +1,4 @@
-//! A register machine for the expressions that run more than once.
+//! A register machine for expressions.
 //!
 //! A unit is one expression in one checked role, such as the body of a
 //! function. [`compile`] turns a unit into instructions for registers without
@@ -6,14 +6,14 @@
 //! runs them.
 //!
 //! Expressions have two evaluators, this machine and the walk over the syntax
-//! tree, [`Eval::expr`]. The machine is faster for an expression that runs
-//! again, but compiling one takes longer than walking it, and most
-//! expressions of a configuration run once. So a unit is walked at its first
-//! run and compiled at its second one, over all evaluations of a program. A
-//! loop over a `range` is compiled at its first run. The walk also runs every
-//! expression of a validation, where a value can be unknown, and the units
-//! that the compiler refuses, such as one that needs more registers than an
-//! instruction can name.
+//! tree, [`Eval::expr`]. Every unit is compiled at its first run. Code that can
+//! run again, such as that of a function, is kept for all evaluations of a
+//! program. The code of a statement outside a loop runs once in an evaluation
+//! and is not kept, so it takes no memory. The walk runs a unit that is one
+//! literal or name, which costs less than starting the machine, and a unit that
+//! the compiler refuses, such as one that needs more registers than an
+//! instruction can name. It also runs every expression of a validation, where a
+//! value can be unknown.
 //!
 //! Nothing but time tells the two apart. The machine charges the same steps
 //! and bytes at the same places, stops where the walk stops, and gives the
@@ -159,35 +159,37 @@ fn is_leaf(e: Expr<'_>) -> bool {
     }
 }
 
+/// Returns the values that `code` reads from the environment. One that is
+/// evaluated for each read has none.
+fn inputs<'v>(code: &'v Code, env: &'v Env) -> impl Iterator<Item = Option<&'v Val>> {
+    let ids = code.inputs.iter();
+    ids.map(|(id, _)| match lookup(env, *id) {
+        Some(Slot::Ready(value)) => Some(value),
+        _ => None,
+    })
+}
+
 impl<'c> Eval<'c> {
     /// Evaluates an expression that can run again, like [`Eval::expr`].
     pub(crate) fn unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         if is_leaf(e) {
             return self.expr(cx, e);
         }
-        match self.compiled(cx, e, self.forced) {
+        match self.compiled(cx, e) {
             Some(result) => result,
             None => self.expr(cx, e),
         }
     }
 
     /// Runs the code of an expression, if it has some.
-    fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>, forced: Option<bool>) -> Option<R<Val>> {
-        let code = self.code(cx, e, forced)?;
-        let inputs = |code: &'c Code| {
-            code.inputs
-                .iter()
-                .map(|(id, _)| match lookup(&cx.env, *id) {
-                    Some(Slot::Ready(value)) => Some(value),
-                    _ => None,
-                })
-        };
-        self.start(code, inputs(code), cx)
+    fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<R<Val>> {
+        let code = self.code(cx, e)?;
+        self.start(code, inputs(code, &cx.env), cx)
     }
 
     /// Runs the call `e` of a built-in, which the walk has just entered, when
     /// it loops over a `range`, or over what `map` and `filter` make of one.
-    /// Its callback runs many times, so the code pays at the first run.
+    /// A walk of the call around it would walk the callback for each element.
     pub(crate) fn loop_unit(
         &mut self,
         cx: &Cx<'_>,
@@ -216,7 +218,7 @@ impl<'c> Eval<'c> {
         // The code counts the call itself again.
         self.steps -= 1;
         self.nesting -= 1;
-        let result = self.compiled(cx, e, Some(self.forced.unwrap_or(true)));
+        let result = self.compiled(cx, e);
         self.steps += u64::from(result.is_none());
         self.nesting += 1;
         result
@@ -225,10 +227,24 @@ impl<'c> Eval<'c> {
     /// Evaluates an expression that runs again only when a loop around its
     /// statement does, like [`Eval::expr`].
     pub(crate) fn statement_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
-        if self.loops == 0 && self.forced.is_none() {
+        if self.loops != 0 {
+            return self.unit(cx, e);
+        }
+        if self.validation.is_some() || self.forced == Some(false) || is_leaf(e) {
             return self.expr(cx, e);
         }
-        self.unit(cx, e)
+        let mut code = self.spare.take().unwrap_or_default();
+        let result = match compile(self, cx, e, &Inputs::Free, &mut code) {
+            Ok(()) => self.start(&code, inputs(&code, &cx.env), cx),
+            Err(Refusal::Unsupported | Refusal::Captured) => {
+                #[cfg(test)]
+                crate::work::note_refusal();
+                None
+            }
+            Err(Refusal::Cancelled) => None,
+        };
+        self.spare = code.is_small().then_some(code);
+        result.unwrap_or_else(|| self.expr(cx, e))
     }
 
     /// Runs the body of the function `g` with `args`, and returns its result
@@ -243,7 +259,7 @@ impl<'c> Eval<'c> {
         }
         let checked = self.c;
         let cell = checked.cells.function(g, checked.globals.len())?;
-        let code = self.found(cell, self.forced, |eval, code| {
+        let code = self.found(cell, |eval, code| {
             let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
                 return Err(Refusal::Unsupported);
             };
@@ -263,8 +279,8 @@ impl<'c> Eval<'c> {
         Some((self.start(code, args.iter().map(Some), &cx)?, at))
     }
 
-    /// Returns the code of the unit `e`, compiling it when that pays.
-    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>, forced: Option<bool>) -> Option<&'c Code> {
+    /// Returns the code of the unit `e`, compiling it when it has none.
+    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<&'c Code> {
         if self.validation.is_some() {
             return None;
         }
@@ -273,20 +289,20 @@ impl<'c> Eval<'c> {
         let cell = checked
             .cells
             .node((cx.unit.index(), checked.units.len()), node)?;
-        self.found(cell, forced, |eval, code| {
-            compile(eval, cx, e, &Inputs::Free, code)
-        })
+        self.found(cell, |eval, code| compile(eval, cx, e, &Inputs::Free, code))
     }
 
-    /// Returns the code of `cell`, for which `compile` is called when that
-    /// pays.
+    /// Returns the code of `cell`, for which `compile` is called when it has
+    /// none yet.
     fn found(
         &mut self,
         cell: &'c Cell,
-        forced: Option<bool>,
         compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
     ) -> Option<&'c Code> {
-        match cell.find(forced) {
+        if self.forced == Some(false) {
+            return None;
+        }
+        match cell.find() {
             Found::Code(code) => Some(code),
             Found::Walk => None,
             Found::Compile => match self.compiling(compile) {
