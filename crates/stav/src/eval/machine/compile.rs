@@ -9,14 +9,15 @@
 use super::super::Eval;
 use super::super::expr::Cx;
 use super::code::{
-    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Made, NO_BLOCK, Op,
-    Operand, Refined, Reg, Role, Site, Test, WINDOW, Work, float_cell,
+    BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Like, Made, NO_BLOCK,
+    Op, Operand, Refined, Reg, Role, Site, Test, WINDOW, Work, float_cell,
 };
-use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
+use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, Pattern, StrPart, UnaryOp};
+use crate::check::FileId;
 use crate::check::builtins::Builtin;
 use crate::check::decls::{FnSig, GlobalKind};
-use crate::check::model::{CallFact, Callee, Fact, LetFact, LocalId, Meaning, UnitId};
-use crate::check::types::{GlobalId, StructId, SumId, Type, TypeId, Types};
+use crate::check::model::{CallFact, Callee, Fact, LetFact, LocalId, Meaning, PatternFact, UnitId};
+use crate::check::types::{GlobalId, ParamDef, StructId, SumId, Type, TypeId, Types};
 use crate::lexer::{parse_float, parse_int};
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
@@ -86,6 +87,18 @@ struct Each {
     done: Jumps,
 }
 
+/// Where a `try` in a callback that runs in place goes with its value.
+struct Around {
+    /// The result of the callback.
+    dst: (Reg, Kind),
+    /// The registers that the body does not write.
+    vals: usize,
+    /// The open texts and maps around the callback.
+    open: (u8, u8),
+    /// The jumps to the end of the body.
+    jumps: Jumps,
+}
+
 struct Compiler<'e, 'c> {
     eval: &'e mut Eval<'c>,
     unit: UnitId,
@@ -97,6 +110,12 @@ struct Compiler<'e, 'c> {
     depth: u16,
     /// The callback being compiled.
     label: Label,
+    /// The callbacks around the expression, innermost last.
+    around: Vec<Around>,
+    /// How a `try` outside them leaves the unit.
+    leave: fn(Reg) -> Op,
+    /// The texts and maps that are open.
+    unfinished: (u8, u8),
     /// The index of the `Charge` of the open block.
     open: Option<usize>,
     nodes: u32,
@@ -115,6 +134,11 @@ pub(super) fn compile<'c>(
         Inputs::Free => eval.static_type(cx.unit, e.syntax().index()),
     };
     let result = kind(&eval.c.types, ty).ok_or(Refusal::Unsupported)?;
+    let leave = match inputs {
+        Inputs::Function(sig) if eval.is_refined(sig.ret) => Op::ReturnRefined,
+        Inputs::Function(_) => Op::ReturnVal,
+        Inputs::Free => Op::Leave,
+    };
     let mut compiler = Compiler {
         eval,
         unit: cx.unit,
@@ -130,6 +154,7 @@ pub(super) fn compile<'c>(
             callbacks: Vec::new(),
             sites: Vec::new(),
             texts: Vec::new(),
+            likes: Vec::new(),
             vals: 0,
             inputs: Vec::new(),
             result,
@@ -141,6 +166,9 @@ pub(super) fn compile<'c>(
         next: Next { cells: 0, vals: 0 },
         depth: 0,
         label: 0,
+        around: Vec::new(),
+        leave,
+        unfinished: (0, 0),
         open: None,
         nodes: 0,
     };
@@ -198,6 +226,10 @@ impl<'c> Compiler<'_, 'c> {
                     _ => {}
                 },
                 Fact::Let(LetFact::Local(id)) => bound.push(*id),
+                Fact::Pattern(PatternFact::Binder(id)) => bound.push(*id),
+                Fact::Pattern(PatternFact::Variant { fields, .. }) => {
+                    bound.extend(fields.iter().filter_map(|&(_, id)| id));
+                }
                 _ => {}
             }
             work.extend(node.children());
@@ -333,7 +365,9 @@ impl<'c> Compiler<'_, 'c> {
                     | Op::JumpGeK { to, .. }
                     | Op::JumpEqK { to, .. }
                     | Op::JumpNeK { to, .. }
-                    | Op::JumpNone { to, .. },
+                    | Op::JumpNone { to, .. }
+                    | Op::JumpNotVariant { to, .. }
+                    | Op::JumpUnlike { to, .. },
                 ) => *to = here,
                 _ => return Err(Refusal::Unsupported),
             }
@@ -481,7 +515,7 @@ impl<'c> Compiler<'_, 'c> {
                     let text = name.token().map_or("", |t| t.text());
                     c.word(text, Made::Reference(*target), e, dst)
                 }),
-                _ => Err(Refusal::Unsupported),
+                _ => self.named(e, meaning, dst),
             },
             Expr::Field(_) => match meaning {
                 Meaning::Global(g) => self.global(e, *g, ty, dst),
@@ -491,7 +525,7 @@ impl<'c> Compiler<'_, 'c> {
                     let (index, optional) = (*index, *optional);
                     self.nested(e, |c| c.field(e, (index, optional), ty, dst))
                 }
-                _ => Err(Refusal::Unsupported),
+                _ => self.named(e, meaning, dst),
             },
             Expr::List(list) => self.nested(e, |c| c.list(list, ty, dst)),
             Expr::ListComp(comp) => match meaning {
@@ -568,6 +602,13 @@ impl<'c> Compiler<'_, 'c> {
                 Some(UnaryOp::Not) => self.truth(e, dst),
                 None => Err(Refusal::Unsupported),
             },
+            Expr::Match(m) => self.nested(e, |c| c.choice(m, ty, dst)),
+            Expr::Try(t) => match meaning {
+                &Meaning::Try { ret, result } => {
+                    self.nested(e, |c| c.attempt(t, (ret, result), ty, dst))
+                }
+                _ => Err(Refusal::Unsupported),
+            },
             Expr::If(branch) => self.nested(e, |c| c.conditional(branch, ty, dst)),
             Expr::Let(l) => self.nested(e, |c| c.bindings(l, ty, dst)),
             _ => Err(Refusal::Unsupported),
@@ -618,6 +659,18 @@ impl<'c> Compiler<'_, 'c> {
         };
         self.load(dst, cell, at)?;
         Ok(found)
+    }
+
+    /// Compiles a name of a variant without payload or of a function.
+    fn named(&mut self, e: Expr<'c>, meaning: &Meaning, dst: Reg) -> C<Kind> {
+        let work = match *meaning {
+            Meaning::Variant { sum, variant } => Work::Variant(sum, variant, None),
+            Meaning::FnName(g) => Work::FnName(g),
+            _ => return Err(Refusal::Unsupported),
+        };
+        let at = e.syntax().span();
+        self.nested(e, |c| c.run(work, Vec::new(), (dst, Kind::Val), at))?;
+        Ok(Kind::Val)
     }
 
     /// Compiles a name whose text is the value.
@@ -1197,7 +1250,7 @@ impl<'c> Compiler<'_, 'c> {
         };
         let sum = self.key_sum(ty);
         let source = self.source(from)?;
-        self.emit(Op::OpenMap, at)?;
+        self.open_map(at)?;
         self.elements((source, from), ids, comp.guard(), at, |c| {
             let into = c.register(Kind::Val)?;
             match (key, meaning) {
@@ -1213,15 +1266,14 @@ impl<'c> Compiler<'_, 'c> {
             }
             c.entry_with(into, value, (key.span(), true), key.span())
         })?;
-        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
-        Ok(Kind::Val)
+        self.close_map(dst, at)
     }
 
     /// Compiles a map literal.
     fn map(&mut self, map: ast::Map<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
         let at = map.syntax().span();
         let sum = self.key_sum(ty);
-        self.emit(Op::OpenMap, at)?;
+        self.open_map(at)?;
         for entry in map.entries() {
             let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
                 return Err(Refusal::Unsupported);
@@ -1232,8 +1284,7 @@ impl<'c> Compiler<'_, 'c> {
             self.entry_with(into, value, (key.span(), false), at)?;
             self.next = next;
         }
-        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
-        Ok(Kind::Val)
+        self.close_map(dst, at)
     }
 
     /// Returns the sum type whose variants are the keys of the map type `ty`.
@@ -1286,7 +1337,7 @@ impl<'c> Compiler<'_, 'c> {
                 }
                 StrPart::Interp(part) => {
                     if !open {
-                        self.emit(Op::OpenText, at)?;
+                        self.open_text(at)?;
                     }
                     open = true;
                     self.text(&mut constant, at)?;
@@ -1306,10 +1357,29 @@ impl<'c> Compiler<'_, 'c> {
             return self.run(work, Vec::new(), (dst, Kind::Val), at);
         }
         if !open {
-            self.emit(Op::OpenText, at)?;
+            self.open_text(at)?;
         }
         self.text(&mut constant, at)?;
+        self.unfinished.0 -= 1;
         self.run(Work::Made(made), Vec::new(), (dst, Kind::Val), at)
+    }
+
+    fn open_text(&mut self, at: Span) -> C<()> {
+        let open = &mut self.unfinished.0;
+        *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
+        self.emit(Op::OpenText, at)
+    }
+
+    fn open_map(&mut self, at: Span) -> C<()> {
+        let open = &mut self.unfinished.1;
+        *open = open.checked_add(1).ok_or(Refusal::Unsupported)?;
+        self.emit(Op::OpenMap, at)
+    }
+
+    fn close_map(&mut self, dst: Reg, at: Span) -> C<Kind> {
+        self.unfinished.1 -= 1;
+        self.run(Work::Entries, Vec::new(), (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
     }
 
     /// Adds a constant to the open text, and empties it.
@@ -1492,9 +1562,18 @@ impl<'c> Compiler<'_, 'c> {
             let params = ids.iter().zip(given);
             self.locals
                 .extend(params.map(|(&id, &(reg, kind))| (id, reg, kind)));
+            self.around.push(Around {
+                dst: (dst, result),
+                vals: self.next.vals,
+                open: self.unfinished,
+                jumps: Vec::new(),
+            });
+            let next = self.next;
             self.fill(body, result, dst)?;
+            self.next = next;
+            let jumps = self.around.pop().map(|around| around.jumps);
+            self.land(&jumps.unwrap_or_default())?;
             self.locals.truncate(scope);
-            self.close();
             self.label = around;
         } else if let &Meaning::Global(function) = meaning {
             let next = self.next;
@@ -1535,6 +1614,20 @@ impl<'c> Compiler<'_, 'c> {
         let g = match fact.callee {
             Callee::Global(g) => g,
             Callee::Builtin(b) => return self.builtin(b, fact, at, dst),
+            Callee::Variant { sum, variant } => {
+                return self.variant((sum, variant), fact, at, dst);
+            }
+            Callee::Constructor(id) => {
+                let node = fact.args.first().copied().flatten();
+                let e = self
+                    .eval
+                    .expr_at(self.unit, node.ok_or(Refusal::Unsupported)?);
+                let e = e.map_err(|_| Refusal::Unsupported)?;
+                let text = self.operand_as(e, Kind::Val)?;
+                let (text, at) = (self.given(text), e.syntax().span());
+                self.run(Work::Symbol(id), vec![text], (dst, Kind::Val), at)?;
+                return Ok(Kind::Val);
+            }
             _ => return Err(Refusal::Unsupported),
         };
         let GlobalKind::Fn(sig) = &checked.globals[g.index()].kind else {
@@ -1553,31 +1646,9 @@ impl<'c> Compiler<'_, 'c> {
         let (first, vals) = self.window()?;
         let mut args = Vec::with_capacity(sig.params.len());
         for (i, param) in sig.params.iter().enumerate() {
-            let expected = self.kind(param.ty)?;
-            let reg = self.register(expected)?;
-            let place = match (fact.args.get(i).copied().flatten(), param.default) {
-                (Some(node), _) => {
-                    let e = self
-                        .eval
-                        .expr_at(self.unit, node)
-                        .map_err(|_| Refusal::Unsupported)?;
-                    self.fill(e, expected, reg)?;
-                    e.syntax().span()
-                }
-                (None, Some(node)) => {
-                    let file = checked.globals[g.index()].file;
-                    let unit = self.eval.file_unit(file).ok_or(Refusal::Unsupported)?;
-                    let kind = expected;
-                    self.code.defaults.push(DefaultOf { unit, node, kind });
-                    let default = index(self.code.defaults.len())? - 1;
-                    self.emit(Op::Default(reg, default), at)?;
-                    self.close();
-                    at
-                }
-                (None, None) => return Err(Refusal::Unsupported),
-            };
-            self.refine(reg, expected, param.ty, place)?;
-            args.push(expected);
+            let node = fact.args.get(i).copied().flatten();
+            let file = checked.globals[g.index()].file;
+            args.push(self.argument(param, node, (file, false), at)?.1);
         }
         self.code.calls.push(Call {
             function: g,
@@ -1611,6 +1682,319 @@ impl<'c> Compiler<'_, 'c> {
             self.convert((dst, result), wanted, wanted_dst, at)?;
         }
         Ok(wanted)
+    }
+
+    /// Compiles an argument, or the default of `param` that `file` declares and
+    /// that is evaluated `once` or for each call, and its refinement.
+    fn argument(
+        &mut self,
+        param: &ParamDef,
+        node: Option<usize>,
+        (file, once): (FileId, bool),
+        at: Span,
+    ) -> C<(Reg, Kind)> {
+        let kind = self.kind(param.ty)?;
+        let reg = self.register(kind)?;
+        let place = match (node, param.default) {
+            (Some(node), _) => {
+                let e = self.eval.expr_at(self.unit, node);
+                let e = e.map_err(|_| Refusal::Unsupported)?;
+                self.fill(e, kind, reg)?;
+                e.syntax().span()
+            }
+            (None, Some(node)) => {
+                let unit = self.eval.file_unit(file).ok_or(Refusal::Unsupported)?;
+                self.code.defaults.push(DefaultOf {
+                    unit,
+                    node,
+                    kind,
+                    once,
+                });
+                let default = index(self.code.defaults.len())? - 1;
+                self.emit(Op::Default(reg, default), at)?;
+                self.close();
+                at
+            }
+            (None, None) => return Err(Refusal::Unsupported),
+        };
+        self.refine(reg, kind, param.ty, place)?;
+        Ok((reg, kind))
+    }
+
+    /// Compiles a call of a variant.
+    fn variant(
+        &mut self,
+        (sum, variant): (SumId, usize),
+        fact: &CallFact,
+        at: Span,
+        dst: Reg,
+    ) -> C<Kind> {
+        let checked = self.eval.c;
+        let def = checked.types.sum(sum);
+        let params = def.variants.get(variant).ok_or(Refusal::Unsupported)?;
+        let mut args = Vec::new();
+        let mut given = None;
+        if let Some(params) = &params.fields {
+            let nodes = params.iter().enumerate();
+            let nodes = nodes.map(|(i, _)| fact.args.get(i).copied().flatten());
+            let nodes: Vec<Option<usize>> = nodes.collect();
+            for (param, &node) in params.iter().zip(&nodes) {
+                let arg = self.argument(param, node, (def.file, true), at)?;
+                args.push(self.given(arg));
+            }
+            given = Some(nodes.iter().map(Option::is_some).collect());
+        }
+        let work = Work::Variant(sum, variant, given);
+        self.run(work, args, (dst, Kind::Val), at)?;
+        Ok(Kind::Val)
+    }
+
+    /// Compiles a `match`: the tests of each arm jump to the next one.
+    fn choice(&mut self, m: ast::MatchExpr<'c>, ty: TypeId, dst: Reg) -> C<Kind> {
+        let at = m.syntax().span();
+        let scrutinee = m.scrutinee().ok_or(Refusal::Unsupported)?;
+        let kind = self.kind(ty)?;
+        let of = self.meaning(scrutinee)?.0;
+        let value = self.operand(scrutinee)?;
+        let mut ends = Vec::new();
+        let mut fails = Vec::new();
+        for arm in m.arms() {
+            let (Some(pattern), Some(result)) = (arm.pattern(), arm.value()) else {
+                return Err(Refusal::Unsupported);
+            };
+            let (scope, next) = (self.locals.len(), self.next);
+            fails = self.pattern(pattern, value, of)?;
+            if let Some(guard) = arm.guard() {
+                fails.append(&mut self.branch(guard, false)?);
+            }
+            self.fill(result, kind, dst)?;
+            self.release(scope, at)?;
+            ends.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
+            self.land(&fails)?;
+            // A test can fail after an earlier one took a value.
+            if (arm.guard().is_some() || fails.len() > 1) && self.next.vals > next.vals {
+                let reg = |next: usize| Reg::try_from(next).map_err(|_| Refusal::Unsupported);
+                let release = Op::Release(reg(next.vals)?, reg(self.next.vals)?);
+                self.emit(release, at)?;
+            }
+            self.next = next;
+            if fails.is_empty() {
+                break;
+            }
+        }
+        if !fails.is_empty() {
+            self.emit(Op::Never, at)?;
+        }
+        self.land(&ends)?;
+        if self.given(value).last {
+            self.emit(Op::Nothing(value.0), at)?;
+        }
+        Ok(kind)
+    }
+
+    /// Compiles the tests of `pattern` on a value of the type `ty`, and binds
+    /// its names. Returns the jumps that are taken when it does not match.
+    fn pattern(&mut self, pattern: Pattern<'c>, (reg, kind): (Reg, Kind), ty: TypeId) -> C<Jumps> {
+        self.count_node()?;
+        let at = pattern.syntax().span();
+        match (pattern, self.eval.fact(self.unit, pattern.syntax().index())) {
+            (Pattern::Wildcard(_), _) => Ok(Vec::new()),
+            (Pattern::Or(or), _) => {
+                let scope = self.locals.len();
+                let (mut matched, mut fails) = (Vec::new(), Vec::new());
+                for alternative in or.alternatives() {
+                    self.land(&fails)?;
+                    fails = self.pattern(alternative, (reg, kind), ty)?;
+                    matched.append(&mut self.jump(Op::Jump { to: 0 }, at)?);
+                }
+                // The names of alternatives would be in different registers.
+                if self.locals.len() != scope {
+                    return Err(Refusal::Unsupported);
+                }
+                // The last alternative fails after the jump that ends it.
+                self.land(&fails)?;
+                let fails = self.jump(Op::Jump { to: 0 }, at)?;
+                self.land(&matched)?;
+                Ok(fails)
+            }
+            (Pattern::Literal(literal), _) => {
+                let like = like(literal.expr().ok_or(Refusal::Unsupported)?)?;
+                self.unlike((reg, kind), like, at)
+            }
+            (Pattern::Name(_), Fact::Pattern(PatternFact::Binder(id))) => {
+                let fails = match kind == Kind::Val && !self.eval.c.types.excludes_none(ty) {
+                    true => self.jump(Op::JumpNone { a: reg, to: 0 }, at)?,
+                    false => Vec::new(),
+                };
+                let into = self.kind(self.eval.local_type(self.unit, *id))?;
+                let dst = self.register(into)?;
+                let op = match (kind, into) {
+                    (Kind::Val, Kind::Val) => Op::Copy(dst, reg),
+                    (Kind::Val, into) => Op::Unbox(dst, reg, into),
+                    (kind, Kind::Val) => Op::Box(dst, reg, kind),
+                    (kind, into) if kind == into => Op::Move(dst, reg),
+                    _ => return Err(Refusal::Unsupported),
+                };
+                self.emit(op, at)?;
+                self.locals.push((*id, dst, into));
+                Ok(fails)
+            }
+            (
+                Pattern::Name(_) | Pattern::Variant(_),
+                Fact::Pattern(PatternFact::Variant {
+                    sum,
+                    variant,
+                    fields,
+                }),
+            ) if kind == Kind::Val => {
+                let number = u16::try_from(*variant).map_err(|_| Refusal::Unsupported)?;
+                let (a, to) = (reg, 0);
+                let test = Op::JumpNotVariant {
+                    a,
+                    variant: number,
+                    to,
+                };
+                let mut fails = self.jump(test, at)?;
+                let Pattern::Variant(pattern) = pattern else {
+                    return Ok(fails);
+                };
+                let variant = self.eval.c.types.sum(*sum).variants.get(*variant);
+                let payload = variant.and_then(|v| v.fields.as_ref());
+                for (part, &(field, local)) in pattern.fields().zip(fields) {
+                    let nested = part.pattern();
+                    let def = payload.and_then(|defs| defs.get(field));
+                    let ty = match (local, nested) {
+                        (Some(id), _) => self.eval.local_type(self.unit, id),
+                        (None, Some(_)) => def.ok_or(Refusal::Unsupported)?.ty,
+                        (None, None) => continue,
+                    };
+                    let kind = self.kind(ty)?;
+                    let dst = self.register(kind)?;
+                    let read = Op::Payload {
+                        dst,
+                        kind,
+                        from: reg,
+                        index: u16::try_from(field).map_err(|_| Refusal::Unsupported)?,
+                    };
+                    self.emit(read, at)?;
+                    match (local, nested) {
+                        (Some(id), _) => self.locals.push((id, dst, kind)),
+                        (None, Some(nested)) => {
+                            fails.append(&mut self.pattern(nested, (dst, kind), ty)?);
+                        }
+                        (None, None) => {}
+                    }
+                }
+                Ok(fails)
+            }
+            _ => Err(Refusal::Unsupported),
+        }
+    }
+
+    /// Compiles a jump that is taken when a value is not `like`.
+    fn unlike(&mut self, (a, kind): (Reg, Kind), like: Like, at: Span) -> C<Jumps> {
+        let to = 0;
+        let cell = match (kind, &like) {
+            (Kind::Val, _) => {
+                self.code.likes.push(like);
+                let literal = self.code.likes.len() - 1;
+                let literal = u16::try_from(literal).map_err(|_| Refusal::Unsupported)?;
+                return self.jump(Op::JumpUnlike { a, literal, to }, at);
+            }
+            (Kind::Int, &Like::Int(value)) => value,
+            (Kind::Bool, &Like::Bool(value)) => i64::from(value),
+            _ => return Err(Refusal::Unsupported),
+        };
+        if let Ok(k) = i16::try_from(cell) {
+            return self.jump(Op::JumpNeK { a, k, to }, at);
+        }
+        let b = self.register(Kind::Int)?;
+        self.load(b, cell, at)?;
+        let test = Test::Ne;
+        self.jump(Op::JumpInt { test, a, b, to }, at)
+    }
+
+    /// Compiles `try e`: the value inside, or a jump to the end of the callback
+    /// or function around it.
+    fn attempt(
+        &mut self,
+        t: ast::TryExpr<'c>,
+        (ret, result): (TypeId, bool),
+        ty: TypeId,
+        dst: Reg,
+    ) -> C<Kind> {
+        let at = t.syntax().span();
+        let kind = self.kind(ty)?;
+        let operand = t.operand().ok_or(Refusal::Unsupported)?;
+        let types = &self.eval.c.types;
+        let error = types
+            .as_sum(self.meaning(operand)?.0)
+            .and_then(|sum| types.sum(sum).variant("err"));
+        let value = self.operand_as(operand, Kind::Val)?;
+        let given = self.given(value);
+        let (a, to) = (value.0, 0);
+        if !result {
+            let none = self.jump(Op::JumpNone { a, to }, at)?;
+            match given.last || kind != Kind::Val {
+                true => self.convert(value, kind, dst, at)?,
+                false => self.emit(Op::Copy(dst, a), at)?,
+            }
+            let end = self.jump(Op::Jump { to }, at)?;
+            self.land(&none)?;
+            let early = self.register(Kind::Val)?;
+            self.emit(Op::Nothing(early), at)?;
+            self.leave(early, at)?;
+            self.land(&end)?;
+            return Ok(kind);
+        }
+        let (error, _) = error.ok_or(Refusal::Unsupported)?;
+        let variant = u16::try_from(error).map_err(|_| Refusal::Unsupported)?;
+        let fine = self.jump(Op::JumpNotVariant { a, variant, to }, at)?;
+        let early = self.register(Kind::Val)?;
+        self.run(Work::Rethrow(ret), vec![given], (early, Kind::Val), at)?;
+        self.leave(early, at)?;
+        self.land(&fine)?;
+        let read = Op::Payload {
+            dst,
+            kind,
+            from: a,
+            index: 0,
+        };
+        self.emit(read, at)?;
+        if given.last && a != dst {
+            self.emit(Op::Nothing(a), at)?;
+        }
+        Ok(kind)
+    }
+
+    /// Ends the callback or function around a `try` with the value in `early`.
+    fn leave(&mut self, early: Reg, at: Span) -> C<()> {
+        let outer = self
+            .around
+            .last()
+            .map(|around| (around.dst, around.vals, around.open));
+        let kept = outer.map_or((0, 0), |outer| outer.2);
+        let open = (self.unfinished.0 - kept.0, self.unfinished.1 - kept.1);
+        if open != (0, 0) {
+            let (texts, maps) = open;
+            self.emit(Op::Forget { texts, maps }, at)?;
+        }
+        let Some(((dst, kind), vals, _)) = outer else {
+            self.emit((self.leave)(early), at)?;
+            self.close();
+            return Ok(());
+        };
+        if kind != Kind::Val {
+            return Err(Refusal::Unsupported);
+        }
+        self.emit(Op::Take(dst, early), at)?;
+        let reg = |next: usize| Reg::try_from(next).map_err(|_| Refusal::Unsupported);
+        self.emit(Op::Release(reg(vals)?, reg(self.next.vals)?), at)?;
+        let jumps = self.jump(Op::Jump { to: 0 }, at)?;
+        if let Some(around) = self.around.last_mut() {
+            around.jumps.extend(jumps);
+        }
+        Ok(())
     }
 
     /// Returns the first free registers, which become the first ones of the
@@ -1841,4 +2225,28 @@ fn parts(binary: ast::BinaryExpr<'_>) -> C<(BinaryOp, Span, Expr<'_>, Expr<'_>)>
 
 fn index(at: usize) -> C<u32> {
     u32::try_from(at).map_err(|_| Refusal::Unsupported)
+}
+
+/// Returns the literal of a pattern.
+fn like(e: Expr<'_>) -> C<Like> {
+    let number = |e: Expr<'_>| match e {
+        Expr::Literal(literal) => parse_int(literal.token()?.text()),
+        _ => None,
+    };
+    let like = match e {
+        Expr::Literal(literal) => match literal.kind() {
+            Some(LiteralKind::None) => Some(Like::None),
+            Some(LiteralKind::True) => Some(Like::Bool(true)),
+            Some(LiteralKind::False) => Some(Like::Bool(false)),
+            Some(LiteralKind::Int) => number(e).map(Like::Int),
+            _ => None,
+        },
+        Expr::Unary(unary) if unary.op() == Some(UnaryOp::Neg) => {
+            let value = unary.operand().and_then(number);
+            value.and_then(i64::checked_neg).map(Like::Int)
+        }
+        Expr::Str(string) => string.value().map(|text| Like::Str(text.into())),
+        _ => None,
+    };
+    like.ok_or(Refusal::Unsupported)
 }

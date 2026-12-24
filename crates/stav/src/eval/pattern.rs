@@ -170,7 +170,7 @@ impl<'c> Eval<'c> {
 
 /// Returns the payload of `value` when it is the variant with index
 /// `variant`.
-fn variant_fields(value: &Val, variant: usize) -> Option<&[Val]> {
+pub(super) fn variant_fields(value: &Val, variant: usize) -> Option<&[Val]> {
     match value {
         Val::Tag(_, _, index) if *index as usize == variant => Some(&[]),
         Val::Variant(v) if v.index as usize == variant => Some(&v.fields),

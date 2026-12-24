@@ -9,7 +9,7 @@ use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::machine::divide;
 use super::merge::{Frame, Seg};
-use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val};
+use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantVal};
 use super::{Eval, R, Stop, grow};
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
 use crate::check::FileId;
@@ -180,27 +180,7 @@ impl<'c> Eval<'c> {
                     .map(|(index, _)| index)
                     .unwrap_or(1);
                 if v.index as usize == error_index {
-                    let error = v.fields.first().cloned().unwrap_or(Val::None);
-                    let ret = self.c.types.resolve(*ret);
-                    let Type::Sum(s) = self.c.types.get(self.c.types.peel(ret)).clone() else {
-                        return Err(self.bug(
-                            cx.file,
-                            at.span,
-                            "a `try` returns into a type that is not a `Result`",
-                        ));
-                    };
-                    let index = self
-                        .c
-                        .types
-                        .sum(s)
-                        .variant("err")
-                        .map(|(index, _)| index)
-                        .unwrap_or(1);
-                    let known = self.payload_type(v.sum, error_index);
-                    if let (Some(ty), Some(known)) = (self.payload_type(s, index), known) {
-                        self.refine_beyond(ty, [known], &error, at)?;
-                    }
-                    let value = self.new_variant(s, index, Some(vec![error]), at)?;
+                    let value = self.rethrown(&v, *ret, at)?;
                     Err(Stop::Return(value))
                 } else {
                     Ok(v.fields.first().cloned().unwrap_or(Val::None))
@@ -212,6 +192,27 @@ impl<'c> Eval<'c> {
                 "a `try` operand is not an `Option` or a `Result`",
             )),
         }
+    }
+
+    /// Returns the `err` that a `try` returns into the type `ret` for `v`, the
+    /// `err` of its operand.
+    pub(super) fn rethrown(&mut self, v: &VariantVal, ret: TypeId, at: SourceSpan) -> R<Val> {
+        let error = v.fields.first().cloned().unwrap_or(Val::None);
+        let ret = self.c.types.resolve(ret);
+        let Type::Sum(s) = self.c.types.get(self.c.types.peel(ret)).clone() else {
+            return Err(self.bug(
+                at.file,
+                at.span,
+                "a `try` returns into a type that is not a `Result`",
+            ));
+        };
+        let found = self.c.types.sum(s).variant("err");
+        let index = found.map_or(1, |(index, _)| index);
+        let known = self.payload_type(v.sum, v.index as usize);
+        if let (Some(ty), Some(known)) = (self.payload_type(s, index), known) {
+            self.refine_beyond(ty, [known], &error, at)?;
+        }
+        self.new_variant(s, index, Some(vec![error]), at)
     }
 
     fn string(

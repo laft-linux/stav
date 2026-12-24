@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::call::{Through, in_call};
 use super::super::env::Env;
 use super::super::expr::Cx;
+use super::super::pattern::variant_fields;
 use super::super::val::{Holds, MapVal, Seq, Size, Val};
 use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop, merge};
 use super::code::{
@@ -253,11 +254,19 @@ impl<'c> Eval<'c> {
                 return Ok(());
             }
             Op::Default(dst, default) => {
-                let Some(&DefaultOf { unit, node, kind }) = code.defaults.get(default as usize)
+                let Some(&DefaultOf {
+                    unit,
+                    node,
+                    kind,
+                    once,
+                }) = code.defaults.get(default as usize)
                 else {
                     return Err(self.no_end(at));
                 };
                 let value = self.outside(machine, at, |eval, _| {
+                    if once {
+                        return Ok(eval.default_fragment(unit, node)?.value);
+                    }
                     let e = eval.expr_at(unit, node)?;
                     let cx = Cx {
                         unit,
@@ -268,6 +277,32 @@ impl<'c> Eval<'c> {
                     eval.unit(&cx, e)
                 })?;
                 (dst, kind, value)
+            }
+            Op::OpenMap => {
+                machine.maps.push(BTreeMap::new());
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Forget { texts, maps } => {
+                let kept = machine.texts.len().saturating_sub(texts.into());
+                machine.texts.truncate(kept);
+                let kept = machine.maps.len().saturating_sub(maps.into());
+                machine.maps.truncate(kept);
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Release(from, to) => {
+                let registers = vals + usize::from(from)..vals + usize::from(to);
+                for value in machine.vals.get_mut(registers).into_iter().flatten() {
+                    *value = Val::None;
+                }
+                at.pc += 1;
+                return Ok(());
+            }
+            Op::Leave(reg) => {
+                self.steps = at.steps;
+                let value = read(machine, usize::from(reg), Kind::Val, true);
+                return Err(Stop::Return(value));
             }
             Op::Unchecked(g) => {
                 let g = GlobalId::new(g as usize);
@@ -657,15 +692,15 @@ impl<'c> Eval<'c> {
                             kind => kind.value(r!(a)),
                         });
                     }
-                    Op::JumpNone { a, to } => {
-                        if matches!(machine.vals.get(vals + usize::from(a)), Some(Val::None)) {
+                    Op::JumpNone { to, .. }
+                    | Op::JumpNotVariant { to, .. }
+                    | Op::JumpUnlike { to, .. } => {
+                        if jumps(op, code, &machine.vals[vals..]) {
                             pc = to as usize;
                             continue;
                         }
                     }
-                    Op::OpenText => machine.texts.push(String::new()),
-                    Op::OpenMap => machine.maps.push(BTreeMap::new()),
-                    Op::Text(_) | Op::Piece(..) => {
+                    Op::OpenText | Op::Text(_) | Op::Piece(..) => {
                         if !self.write(op, code, r, machine.vals.get(vals..), &mut machine.texts) {
                             break Exit::Failed;
                         }
@@ -692,6 +727,7 @@ impl<'c> Eval<'c> {
                     | Op::Box(..)
                     | Op::Unbox(..)
                     | Op::Field { .. }
+                    | Op::Payload { .. }
                     | Op::Open { .. }
                     | Op::Push { .. }
                     | Op::PushEntry { .. }
@@ -706,6 +742,11 @@ impl<'c> Eval<'c> {
                     | Op::Range(..)
                     | Op::Refine(..)
                     | Op::Default(..)
+                    | Op::OpenMap
+                    | Op::Never
+                    | Op::Forget { .. }
+                    | Op::Release(..)
+                    | Op::Leave(_)
                     | Op::Unchecked(_) => {
                         break Exit::Outside;
                     }
@@ -718,7 +759,7 @@ impl<'c> Eval<'c> {
         exit
     }
 
-    /// Adds a piece to the innermost open text. Returns `false`, with nothing
+    /// Opens a text, or adds a piece to the innermost open one. Returns `false`, with nothing
     /// added, when the text gets longer than a string can be.
     #[inline(never)]
     fn write(
@@ -727,8 +768,12 @@ impl<'c> Eval<'c> {
         code: &Code,
         cells: &[i64; WINDOW],
         vals: Option<&[Val]>,
-        texts: &mut [String],
+        texts: &mut Vec<String>,
     ) -> bool {
+        if let Op::OpenText = op {
+            texts.push(String::new());
+            return true;
+        }
         let Some(text) = texts.last_mut() else {
             return false;
         };
@@ -919,6 +964,21 @@ fn copy(value: &Val, vals: &mut [Val], to: usize) {
     }
 }
 
+/// Returns whether a jump that looks at a value of the second stack is taken.
+#[inline(never)]
+fn jumps(op: Op, code: &Code, vals: &[Val]) -> bool {
+    let value = |a: Reg| vals.get(usize::from(a)).unwrap_or(&Val::None);
+    match op {
+        Op::JumpNone { a, .. } => value(a).is_none(),
+        Op::JumpNotVariant { a, variant, .. } => variant_fields(value(a), variant.into()).is_none(),
+        Op::JumpUnlike { a, literal, .. } => {
+            let like = code.likes.get(usize::from(literal));
+            !like.is_some_and(|like| like.holds(value(a)))
+        }
+        _ => false,
+    }
+}
+
 /// Returns the register contents of the element of a list or set at `index`.
 #[inline(never)]
 fn item_cell(from: &Val, index: i64, kind: Kind) -> Option<i64> {
@@ -997,6 +1057,22 @@ fn shuffle(op: Op, cells: &mut [i64; WINDOW], vals: &mut [Val]) -> Option<()> {
             Val::None if optional => (dst, Val::None),
             _ => return None,
         },
+        Op::Payload {
+            dst,
+            kind,
+            from,
+            index,
+        } => {
+            let Val::Variant(v) = vals.get(usize::from(from))? else {
+                return None;
+            };
+            let value = v.fields.get(usize::from(index))?;
+            if kind != Kind::Val {
+                cells[usize::from(dst)] = kind.cell(value)?;
+                return Some(());
+            }
+            (dst, value.clone())
+        }
         Op::Open { dst, pairs, len } => (dst, open(pairs, len as usize)),
         Op::Push { to, value, kind } => {
             let value = read(cells, vals, value, kind)?;

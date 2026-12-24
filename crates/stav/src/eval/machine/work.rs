@@ -106,6 +106,19 @@ impl<'c> Eval<'c> {
                 self.made(text, made, at)
             }
             Work::Bytes(ref bytes) => self.new_bytes(bytes, at),
+            Work::FnName(g) => self.fn_name(g, at),
+            Work::Symbol(id) => match args.into_iter().next() {
+                Some(Val::Str(text)) => self.symbol(id, &text, at),
+                _ => Err(self.wrong(at)),
+            },
+            Work::Variant(sum, variant, ref given) => {
+                let payload = given.as_ref().map(|given| (args, given.clone()));
+                self.new_variant_set(sum, variant, payload, at)
+            }
+            Work::Rethrow(ret) => match args.first() {
+                Some(Val::Variant(v)) => self.rethrown(v, ret, at),
+                _ => Err(self.wrong(at)),
+            },
             Work::Insert { key, computed } => {
                 self.step(at)?;
                 let [Some(name), Some(value)] = two(args) else {

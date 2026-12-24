@@ -212,6 +212,37 @@ pub(super) enum Op {
     Piece(Reg, Kind),
     /// Starts a map whose entries are ordered as they come.
     OpenMap,
+    /// Reads the payload field `index` of a variant.
+    Payload {
+        dst: Reg,
+        kind: Kind,
+        from: Reg,
+        index: u16,
+    },
+    /// Jumps when a value is not the variant with this index.
+    JumpNotVariant {
+        a: Reg,
+        variant: u16,
+        to: u32,
+    },
+    /// Jumps when a value is not this literal of a pattern.
+    JumpUnlike {
+        a: Reg,
+        literal: u16,
+        to: u32,
+    },
+    /// Forgets the innermost open texts and maps, for a `try` that leaves them.
+    Forget {
+        texts: u8,
+        maps: u8,
+    },
+    /// Releases the values of the registers from the first to before the
+    /// second.
+    Release(Reg, Reg),
+    /// Leaves the function around the unit with a value.
+    Leave(Reg),
+    /// Fails, where the checker says that nothing comes.
+    Never,
     /// Jumps when a value of the second stack is `none`.
     JumpNone {
         a: Reg,
@@ -316,6 +347,28 @@ pub(super) struct Call {
     pub(super) depth: u16,
 }
 
+/// A literal that a pattern compares with a value.
+#[derive(Debug)]
+pub(super) enum Like {
+    None,
+    Bool(bool),
+    Int(i64),
+    Str(Box<str>),
+}
+
+impl Like {
+    /// Returns whether `value` is this literal.
+    pub(super) fn holds(&self, value: &Val) -> bool {
+        match (self, value) {
+            (Like::None, Val::None) => true,
+            (Like::Bool(a), Val::Bool(b)) => a == b,
+            (Like::Int(a), Val::Int(b)) => a == b,
+            (Like::Str(a), Val::Str(b)) => **a == **b,
+            _ => false,
+        }
+    }
+}
+
 /// What a text becomes.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Made {
@@ -358,6 +411,13 @@ pub(super) enum Work {
     /// Makes a value of the innermost open text, and closes it.
     Made(Made),
     Bytes(Box<[u8]>),
+    FnName(GlobalId),
+    /// Makes a symbol of a string.
+    Symbol(SymbolId),
+    /// Builds a variant. Those with payload say which fields are given.
+    Variant(SumId, usize, Option<Vec<bool>>),
+    /// Makes the `err` of a `try` one of the type that it returns into.
+    Rethrow(TypeId),
     /// Adds an entry, whose key is at a place and can be `computed` by a
     /// comprehension, to the innermost open map.
     Insert {
@@ -405,12 +465,14 @@ pub(super) enum Work {
     },
 }
 
-/// The default of a parameter.
+/// The default of a parameter or of a payload field.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct DefaultOf {
     pub(super) unit: UnitId,
     pub(super) node: usize,
     pub(super) kind: Kind,
+    /// Whether it is evaluated once, as those of payload fields are.
+    pub(super) once: bool,
 }
 
 /// The block of an instruction that has none.
@@ -450,6 +512,7 @@ pub(crate) struct Code {
     pub(super) callbacks: Vec<Callback>,
     pub(super) sites: Vec<Site>,
     pub(super) texts: Vec<Box<str>>,
+    pub(super) likes: Vec<Like>,
     /// How many registers of the second stack a frame has.
     pub(super) vals: usize,
     /// The locals that the first registers of the two stacks hold when the

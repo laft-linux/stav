@@ -457,6 +457,15 @@ fn a_number_is_a_value_of_an_option() {
 }
 
 #[test]
+fn a_struct_counts_the_depth_of_what_it_holds() {
+    compiles(
+        "struct Hold { data: Data, more: Int }
+fn f(a: Int) -> Hold = let d: Data = {} in Hold { data = fold(range(0, a), d, fn(d: Data, i: Int) -> Data = { k = d }), more = a }",
+        &["[3]", "[20]", "[70]"],
+    );
+}
+
+#[test]
 fn structs_go_through_calls_and_loops() {
     let calls = &["[0]", "[1]", "[4]"];
     for body in [
@@ -657,6 +666,147 @@ fn maps_are_built_as_the_walk_builds_them() {
     compiles(
         &format!("{modes}fn f(a: Int) -> Map<Mode, Int> = {{ off = a, on = 6 / a }}"),
         &["[0]", "[1]"],
+    );
+}
+
+const SUMS: &str = "\
+type Level = low | mid | high
+type Shape = dot | line(size: Int where 0..=50, tag: Str = \"t#{1 + 1}\") | poly(points: List<Int>, inner: Option<Level>)
+fn shape(n: Int) -> Shape = if n == 0 { dot } else if n < 3 { Shape.line(n) } else { poly([n, n], if n > 4 { high } else { none }) }
+fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
+fn need(n: Int) -> Result<Int, Str> = if n > 1 { ok(n) } else { err(\"no #{n}\") }
+";
+
+/// Holds `body`, an expression of an integer `a` and a list `l`, to the walk,
+/// and fails when a part of it is walked.
+fn chooses(ret: &str, body: &str) {
+    let calls = [0, 1, 2, 3, 5, 6].map(|a| format!("[{a}, [4, {a}, 6]]"));
+    compiles(
+        &format!("{SUMS}fn f(a: Int, l: List<Int>) -> {ret} = {body}\n"),
+        &calls.each_ref().map(String::as_str),
+    );
+}
+
+#[test]
+fn a_match_takes_the_arm_that_the_walk_takes() {
+    for body in [
+        "match a { 0 => 10, 1 | 2 => 20 / (a - 1), -7 => 1, 40000 => 2, n => n * 2 }",
+        "match a > 1 { true => 1, false => 2 }",
+        "match shape(a) { dot => 0, line(size, tag) => size + len(tag), poly(points, ..) => 6 / (points[0] - 3) }",
+        "match shape(a) { poly(points, inner = high) => len(points), line(size = 1, ..) => 7, poly(points, ..) if points[0] == 3 => 8, _ => 9 }",
+        "match shape(a) { poly(inner = mid | high, ..) => 1, dot | line(..) => 2, _ => 3 }",
+        "match half(a) { n if n > 2 => n, none => 7, n => 6 / n }",
+        "match half(a) { none => -1, 0 => 5, n if n > 2 => 12 / (n - 3), n => n }",
+        "match \"#{a}\" { \"0\" | \"5\" => 1, \"3\" => 2, text => len(text ++ text) }",
+        "match need(a) { ok(value) => value, err(error) => len(error) }",
+        "match need(a) { ok(value = 1 | 2) => 1, ok(value) if value / (value - 3) > 0 => value, _ => 0 }",
+        "fold(l, 0, fn(s: Int, n: Int) = match shape(n) { dot => s, line(size, ..) => s + size, poly(points, inner) => s + len(points) * (match inner { none => 1, _ => 2 }) })",
+        "(match a { 0 => 1, _ => 2 }) + (match half(a) { none => 1, x => x })",
+        "match l { items if items[0] == a => 1, items if len(items) == a => 2, items => items[1] }",
+    ] {
+        chooses("Int", body);
+    }
+}
+
+#[test]
+fn variants_are_built_as_the_walk_builds_them() {
+    for (ret, body) in [
+        ("Shape", "Shape.line(size = a * 12)"),
+        ("Shape", "line(6 / a, tag = \"x\")"),
+        (
+            "Shape",
+            "poly(points = map(l, fn(n: Int) = n + a), inner = low)",
+        ),
+        ("List<Shape>", "map(l, shape)"),
+        ("Map<Level, Int>", "{ low = a, high = 6 / a }"),
+        ("Bool", "shape(a) == line(2) || shape(a) == dot"),
+        ("Option<Shape>", "if a > 2 { none } else { shape(a) }"),
+        ("Str", "\"#{if a > 1 { Level.low } else { mid }}\""),
+    ] {
+        chooses(ret, body);
+    }
+}
+
+#[test]
+fn a_try_returns_from_the_function_or_callback_around_it() {
+    for (ret, body) in [
+        ("Option<Int>", "1 + try half(a)"),
+        (
+            "List<Int>",
+            "let z: Option<Int> = 0 in map(l, fn(n: Int) = 10 + (fold([a, n, 2], z, fn(t: Option<Int>, m: Int) -> Option<Int> = (try t) + try half(m)) ?? 9))",
+        ),
+        (
+            "Map<Str, List<Result<Map<Str, Int>, Str>>>",
+            "{ x = map(l, fn(n: Int) -> Result<Map<Str, Int>, Str> = ok({ y = n, z = try need(n - 3) })), w = [] }",
+        ),
+        ("Option<Int>", "(try half(a)) / (a - 2) + (try half(a / 2))"),
+        ("Result<Int, Str>", "ok(1 + try need(a))"),
+        ("Result<Str, Str>", "ok(\"a#{a}b#{try need(a)}c\")"),
+        (
+            "Result<Map<Str, Int>, Str>",
+            "ok({ x = a, y = try need(a), z = 6 / (a - 3) })",
+        ),
+        (
+            "Result<List<Int>, Str>",
+            "ok([a, try need(a), 6 / (a - 3)])",
+        ),
+        (
+            "List<Option<Int>>",
+            "map(l, fn(n: Int) -> Option<Int> = 1 + try half(n))",
+        ),
+        (
+            "List<Result<Str, Str>>",
+            "map(l, fn(n: Int) -> Result<Str, Str> = ok(\"#{n}#{\"in#{try need(n)}\"}\"))",
+        ),
+        (
+            "Option<Int>",
+            "let all = map(l, fn(n: Int) -> Option<Int> = (try half(n)) + 6 / (n - 3)) in (try all[1]) + 1",
+        ),
+        (
+            "Str",
+            "let s: Result<Str, Str> = ok(\"s\") in \"<#{fold(l, s, fn(s: Result<Str, Str>, n: Int) -> Result<Str, Str> = ok(\"#{try s}#{try need(n)}\")) == s}>#{6 / a}\"",
+        ),
+        (
+            "Option<Int>",
+            "fold(l, 0, fn(s: Option<Int>, n: Int) -> Option<Int> = fold([n, a], try s, fn(t: Option<Int>, m: Int) -> Option<Int> = (try t) + try half(m)))",
+        ),
+        (
+            "Option<Int>",
+            "match try half(a) { 1 => none, n => n + try half(n) }",
+        ),
+    ] {
+        chooses(ret, body);
+    }
+}
+
+#[test]
+fn an_error_after_a_caught_one_keeps_the_steps_and_the_calls() {
+    compiles(
+        &format!(
+            "{SUMS}fn add(n: Int) -> Result<Int, Str> = ok(100 / ((try need(n)) - 3))
+fn each(l: List<Int>) -> Int = fold(l, 0, fn(s: Int, n: Int) = s + (match add(n) {{ ok(value) => value, err(error) => len(error) }}))
+fn f(l: List<Int>) -> Int = 1 + each(l) + each(reverse(l))"
+        ),
+        &["[[1, 0, 1, 5]]", "[[1, 3, 0]]", "[[0, 0, 0, 0, 3]]"],
+    );
+}
+
+#[test]
+fn an_early_result_is_checked_like_any_other() {
+    runs(
+        &format!(
+            "{SUMS}type Small = Int where ..9\n\
+             fn brief(s: Str) -> Bool = len(s) < 5\n\
+             fn g(n: Int) -> Result<Small, Str where brief()> = ok(try need(n))\n\
+             fn f(l: List<Int>) -> List<Result<Small, Str>> = map(l, g)"
+        ),
+        &[
+            "[[2, 3]]",
+            "[[2, 9]]",
+            "[[2, 1]]",
+            "[[2, 100, 9]]",
+            "[[-1000]]",
+        ],
     );
 }
 
