@@ -1,0 +1,365 @@
+#! library
+#! script
+#! call n0 [-3, -5, false]
+#! call t0 [-3, -5, false]
+#! call n1 [5928812908613973361, -1, false]
+#! call t1 [5928812908613973361, -1, false]
+#! call n2 [4, -4, true]
+#! call t2 [4, -4, true]
+#! call n3 [8208560675343411862, 0, true]
+#! call t3 [8208560675343411862, 0, true]
+#! call n4 [0, 3, true]
+#! call t4 [0, 3, true]
+#! call n5 [-1, 0, true]
+#! call t5 [-1, 0, true]
+#! call n6 [4307856292853347496, -1, true]
+#! call t6 [4307856292853347496, -1, true]
+#! call n7 [2, -3, false]
+#! call t7 [2, -3, false]
+#! call n8 [4, 4, false]
+#! call t8 [4, 4, false]
+#! call n9 [-8900501340233329745, -5, true]
+#! call t9 [-8900501340233329745, -5, true]
+#! call n10 [3, -4, true]
+#! call t10 [3, -4, true]
+#! call n11 [-8468730264945749084, -1, false]
+#! call t11 [-8468730264945749084, -1, false]
+#! call n12 [-2, 1, false]
+#! call t12 [-2, 1, false]
+#! call n13 [-3103827759700350559, -2, true]
+#! call t13 [-3103827759700350559, -2, true]
+#! call n14 [3, 4, false]
+#! call t14 [3, 4, false]
+#! call n15 [-4, -2, true]
+#! call t15 [-4, -2, true]
+#! call n16 [-1, 3, true]
+#! call t16 [-1, 3, true]
+#! call n17 [0, -1, false]
+#! call t17 [0, -1, false]
+#! call n18 [-2, -4, false]
+#! call t18 [-2, -4, false]
+#! call n19 [-1, -5, false]
+#! call t19 [-1, -5, false]
+#! call n20 [-1, -2, true]
+#! call t20 [-1, -2, true]
+#! call n21 [-3, 4, false]
+#! call t21 [-3, 4, false]
+#! call n22 [-5, 4, false]
+#! call t22 [-5, 4, false]
+#! call n23 [-1, 3, false]
+#! call t23 [-1, 3, false]
+#! call n24 [1, 4, false]
+#! call t24 [1, 4, false]
+#! call n25 [-1, -1, true]
+#! call t25 [-1, -1, true]
+#! call n26 [4, -1, false]
+#! call t26 [4, -1, false]
+#! call n27 [-5, 3, true]
+#! call t27 [-5, 3, true]
+#! call n28 [5368886275652069561, 3, false]
+#! call t28 [5368886275652069561, 3, false]
+#! call n29 [-6948296302191477645, 2, false]
+#! call t29 [-6948296302191477645, 2, false]
+#! call n30 [4, 2, true]
+#! call t30 [4, 2, true]
+#! call n31 [3, -1, false]
+#! call t31 [3, -1, false]
+#! call n32 [1, -1, false]
+#! call t32 [1, -1, false]
+#! call n33 [-1, 1, false]
+#! call t33 [-1, 1, false]
+#! call n34 [0, -5, false]
+#! call t34 [0, -5, false]
+#! call n35 [-3, 2, false]
+#! call t35 [-3, 2, false]
+#! call n36 [0, -5, false]
+#! call t36 [0, -5, false]
+#! call n37 [8781140211645176570, -2, false]
+#! call t37 [8781140211645176570, -2, false]
+#! call n38 [3158499571373845975, -3, true]
+#! call t38 [3158499571373845975, -3, true]
+#! call n39 [8759214961439328303, 2, false]
+#! call t39 [8759214961439328303, 2, false]
+#! call n40 [-5, 4, false]
+#! call t40 [-5, 4, false]
+#! call n41 [-4, -3, false]
+#! call t41 [-4, -3, false]
+#! call n42 [-4, -1, false]
+#! call t42 [-4, -1, false]
+#! call n43 [3, -3, true]
+#! call t43 [3, -3, true]
+#! call n44 [-2, 2, false]
+#! call t44 [-2, 2, false]
+#! call n45 [2, 4, false]
+#! call t45 [2, 4, false]
+#! call n46 [0, 2, true]
+#! call t46 [0, 2, true]
+#! call n47 [2, -4, false]
+#! call t47 [2, -4, false]
+#! call n48 [846372267769250011, 2, true]
+#! call t48 [846372267769250011, 2, true]
+#! call n49 [3, -4, true]
+#! call t49 [3, -4, true]
+#! call n50 [3, -5, true]
+#! call t50 [3, -5, true]
+#! call n51 [-1, -2, true]
+#! call t51 [-1, -2, true]
+#! call n52 [-8185559555897131006, 2, false]
+#! call t52 [-8185559555897131006, 2, false]
+#! call n53 [1, -4, true]
+#! call t53 [1, -4, true]
+#! call n54 [4, -1, false]
+#! call t54 [4, -1, false]
+#! call n55 [-1015360676145764493, -1, true]
+#! call t55 [-1015360676145764493, -1, true]
+#! call n56 [1334115609748322747, -2, true]
+#! call t56 [1334115609748322747, -2, true]
+#! call n57 [0, 0, false]
+#! call t57 [0, 0, false]
+#! call n58 [1497780130384461688, 3, true]
+#! call t58 [1497780130384461688, 3, true]
+#! call n59 [-5, -1, false]
+#! call t59 [-5, -1, false]
+#! call n60 [-5, 1, false]
+#! call t60 [-5, 1, false]
+#! call n61 [1, -1, true]
+#! call t61 [1, -1, true]
+#! call n62 [-4443429619052282600, -4, true]
+#! call t62 [-4443429619052282600, -4, true]
+#! call n63 [-5165603984298968544, 3, false]
+#! call t63 [-5165603984298968544, 3, false]
+#! call n64 [-5, 4, false]
+#! call t64 [-5, 4, false]
+#! call n65 [-2117466144208851990, 3, true]
+#! call t65 [-2117466144208851990, 3, true]
+#! call n66 [2895159698631289312, -2, false]
+#! call t66 [2895159698631289312, -2, false]
+#! call n67 [1, 3, false]
+#! call t67 [1, 3, false]
+#! call n68 [-2, -3, true]
+#! call t68 [-2, -3, true]
+#! call n69 [-5, 3, false]
+#! call t69 [-5, 3, false]
+#! call n70 [-4, 0, false]
+#! call t70 [-4, 0, false]
+#! call n71 [-1, -4, true]
+#! call t71 [-1, -4, true]
+#! call n72 [-1, 1, true]
+#! call t72 [-1, 1, true]
+#! call n73 [2, 0, true]
+#! call t73 [2, 0, true]
+#! call n74 [6890089193298523074, -4, true]
+#! call t74 [6890089193298523074, -4, true]
+#! call n75 [-5, -1, true]
+#! call t75 [-5, -1, true]
+#! call n76 [0, -4, true]
+#! call t76 [0, -4, true]
+#! call n77 [4, 4, true]
+#! call t77 [4, 4, true]
+#! call n78 [1, -1, true]
+#! call t78 [1, -1, true]
+#! call n79 [1, -1, true]
+#! call t79 [1, -1, true]
+#! call n80 [0, -5, false]
+#! call t80 [0, -5, false]
+#! call n81 [0, -2, true]
+#! call t81 [0, -2, true]
+#! call n82 [-3, 4, true]
+#! call t82 [-3, 4, true]
+#! call n83 [1, 1, true]
+#! call t83 [1, 1, true]
+#! call n84 [-1, 2, true]
+#! call t84 [-1, 2, true]
+#! call n85 [897903627180570677, 3, false]
+#! call t85 [897903627180570677, 3, false]
+#! call n86 [2, -5, true]
+#! call t86 [2, -5, true]
+#! call n87 [4, -2, true]
+#! call t87 [4, -2, true]
+#! call n88 [-5, 0, false]
+#! call t88 [-5, 0, false]
+#! call n89 [-5, -2, false]
+#! call t89 [-5, -2, false]
+# Expressions that were generated at random, of an integer, a small integer
+# and a condition.
+fn g(a: Int, b: Int where ..40) -> Int where -90.. = if a > b { a - b } else { b / a }
+fn n0(a: Int, b: Int, c: Bool) -> Int = (if c { g((if (b <= a) { (let a = 20, b = a + 1 in a) } else { a }), ((let a = a, b = a + 1 in b) - (if c { 9 } else { 9223372036854775807 }))) } else { g((g(32, a) % fold(range(0, (9223372036854775807) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)), fold(range(0, ((if c { 6 } else { 18 })) % 5), 10, fn(a: Int, b: Int) = 10)) })
+fn t0(a: Int, b: Int, c: Bool) -> Bool = (((if true { false } else { c }) || !true) && (if (if true { c } else { false }) { (9223372036854775807 <= 9223372036854775807) } else { (b <= 19) }))
+fn n1(a: Int, b: Int, c: Bool) -> Int = (-((-fold(range(0, (b) % 5), a, fn(a: Int, b: Int) = a)) / (if (if true { false } else { false }) { (12 - b) } else { g(b, a) })))
+fn t1(a: Int, b: Int, c: Bool) -> Bool = (true != ((if true { 9223372036854775807 } else { a }) != (b % 9223372036854775807)))
+fn n2(a: Int, b: Int, c: Bool) -> Int = (g(((let a = 9223372036854775807, b = a + 1 in 9223372036854775807) + (let a = a, b = a + 1 in 9223372036854775807)), (if (if c { c } else { c }) { fold(range(0, (a) % 5), a, fn(a: Int, b: Int) = a) } else { (let a = a, b = a + 1 in 9223372036854775807) })) * (let a = ((-7) % (-b)), b = a + 1 in (fold(range(0, (26) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807) - g(7, a))))
+fn t2(a: Int, b: Int, c: Bool) -> Bool = (if !!false { ((-b) > (let a = 13, b = a + 1 in 9223372036854775807)) } else { true })
+fn n3(a: Int, b: Int, c: Bool) -> Int = (let a = (-(-(let a = 9223372036854775807, b = a + 1 in a))), b = a + 1 in (let a = ((9223372036854775807 - 9223372036854775807) * (b - 4)), b = a + 1 in (let a = (if c { 14 } else { a }), b = a + 1 in (a - a))))
+fn t3(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((-a)) % 5), fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807), fn(a: Int, b: Int) = fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)) <= (if (1 >= 20) { (-9223372036854775807) } else { 9223372036854775807 }))
+fn n4(a: Int, b: Int, c: Bool) -> Int = (if false { (let a = (fold(range(0, (9223372036854775807) % 5), b, fn(a: Int, b: Int) = b) - (a * 11)), b = a + 1 in ((13 * 13) - (13 % 21))) } else { (g((if c { b } else { a }), 9223372036854775807) - g((if false { b } else { a }), (a - 9223372036854775807))) })
+fn t4(a: Int, b: Int, c: Bool) -> Bool = (((b * 9223372036854775807) - (15 - 12)) == (let a = fold(range(0, (9223372036854775807) % 5), a, fn(a: Int, b: Int) = a), b = a + 1 in (-9223372036854775807)))
+fn n5(a: Int, b: Int, c: Bool) -> Int = ((let a = ((6 * 9223372036854775807) % (9223372036854775807 - 9223372036854775807)), b = a + 1 in (let a = (-a), b = a + 1 in g(9223372036854775807, 0))) + ((-(if c { a } else { a })) % 9223372036854775807))
+fn t5(a: Int, b: Int, c: Bool) -> Bool = ((g(b, 9) < (let a = 9223372036854775807, b = a + 1 in b)) != ((let a = 9223372036854775807, b = a + 1 in b) <= (-9223372036854775807)))
+fn n6(a: Int, b: Int, c: Bool) -> Int = g((if ((if c { 9223372036854775807 } else { 2 }) < g(b, 9223372036854775807)) { ((let a = b, b = a + 1 in b) / ((-2) % a)) } else { g(fold(range(0, (b) % 5), b, fn(a: Int, b: Int) = b), (if true { 9223372036854775807 } else { 9223372036854775807 })) }), g((let a = (-a), b = a + 1 in (a * a)), ((9223372036854775807 % 25) / (19 % b))))
+fn t6(a: Int, b: Int, c: Bool) -> Bool = !((c == true) == (true || true))
+fn n7(a: Int, b: Int, c: Bool) -> Int = (if (if ((23 + 9223372036854775807) == fold(range(0, (10) % 5), 0, fn(a: Int, b: Int) = 0)) { ((a / b) < (10 - b)) } else { ((38 > a) && (9223372036854775807 < 2)) }) { (if (true != (11 <= b)) { (if c { (a + 35) } else { (let a = a, b = a + 1 in 9223372036854775807) }) } else { (-(let a = 9223372036854775807, b = a + 1 in a)) }) } else { (let a = ((let a = a, b = a + 1 in 9223372036854775807) + g(38, 9223372036854775807)), b = a + 1 in ((let a = b, b = a + 1 in 11) * (let a = 9223372036854775807, b = a + 1 in b))) })
+fn t7(a: Int, b: Int, c: Bool) -> Bool = (((b == 9223372036854775807) == (9223372036854775807 > a)) && ((a == a) != (if true { false } else { false })))
+fn n8(a: Int, b: Int, c: Bool) -> Int = (if ((if (true == c) { (false != true) } else { (false || c) }) || (2 != (-a))) { ((let a = (b * a), b = a + 1 in (let a = 6, b = a + 1 in 9223372036854775807)) % (let a = a, b = a + 1 in g(a, a))) } else { (-((-9223372036854775807) - (let a = 17, b = a + 1 in 9223372036854775807))) })
+fn t8(a: Int, b: Int, c: Bool) -> Bool = ((let a = (b - 9223372036854775807), b = a + 1 in g(9223372036854775807, 4)) == ((let a = b, b = a + 1 in b) + g(b, a)))
+fn n9(a: Int, b: Int, c: Bool) -> Int = (if ((let a = (9223372036854775807 / b), b = a + 1 in (a / 18)) != (if false { (-5) } else { (if false { 9223372036854775807 } else { 10 }) })) { (g((if c { a } else { (-1) }), g(b, 9223372036854775807)) / (if (9223372036854775807 >= 9223372036854775807) { b } else { a })) } else { (-(if (b > 9223372036854775807) { (if false { b } else { 34 }) } else { (let a = 9223372036854775807, b = a + 1 in 9223372036854775807) })) })
+fn t9(a: Int, b: Int, c: Bool) -> Bool = (((a % 32) >= g(a, a)) != ((let a = 0, b = a + 1 in b) >= (if true { a } else { 9223372036854775807 })))
+fn n10(a: Int, b: Int, c: Bool) -> Int = (if !(12 < (if false { 9223372036854775807 } else { a })) { (if ((if false { true } else { false }) == (1 >= 9223372036854775807)) { (if (c == false) { (if false { b } else { a }) } else { b }) } else { ((a - b) * (let a = 9223372036854775807, b = a + 1 in b)) }) } else { g((if (a <= a) { g((-2), 37) } else { (-35) }), (a / (a - 9223372036854775807))) })
+fn t10(a: Int, b: Int, c: Bool) -> Bool = ((-(let a = b, b = a + 1 in b)) < (if !c { g(26, a) } else { (let a = a, b = a + 1 in a) }))
+fn n11(a: Int, b: Int, c: Bool) -> Int = fold(range(0, (g(a, (let a = (b % b), b = a + 1 in (b * b)))) % 5), g((-(let a = a, b = a + 1 in b)), (if (33 >= 32) { b } else { (if true { a } else { 9223372036854775807 }) })), fn(a: Int, b: Int) = g((-(let a = a, b = a + 1 in b)), (if (33 >= 32) { b } else { (if true { a } else { 9223372036854775807 }) })))
+fn t11(a: Int, b: Int, c: Bool) -> Bool = (((-b) * (if true { 9223372036854775807 } else { a })) <= (fold(range(0, (0) % 5), b, fn(a: Int, b: Int) = b) + (if false { 9223372036854775807 } else { 3 })))
+fn n12(a: Int, b: Int, c: Bool) -> Int = (-((let a = (b + a), b = a + 1 in (let a = 3, b = a + 1 in 9223372036854775807)) % (g(15, 24) % (9223372036854775807 / b))))
+fn t12(a: Int, b: Int, c: Bool) -> Bool = (if ((false && c) == (4 < a)) { ((a % a) > (11 - 26)) } else { ((a - 9223372036854775807) <= (9223372036854775807 / 28)) })
+fn n13(a: Int, b: Int, c: Bool) -> Int = (((g(b, a) / (a + 34)) % ((if false { a } else { 9223372036854775807 }) * (if c { 16 } else { a }))) / fold(range(0, ((let a = (-a), b = a + 1 in (-28))) % 5), (if c { (10 % b) } else { g(b, a) }), fn(a: Int, b: Int) = (if c { (10 % b) } else { g(b, a) })))
+fn t13(a: Int, b: Int, c: Bool) -> Bool = (((if c { b } else { a }) / (a * 9223372036854775807)) != (let a = fold(range(0, (9223372036854775807) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807), b = a + 1 in (b * 24)))
+fn n14(a: Int, b: Int, c: Bool) -> Int = 9223372036854775807
+fn t14(a: Int, b: Int, c: Bool) -> Bool = ((let a = (2 + a), b = a + 1 in (b / 1)) == g((let a = a, b = a + 1 in b), fold(range(0, (9223372036854775807) % 5), 0, fn(a: Int, b: Int) = 0)))
+fn n15(a: Int, b: Int, c: Bool) -> Int = ((fold(range(0, (g(b, 9223372036854775807)) % 5), (-32), fn(a: Int, b: Int) = (-32)) * g((29 % a), (let a = (-3), b = a + 1 in 9223372036854775807))) * (fold(range(0, ((let a = a, b = a + 1 in 31)) % 5), (b - a), fn(a: Int, b: Int) = (b - a)) - fold(range(0, ((9223372036854775807 % 5)) % 5), (let a = a, b = a + 1 in 25), fn(a: Int, b: Int) = (let a = a, b = a + 1 in 25))))
+fn t15(a: Int, b: Int, c: Bool) -> Bool = (((false == c) || (if c { true } else { c })) != ((if c { a } else { b }) <= g(b, a)))
+fn n16(a: Int, b: Int, c: Bool) -> Int = ((-g((if false { 9223372036854775807 } else { 9223372036854775807 }), (let a = a, b = a + 1 in b))) % ((if (false != false) { (if c { 9223372036854775807 } else { 9223372036854775807 }) } else { (36 * 9223372036854775807) }) + g(fold(range(0, (9223372036854775807) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807), (a / 16))))
+fn t16(a: Int, b: Int, c: Bool) -> Bool = !((9223372036854775807 - b) > g(9223372036854775807, a))
+fn n17(a: Int, b: Int, c: Bool) -> Int = ((let a = (let a = (-a), b = a + 1 in fold(range(0, (9223372036854775807) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)), b = a + 1 in (fold(range(0, (6) % 5), 3, fn(a: Int, b: Int) = 3) % (12 + 7))) + (((b * 9223372036854775807) / (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) * g((16 - 9223372036854775807), fold(range(0, (b) % 5), (-3), fn(a: Int, b: Int) = (-3)))))
+fn t17(a: Int, b: Int, c: Bool) -> Bool = (b <= (fold(range(0, (35) % 5), 18, fn(a: Int, b: Int) = 18) * ((-1) - a)))
+fn n18(a: Int, b: Int, c: Bool) -> Int = g(9223372036854775807, (g((let a = 9223372036854775807, b = a + 1 in b), (9223372036854775807 * b)) * fold(range(0, ((22 % b)) % 5), (b + a), fn(a: Int, b: Int) = (b + a))))
+fn t18(a: Int, b: Int, c: Bool) -> Bool = (((-a) * g(a, b)) != ((let a = 7, b = a + 1 in 9223372036854775807) % (a * a)))
+fn n19(a: Int, b: Int, c: Bool) -> Int = g((((let a = 32, b = a + 1 in a) + (if c { 20 } else { a })) % ((let a = b, b = a + 1 in a) / g(a, b))), (if ((17 < 9223372036854775807) != (if c { true } else { false })) { g((let a = 9223372036854775807, b = a + 1 in b), 9223372036854775807) } else { ((21 % a) * 9223372036854775807) }))
+fn t19(a: Int, b: Int, c: Bool) -> Bool = (((38 < a) == (if true { true } else { c })) || !(b <= b))
+fn n20(a: Int, b: Int, c: Bool) -> Int = ((-(-(a - a))) + g((g(32, 9223372036854775807) - (9223372036854775807 % b)), ((b % 0) - (9223372036854775807 * 9223372036854775807))))
+fn t20(a: Int, b: Int, c: Bool) -> Bool = (g((b % a), (8 % 9)) != fold(range(0, ((26 * a)) % 5), g(b, 11), fn(a: Int, b: Int) = g(b, 11)))
+fn n21(a: Int, b: Int, c: Bool) -> Int = fold(range(0, (((if (if true { true } else { c }) { (b - a) } else { b }) % (-g(b, b)))) % 5), b, fn(a: Int, b: Int) = b)
+fn t21(a: Int, b: Int, c: Bool) -> Bool = (if !(if c { false } else { c }) { (g(5, b) == g(9223372036854775807, b)) } else { ((if false { a } else { 9 }) <= (let a = a, b = a + 1 in 9223372036854775807)) })
+fn n22(a: Int, b: Int, c: Bool) -> Int = ((g((let a = 9223372036854775807, b = a + 1 in 9223372036854775807), g(9223372036854775807, a)) / g(g(b, 24), (9223372036854775807 / b))) % ((if (false != true) { g(b, b) } else { (if true { a } else { b }) }) + g((if true { 7 } else { 14 }), (if c { 9223372036854775807 } else { 12 }))))
+fn t22(a: Int, b: Int, c: Bool) -> Bool = (((if c { a } else { a }) % (b + b)) <= ((9223372036854775807 * 34) + b))
+fn n23(a: Int, b: Int, c: Bool) -> Int = (g((-g(9223372036854775807, b)), (let a = 9223372036854775807, b = a + 1 in (b % 9223372036854775807))) / (let a = g((let a = 9223372036854775807, b = a + 1 in 9223372036854775807), fold(range(0, (b) % 5), a, fn(a: Int, b: Int) = a)), b = a + 1 in (let a = (37 / b), b = a + 1 in fold(range(0, (32) % 5), b, fn(a: Int, b: Int) = b))))
+fn t23(a: Int, b: Int, c: Bool) -> Bool = (if (if (a >= b) { (if true { c } else { false }) } else { (b != 9223372036854775807) }) { (g(b, b) != (let a = a, b = a + 1 in 12)) } else { ((c || c) && (if c { true } else { false })) })
+fn n24(a: Int, b: Int, c: Bool) -> Int = ((((a + b) - a) % g(a, (b % 9223372036854775807))) / (let a = (if (true || c) { fold(range(0, (18) % 5), a, fn(a: Int, b: Int) = a) } else { (-a) }), b = a + 1 in (if !c { (let a = a, b = a + 1 in 9223372036854775807) } else { (9223372036854775807 / 9223372036854775807) })))
+fn t24(a: Int, b: Int, c: Bool) -> Bool = (((9223372036854775807 / a) == g(b, a)) && !(18 >= 4))
+fn n25(a: Int, b: Int, c: Bool) -> Int = (let a = (fold(range(0, ((9223372036854775807 / 9223372036854775807)) % 5), g(a, 10), fn(a: Int, b: Int) = g(a, 10)) * ((28 + a) + g(5, 6))), b = a + 1 in (b - g((9223372036854775807 / 23), (-b))))
+fn t25(a: Int, b: Int, c: Bool) -> Bool = (if false { ((a + 9223372036854775807) > fold(range(0, (9223372036854775807) % 5), a, fn(a: Int, b: Int) = a)) } else { true })
+fn n26(a: Int, b: Int, c: Bool) -> Int = (((g(a, b) * g(9223372036854775807, b)) + (9223372036854775807 / (a % b))) / ((let a = 3, b = a + 1 in (34 * a)) % g(b, (27 + b))))
+fn t26(a: Int, b: Int, c: Bool) -> Bool = (!(b > a) != (g(9223372036854775807, 9223372036854775807) == (b - 9223372036854775807)))
+fn n27(a: Int, b: Int, c: Bool) -> Int = ((let a = b, b = a + 1 in (-g(a, a))) % (((9223372036854775807 - 20) % (-b)) + (-(let a = 1, b = a + 1 in b))))
+fn t27(a: Int, b: Int, c: Bool) -> Bool = !(g(26, 26) <= (let a = a, b = a + 1 in a))
+fn n28(a: Int, b: Int, c: Bool) -> Int = g(g(((if true { 9223372036854775807 } else { 4 }) * (38 - b)), ((if c { a } else { 9223372036854775807 }) % (let a = 9223372036854775807, b = a + 1 in 9223372036854775807))), g((g(b, b) + (-26)), g((-22), fold(range(0, (a) % 5), a, fn(a: Int, b: Int) = a))))
+fn t28(a: Int, b: Int, c: Bool) -> Bool = (((9223372036854775807 * a) / (let a = 15, b = a + 1 in 1)) < (if (b < b) { 33 } else { fold(range(0, (9) % 5), 23, fn(a: Int, b: Int) = 23) }))
+fn n29(a: Int, b: Int, c: Bool) -> Int = g((-(let a = (-a), b = a + 1 in (if true { 9223372036854775807 } else { (-3) }))), (let a = (if (1 <= b) { g(9223372036854775807, a) } else { 35 }), b = a + 1 in (g(9223372036854775807, 9223372036854775807) + (if false { 9223372036854775807 } else { b }))))
+fn t29(a: Int, b: Int, c: Bool) -> Bool = ((-(14 * a)) <= ((if c { b } else { 24 }) % (9223372036854775807 % 9223372036854775807)))
+fn n30(a: Int, b: Int, c: Bool) -> Int = (let a = ((if (true != c) { (-9223372036854775807) } else { g(a, a) }) / g((-b), (if c { b } else { 14 }))), b = a + 1 in (((if false { b } else { 19 }) + (if c { a } else { a })) + ((if c { b } else { 39 }) - a)))
+fn t30(a: Int, b: Int, c: Bool) -> Bool = (if ((if false { 31 } else { 17 }) >= (if c { 35 } else { 9223372036854775807 })) { ((let a = a, b = a + 1 in a) == g(b, 9223372036854775807)) } else { ((9223372036854775807 >= b) == (a == 9223372036854775807)) })
+fn n31(a: Int, b: Int, c: Bool) -> Int = (19 - (fold(range(0, ((if false { a } else { a })) % 5), fold(range(0, (9223372036854775807) % 5), a, fn(a: Int, b: Int) = a), fn(a: Int, b: Int) = fold(range(0, (9223372036854775807) % 5), a, fn(a: Int, b: Int) = a)) + fold(range(0, (fold(range(0, (b) % 5), 37, fn(a: Int, b: Int) = 37)) % 5), (9223372036854775807 % b), fn(a: Int, b: Int) = (9223372036854775807 % b))))
+fn t31(a: Int, b: Int, c: Bool) -> Bool = ((-g(a, b)) < ((-a) * (a / a)))
+fn n32(a: Int, b: Int, c: Bool) -> Int = (let a = (if ((9223372036854775807 < a) && !true) { fold(range(0, ((b - b)) % 5), fold(range(0, (9223372036854775807) % 5), b, fn(a: Int, b: Int) = b), fn(a: Int, b: Int) = fold(range(0, (9223372036854775807) % 5), b, fn(a: Int, b: Int) = b)) } else { ((let a = 9223372036854775807, b = a + 1 in a) * (a % 9223372036854775807)) }), b = a + 1 in fold(range(0, (((9223372036854775807 % 9223372036854775807) - g(9223372036854775807, 9223372036854775807))) % 5), g((36 - a), (-9223372036854775807)), fn(a: Int, b: Int) = g((36 - a), (-9223372036854775807))))
+fn t32(a: Int, b: Int, c: Bool) -> Bool = ((if false { g(a, 11) } else { (if true { b } else { 39 }) }) >= (let a = (if true { a } else { 9223372036854775807 }), b = a + 1 in (let a = a, b = a + 1 in 9223372036854775807)))
+fn n33(a: Int, b: Int, c: Bool) -> Int = (22 + (g(a, 32) * (if (a < 9223372036854775807) { (let a = 9223372036854775807, b = a + 1 in 14) } else { (-a) })))
+fn t33(a: Int, b: Int, c: Bool) -> Bool = (((9223372036854775807 / 32) >= (3 - b)) || (if (c || c) { (true && false) } else { !true }))
+fn n34(a: Int, b: Int, c: Bool) -> Int = (if ((-g(b, a)) > g(g(a, b), fold(range(0, (9223372036854775807) % 5), 22, fn(a: Int, b: Int) = 22))) { fold(range(0, ((if (false && c) { (-9223372036854775807) } else { (if false { 9223372036854775807 } else { 9223372036854775807 }) })) % 5), (if (9223372036854775807 < 13) { (23 - 9223372036854775807) } else { (if c { b } else { 24 }) }), fn(a: Int, b: Int) = (if (9223372036854775807 < 13) { (23 - 9223372036854775807) } else { (if c { b } else { 24 }) })) } else { (let a = (-(if true { 9223372036854775807 } else { 7 })), b = a + 1 in ((if c { 34 } else { 35 }) + fold(range(0, (b) % 5), b, fn(a: Int, b: Int) = b))) })
+fn t34(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = a, b = a + 1 in a)) % 5), (let a = 11, b = a + 1 in b), fn(a: Int, b: Int) = (let a = 11, b = a + 1 in b)) != (if (false || true) { (a + 9223372036854775807) } else { (b - 9223372036854775807) }))
+fn n35(a: Int, b: Int, c: Bool) -> Int = (a - (-(let a = g(a, b), b = a + 1 in g(9223372036854775807, a))))
+fn t35(a: Int, b: Int, c: Bool) -> Bool = ((if (a >= 29) { (if c { b } else { 38 }) } else { (b * 9223372036854775807) }) == (let a = (let a = 9223372036854775807, b = a + 1 in b), b = a + 1 in (if true { a } else { a })))
+fn n36(a: Int, b: Int, c: Bool) -> Int = (let a = (g((let a = 9223372036854775807, b = a + 1 in b), (23 / b)) - (-(-a))), b = a + 1 in (let a = (-(if true { a } else { b })), b = a + 1 in (b - g(a, a))))
+fn t36(a: Int, b: Int, c: Bool) -> Bool = (if ((if true { 9223372036854775807 } else { b }) == (let a = 9223372036854775807, b = a + 1 in 38)) { ((8 == 9223372036854775807) || (a != b)) } else { ((9223372036854775807 == 33) == (c != false)) })
+fn n37(a: Int, b: Int, c: Bool) -> Int = g((((-23) % (if true { 9223372036854775807 } else { 9223372036854775807 })) + ((a / 9223372036854775807) / (if true { b } else { a }))), (b + (-(if false { a } else { 8 }))))
+fn t37(a: Int, b: Int, c: Bool) -> Bool = ((if !c { (b * a) } else { (a - 9223372036854775807) }) > (-((-3) % b)))
+fn n38(a: Int, b: Int, c: Bool) -> Int = (let a = g(b, ((if false { a } else { b }) / (b / 27))), b = a + 1 in (g((if false { 9223372036854775807 } else { a }), fold(range(0, (1) % 5), 26, fn(a: Int, b: Int) = 26)) - (let a = (let a = a, b = a + 1 in a), b = a + 1 in (if c { 8 } else { 9223372036854775807 }))))
+fn t38(a: Int, b: Int, c: Bool) -> Bool = ((false || (6 != a)) == ((23 % 9223372036854775807) != (a + b)))
+fn n39(a: Int, b: Int, c: Bool) -> Int = fold(range(0, ((-(let a = (if c { a } else { 35 }), b = a + 1 in (b / 28)))) % 5), g(33, (fold(range(0, (a) % 5), a, fn(a: Int, b: Int) = a) % (if true { 3 } else { b }))), fn(a: Int, b: Int) = g(33, (fold(range(0, (a) % 5), a, fn(a: Int, b: Int) = a) % (if true { 3 } else { b }))))
+fn t39(a: Int, b: Int, c: Bool) -> Bool = ((if (if c { true } else { c }) { (b * 9223372036854775807) } else { g(a, a) }) <= ((let a = 31, b = a + 1 in 9223372036854775807) - (9223372036854775807 - 9223372036854775807)))
+fn n40(a: Int, b: Int, c: Bool) -> Int = g(((let a = (b / a), b = a + 1 in 32) - (if (23 >= 9223372036854775807) { (9223372036854775807 * 9223372036854775807) } else { fold(range(0, (b) % 5), (-2), fn(a: Int, b: Int) = (-2)) })), (-(let a = ((-3) / a), b = a + 1 in (let a = b, b = a + 1 in b))))
+fn t40(a: Int, b: Int, c: Bool) -> Bool = (((9223372036854775807 * b) >= (9223372036854775807 + a)) || ((if c { 0 } else { a }) <= (a * b)))
+fn n41(a: Int, b: Int, c: Bool) -> Int = (let a = 8, b = a + 1 in (let a = (-(if false { 27 } else { 11 })), b = a + 1 in fold(range(0, ((if false { 39 } else { 9223372036854775807 })) % 5), g(b, 9223372036854775807), fn(a: Int, b: Int) = g(b, 9223372036854775807))))
+fn t41(a: Int, b: Int, c: Bool) -> Bool = ((if (c && false) { (if true { 1 } else { 9223372036854775807 }) } else { (b / 32) }) > b)
+fn n42(a: Int, b: Int, c: Bool) -> Int = g(((if (true && c) { g(b, 9223372036854775807) } else { (if c { b } else { 37 }) }) + ((let a = 11, b = a + 1 in a) % 37)), 9223372036854775807)
+fn t42(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = b, b = a + 1 in b)) % 5), (9223372036854775807 / a), fn(a: Int, b: Int) = (9223372036854775807 / a)) <= g((if true { b } else { 9223372036854775807 }), (let a = a, b = a + 1 in 38)))
+fn n43(a: Int, b: Int, c: Bool) -> Int = ((((let a = 9223372036854775807, b = a + 1 in 13) / (-7)) % ((a - 30) * (let a = a, b = a + 1 in 9223372036854775807))) % g((if (c == false) { (let a = 39, b = a + 1 in 22) } else { 21 }), ((let a = b, b = a + 1 in a) - g(20, 9223372036854775807))))
+fn t43(a: Int, b: Int, c: Bool) -> Bool = (((let a = 9223372036854775807, b = a + 1 in a) / (39 % 39)) >= ((if c { 9223372036854775807 } else { b }) + fold(range(0, (b) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)))
+fn n44(a: Int, b: Int, c: Bool) -> Int = ((if ((let a = b, b = a + 1 in 3) < (b / a)) { ((let a = b, b = a + 1 in 26) % g(b, 34)) } else { (g(b, a) / g(9, 9223372036854775807)) }) / (a * ((let a = a, b = a + 1 in 9223372036854775807) + 9223372036854775807)))
+fn t44(a: Int, b: Int, c: Bool) -> Bool = ((g(b, 17) + g(a, (-1))) != ((if c { 9223372036854775807 } else { 9223372036854775807 }) / g(a, b)))
+fn n45(a: Int, b: Int, c: Bool) -> Int = (g((let a = (9223372036854775807 + 9223372036854775807), b = a + 1 in (9223372036854775807 + b)), (if !false { (if false { 29 } else { 9223372036854775807 }) } else { (let a = 29, b = a + 1 in 9223372036854775807) })) - 9223372036854775807)
+fn t45(a: Int, b: Int, c: Bool) -> Bool = (true && ((a != a) != (c == c)))
+fn n46(a: Int, b: Int, c: Bool) -> Int = (g(((let a = 14, b = a + 1 in 26) / (if c { 9223372036854775807 } else { 9223372036854775807 })), ((-9223372036854775807) / 9223372036854775807)) / (if (if (9223372036854775807 >= 9) { ((-1) < a) } else { (35 > 35) }) { (fold(range(0, (9223372036854775807) % 5), 0, fn(a: Int, b: Int) = 0) % g(7, (-2))) } else { (if (true && c) { b } else { (if c { 29 } else { b }) }) }))
+fn t46(a: Int, b: Int, c: Bool) -> Bool = !((32 <= b) || (if true { true } else { true }))
+fn n47(a: Int, b: Int, c: Bool) -> Int = (let a = (let a = (let a = (-b), b = a + 1 in (let a = a, b = a + 1 in 9223372036854775807)), b = a + 1 in a), b = a + 1 in (((if c { 9223372036854775807 } else { 9223372036854775807 }) - g(a, 9223372036854775807)) - b))
+fn t47(a: Int, b: Int, c: Bool) -> Bool = (if ((a > a) || (if false { true } else { false })) { (false != c) } else { ((9223372036854775807 == 22) != (c || true)) })
+fn n48(a: Int, b: Int, c: Bool) -> Int = (let a = g((-(a % 9223372036854775807)), g((9223372036854775807 - a), (if true { 9223372036854775807 } else { b }))), b = a + 1 in ((g(b, 9223372036854775807) + (-19)) * (fold(range(0, (b) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807) - (let a = 9223372036854775807, b = a + 1 in 19))))
+fn t48(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = 5, b = a + 1 in b)) % 5), fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807), fn(a: Int, b: Int) = fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)) >= g((9223372036854775807 * a), (let a = a, b = a + 1 in 31)))
+fn n49(a: Int, b: Int, c: Bool) -> Int = (-(if ((b - 9223372036854775807) == (b + a)) { fold(range(0, ((-9223372036854775807)) % 5), (if true { b } else { 31 }), fn(a: Int, b: Int) = (if true { b } else { 31 })) } else { (-(b - 21)) }))
+fn t49(a: Int, b: Int, c: Bool) -> Bool = ((-g(9223372036854775807, a)) != (let a = (a * a), b = a + 1 in (b % b)))
+fn n50(a: Int, b: Int, c: Bool) -> Int = (let a = ((if (36 != 9223372036854775807) { (a / 9223372036854775807) } else { (let a = a, b = a + 1 in 12) }) % g(a, (-9223372036854775807))), b = a + 1 in ((if (b != 6) { (if true { 9223372036854775807 } else { a }) } else { g(17, 23) }) + (if (a != 15) { g(b, (-2)) } else { g(a, b) })))
+fn t50(a: Int, b: Int, c: Bool) -> Bool = ((true == (b > 15)) != ((-a) > (if c { a } else { b })))
+fn n51(a: Int, b: Int, c: Bool) -> Int = ((-(if (a <= 9223372036854775807) { (a - 9223372036854775807) } else { fold(range(0, (b) % 5), 19, fn(a: Int, b: Int) = 19) })) + (a * (if !false { (let a = a, b = a + 1 in 9223372036854775807) } else { (let a = a, b = a + 1 in 9223372036854775807) })))
+fn t51(a: Int, b: Int, c: Bool) -> Bool = ((-(let a = b, b = a + 1 in b)) < (let a = (if c { 9223372036854775807 } else { b }), b = a + 1 in g(a, 9223372036854775807)))
+fn n52(a: Int, b: Int, c: Bool) -> Int = (g(fold(range(0, ((let a = a, b = a + 1 in a)) % 5), g(3, 9223372036854775807), fn(a: Int, b: Int) = g(3, 9223372036854775807)), (let a = (a % 36), b = a + 1 in b)) - ((if c { (16 % 34) } else { (12 * a) }) - (let a = (if true { 9223372036854775807 } else { 9223372036854775807 }), b = a + 1 in (a + b))))
+fn t52(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((9223372036854775807 % 30)) % 5), (let a = 28, b = a + 1 in 7), fn(a: Int, b: Int) = (let a = 28, b = a + 1 in 7)) <= (g(9223372036854775807, a) % (-b)))
+fn n53(a: Int, b: Int, c: Bool) -> Int = 9223372036854775807
+fn t53(a: Int, b: Int, c: Bool) -> Bool = (((if c { 9223372036854775807 } else { 9223372036854775807 }) != (if c { 9223372036854775807 } else { 17 })) || ((a / 9223372036854775807) >= (let a = 14, b = a + 1 in a)))
+fn n54(a: Int, b: Int, c: Bool) -> Int = (if ((false == !true) || ((b / 0) < (if c { 33 } else { b }))) { (if (g(a, b) <= fold(range(0, (22) % 5), a, fn(a: Int, b: Int) = a)) { (if (true == true) { (let a = 9223372036854775807, b = a + 1 in 26) } else { fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807) }) } else { ((9223372036854775807 + a) / fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)) }) } else { (let a = fold(range(0, (g(9223372036854775807, b)) % 5), (b + (-2)), fn(a: Int, b: Int) = (b + (-2))), b = a + 1 in (let a = (if false { 9223372036854775807 } else { b }), b = a + 1 in fold(range(0, (b) % 5), a, fn(a: Int, b: Int) = a))) })
+fn t54(a: Int, b: Int, c: Bool) -> Bool = ((let a = g(13, 9223372036854775807), b = a + 1 in 38) <= ((if c { a } else { 14 }) - g(a, 9223372036854775807)))
+fn n55(a: Int, b: Int, c: Bool) -> Int = (if ((b / fold(range(0, (a) % 5), 22, fn(a: Int, b: Int) = 22)) < b) { (let a = (let a = 9223372036854775807, b = a + 1 in fold(range(0, (a) % 5), a, fn(a: Int, b: Int) = a)), b = a + 1 in (if (c == true) { (9223372036854775807 - 9223372036854775807) } else { (-0) })) } else { ((fold(range(0, (37) % 5), a, fn(a: Int, b: Int) = a) % (a * b)) + fold(range(0, ((9223372036854775807 * 9223372036854775807)) % 5), (let a = a, b = a + 1 in a), fn(a: Int, b: Int) = (let a = a, b = a + 1 in a))) })
+fn t55(a: Int, b: Int, c: Bool) -> Bool = (((false == true) != (if false { false } else { false })) == (if (true != c) { (false != false) } else { (if c { true } else { true }) }))
+fn n56(a: Int, b: Int, c: Bool) -> Int = (31 + (g((if c { a } else { 27 }), (if false { 16 } else { b })) % ((let a = b, b = a + 1 in 9223372036854775807) / fold(range(0, (3) % 5), a, fn(a: Int, b: Int) = a))))
+fn t56(a: Int, b: Int, c: Bool) -> Bool = ((g(9223372036854775807, b) > (-a)) || (fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807) != (8 - 9223372036854775807)))
+fn n57(a: Int, b: Int, c: Bool) -> Int = fold(range(0, (g((if (9223372036854775807 >= 9223372036854775807) { (-9223372036854775807) } else { (-b) }), ((-9223372036854775807) * b))) % 5), (if ((if true { 9223372036854775807 } else { b }) <= (b % b)) { (if (9223372036854775807 <= 9223372036854775807) { 9223372036854775807 } else { (a * 37) }) } else { (if (c && false) { (-b) } else { (if false { b } else { 17 }) }) }), fn(a: Int, b: Int) = (if ((if true { 9223372036854775807 } else { b }) <= (b % b)) { (if (9223372036854775807 <= 9223372036854775807) { 9223372036854775807 } else { (a * 37) }) } else { (if (c && false) { (-b) } else { (if false { b } else { 17 }) }) }))
+fn t57(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = 9223372036854775807, b = a + 1 in 18)) % 5), g(a, b), fn(a: Int, b: Int) = g(a, b)) >= g(g(35, a), (33 * a)))
+fn n58(a: Int, b: Int, c: Bool) -> Int = (((-(a + 9223372036854775807)) - fold(range(0, ((a % a)) % 5), (9223372036854775807 - 9223372036854775807), fn(a: Int, b: Int) = (9223372036854775807 - 9223372036854775807))) + (if (fold(range(0, (9223372036854775807) % 5), a, fn(a: Int, b: Int) = a) < (let a = a, b = a + 1 in a)) { (let a = (if true { a } else { 9223372036854775807 }), b = a + 1 in g(b, 9223372036854775807)) } else { (let a = (18 - b), b = a + 1 in (if true { a } else { 9223372036854775807 })) }))
+fn t58(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = 34, b = a + 1 in b)) % 5), (let a = 12, b = a + 1 in a), fn(a: Int, b: Int) = (let a = 12, b = a + 1 in a)) > (g(b, 9223372036854775807) + g(a, 0)))
+fn n59(a: Int, b: Int, c: Bool) -> Int = fold(range(0, (((if !false { (if false { a } else { a }) } else { 16 }) + g((if true { a } else { 9223372036854775807 }), (b + 9223372036854775807)))) % 5), (((let a = 9223372036854775807, b = a + 1 in 28) + 10) + (g(9223372036854775807, a) / (let a = b, b = a + 1 in 9223372036854775807))), fn(a: Int, b: Int) = (((let a = 9223372036854775807, b = a + 1 in 28) + 10) + (g(9223372036854775807, a) / (let a = b, b = a + 1 in 9223372036854775807))))
+fn t59(a: Int, b: Int, c: Bool) -> Bool = ((35 % (if c { 19 } else { 9223372036854775807 })) > ((a / 18) * b))
+fn n60(a: Int, b: Int, c: Bool) -> Int = (if (g((a - 9223372036854775807), (if true { b } else { a })) < ((if true { a } else { 9223372036854775807 }) / (if true { 9223372036854775807 } else { 9223372036854775807 }))) { (-9223372036854775807) } else { g(((b % a) / (b + b)), (if (true || true) { (a + b) } else { (let a = 28, b = a + 1 in b) })) })
+fn t60(a: Int, b: Int, c: Bool) -> Bool = ((-a) < ((a / 5) % (29 * b)))
+fn n61(a: Int, b: Int, c: Bool) -> Int = (if (((c && false) || (if c { c } else { false })) && ((13 != a) == (b > 6))) { a } else { (((let a = 11, b = a + 1 in b) - g((-1), 12)) / (if (false != false) { (a - 34) } else { (b / 9) })) })
+fn t61(a: Int, b: Int, c: Bool) -> Bool = ((if (if true { true } else { true }) { g(23, b) } else { (let a = 10, b = a + 1 in b) }) > ((let a = a, b = a + 1 in 9223372036854775807) * (a + 1)))
+fn n62(a: Int, b: Int, c: Bool) -> Int = (if ((g(b, b) % (b + 19)) > ((-b) + (14 % b))) { (let a = ((17 - a) / (9223372036854775807 * b)), b = a + 1 in ((-34) * (b - b))) } else { (if !(9223372036854775807 >= 32) { ((if true { 11 } else { a }) % fold(range(0, (9223372036854775807) % 5), (-1), fn(a: Int, b: Int) = (-1))) } else { (-(36 + 9223372036854775807)) }) })
+fn t62(a: Int, b: Int, c: Bool) -> Bool = ((if (9223372036854775807 >= 9223372036854775807) { (c || c) } else { (if false { c } else { false }) }) != ((if true { a } else { 9223372036854775807 }) < (let a = b, b = a + 1 in a)))
+fn n63(a: Int, b: Int, c: Bool) -> Int = ((if ((a - a) == fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)) { (-fold(range(0, (9223372036854775807) % 5), 11, fn(a: Int, b: Int) = 11)) } else { (if (false || c) { (-9223372036854775807) } else { a }) }) % g((let a = (if false { 9223372036854775807 } else { 9223372036854775807 }), b = a + 1 in (-a)), (g(26, 9223372036854775807) * (let a = 9223372036854775807, b = a + 1 in b))))
+fn t63(a: Int, b: Int, c: Bool) -> Bool = ((!false == (9223372036854775807 >= 9223372036854775807)) != ((c == c) != (true != c)))
+fn n64(a: Int, b: Int, c: Bool) -> Int = (g(fold(range(0, ((9223372036854775807 * 12)) % 5), (let a = 9223372036854775807, b = a + 1 in b), fn(a: Int, b: Int) = (let a = 9223372036854775807, b = a + 1 in b)), ((-b) - g(37, a))) - (g((if true { b } else { b }), g(15, a)) + (if (true != false) { (a / 9223372036854775807) } else { g(31, 13) })))
+fn t64(a: Int, b: Int, c: Bool) -> Bool = ((b % (b / a)) <= ((let a = a, b = a + 1 in b) / fold(range(0, (b) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807)))
+fn n65(a: Int, b: Int, c: Bool) -> Int = (let a = (if false { (let a = 7, b = a + 1 in (if c { a } else { a })) } else { ((if false { b } else { a }) * (b - b)) }), b = a + 1 in (if c { b } else { g((let a = b, b = a + 1 in 32), (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) }))
+fn t65(a: Int, b: Int, c: Bool) -> Bool = (fold(range(0, ((let a = 9223372036854775807, b = a + 1 in 12)) % 5), (let a = 9223372036854775807, b = a + 1 in a), fn(a: Int, b: Int) = (let a = 9223372036854775807, b = a + 1 in a)) >= (if !c { (a + b) } else { (b + a) }))
+fn n66(a: Int, b: Int, c: Bool) -> Int = (g(((a / (-2)) + (if true { b } else { 9223372036854775807 })), g(g(0, 32), (a * 9223372036854775807))) * (((let a = b, b = a + 1 in b) - g(15, 9223372036854775807)) + fold(range(0, (g(a, b)) % 5), (17 + 9223372036854775807), fn(a: Int, b: Int) = (17 + 9223372036854775807))))
+fn t66(a: Int, b: Int, c: Bool) -> Bool = ((g(14, b) - (if c { b } else { b })) <= ((a % b) / (let a = 18, b = a + 1 in a)))
+fn n67(a: Int, b: Int, c: Bool) -> Int = ((15 + ((let a = 29, b = a + 1 in b) * g(b, 9223372036854775807))) * (if (c && (true || c)) { (-(let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) } else { g(25, (if true { 9223372036854775807 } else { 31 })) }))
+fn t67(a: Int, b: Int, c: Bool) -> Bool = ((!true || !true) == ((if c { 9223372036854775807 } else { b }) <= (let a = a, b = a + 1 in 6)))
+fn n68(a: Int, b: Int, c: Bool) -> Int = g((let a = g((b - 9223372036854775807), (9223372036854775807 / b)), b = a + 1 in ((9223372036854775807 % a) % g(b, a))), ((if (if c { false } else { c }) { (-b) } else { 33 }) * g((b + a), fold(range(0, (7) % 5), a, fn(a: Int, b: Int) = a))))
+fn t68(a: Int, b: Int, c: Bool) -> Bool = (if !true { true } else { ((9223372036854775807 == b) != (false || false)) })
+fn n69(a: Int, b: Int, c: Bool) -> Int = (let a = (if (if (false && false) { (a >= 14) } else { (14 > b) }) { (-(if false { b } else { 9223372036854775807 })) } else { b }), b = a + 1 in (fold(range(0, ((b - 35)) % 5), (let a = 9223372036854775807, b = a + 1 in b), fn(a: Int, b: Int) = (let a = 9223372036854775807, b = a + 1 in b)) + (-(let a = 9223372036854775807, b = a + 1 in a))))
+fn t69(a: Int, b: Int, c: Bool) -> Bool = !((a - 9223372036854775807) > (b / a))
+fn n70(a: Int, b: Int, c: Bool) -> Int = (-((let a = (9223372036854775807 - a), b = a + 1 in (if c { 33 } else { a })) * g((a * 1), (-a))))
+fn t70(a: Int, b: Int, c: Bool) -> Bool = (((let a = 9223372036854775807, b = a + 1 in 9223372036854775807) / (let a = b, b = a + 1 in b)) <= g((-12), (let a = b, b = a + 1 in a)))
+fn n71(a: Int, b: Int, c: Bool) -> Int = 9223372036854775807
+fn t71(a: Int, b: Int, c: Bool) -> Bool = (((let a = a, b = a + 1 in b) / (23 % 9223372036854775807)) > g((9223372036854775807 % b), 9223372036854775807))
+fn n72(a: Int, b: Int, c: Bool) -> Int = g((((let a = 9223372036854775807, b = a + 1 in a) + (let a = a, b = a + 1 in 9223372036854775807)) - (let a = (9223372036854775807 / 9223372036854775807), b = a + 1 in (-9223372036854775807))), g((let a = g(a, b), b = a + 1 in (12 + 39)), (g(9223372036854775807, 9223372036854775807) / fold(range(0, (22) % 5), b, fn(a: Int, b: Int) = b))))
+fn t72(a: Int, b: Int, c: Bool) -> Bool = ((-(if true { a } else { b })) == (g(9223372036854775807, a) * (if c { 28 } else { a })))
+fn n73(a: Int, b: Int, c: Bool) -> Int = ((let a = (g(23, b) % (b / 37)), b = a + 1 in g((let a = 8, b = a + 1 in 24), (if false { a } else { 26 }))) + (((25 * 9223372036854775807) * (b % b)) - g((-b), fold(range(0, (a) % 5), 9223372036854775807, fn(a: Int, b: Int) = 9223372036854775807))))
+fn t73(a: Int, b: Int, c: Bool) -> Bool = (if ((if c { c } else { false }) && (if true { c } else { c })) { !(b <= a) } else { ((-9223372036854775807) >= (let a = a, b = a + 1 in b)) })
+fn n74(a: Int, b: Int, c: Bool) -> Int = (if !((9223372036854775807 - 16) <= g(9223372036854775807, b)) { (-((a - 22) / (9223372036854775807 / 9223372036854775807))) } else { (((b - 34) - fold(range(0, (9223372036854775807) % 5), b, fn(a: Int, b: Int) = b)) % ((b * b) + (a / a))) })
+fn t74(a: Int, b: Int, c: Bool) -> Bool = (((if true { b } else { a }) <= g(21, 9223372036854775807)) && ((c || true) || (if true { true } else { false })))
+fn n75(a: Int, b: Int, c: Bool) -> Int = ((fold(range(0, ((9223372036854775807 % 9223372036854775807)) % 5), (-9223372036854775807), fn(a: Int, b: Int) = (-9223372036854775807)) % g((-9223372036854775807), g(a, b))) + g(fold(range(0, ((-9223372036854775807)) % 5), fold(range(0, (b) % 5), b, fn(a: Int, b: Int) = b), fn(a: Int, b: Int) = fold(range(0, (b) % 5), b, fn(a: Int, b: Int) = b)), (-g(9223372036854775807, a))))
+fn t75(a: Int, b: Int, c: Bool) -> Bool = ((if (if c { c } else { c }) { (let a = 9223372036854775807, b = a + 1 in 27) } else { (let a = 22, b = a + 1 in a) }) == ((9223372036854775807 * 9223372036854775807) * (9223372036854775807 + b)))
+fn n76(a: Int, b: Int, c: Bool) -> Int = (if ((true && (b != b)) == ((if c { b } else { b }) < (a - 26))) { a } else { (if ((if c { 9223372036854775807 } else { a }) >= (-9223372036854775807)) { (let a = (a * b), b = a + 1 in (let a = 9223372036854775807, b = a + 1 in b)) } else { 25 }) })
+fn t76(a: Int, b: Int, c: Bool) -> Bool = (((if c { 9223372036854775807 } else { (-1) }) < 9) || (true != (b == 16)))
+fn n77(a: Int, b: Int, c: Bool) -> Int = fold(range(0, (b) % 5), (let a = (if (9223372036854775807 > 9223372036854775807) { (37 % b) } else { (let a = 9223372036854775807, b = a + 1 in a) }), b = a + 1 in 19), fn(a: Int, b: Int) = (let a = (if (9223372036854775807 > 9223372036854775807) { (37 % b) } else { (let a = 9223372036854775807, b = a + 1 in a) }), b = a + 1 in 19))
+fn t77(a: Int, b: Int, c: Bool) -> Bool = (((a - 38) % (9223372036854775807 + 9223372036854775807)) != (let a = (1 - a), b = a + 1 in g(b, 9223372036854775807)))
+fn n78(a: Int, b: Int, c: Bool) -> Int = (let a = (g((7 - 23), (26 * b)) + (fold(range(0, (a) % 5), b, fn(a: Int, b: Int) = b) + g(16, a))), b = a + 1 in ((if (c && false) { g(b, 24) } else { (9223372036854775807 / a) }) / 9223372036854775807))
+fn t78(a: Int, b: Int, c: Bool) -> Bool = (if (g(a, 9223372036854775807) <= (-a)) { (if (if c { false } else { true }) { false } else { (1 > a) }) } else { ((b > a) != (b != 8)) })
+fn n79(a: Int, b: Int, c: Bool) -> Int = g(g((let a = g(9223372036854775807, 9223372036854775807), b = a + 1 in (if true { 27 } else { 9223372036854775807 })), g(a, (let a = 21, b = a + 1 in b))), fold(range(0, ((let a = (if c { 9223372036854775807 } else { 9223372036854775807 }), b = a + 1 in (-23))) % 5), ((-b) - (if true { 22 } else { 9223372036854775807 })), fn(a: Int, b: Int) = ((-b) - (if true { 22 } else { 9223372036854775807 }))))
+fn t79(a: Int, b: Int, c: Bool) -> Bool = (((b < b) != (false != true)) || !!false)
+fn n80(a: Int, b: Int, c: Bool) -> Int = g(9223372036854775807, (g(b, g(a, 9223372036854775807)) % a))
+fn t80(a: Int, b: Int, c: Bool) -> Bool = ((let a = (if c { b } else { a }), b = a + 1 in (9223372036854775807 % b)) == (let a = (a % 21), b = a + 1 in (b / a)))
+fn n81(a: Int, b: Int, c: Bool) -> Int = g((if ((38 % 14) == (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) { fold(range(0, ((a % 9223372036854775807)) % 5), fold(range(0, (13) % 5), a, fn(a: Int, b: Int) = a), fn(a: Int, b: Int) = fold(range(0, (13) % 5), a, fn(a: Int, b: Int) = a)) } else { fold(range(0, ((-9223372036854775807)) % 5), (if true { 6 } else { 2 }), fn(a: Int, b: Int) = (if true { 6 } else { 2 })) }), (-(if (9223372036854775807 > a) { (b % b) } else { (let a = a, b = a + 1 in 31) })))
+fn t81(a: Int, b: Int, c: Bool) -> Bool = (c == (!false && (a < b)))
+fn n82(a: Int, b: Int, c: Bool) -> Int = (g(((b * 34) * (if false { 24 } else { 13 })), (g(a, 1) * g(9223372036854775807, b))) * g(fold(range(0, (g(b, 21)) % 5), (if true { b } else { b }), fn(a: Int, b: Int) = (if true { b } else { b })), ((b * b) + (if true { b } else { b }))))
+fn t82(a: Int, b: Int, c: Bool) -> Bool = (if (if (a > 9223372036854775807) { (b < 9223372036854775807) } else { (9223372036854775807 >= b) }) { ((6 <= a) || (33 < 9223372036854775807)) } else { ((9223372036854775807 % b) >= (8 - 9223372036854775807)) })
+fn n83(a: Int, b: Int, c: Bool) -> Int = (if false { ((if (9223372036854775807 == (-3)) { (if c { a } else { 9223372036854775807 }) } else { (25 / a) }) + ((let a = 16, b = a + 1 in 25) * (a * 8))) } else { (g((24 + 9223372036854775807), (b % b)) / (if (false || c) { g(34, a) } else { (if c { b } else { 28 }) })) })
+fn t83(a: Int, b: Int, c: Bool) -> Bool = (if (if c { (a != b) } else { (a >= (-2)) }) { ((9223372036854775807 + a) < (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) } else { !(if c { true } else { false }) })
+fn n84(a: Int, b: Int, c: Bool) -> Int = (if ((let a = 9223372036854775807, b = a + 1 in (-9223372036854775807)) >= ((let a = 9223372036854775807, b = a + 1 in 9223372036854775807) / (b % 2))) { (if (g(b, b) <= (if true { 9223372036854775807 } else { 9223372036854775807 })) { (let a = (-9223372036854775807), b = a + 1 in b) } else { (let a = (7 * 2), b = a + 1 in (let a = b, b = a + 1 in 9223372036854775807)) }) } else { (let a = ((-a) / b), b = a + 1 in (if (if c { true } else { false }) { (if c { b } else { (-2) }) } else { fold(range(0, (b) % 5), 38, fn(a: Int, b: Int) = 38) })) })
+fn t84(a: Int, b: Int, c: Bool) -> Bool = ((g(9223372036854775807, 2) + g(a, b)) != (let a = (-9223372036854775807), b = a + 1 in g(31, b)))
+fn n85(a: Int, b: Int, c: Bool) -> Int = g(g((let a = (b + a), b = a + 1 in b), (let a = g(9223372036854775807, 9223372036854775807), b = a + 1 in (let a = a, b = a + 1 in a))), ((if (false == c) { g(a, 9223372036854775807) } else { (b - 28) }) + (if (11 <= b) { (a % b) } else { (if true { a } else { 9223372036854775807 }) })))
+fn t85(a: Int, b: Int, c: Bool) -> Bool = (if ((-a) < g(9223372036854775807, 4)) { ((if true { true } else { false }) || (true || true)) } else { ((false && true) != (11 >= 9223372036854775807)) })
+fn n86(a: Int, b: Int, c: Bool) -> Int = ((if !(c != true) { (if (c || true) { (let a = 9223372036854775807, b = a + 1 in 9223372036854775807) } else { g(a, 25) }) } else { g(g(a, 9223372036854775807), g(b, a)) }) % (if ((b > 9223372036854775807) && (c || c)) { g(fold(range(0, (9223372036854775807) % 5), 8, fn(a: Int, b: Int) = 8), (-28)) } else { ((if false { 9223372036854775807 } else { a }) % (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)) }))
+fn t86(a: Int, b: Int, c: Bool) -> Bool = (!(b != 9223372036854775807) && ((9223372036854775807 >= b) || (a > a)))
+fn n87(a: Int, b: Int, c: Bool) -> Int = (-(fold(range(0, ((17 * b)) % 5), g(9223372036854775807, 22), fn(a: Int, b: Int) = g(9223372036854775807, 22)) % ((a / b) * (let a = a, b = a + 1 in a))))
+fn t87(a: Int, b: Int, c: Bool) -> Bool = (if ((let a = b, b = a + 1 in a) == a) { !!c } else { ((b != a) && (if c { false } else { c })) })
+fn n88(a: Int, b: Int, c: Bool) -> Int = (if (if ((if c { true } else { false }) && (b >= 13)) { true } else { ((-9223372036854775807) < (-23)) }) { (if ((13 >= b) != (if c { true } else { false })) { fold(range(0, ((26 - a)) % 5), fold(range(0, (a) % 5), 16, fn(a: Int, b: Int) = 16), fn(a: Int, b: Int) = fold(range(0, (a) % 5), 16, fn(a: Int, b: Int) = 16)) } else { g((-a), g(9223372036854775807, 10)) }) } else { (g((let a = a, b = a + 1 in 11), (let a = 37, b = a + 1 in 9223372036854775807)) - (g(16, 21) % (let a = a, b = a + 1 in a))) })
+fn t88(a: Int, b: Int, c: Bool) -> Bool = !((a % b) == (if false { a } else { b }))
+fn n89(a: Int, b: Int, c: Bool) -> Int = (if (((b / 31) * (if true { 17 } else { 3 })) != ((28 - b) + a)) { ((g(9223372036854775807, b) + (9223372036854775807 - b)) - g((a + 9223372036854775807), (b * 9223372036854775807))) } else { (let a = (let a = (if c { 9223372036854775807 } else { 9223372036854775807 }), b = a + 1 in (let a = 9223372036854775807, b = a + 1 in 9223372036854775807)), b = a + 1 in b) })
+fn t89(a: Int, b: Int, c: Bool) -> Bool = ((if (b != 9223372036854775807) { (29 < a) } else { (b != b) }) == c)

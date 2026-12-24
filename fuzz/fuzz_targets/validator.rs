@@ -1,10 +1,10 @@
 //! Validates arbitrary UTF-8 as an entry file, against a host with
 //! functions and against its interface, with and without opaque fields.
 //! Validation must never panic and always terminate, every diagnostic must
-//! point into its file, and an error may be reported only when no
-//! evaluation succeeds, whatever the host functions return. The register
-//! machine and the walk over the syntax tree must report the same errors and
-//! charge the same steps and bytes, also under limits that strike on the way.
+//! point into its file, no invariant of the evaluator may break, and an error
+//! may be reported only when no evaluation succeeds, whatever the host functions
+//! return. Validating twice must report the same errors and charge the same steps
+//! and bytes, also under limits that strike on the way.
 //!
 //! The input is split at the first line `#-` into the entry file and an
 //! implicit part of the host. The part comes from data when its text starts
@@ -110,28 +110,35 @@ fn limits() -> Limits {
     limits
 }
 
-/// Validates `checked` with the walk and with the machine. Returns the steps
-/// and bytes charged.
-fn compared(checked: &Checked, limits: &Limits) -> (u64, u64) {
-    let run = |machine| stav::evaluating(machine, || format!("{:?}", checked.validate(limits)));
-    let (walked, ran) = (run(false), run(true));
-    assert_eq!(walked, ran, "under {limits:?}");
-    walked.1
+/// Validates `checked` twice. Returns the steps and bytes charged.
+fn repeated(checked: &Checked, limits: &Limits) -> (u64, u64) {
+    let run = || stav::charged(|| checked.validate(limits));
+    let (first, spent) = run();
+    for item in first.as_ref().err().into_iter().flat_map(|errors| errors.iter()) {
+        assert_ne!(item.diagnostic.code, "E0600", "under {limits:?}");
+    }
+    let (second, again) = run();
+    assert_eq!(
+        (format!("{first:?}"), spent),
+        (format!("{second:?}"), again),
+        "under {limits:?}"
+    );
+    spent
 }
 
 /// Returns the errors that validation reports, apart from a limit.
 fn reported(checked: &Checked, source: &str) -> Vec<String> {
-    let (steps, bytes) = compared(checked, &limits());
+    let (steps, bytes) = repeated(checked, &limits());
     let share = source
         .bytes()
         .fold(7u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
     let mut fewer = limits();
     fewer.steps = share % (steps + 1);
-    compared(checked, &fewer);
+    repeated(checked, &fewer);
     let mut smaller = limits();
     smaller.value_bytes = share % (bytes + 1);
     smaller.depth = (share % 48) as u32;
-    compared(checked, &smaller);
+    repeated(checked, &smaller);
     let Err(errors) = checked.validate(&limits()) else {
         return Vec::new();
     };

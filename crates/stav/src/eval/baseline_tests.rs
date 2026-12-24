@@ -92,9 +92,8 @@ fn is_own(name: &str) -> bool {
     name.starts_with("baseline/")
 }
 
-/// Records every program that checks, by its name. With `machine`, everything
-/// that the machine can run is compiled at its first run.
-fn records(machine: bool) -> BTreeMap<String, Vec<Phase>> {
+/// Records every program that checks, by its name.
+fn records() -> BTreeMap<String, Vec<Phase>> {
     let programs = programs();
     let next = AtomicUsize::new(0);
     let records = Mutex::new(BTreeMap::new());
@@ -103,14 +102,7 @@ fn records(machine: bool) -> BTreeMap<String, Vec<Phase>> {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(program) = programs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let run = || record(&program.text, program.detail);
-                    let phases = match machine {
-                        true => crate::work::forcing(true, run).0,
-                        false => run(),
-                    };
-                    let refused = crate::work::take_refusals();
-                    assert_eq!(refused, 0, "a unit of `{}` has no code", program.name);
-                    let phases = match phases {
+                    let phases = match record(&program.text, program.detail) {
                         Ok(phases) => phases,
                         Err(errors) if is_own(&program.name) => {
                             panic!("{} does not check:\n{errors}", program.name)
@@ -162,14 +154,92 @@ fn difference(recorded: &str, now: &str, phase: &Phase) -> String {
     out
 }
 
-#[test]
-fn programs_give_and_cost_what_was_recorded() {
-    compare(&records(false));
+/// The records of the programs that the tests of the machine write, each after
+/// the hash of its text. A line has the outcome of a phase and the start of the
+/// hash of each part, without the names, because these programs are many.
+const MACHINE: &str = "baseline/machine.txt";
+
+/// Holds a program that a test of the machine writes to its record in
+/// `tests/baseline/machine.txt`. These records come from an evaluator over the
+/// syntax tree, which shared no code with the machine. This adds the records of
+/// new programs, and writes those that changed again:
+///
+/// ```sh
+/// STAV_BASELINE_WRITE=1 cargo test -p stav --lib machine::tests
+/// ```
+pub(super) fn compare_with_recorded(text: &str, phases: &[Phase]) {
+    static RECORDED: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
+    let name = blake3::hash(text.as_bytes()).to_hex()[..16].to_owned();
+    let lines: Vec<String> = phases.iter().map(short).collect();
+    let path = tests_dir().join(MACHINE);
+    let expected = {
+        let mut recorded = RECORDED.lock().expect("no writer panicked");
+        let recorded = recorded.get_or_insert_with(|| by_name(&path));
+        if std::env::var_os("STAV_BASELINE_WRITE").is_some() {
+            recorded.insert(name.clone(), lines.join("\n"));
+            let entries = recorded
+                .iter()
+                .map(|(name, lines)| format!("{name}\n{lines}\n"));
+            std::fs::write(&path, entries.collect::<String>()).expect("the records are writable");
+        }
+        recorded.get(&name).cloned()
+    };
+    let expected = expected.unwrap_or_else(|| panic!("no record `{name}` of\n{text}"));
+    let expected: Vec<&str> = expected.lines().collect();
+    assert_eq!(phases.len(), expected.len(), "the ways to run\n{text}");
+    let mut out = String::new();
+    let changed = phases.iter().zip(&lines).zip(expected);
+    for ((phase, now), expected) in changed.filter(|((_, now), expected)| now != expected) {
+        let name = &phase.name;
+        writeln!(out, "{name}\n  recorded: {expected}\n  now:      {now}").expect("a string");
+        let hashes = |line: &str| -> Vec<String> {
+            let hashes = line.rsplit(" | ").next().unwrap_or_default();
+            hashes.split(' ').map(str::to_owned).collect()
+        };
+        let hashes = hashes(now).into_iter().zip(hashes(expected));
+        for ((part, text), (now, expected)) in phase.parts.iter().zip(hashes) {
+            if now != expected {
+                let shown: Vec<&str> = text.lines().take(SHOWN_LINES).collect();
+                let shown = shown.join("\n    ");
+                writeln!(out, "  its part `{part}` is now\n    {shown}").expect("a string");
+            }
+        }
+    }
+    assert!(out.is_empty(), "record `{name}` differs\n{out}of\n{text}");
+}
+
+/// Returns the line of a phase in the records of the machine.
+fn short(phase: &Phase) -> String {
+    let mut line = format!("  {} |", phase.outcome);
+    for (_, text) in &phase.parts {
+        let hash = blake3::hash(text.as_bytes()).to_hex();
+        write!(line, " {}", &hash[..4]).expect("a string takes any text");
+    }
+    line
+}
+
+/// Reads records that each follow a line with their name.
+fn by_name(path: &Path) -> BTreeMap<String, String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut records = BTreeMap::<String, String>::new();
+    let mut name = "";
+    for line in text.lines() {
+        if !line.starts_with("  ") {
+            name = line;
+            continue;
+        }
+        let lines = records.entry(name.to_owned()).or_default();
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        lines.push_str(line);
+    }
+    records
 }
 
 #[test]
-fn programs_give_and_cost_the_same_when_the_machine_runs_what_it_can() {
-    compare(&records(true));
+fn programs_give_and_cost_what_was_recorded() {
+    compare(&records());
 }
 
 /// Fails when `records` differ from the recorded ones.
@@ -216,7 +286,7 @@ fn compare(records: &BTreeMap<String, Vec<Phase>>) {
 #[test]
 #[ignore = "writes the records of the baseline again"]
 fn write_the_baseline() {
-    let records = records(false);
+    let records = records();
     if let Some(directory) = std::env::var_os("STAV_BASELINE_TEXT") {
         for (name, phases) in &records {
             let path = Path::new(&directory).join(format!("{name}.txt"));

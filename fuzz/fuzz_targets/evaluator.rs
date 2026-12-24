@@ -1,8 +1,9 @@
 //! Checks arbitrary UTF-8 as a program and evaluates it when it checks,
 //! with small limits, whole and with fields of the schema left opaque for
 //! selected attributes. Evaluation must never panic and always terminate,
-//! every diagnostic must point into its file, only supported values may render,
-//! and evaluating twice must give the same result.
+//! every diagnostic must point into its file, no invariant of the evaluator may
+//! break, only supported values may render, and evaluating twice must give the
+//! same result. Lower limits then strike at places that the input chooses.
 //! The module `program` says how the input is read.
 
 #![no_main]
@@ -79,6 +80,7 @@ fn run(checked: &Checked, limits: &Limits, paths: &[AttrPath]) -> String {
         Err(errors) => {
             assert!(errors.has_errors());
             for item in errors.iter() {
+                assert_ne!(item.diagnostic.code, "E0600", "{errors}");
                 if let Some(file) = item.file {
                     let source = errors.source(file).expect("the file of an error exists");
                     assert!(source.get(item.diagnostic.span.range()).is_some());
@@ -108,8 +110,22 @@ fuzz_target!(|input: &str| {
     limits.collection_len = 100_000;
     let whole = [AttrPath::root()];
     if let Ok(checked) = stav::check(&host, &root) {
-        let first = run(&checked, &limits, &whole);
+        let (first, (steps, bytes)) = stav::charged(|| run(&checked, &limits, &whole));
         assert_eq!(first, run(&checked, &limits, &whole));
+        let share = input
+            .bytes()
+            .fold(7u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
+        let mut fewer = limits;
+        fewer.steps = share % (steps + 1);
+        run(&checked, &fewer, &whole);
+        let mut smaller = limits;
+        smaller.value_bytes = share % (bytes + 1);
+        run(&checked, &smaller, &whole);
+        let mut shallow = limits;
+        shallow.depth = (share % 24) as u32;
+        shallow.string_bytes = share % 64;
+        shallow.collection_len = share % 16;
+        run(&checked, &shallow, &whole);
     }
     root.opaque = vec![
         FieldName::new("Item", "tags"),

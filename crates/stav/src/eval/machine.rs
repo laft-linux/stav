@@ -26,10 +26,8 @@
 //!   pieces of lists and texts, and reads of fields and elements. It counts
 //!   the steps of a run of expressions at once, and [`run`] says how it stays
 //!   exact when one of them stops the evaluation.
-//! - The tests run programs with each of the two alone and compare the
-//!   complete records, also under limits that strike on the way.
-//! - The fuzz targets `machine` and `validator` do the same for arbitrary
-//!   programs.
+//! - The tests compare programs with records of the walk alone, also under
+//!   limits that strike on the way.
 
 mod code;
 mod compile;
@@ -219,13 +217,6 @@ fn is_literal(e: Expr<'_>) -> bool {
     matches!(e, Expr::List(_) | Expr::Map(_) | Expr::StructLit(_))
 }
 
-/// Returns whether the walk evaluates `e` when it is alone or the value of a
-/// statement.
-#[cfg(test)]
-pub(super) fn is_walked(e: Expr<'_>) -> bool {
-    is_leaf(e) || is_literal(e)
-}
-
 /// Returns the values that `code` reads from the environment. One that is
 /// evaluated for each read has none.
 fn inputs<'v>(code: &'v Code, env: &'v Env) -> impl Iterator<Item = Option<&'v Val>> {
@@ -262,7 +253,7 @@ impl<'c> Eval<'c> {
     /// is kept until the outermost one ends. Keeping the code of each for good
     /// took up to 5 MB.
     pub(crate) fn passing_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
-        if is_leaf(e) || self.loops == 0 || self.forced == Some(false) {
+        if is_leaf(e) || self.loops == 0 {
             return self.statement_unit(cx, e);
         }
         let key = (cx.unit, e.syntax().index());
@@ -350,9 +341,6 @@ impl<'c> Eval<'c> {
         if self.loops != 0 {
             return self.unit(cx, e);
         }
-        if self.forced == Some(false) {
-            return self.expr(cx, e);
-        }
         let mut code = self.spare.take().unwrap_or_default();
         let result = match compile(self, cx, e, &Inputs::Free, &mut code) {
             Ok(()) => self.start(&code, inputs(&code, &cx.env), cx),
@@ -380,8 +368,6 @@ impl<'c> Eval<'c> {
         let Some(broken) = why.broken() else {
             return self.cancelled(at);
         };
-        #[cfg(test)]
-        crate::work::note_refusal();
         self.bug(at.file, at.span, broken)
     }
 
@@ -455,9 +441,6 @@ impl<'c> Eval<'c> {
         cell: &'c Cell,
         compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
     ) -> Result<Option<&'c Code>, Refusal> {
-        if self.forced == Some(false) {
-            return Ok(None);
-        }
         if let Some(code) = cell.find() {
             return Ok(Some(code));
         }
@@ -517,7 +500,7 @@ impl<'c> Eval<'c> {
             .is_some()
         });
         #[cfg(test)]
-        crate::work::note_run(loaded);
+        crate::work::note_run();
         let result = match loaded {
             true => grow(|| self.run_code(&mut machine, code, (base, vals), around)),
             false => {

@@ -95,7 +95,7 @@ mod work;
 
 #[cfg(fuzzing)]
 #[doc(hidden)]
-pub use work::evaluating;
+pub use work::charged;
 
 pub use call::{
     Arg, Arguments, CallError, CallOptions, CancelToken, Function, FunctionDyn, LookupError, Param,

@@ -1266,9 +1266,6 @@ pub(crate) struct Eval<'c> {
     looped: Vec<((UnitId, usize), Rc<machine::Code>)>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
-    /// Holds `false` when no unit is compiled, for the tests that hold the
-    /// machine to the walk.
-    forced: Option<bool>,
 }
 
 /// The state of a top-level `let` or function.
@@ -1338,10 +1335,6 @@ impl<'c> Eval<'c> {
             spare: None,
             looped: Vec::new(),
             loops: 0,
-            #[cfg(any(test, fuzzing))]
-            forced: crate::work::forced(),
-            #[cfg(not(any(test, fuzzing)))]
-            forced: None,
         }
     }
 

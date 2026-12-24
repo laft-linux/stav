@@ -8,8 +8,6 @@ use super::body::{Parts, Written, elements};
 use super::builtins::length;
 use super::env::{Env, Slot, bind, lookup};
 use super::machine::divide;
-#[cfg(test)]
-use super::machine::is_walked;
 use super::merge::{Frame, Seg};
 use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantVal};
 use super::{Eval, R, Stop, grow};
@@ -56,10 +54,6 @@ impl<'f> Cx<'f> {
 impl<'c> Eval<'c> {
     /// Evaluates an expression.
     pub(crate) fn expr(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
-        #[cfg(test)]
-        if self.forced == Some(true) && !is_walked(e) {
-            crate::work::note_refusal();
-        }
         let at = cx.at(e.syntax().span());
         self.step(at)?;
         self.enter(at)?;

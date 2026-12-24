@@ -1,31 +1,16 @@
-//! Tests that hold the machine to the walk: the same results, spans, labels,
+//! Tests that hold the machine to recorded results: values, spans, labels,
 //! steps and bytes, also where a limit, a token or a deadline strikes.
+//! [`compare_with_recorded`] says where the records are.
 
-use proptest::prelude::*;
-
-use super::super::recorder::{Detail, Phase, record};
+use super::super::baseline_tests::compare_with_recorded;
+use super::super::recorder::{Detail, record};
 use super::code::{Code, Op};
-use crate::work::{forcing, take_refusals};
+use crate::work::counting_runs;
 
 const DETAIL: Detail = Detail {
     strikes: 400,
     fields: 4,
 };
-
-fn lines(phases: &[Phase]) -> Vec<String> {
-    phases
-        .iter()
-        .flat_map(|phase| {
-            let parts = phase
-                .parts
-                .iter()
-                .map(|(part, text)| format!("{} {part}\n{text}", phase.name));
-            [format!("{}: {}", phase.name, phase.outcome)]
-                .into_iter()
-                .chain(parts)
-        })
-        .collect()
-}
 
 /// Fewer limits, for programs that count hundreds of steps before what they
 /// are about.
@@ -34,36 +19,20 @@ const WIDE: Detail = Detail {
     fields: 0,
 };
 
-/// Records `text` with the walk alone and with the machine, and fails when
-/// anything differs. Returns how many units the machine ran.
-fn same(text: &str) -> u64 {
-    same_with(text, DETAIL)
+/// Holds `text` to its record. A unit that the compiler refuses gives `E0600`,
+/// which no record has.
+fn evaluates(text: &str) {
+    evaluates_with(text, DETAIL);
 }
 
-fn same_with(text: &str, detail: Detail) -> u64 {
-    let (walked, none) = forcing(false, || record(text, detail).expect("the program checks"));
-    assert_eq!(none, 0, "the walk uses no machine");
-    let (ran, runs) = forcing(true, || record(text, detail).expect("the program checks"));
-    for (walked, ran) in lines(&walked).iter().zip(lines(&ran)) {
-        assert_eq!(*walked, ran, "in\n{text}");
-    }
-    assert_eq!(walked.len(), ran.len());
-    runs
+fn evaluates_with(text: &str, detail: Detail) {
+    compare_with_recorded(text, &record(text, detail).expect("the program checks"));
 }
 
-/// Holds the function `f` of `source` to the walk for each list of arguments,
-/// and fails when the machine does not run it.
+/// Holds the function `f` of `source` to its record for each list of arguments.
 fn runs(source: &str, calls: &[&str]) {
     let calls: String = calls.iter().map(|c| format!("#! call f {c}\n")).collect();
-    let text = format!("#! library\n#! script\n{calls}{source}\n");
-    assert!(same(&text) > 0, "the machine does not run\n{text}");
-}
-
-/// Does what [`runs`] does, and fails when any unit is walked.
-fn compiles(source: &str, calls: &[&str]) {
-    take_refusals();
-    runs(source, calls);
-    assert_eq!(take_refusals(), 0, "a unit is walked in\n{source}");
+    evaluates(&format!("#! library\n#! script\n{calls}{source}\n"));
 }
 
 #[test]
@@ -96,7 +65,7 @@ fn a_failure_after_a_join_gives_back_nothing() {
 }
 
 #[test]
-fn integers_overflow_where_the_walk_says() {
+fn integers_overflow_at_their_bounds() {
     for op in ["+", "-", "*", "/", "%"] {
         runs(
             &format!("fn f(a: Int, b: Int) -> Int = a {op} b"),
@@ -256,15 +225,8 @@ fn registers_past_the_window_hold_every_kind_of_value() {
              fn f(a: Int) -> {result} = {}\n",
             crowded(body)
         );
-        compiled(&text);
+        evaluates(&text);
     }
-}
-
-/// Holds a program to the walk, and fails when a unit is walked.
-fn compiled(text: &str) {
-    take_refusals();
-    assert!(same(text) > 0, "the machine does not run\n{text}");
-    assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
 }
 
 #[test]
@@ -274,7 +236,7 @@ fn a_function_can_have_more_parameters_than_the_window() {
         0 => format!("p{i}: Int = {i}"),
         _ => format!("p{i}: Str = \"#{{{i}}}\""),
     });
-    compiled(&format!(
+    evaluates(&format!(
         "#! library\n#! call f [1]\n#! call g [2]\n\
          type Many = many({declared}) | few\n\
          fn all({declared}) -> Str = \"#{{p0}} #{{p1}} #{{p502}} #{{p503}} #{{p598}} #{{p599}}\"\n\
@@ -289,7 +251,7 @@ fn arguments_can_cross_the_end_of_the_window() {
         let bindings: Vec<String> = (0..locals)
             .map(|i| format!("n{i} = a + {i}, s{i} = \"#{{a}}\""))
             .collect();
-        compiled(&format!(
+        evaluates(&format!(
             "#! library\n#! call f [1]\n\
              fn join(x: Int, s: Str, y: Int, t: Str, z: Int) -> Str = \"#{{x}}#{{s}}#{{y}}#{{t}}#{{z}}\"\n\
              fn f(a: Int) -> Str = let {} in join(a, \"s\", a + 1, \"t\", a + 2) ++ s1\n",
@@ -301,10 +263,10 @@ fn arguments_can_cross_the_end_of_the_window() {
 #[test]
 fn a_unit_can_nest_and_capture_more_than_the_window() {
     let nested = (0..200).fold("a".to_owned(), |inner, _| format!("{{ k = {inner} }}"));
-    compiled(&format!(
+    evaluates(&format!(
         "#! library\n#! call f [1]\nfn f(a: Int) -> Data = {nested}\n"
     ));
-    compiled(&format!(
+    evaluates(&format!(
         "#! library\n#! call f [1]\nfn g(a: Int) -> Fn(Int) -> Int = {}\n\
          fn f(a: Int) -> Int = g(a)(2)\n",
         crowded("if n299 > 2 { fn(x: Int) = x + n299 + len(s298) } else { fn(x: Int) = n2 }")
@@ -337,9 +299,7 @@ fn a_unit_can_name_more_parts_than_sixteen_bits_count() {
         strikes: 0,
         fields: 0,
     };
-    take_refusals();
-    let (phases, units) = forcing(true, || record(&text, detail).expect("the program checks"));
-    assert_eq!((units > 0, take_refusals()), (true, 0));
+    let phases = record(&text, detail).expect("the program checks");
     assert!(phases.iter().all(|phase| phase.outcome.starts_with("ok")));
 }
 
@@ -350,12 +310,12 @@ fn a_literal_in_a_statement_runs_code_only_for_its_parts() {
             "struct Point {{ x: Int, name: Str = \"p\" }}\nstruct Root {{ out: Int = 0, any: Data = none }}\n\
              let base = 2\nlet data = {value}\nout = len(data)\nany = {{ list = [1, base * 7], n = -base }}\n"
         );
-        compiled(&text);
+        evaluates(&text);
         let whole = Detail {
             strikes: 0,
             fields: 0,
         };
-        forcing(true, || record(&text, whole).expect("the program checks")).1
+        counting_runs(|| record(&text, whole).expect("the program checks")).1
     };
     let one = units("[Point { x = 1 }]");
     assert_eq!(units("[Point { x = 1 }, { x = 2, name = \"q\" }]"), one);
@@ -365,7 +325,7 @@ fn a_literal_in_a_statement_runs_code_only_for_its_parts() {
 
 #[test]
 fn a_pattern_can_bind_its_names_in_any_order() {
-    compiled(
+    evaluates(
         "#! library\n#! call f [2]\n#! call f [-2]\n\
          type E = both(left: Option<E2>, x: Int, y: Int) | one(y: Int, e: E2)\n\
          type E2 = pair(a: Int, b: Int)\n\
@@ -377,7 +337,7 @@ fn a_pattern_can_bind_its_names_in_any_order() {
 
 #[test]
 fn alternatives_can_bind_their_names_in_any_order() {
-    compiled(
+    evaluates(
         "#! library\n#! call f [2]\n#! call f [-2]\ntype E = left(x: Int, y: Int) | right(y: Int, x: Int)\n\
          fn f(a: Int) -> Int = let e: E = if a > 0 { left(a, 7) } else { right(9, a) } in \
          match e { left(x = p, y = q) | right(y = q, x = p) if p < q => p * 10 + q, _ => 0 }\n",
@@ -386,7 +346,7 @@ fn alternatives_can_bind_their_names_in_any_order() {
 
 #[test]
 fn a_field_can_be_named_by_a_string() {
-    compiled(
+    evaluates(
         "#! library\n#! call f [1]\nstruct P { x: Int, long: Str }\n\
          fn f(a: Int) -> Str = let p: P = { \"x\" = a + 1, \"long\" = \"l\" } in \
          \"#{(p with { \"x\" = p.x * 2 }).x}#{P { \"l\\u{6f}ng\" = \"m\", x = 1 }.long}\"\n",
@@ -395,7 +355,7 @@ fn a_field_can_be_named_by_a_string() {
 
 #[test]
 fn a_register_is_free_again_after_the_local_that_had_it() {
-    compiled(
+    evaluates(
         "#! library\n#! call f [2]\nfn f(a: Int) -> Int =\n  \
          (let s = \"#{a}\", t = s ++ s, u = t ++ s, v = u ++ s, w = v ++ s in len(w)) \
          + len(let t: Set<Int> = [for i in [a, 1, a] -> i] in t) \
@@ -405,7 +365,7 @@ fn a_register_is_free_again_after_the_local_that_had_it() {
 
 #[test]
 fn a_loop_over_a_range_can_read_positions() {
-    compiled(
+    evaluates(
         "#! library\n#! call f [2]\n#! call f [9]\nfn f(a: Int) -> List<Int> =\n  \
          [for i, x in range(a, 6) if x != 4 -> i * 10 + x] ++ values({ for i, x in range(a, 5) -> \"#{i}\" = x })\n",
     );
@@ -413,7 +373,7 @@ fn a_loop_over_a_range_can_read_positions() {
 
 #[test]
 fn computed_keys_and_collections_run_in_loops() {
-    compiled(
+    evaluates(
         "struct Item { size: Int = 1, check self.size < 100 : \"size #{self.size * 2} is too large\" }\n\
          struct Root { items: Map<Str, Item> = {} block item, sums: Map<Str, Int> = {} }\n\
          let base = 2\nitem \"first#{base * 3}\" { size = 4 }\n\
@@ -426,7 +386,7 @@ fn computed_keys_and_collections_run_in_loops() {
 
 #[test]
 fn a_late_binding_is_evaluated_for_each_read() {
-    same(
+    evaluates(
         "struct Root { a: Int = 1, b: Int = 0, c: Int = 0 }\n\
          let n = 3\nb = let k = self.a + 1 in k * 2\n\
          for i in [1, 2] {\n  let double = i * 2\n  if double > 2 && i < 3 {\n    c = double + 1\n  }\n}\n",
@@ -492,20 +452,20 @@ fn defaults_run_for_each_call() {
 }
 
 #[test]
-fn top_level_bindings_are_read_where_the_walk_reads_them() {
+fn top_level_bindings_are_read_in_order() {
     runs(
         "let base = 40 + 2\nlet rate = 0.5\nlet on: Bool = base > 7\n\
          fn f(a: Int) -> Int = if on && rate < 1.0 { base / a + base } else { 0 }",
         &["[0]", "[5]"],
     );
-    same(
+    evaluates(
         "struct Root { a: Int = 1, b: Int = 0 }\nlet n = self.a + 1\nfn f(x: Int) -> Int = x * 3\n\
          a = 4\nb = f(n) + n\n",
     );
 }
 
 #[test]
-fn a_function_that_the_machine_cannot_run_is_walked_from_it() {
+fn a_function_can_fail_inside_the_text_of_another() {
     runs(
         "fn size(n: Int) -> Int = len(\"n#{10 / n}\") + g(n)\nfn g(n: Int) -> Int = 6 / (n - 2)\n\
          fn f(a: Int) -> Int = 1 + size(a) * 2",
@@ -522,7 +482,7 @@ fn a_call_of_an_unchecked_function_stops_before_its_arguments() {
                 fn low(x: Int) -> Int = secret(1 / x, System { n = 1 })\n\
                 fn f(a: Int) -> Int = 1 + low(a - 1)\n\
                 system.n = 2\nn = f(1)\n";
-    assert!(same(text) > 0);
+    evaluates(text);
 }
 
 #[test]
@@ -553,7 +513,7 @@ fn loops_run_their_callback_for_each_number() {
 }
 
 #[test]
-fn a_loop_inside_a_walked_expression_runs_on_the_machine() {
+fn a_loop_can_be_an_operand() {
     let source = |body: &str| format!("fn f(a: Int, t: Str) -> Int = len(t) * {body}");
     let calls = &["[3, \"xy\"]", "[-1, \"\"]"];
     runs(
@@ -626,7 +586,7 @@ const STRUCTS: &str = "struct Pair { a: Int, b: Int = 7 }\n\
     struct Box<T> { item: T, more: Option<T> }\n";
 
 #[test]
-fn structs_are_built_as_the_walk_builds_them() {
+fn structs_are_built_with_defaults_and_checks() {
     for body in [
         "Pair { a = a, b = 6 / a }.b",
         "Pair { b = 6 / a, a = a }.a",
@@ -640,12 +600,7 @@ fn structs_are_built_as_the_walk_builds_them() {
         "let x: Box<Int> = Box { item = a, more = 6 / a } in (x with { item = 1 }).item + (x.more ?? a)",
         "if (Pair { a = a }) == (Pair { a = 1, b = 7 }) { 1 } else { 0 }",
     ] {
-        // A default or a check that reads `self` is walked.
-        let holds = match body.contains("Low") || body.contains("Span") {
-            true => runs,
-            false => compiles,
-        };
-        holds(
+        runs(
             &format!("{STRUCTS}fn f(a: Int) -> Int = 1 + ({body})"),
             &["[0]", "[1]", "[2]", "[7]"],
         );
@@ -660,7 +615,7 @@ fn a_number_is_a_value_of_an_option() {
         "if a > 1 { (a) } else { (let x = a in x) }",
         "let x: Option<Int> = (a), y: Option<Int> = -a in if x == y { none } else { (x ?? 0) }",
     ] {
-        compiles(
+        runs(
             &format!("fn f(q: List<Int>, a: Int, t: Str) -> Option<Int> = ({body})"),
             &["[[1, 2], 0, \"a\"]", "[[], 3, \"\"]"],
         );
@@ -669,7 +624,7 @@ fn a_number_is_a_value_of_an_option() {
 
 #[test]
 fn a_struct_counts_the_depth_of_what_it_holds() {
-    compiles(
+    runs(
         "struct Hold { data: Data, more: Int }
 fn f(a: Int) -> Hold = let d: Data = {} in Hold { data = fold(range(0, a), d, fn(d: Data, i: Int) -> Data = { k = d }), more = a }",
         &["[3]", "[20]", "[70]"],
@@ -689,12 +644,7 @@ fn structs_go_through_calls_and_loops() {
         "count(Low { note = a }) ?? -1",
         "sum(3, Pair { a = a })",
     ] {
-        // A default or a check that reads `self` is walked.
-        let holds = match body.contains("Low") || body.contains("Span") {
-            true => runs,
-            false => compiles,
-        };
-        holds(
+        runs(
             &format!(
                 "{STRUCTS}fn swap(p: Pair) -> Pair = Pair {{ a = p.b, b = p.a }}\n\
                  fn turn(p: Pair, i: Int) -> Pair = let q = swap(p) in q with {{ b = q.b + i }}\n\
@@ -725,7 +675,7 @@ fn options_are_compared_and_replaced() {
         "p(b)?.b == 7",
         "!(p(a) == p(b)) && (p(b)?.a ?? 0) != a",
     ] {
-        compiles(
+        runs(
             &format!(
                 "{STRUCTS}fn p(x: Option<Int>) -> Option<Pair> = \
                  if x == none {{ none }} else {{ Pair {{ a = x ?? 0 }} }}\n\
@@ -737,10 +687,9 @@ fn options_are_compared_and_replaced() {
 }
 
 /// Holds `body`, an expression of an integer `a`, a list of integers `l`, a
-/// list of strings `t` and a map `m`, to the walk, and fails when a part of it
-/// is walked.
+/// list of strings `t` and a map `m`, to its record.
 fn collects(ret: &str, body: &str) {
-    compiles(
+    runs(
         &format!(
             "{STRUCTS}{LISTS}fn f(a: Int, l: List<Int>, t: List<Str>, m: Map<Str, Int>) -> {ret} = {body}"
         ),
@@ -759,7 +708,7 @@ fn sizes(rows: List<List<Int>>) -> List<Int> = map(rows, fn(row: List<Int>) = le
 ";
 
 #[test]
-fn lists_are_built_as_the_walk_builds_them() {
+fn lists_are_built_in_order() {
     for body in [
         "[a, 6 / a, a + 1]",
         "[]",
@@ -798,7 +747,7 @@ fn lists_are_built_as_the_walk_builds_them() {
 }
 
 #[test]
-fn other_collections_are_built_as_the_walk_builds_them() {
+fn sets_and_nested_collections_are_built_in_order() {
     for (ret, body) in [
         ("Set<Int>", "[a, 1, 1, 6 / a]"),
         ("Set<Int>", "[for n in l -> n % 2]"),
@@ -855,7 +804,7 @@ fn strings_are_written_piece_by_piece() {
 }
 
 #[test]
-fn maps_are_built_as_the_walk_builds_them() {
+fn maps_are_built_in_order() {
     for body in [
         "{}",
         "{ b = a, a = 6 / a, \"long key\" = 1 }",
@@ -874,7 +823,7 @@ fn maps_are_built_as_the_walk_builds_them() {
         collects("Map<Str, Int>", &body);
     }
     let modes = "type Mode = on | off | auto\n";
-    compiles(
+    runs(
         &format!("{modes}fn f(a: Int) -> Map<Mode, Int> = {{ off = a, on = 6 / a }}"),
         &["[0]", "[1]"],
     );
@@ -888,18 +837,18 @@ fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
 fn need(n: Int) -> Result<Int, Str> = if n > 1 { ok(n) } else { err(\"no #{n}\") }
 ";
 
-/// Holds `body`, an expression of an integer `a` and a list `l`, to the walk,
-/// and fails when a part of it is walked.
+/// Holds `body`, an expression of an integer `a` and a list `l`, to its
+/// record.
 fn chooses(ret: &str, body: &str) {
     let calls = [0, 1, 2, 3, 5, 6].map(|a| format!("[{a}, [4, {a}, 6]]"));
-    compiles(
+    runs(
         &format!("{SUMS}fn f(a: Int, l: List<Int>) -> {ret} = {body}\n"),
         &calls.each_ref().map(String::as_str),
     );
 }
 
 #[test]
-fn a_match_takes_the_arm_that_the_walk_takes() {
+fn a_match_takes_the_first_arm_that_fits() {
     for body in [
         "match a { 0 => 10, 1 | 2 => 20 / (a - 1), -7 => 1, 40000 => 2, n => n * 2 }",
         "match a > 1 { true => 1, false => 2 }",
@@ -920,7 +869,7 @@ fn a_match_takes_the_arm_that_the_walk_takes() {
 }
 
 #[test]
-fn variants_are_built_as_the_walk_builds_them() {
+fn variants_are_built_with_defaults_and_refinements() {
     for (ret, body) in [
         ("Shape", "Shape.line(size = a * 12)"),
         ("Shape", "line(6 / a, tag = \"x\")"),
@@ -992,7 +941,7 @@ fn a_try_returns_from_the_function_or_callback_around_it() {
 
 #[test]
 fn an_error_after_a_caught_one_keeps_the_steps_and_the_calls() {
-    compiles(
+    runs(
         &format!(
             "{SUMS}fn add(n: Int) -> Result<Int, Str> = ok(100 / ((try need(n)) - 3))
 fn each(l: List<Int>) -> Int = fold(l, 0, fn(s: Int, n: Int) = s + (match add(n) {{ ok(value) => value, err(error) => len(error) }}))
@@ -1022,7 +971,7 @@ fn an_early_result_is_checked_like_any_other() {
 }
 
 #[test]
-fn function_values_are_made_and_called_as_the_walk_does() {
+fn function_values_capture_and_are_refined() {
     let types = "\
 fn make(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 12 / (x - n)
 fn still(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 5
@@ -1047,7 +996,7 @@ fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
         "fold(l, 0, fn(s: Int, n: Int) = let f = fn(x: Int) = x + s + n in f(1))",
         "len([for n in l if (fn(x: Int) = x > a)(n) -> fn(x: Int) = x + n])",
     ] {
-        compiles(
+        runs(
             &format!("{types}fn f(a: Int, l: List<Int>) -> Int = {body}"),
             &[
                 "[0, [3, 1]]",
@@ -1060,7 +1009,7 @@ fn half(n: Int) -> Option<Int> = if n % 2 == 0 { n / 2 } else { none }
 }
 
 #[test]
-fn host_functions_are_called_as_the_walk_calls_them() {
+fn host_functions_are_charged_and_can_fail() {
     for body in [
         "app.add(a, 6 / (a - 1)) + app.priced(a)",
         "app.add(app.priced(a), app.add(a, app.now()))",
@@ -1078,28 +1027,11 @@ fn host_functions_are_called_as_the_walk_calls_them() {
         let text = format!(
             "#! host\n#! library\n#! script\n#! call f [0, [1]]\n#! call f [1, [3, 2]]\n#! call f [2, [2, 5, 0, 4]]\nimport \"host/app\" as app\nfn f(a: Int, l: List<Int>) -> Int = {body}\n"
         );
-        take_refusals();
-        assert!(same(&text) > 0, "the machine does not run\n{text}");
-        assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
+        evaluates(&text);
     }
 }
 
-/// Holds a program with a root to the walk, and fails when a unit is walked.
-fn evaluates(text: &str) {
-    evaluates_with(text, DETAIL);
-}
-
-fn evaluates_with(text: &str, detail: Detail) {
-    take_refusals();
-    assert!(
-        same_with(text, detail) > 0,
-        "the machine does not run\n{text}"
-    );
-    assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
-}
-
-/// Validates `body` with unknown values, and fails when a part of it is
-/// walked. It runs once with all of its registers in the window, and once with
+/// Validates `body` with unknown values. It runs once with all of its registers in the window, and once with
 /// all of them past it.
 fn validates(result: &str, body: &str) {
     let filling: Vec<String> = (0..260)
@@ -1115,8 +1047,8 @@ fn validates(result: &str, body: &str) {
     }
 }
 
-/// Validates the function `f` with unknown arguments, and fails when a part of
-/// it is walked. Whether the result is known decides if the last binding fails.
+/// Validates the function `f` with unknown arguments. Whether the result is
+/// known decides if the last binding fails.
 fn given_unknowns((result, detail): (&str, Detail), body: &str) {
     let text = format!(
         "#! host\n#! library\nimport \"host/app\" as app\n{UNKNOWNS}\
@@ -1643,16 +1575,15 @@ fn g(n: Int, by: Option<Int>, to: Option<Word>) -> Int = n / (by ?? (n - 1)) + l
         "match Shape.line(a) { line(name = none, n = n) => n, _ => 7 }",
         "fold(l, a, fn(s: Int, n: Int) = s + g(n))",
     ] {
-        compiles(
+        runs(
             &format!("{types}fn f(a: Int, l: List<Int>) -> Int = {body}"),
             &["[0, [3, 4]]", "[1, []]", "[2, [3, 1]]", "[5, [2, 7]]"],
         );
     }
 }
 
-/// Returns the help of the limit that stops `f` for a list of 60 numbers,
-/// from the walk and from the machine.
-fn help_of(body: &str, steps: u64) -> [Option<String>; 2] {
+/// Returns the help of the limit that stops `f` for a list of 60 numbers.
+fn help_of(body: &str, steps: u64) -> Option<String> {
     let text = format!("fn f(l: List<Int>) -> List<Int> = {body}\n");
     let loader = crate::MemoryLoader::new().with_file("app/lib.stav", text);
     let roots = vec![crate::ImportRoot::new("app")];
@@ -1662,58 +1593,47 @@ fn help_of(body: &str, steps: u64) -> [Option<String>; 2] {
     let program = checked.prepare(&limits).expect("nothing runs");
     let function = program.function::<(Vec<i64>,), Vec<i64>>("f");
     let function = function.expect("the function exists");
-    [false, true].map(|machine| {
-        let mut opts = crate::CallOptions::default();
-        opts.limits.steps = steps;
-        let list: Vec<i64> = (0..60).collect();
-        let (result, _) = forcing(machine, || function.call(&opts, (list,)));
-        let errors = result.expect_err("a limit strikes");
-        let first = errors.iter().next().expect("an error");
-        assert_eq!(first.diagnostic.code, "E0611");
-        first.diagnostic.help.clone()
-    })
+    let mut opts = crate::CallOptions::default();
+    opts.limits.steps = steps;
+    let list: Vec<i64> = (0..60).collect();
+    let errors = function.call(&opts, (list,));
+    let errors = errors.expect_err("a limit strikes");
+    let first = errors.iter().next().expect("an error");
+    assert_eq!(first.diagnostic.code, "E0611");
+    first.diagnostic.help.clone()
 }
 
 #[test]
 fn a_limit_at_a_growing_accumulator_names_the_linear_ways() {
     let linear = "build the list in linear time with a comprehension, `map` or a `for` statement, or raise the step limit";
-    let usual = "make the computation smaller, or raise the step limit";
-    for (body, help) in [
-        (
-            "fold(l, [], fn(acc: List<Int>, n: Int) = acc ++ [n])",
-            linear,
-        ),
+    for (body, count) in [
+        ("fold(l, [], fn(acc: List<Int>, n: Int) = acc ++ [n])", 112),
         (
             "fold(l, [], fn(acc: List<Int>, n: Int) = (if n > 9 { acc ++ l } else { let m = n in acc }))",
-            linear,
+            120,
         ),
         (
             "fold(l, [], fn(acc: List<Int>, n: Int) = match n { 0 => acc, m => let k = m in (acc ++ l) })",
-            linear,
+            120,
         ),
         // The list is no accumulator, or the result is used by more code.
-        ("fold(l, [], fn(acc: List<Int>, n: Int) = l ++ acc)", usual),
+        ("fold(l, [], fn(acc: List<Int>, n: Int) = l ++ acc)", 0),
         (
             "fold(l, l, fn(acc: List<Int>, n: Int) = filter(acc ++ l, fn(m: Int) = m < 50))",
-            usual,
+            0,
         ),
         (
             "fold(l, [], fn(acc: List<Int>, n: Int) = let acc = l in acc ++ l)",
-            usual,
+            0,
         ),
         (
             "fold(l, [], fn(acc: List<Int>, n: Int) = fold(l, l, fn(b: List<Int>, m: Int) = acc ++ l))",
-            usual,
+            0,
         ),
     ] {
         // The limit strikes at the operator, at an operand or in the loop.
-        let mut seen = false;
-        for steps in 1_400..1_520 {
-            let [walked, ran] = help_of(body, steps);
-            assert_eq!(walked, ran, "{body} under {steps}");
-            seen |= walked.as_deref() == Some(linear);
-        }
-        assert_eq!(seen, help == linear, "{body}");
+        let helps = (1_400..1_520).filter(|&steps| help_of(body, steps).as_deref() == Some(linear));
+        assert_eq!(helps.count(), count, "{body}");
     }
 }
 
@@ -1741,8 +1661,9 @@ fn a_part_is_the_same_when_everything_around_it_is_equal() {
     for (body, xs) in cases {
         let text = format!("{PARTS}{body}\n");
         evaluates(&text);
-        let (phases, _) = forcing(true, || record(&text, DETAIL).expect("the program checks"));
-        let shown = lines(&phases);
+        let phases = record(&text, DETAIL).expect("the program checks");
+        let parts = phases.iter().flat_map(|phase| &phase.parts);
+        let shown: Vec<&str> = parts.map(|(_, text)| text.as_str()).collect();
         let found = |index: usize| {
             let line = format!("xs.{index} = ");
             shown.iter().find_map(|l| l.split_once(&line).map(|l| l.1))
@@ -1833,7 +1754,7 @@ let fixed = \"k\"
         "len({for k, v in m -> \"#{k}!\" = a / (v - 1)})",
         "len({for i in [a] -> fixed = i}) + len({for i in [a, 2] -> fixed = i})",
     ] {
-        compiles(
+        runs(
             &format!("{types}fn f(a: Int, m: Map<Str, Int>) -> Int = {body}"),
             &[
                 "[0, {}]",
@@ -1848,84 +1769,5 @@ let fixed = \"k\"
         "type Side = left | right\nstruct Root { a: Str = \"x\", m: Map<Side, Int> = {}, n: Map<Str, Int> = {} }\nlet k = \"#{self.a}y\"\nm = {for i in [3] -> left = i}\nn = {for i in [4] -> k = i}\n",
     ] {
         evaluates(body);
-    }
-}
-
-/// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
-/// condition.
-fn number(depth: u32) -> BoxedStrategy<String> {
-    let leaf = prop_oneof![
-        Just("a".to_owned()),
-        Just("b".to_owned()),
-        (-3i64..40).prop_map(|k| if k < 0 {
-            format!("(-{})", -k)
-        } else {
-            k.to_string()
-        }),
-        Just("9223372036854775807".to_owned()),
-    ];
-    if depth == 0 {
-        return leaf.boxed();
-    }
-    let inner = || number(depth - 1);
-    prop_oneof![
-        1 => leaf,
-        4 => (inner(), prop::sample::select(vec!["+", "-", "*", "/", "%"]), inner())
-            .prop_map(|(a, op, b)| format!("({a} {op} {b})")),
-        1 => inner().prop_map(|a| format!("(-{a})")),
-        2 => (truth(depth - 1), inner(), inner())
-            .prop_map(|(c, a, b)| format!("(if {c} {{ {a} }} else {{ {b} }})")),
-        2 => (inner(), inner()).prop_map(|(x, y)| format!("(let a = {x}, b = a + 1 in {y})")),
-        2 => (inner(), inner()).prop_map(|(a, b)| format!("g({a}, {b})")),
-        1 => (inner(), inner()).prop_map(|(x, y)| {
-            format!("fold(range(0, ({x}) % 5), {y}, fn(a: Int, b: Int) = {y})")
-        }),
-    ]
-    .boxed()
-}
-
-fn truth(depth: u32) -> BoxedStrategy<String> {
-    let leaf = prop_oneof![
-        Just("c".to_owned()),
-        Just("true".to_owned()),
-        Just("false".to_owned())
-    ];
-    if depth == 0 {
-        return leaf.boxed();
-    }
-    let inner = || truth(depth - 1);
-    prop_oneof![
-        1 => leaf,
-        4 => (
-            number(depth - 1),
-            prop::sample::select(vec!["==", "!=", "<", "<=", ">", ">="]),
-            number(depth - 1),
-        )
-            .prop_map(|(a, op, b)| format!("({a} {op} {b})")),
-        3 => (inner(), prop::sample::select(vec!["&&", "||", "==", "!="]), inner())
-            .prop_map(|(a, op, b)| format!("({a} {op} {b})")),
-        1 => inner().prop_map(|a| format!("!{a}")),
-        1 => (inner(), inner(), inner())
-            .prop_map(|(c, a, b)| format!("(if {c} {{ {a} }} else {{ {b} }})")),
-    ]
-    .boxed()
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
-
-    #[test]
-    fn generated_expressions_run_as_they_are_walked(
-        number in number(4),
-        truth in truth(3),
-        a in prop_oneof![-5i64..5, any::<i64>()],
-        b in -5i64..5,
-        c: bool,
-    ) {
-        let args = [format!("[{a}, {b}, {c}]")];
-        let args = args.each_ref().map(String::as_str);
-        let g = "fn g(a: Int, b: Int where ..40) -> Int where -90.. = if a > b { a - b } else { b / a }\n";
-        runs(&format!("{g}fn f(a: Int, b: Int, c: Bool) -> Int = {number}"), &args);
-        runs(&format!("{g}fn f(a: Int, b: Int, c: Bool) -> Bool = {truth}"), &args);
     }
 }
