@@ -431,7 +431,7 @@ pub(super) struct Info {
     /// The block that the instruction runs in, or [`NO_BLOCK`] after a join,
     /// where every entry before it is counted.
     pub(super) block: u32,
-    /// How many entries of the block the walk counts before it does what the
+    /// How many entries of the block count before the evaluation does what the
     /// instruction does.
     pub(super) before: u16,
     /// The nesting of the expression inside the frame.
@@ -564,7 +564,7 @@ impl Slice {
     }
 }
 
-/// Work that charges or builds, which the functions of the walk do.
+/// Work that charges or builds, which [`Eval::work`](super::super::Eval::work) does.
 #[derive(Debug, Clone)]
 pub(super) struct Site {
     pub(super) work: Work,
@@ -871,10 +871,9 @@ impl Cell {
 
     /// Publishes a copy of the code of the unit, which takes no more storage
     /// than it needs, and returns the one that stays.
-    pub(super) fn publish(&self, code: &Code) -> Option<&Code> {
-        // An error means that another thread was first with the same code.
-        let _ = self.code.set(Box::new(code.clone()));
-        self.find()
+    /// Another thread may be first with the same code.
+    pub(super) fn publish(&self, code: &Code) -> &Code {
+        self.code.get_or_init(|| Box::new(code.clone()))
     }
 }
 

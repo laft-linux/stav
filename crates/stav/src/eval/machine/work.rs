@@ -1,5 +1,4 @@
-//! The work of [`Op::Run`](super::code::Op::Run), which the functions of the
-//! walk do, so that both charge the same.
+//! The work of [`Op::Run`](super::code::Op::Run), which charges or builds.
 
 use std::rc::Rc;
 

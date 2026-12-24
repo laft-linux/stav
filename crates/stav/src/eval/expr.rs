@@ -1,20 +1,25 @@
-//! Evaluating expressions.
+//! The values of expressions that need no code, and the operations on values
+//! that expressions have in common.
+//!
+//! One literal or name has its value at once, and a literal that a statement
+//! outside a loop writes is built here from its parts. Everything else runs on
+//! the [`machine`](super::machine).
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
-use super::body::{Parts, Written, elements};
+use super::body::{Parts, Written};
 use super::builtins::length;
-use super::env::{Env, Slot, bind, lookup};
+use super::env::{Env, Slot, lookup};
 use super::machine::divide;
 use super::merge::{Frame, Seg};
-use super::val::{FnVal, Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantVal};
-use super::{Eval, R, Stop, grow};
-use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, StrPart, UnaryOp};
+use super::val::{Key as MapKey, PathVal, RefVal, SymbolVal, Val, VariantVal};
+use super::{Eval, R, grow};
+use crate::ast::{self, BinaryOp, Expr, LiteralKind, StrPart};
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
-use crate::check::model::{Callee, Fact, LetFact, LocalId, Meaning, Read, SelfRead, UnitId};
+use crate::check::model::{Callee, Fact, LocalId, Meaning, Read, SelfRead, UnitId};
 use crate::check::suggest::did_you_mean;
 use crate::check::types::{StructId, SumId, SymbolId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
@@ -34,15 +39,6 @@ pub(crate) struct Cx<'f> {
 }
 
 impl<'f> Cx<'f> {
-    pub(crate) fn with_env(&self, env: Env) -> Cx<'f> {
-        Cx {
-            unit: self.unit,
-            file: self.file,
-            env,
-            frames: self.frames,
-        }
-    }
-
     pub(crate) fn at(&self, span: Span) -> SourceSpan {
         SourceSpan {
             file: self.file,
@@ -52,34 +48,18 @@ impl<'f> Cx<'f> {
 }
 
 impl<'c> Eval<'c> {
-    /// Evaluates an expression.
-    pub(crate) fn expr(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
+    /// Evaluates without the machine an expression that is one literal or name,
+    /// or a literal of values, whose parts are units.
+    pub(super) fn direct(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         let at = cx.at(e.syntax().span());
         self.step(at)?;
         self.enter(at)?;
-        let result = grow(|| self.expr_inner(cx, e, at));
+        let result = grow(|| self.direct_inner(cx, e, at));
         self.leave();
         result
     }
 
-    /// Returns the value of an expression that reads an opaque field, which
-    /// a validation leaves unknown. The expression is a definition of its
-    /// own and never lies inside a function, so no `try` in it can return.
-    ///
-    /// # Errors
-    ///
-    /// Stops with `E0619` in an evaluation.
-    pub(super) fn unchecked(&self, read: &Read) -> R<Val> {
-        match self.validation {
-            Some(_) => Ok(Val::Unknown),
-            None => Err(self.entered(read)),
-        }
-    }
-
-    /// Dispatches on the kind of expression. Every arm calls a function of
-    /// its own, so that this frame stays small, because evaluation recurses
-    /// through it once per nested expression.
-    fn expr_inner(&mut self, cx: &Cx<'_>, e: Expr<'c>, at: SourceSpan) -> R<Val> {
+    fn direct_inner(&mut self, cx: &Cx<'_>, e: Expr<'c>, at: SourceSpan) -> R<Val> {
         let (ty, meaning) = match self.fact(cx.unit, e.syntax().index()) {
             Fact::Expr(f) => (f.ty, &f.meaning),
             Fact::Unchecked(read) => return self.unchecked(read),
@@ -93,105 +73,30 @@ impl<'c> Eval<'c> {
                 None => Err(self.bug(cx.file, at.span, "a name has no token")),
             },
             Expr::Symbol(symbol) => self.symbol_word(cx, symbol, meaning, at),
-            Expr::SelfExpr(_) => Err(self.bug(cx.file, at.span, "`self` stands alone")),
             Expr::List(list) => self.list(cx, list, ty, at),
-            Expr::ListComp(comp) => self.list_comp(cx, comp, ty, meaning, at),
             Expr::Map(map) => match meaning {
                 Meaning::Struct(s) => self.struct_value(cx, *s, map.entries().collect(), at, None),
                 _ => self.map_literal(cx, map, ty, at, None),
             },
-            Expr::MapComp(comp) => self.map_comp(cx, comp, ty, meaning, at),
             Expr::StructLit(lit) => match meaning {
                 Meaning::Struct(s) => self.struct_value(cx, *s, lit.entries().collect(), at, None),
                 _ => Err(self.bug(cx.file, at.span, "a struct literal has no struct")),
             },
-            Expr::With(with) => match meaning {
-                Meaning::Struct(s) => self.with_value(cx, *s, with, at),
-                _ => Err(self.bug(cx.file, at.span, "a record update has no struct type")),
-            },
-            Expr::Paren(paren) => match paren.expr() {
-                Some(inner) => self.expr(cx, inner),
-                None => Err(self.bug(cx.file, at.span, "parentheses are empty")),
-            },
-            Expr::Call(call) => match meaning {
-                Meaning::Call(fact) => match self.loop_unit(cx, e, fact) {
-                    Some(result) => result,
-                    None => self.call(cx, call, fact, at, None),
-                },
-                Meaning::Path { .. } => self.path_value(meaning, at),
-                _ => Err(self.bug(cx.file, at.span, "a call has no callee")),
-            },
-            Expr::Field(field) => self.field(cx, field, meaning, at),
-            Expr::Index(index) => self.index(cx, index, at),
-            Expr::Binary(binary) => self.binary(cx, binary, at),
-            Expr::Unary(unary) => self.unary(cx, unary, at),
-            Expr::If(branch) => self.if_expr(cx, branch, at),
-            Expr::Match(m) => self.match_expr(cx, m, at),
-            Expr::Let(l) => self.let_expr(cx, l, at),
-            Expr::Lambda(lambda) => Ok(Val::Fn(Rc::new(FnVal::Lambda {
-                unit: cx.unit,
-                node: lambda.syntax().index(),
-                env: cx.env.clone(),
-            }))),
-            Expr::Part(part) => self.part(cx, part),
-            Expr::Try(t) => self.try_value(cx, t, meaning, at),
+            _ => Err(self.bug(cx.file, at.span, "an expression needs code")),
         }
     }
 
-    /// Evaluates `try e`: the value inside an `ok` or a present `Option`,
-    /// or an early return of the `err` or `none`.
-    fn try_value(
-        &mut self,
-        cx: &Cx<'_>,
-        t: ast::TryExpr<'c>,
-        meaning: &Meaning,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let Meaning::Try { ret, result } = meaning else {
-            return Err(self.bug(cx.file, at.span, "a `try` has no facts"));
-        };
-        let Some(operand) = t.operand() else {
-            return Err(self.bug(cx.file, at.span, "`try` has no operand"));
-        };
-        let value = self.expr(cx, operand)?;
-        if matches!(value, Val::Unknown) {
-            return Err(Stop::Return(Val::Unknown));
-        }
-        if !result {
-            return match value {
-                Val::None => Err(Stop::Return(Val::None)),
-                value => Ok(value),
-            };
-        }
-        match value {
-            Val::None => Err(Stop::Return(Val::None)),
-            Val::Variant(v) => {
-                if v.decl != self.c.types.result_sum {
-                    return Err(self.bug(
-                        cx.file,
-                        at.span,
-                        "a `try` operand is not the built-in `Result`",
-                    ));
-                }
-                let error_index = self
-                    .c
-                    .types
-                    .sum(v.sum)
-                    .variant("err")
-                    .map(|(index, _)| index)
-                    .unwrap_or(1);
-                if v.index as usize == error_index {
-                    let value = self.rethrown(&v, *ret, at)?;
-                    Err(Stop::Return(value))
-                } else {
-                    Ok(v.fields.first().cloned().unwrap_or(Val::None))
-                }
-            }
-            _ => Err(self.bug(
-                cx.file,
-                at.span,
-                "a `try` operand is not an `Option` or a `Result`",
-            )),
+    /// Returns the value of an expression that reads an opaque field, which
+    /// a validation leaves unknown. The expression is a definition of its
+    /// own and never lies inside a function, so no `try` in it can return.
+    ///
+    /// # Errors
+    ///
+    /// Stops with `E0619` in an evaluation.
+    pub(super) fn unchecked(&self, read: &Read) -> R<Val> {
+        match self.validation {
+            Some(_) => Ok(Val::Unknown),
+            None => Err(self.entered(read)),
         }
     }
 
@@ -257,7 +162,7 @@ impl<'c> Eval<'c> {
         self.sequence(items, ty, at)
     }
 
-    /// Evaluates an expression like [`Eval::expr`], and also returns
+    /// Evaluates the value of a statement, and also returns
     /// where the parts of its value were written when it is a literal: a
     /// list, struct or map literal, or a call of a variant with payload.
     /// `Data` literals record nothing, because `Data` values merge by
@@ -329,8 +234,8 @@ impl<'c> Eval<'c> {
                 self.struct_value(cx, *s, lit.entries().collect(), at, Some(&mut entries))?
             }
             (Expr::Map(map), _) => self.map_literal(cx, map, ty, at, Some(&mut entries))?,
-            (Expr::Call(call), Meaning::Call(fact)) => {
-                let value = self.call(cx, call, fact, at, Some(&mut entries))?;
+            (Expr::Call(_), Meaning::Call(fact)) => {
+                let value = self.variant_call(cx, fact, at, &mut entries)?;
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
                 let call = Written {
                     span: at.span,
@@ -352,87 +257,6 @@ impl<'c> Eval<'c> {
         } else {
             self.new_list(items, at)
         }
-    }
-
-    fn list_comp(
-        &mut self,
-        cx: &Cx<'_>,
-        comp: ast::ListComp<'c>,
-        ty: TypeId,
-        meaning: &Meaning,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let Meaning::Binds(binds) = meaning else {
-            return Err(self.bug(cx.file, at.span, "a comprehension has no bindings"));
-        };
-        let Some(source) = comp.source() else {
-            return self.new_list(Vec::new(), at);
-        };
-        let source = self.expr(cx, source)?;
-        if matches!(source, Val::Unknown) {
-            return self.left_out(cx.unit, [comp.syntax()]);
-        }
-        let mut items = Vec::new();
-        for element in elements(&source, binds.len() == 2) {
-            let inner = cx.with_env(bind_element(&cx.env, binds, element));
-            if let Some(guard) = comp.guard() {
-                match self.truth(&inner, guard)? {
-                    Some(true) => {}
-                    Some(false) => continue,
-                    None => return self.left_out(cx.unit, [comp.syntax()]),
-                }
-            }
-            if let Some(value) = comp.value() {
-                items.push(self.expr(&inner, value)?);
-            }
-        }
-        self.sequence(items, ty, at)
-    }
-
-    fn if_expr(&mut self, cx: &Cx<'_>, branch: ast::IfExpr<'c>, at: SourceSpan) -> R<Val> {
-        let Some(condition) = branch.condition() else {
-            return Err(self.bug(cx.file, at.span, "an `if` has no condition"));
-        };
-        let taken = match self.truth(cx, condition)? {
-            Some(true) => branch.then_branch(),
-            Some(false) => branch.else_branch(),
-            None => {
-                let branches = [branch.then_branch(), branch.else_branch()];
-                return self.left_out(cx.unit, branches.into_iter().flatten().map(Expr::syntax));
-            }
-        };
-        match taken {
-            Some(e) => self.expr(cx, e),
-            None => Err(self.bug(cx.file, at.span, "an `if` has no branch")),
-        }
-    }
-
-    fn let_expr(&mut self, cx: &Cx<'_>, l: ast::LetExpr<'c>, at: SourceSpan) -> R<Val> {
-        let mut env = cx.env.clone();
-        for binding in l.bindings() {
-            let Fact::Let(LetFact::Local(id)) = self.fact(cx.unit, binding.syntax().index()) else {
-                continue;
-            };
-            let Some(value) = binding.value() else {
-                continue;
-            };
-            let val = self.expr(&cx.with_env(env.clone()), value)?;
-            if binding.ty().is_some() {
-                let ty = self.local_type(cx.unit, *id);
-                self.refine(ty, &val, cx.at(value.syntax().span()))?;
-            }
-            env = bind(&env, *id, Slot::Ready(val));
-        }
-        match l.body() {
-            Some(body) => self.expr(&cx.with_env(env), body),
-            None => Err(self.bug(cx.file, at.span, "a `let` has no body")),
-        }
-    }
-
-    /// Evaluates a condition. Returns `None` when it is unknown.
-    pub(crate) fn truth(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Option<bool>> {
-        let value = self.expr(cx, e)?;
-        self.known_truth(cx, e, &value)
     }
 
     /// Returns the condition that `value`, the one of `e`, gives.
@@ -591,7 +415,7 @@ impl<'c> Eval<'c> {
         }))
     }
 
-    /// Evaluates an identifier, or a map comprehension key written as one.
+    /// Evaluates an identifier.
     fn name(
         &mut self,
         cx: &Cx<'_>,
@@ -657,63 +481,6 @@ impl<'c> Eval<'c> {
             Some(Frame::Building(index)) => self.building_field(*index, read.field, at),
             None => Err(self.bug(cx.file, at.span, "`self` has no block here")),
         }
-    }
-
-    fn field(
-        &mut self,
-        cx: &Cx<'_>,
-        field: ast::FieldExpr<'c>,
-        meaning: &Meaning,
-        at: SourceSpan,
-    ) -> R<Val> {
-        match meaning {
-            Meaning::Field {
-                index, optional, ..
-            } => {
-                let Some(base) = field.base() else {
-                    return Err(self.bug(cx.file, at.span, "a field access has no base"));
-                };
-                match self.expr(cx, base)? {
-                    Val::Unknown => Ok(Val::Unknown),
-                    Val::None if *optional => Ok(Val::None),
-                    Val::Struct(s) => s
-                        .fields
-                        .get(*index)
-                        .cloned()
-                        .ok_or_else(|| self.bug(cx.file, at.span, "a field is missing")),
-                    _ => Err(self.bug(cx.file, at.span, "a field access has no struct")),
-                }
-            }
-            Meaning::Global(g) => self.global(*g, at, cx.frames),
-            Meaning::FnName(g) => self.fn_name(*g, at),
-            Meaning::Host(h) => Ok(Val::Fn(Rc::new(FnVal::Host(*h)))),
-            Meaning::Variant { sum, variant } => self.new_variant(*sum, *variant, None, at),
-            Meaning::SelfField(read) => self.self_read(cx, *read, at),
-            _ => Err(self.bug(cx.file, at.span, "a field access means nothing")),
-        }
-    }
-
-    fn index(&mut self, cx: &Cx<'_>, index: ast::IndexExpr<'c>, at: SourceSpan) -> R<Val> {
-        let Some(base) = index.base() else {
-            return Err(self.bug(cx.file, at.span, "an index is incomplete"));
-        };
-        let base = self.expr(cx, base)?;
-        if let Some((start, end)) = index.slice() {
-            let start = match start {
-                Some(e) => Some(self.expr(cx, e)?),
-                None => None,
-            };
-            let end = match end {
-                Some(e) => Some(self.expr(cx, e)?),
-                None => None,
-            };
-            return self.sliced(base, [start, end], at);
-        }
-        let Some(key) = index.index() else {
-            return Err(self.bug(cx.file, at.span, "an index is incomplete"));
-        };
-        let key = self.expr(cx, key)?;
-        self.indexed(&base, &key, at)
     }
 
     /// Returns the element of `base` at `key`.
@@ -892,118 +659,6 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn map_comp(
-        &mut self,
-        cx: &Cx<'_>,
-        comp: ast::MapComp<'c>,
-        ty: TypeId,
-        meaning: &Meaning,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let (binds, key_meaning) = match meaning {
-            Meaning::Binds(binds) => (binds, None),
-            Meaning::MapCompKey { binds, key } => (binds, Some(key.as_ref())),
-            _ => return Err(self.bug(cx.file, at.span, "a comprehension has no bindings")),
-        };
-        let key_sum = match self.c.types.get(self.c.types.peel(ty)) {
-            Type::Map(k, _) => self.c.types.as_sum(*k),
-            _ => None,
-        };
-        let Some(source) = comp.source() else {
-            return self.new_map(Vec::new(), at);
-        };
-        let source = self.expr(cx, source)?;
-        if matches!(source, Val::Unknown) {
-            return self.left_out(cx.unit, [comp.syntax()]);
-        }
-        let mut entries: BTreeMap<MapKey, Val> = BTreeMap::new();
-        for element in elements(&source, binds.len() == 2) {
-            let inner = cx.with_env(bind_element(&cx.env, binds, element));
-            if let Some(guard) = comp.guard() {
-                match self.truth(&inner, guard)? {
-                    Some(true) => {}
-                    Some(false) => continue,
-                    None => return self.left_out(cx.unit, [comp.syntax()]),
-                }
-            }
-            let (Some(key), Some(value)) = (comp.key(), comp.value()) else {
-                continue;
-            };
-            let key_at = inner.at(key.span());
-            let key = match (key, key_meaning) {
-                (Key::Name(token), Some(meaning)) => self.name(&inner, token, meaning, key_at)?,
-                (key, _) => {
-                    let Some(text) = self.key_text(&inner, key)? else {
-                        return self.left_out(cx.unit, [comp.syntax()]);
-                    };
-                    self.map_key(key_sum, text, key_at)?
-                }
-            };
-            if matches!(key, Val::Unknown) {
-                return self.left_out(cx.unit, [comp.syntax()]);
-            }
-            let value = self.expr(&inner, value)?;
-            self.step(key_at)?;
-            self.insert(&mut entries, (key, value), true, key_at)?;
-        }
-        self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
-    }
-
-    fn binary(&mut self, cx: &Cx<'_>, binary: ast::BinaryExpr<'c>, at: SourceSpan) -> R<Val> {
-        let (Some(op), Some(lhs), Some(rhs)) = (binary.op(), binary.lhs(), binary.rhs()) else {
-            return Err(self.bug(cx.file, at.span, "an operator is incomplete"));
-        };
-        let op_at = binary.op_token().map_or(at, |t| cx.at(t.span()));
-        match op {
-            BinaryOp::And => {
-                return match self.truth(cx, lhs)? {
-                    Some(true) => Ok(self.truth(cx, rhs)?.map_or(Val::Unknown, Val::Bool)),
-                    Some(false) => Ok(Val::Bool(false)),
-                    None => self.left_out(cx.unit, [rhs.syntax()]),
-                };
-            }
-            BinaryOp::Or => {
-                return match self.truth(cx, lhs)? {
-                    Some(true) => Ok(Val::Bool(true)),
-                    Some(false) => Ok(self.truth(cx, rhs)?.map_or(Val::Unknown, Val::Bool)),
-                    None => self.left_out(cx.unit, [rhs.syntax()]),
-                };
-            }
-            BinaryOp::Coalesce => {
-                let left = self.expr(cx, lhs)?;
-                return match left {
-                    Val::None => self.expr(cx, rhs),
-                    Val::Unknown => self.left_out(cx.unit, [rhs.syntax()]),
-                    left => Ok(left),
-                };
-            }
-            _ => {}
-        }
-        let a = self.expr(cx, lhs)?;
-        let b = self.expr(cx, rhs)?;
-        let concatenates =
-            op == BinaryOp::Concat && matches!((&a, &b), (Val::List(_), Val::List(_)));
-        if !concatenates && (a.holds_unknown() || b.holds_unknown()) {
-            return Ok(Val::Unknown);
-        }
-        if matches!(
-            op,
-            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq
-        ) {
-            self.charge_texts([&a, &b], op_at)?;
-        }
-        match op {
-            BinaryOp::Eq => Ok(Val::Bool(self.equals(&a, &b, op_at)?)),
-            BinaryOp::NotEq => Ok(Val::Bool(!self.equals(&a, &b, op_at)?)),
-            BinaryOp::Lt => Ok(Val::Bool(a.order(&b).is_lt())),
-            BinaryOp::LtEq => Ok(Val::Bool(a.order(&b).is_le())),
-            BinaryOp::Gt => Ok(Val::Bool(a.order(&b).is_gt())),
-            BinaryOp::GtEq => Ok(Val::Bool(a.order(&b).is_ge())),
-            BinaryOp::Concat => self.concat(&a, &b, at),
-            _ => self.arithmetic(op, &a, &b, op_at, binary.syntax().edition()),
-        }
-    }
-
     /// Returns `Some` when the expression at `at` is `acc ++ list` with the
     /// accumulator of the `fold` around it, and is the result of its callback.
     /// The list is then copied for each element.
@@ -1150,19 +805,6 @@ impl<'c> Eval<'c> {
         }
     }
 
-    fn unary(&mut self, cx: &Cx<'_>, unary: ast::UnaryExpr<'c>, at: SourceSpan) -> R<Val> {
-        let (Some(op), Some(operand)) = (unary.op(), unary.operand()) else {
-            return Err(self.bug(cx.file, at.span, "an operator is incomplete"));
-        };
-        let value = self.expr(cx, operand)?;
-        match (op, value) {
-            (_, Val::Unknown) => Ok(Val::Unknown),
-            (UnaryOp::Not, Val::Bool(b)) => Ok(Val::Bool(!b)),
-            (UnaryOp::Neg, value) => self.negate(value, at),
-            _ => Err(self.bug(cx.file, at.span, "an operator has the wrong operand")),
-        }
-    }
-
     /// Returns the negation of a number.
     pub(super) fn negate(&self, value: Val, at: SourceSpan) -> R<Val> {
         match value {
@@ -1174,23 +816,6 @@ impl<'c> Eval<'c> {
             _ => Err(self.bug(at.file, at.span, "an operator has the wrong operand")),
         }
     }
-}
-
-/// Binds the names of a loop or comprehension to one element.
-pub(crate) fn bind_element(
-    env: &Env,
-    binds: &[LocalId],
-    (key, value): (Option<Val>, Option<Val>),
-) -> Env {
-    let mut env = env.clone();
-    let mut ids = binds.iter();
-    if let (Some(&id), Some(key)) = (ids.next(), key) {
-        env = bind(&env, id, Slot::Ready(key));
-    }
-    if let (Some(&id), Some(value)) = (ids.next(), value) {
-        env = bind(&env, id, Slot::Ready(value));
-    }
-    env
 }
 
 /// Returns the value of a map key.

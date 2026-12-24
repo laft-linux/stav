@@ -1,14 +1,12 @@
-//! Evaluating `match` expressions.
+//! Testing values against the patterns of `match` expressions.
 
 use super::env::{Env, Slot, bind};
-use super::expr::Cx;
 use super::val::Val;
-use super::{Eval, R, grow};
-use crate::ast::{self, Expr, LiteralKind, MatchArm, Pattern, UnaryOp};
+use super::{Eval, grow};
+use crate::ast::{Expr, LiteralKind, Pattern, UnaryOp};
 use crate::check::model::{Fact, PatternFact, UnitId};
 use crate::check::types::TypeId;
 use crate::lexer::parse_int;
-use crate::span::SourceSpan;
 
 /// Whether a value matches a pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,50 +24,6 @@ impl From<bool> for Matched {
 }
 
 impl<'c> Eval<'c> {
-    pub(crate) fn match_expr(
-        &mut self,
-        cx: &Cx<'_>,
-        m: ast::MatchExpr<'c>,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let Some(scrutinee) = m.scrutinee() else {
-            return Err(self.bug(cx.file, at.span, "a `match` has no scrutinee"));
-        };
-        let value = self.expr(cx, scrutinee)?;
-        let ty = match self.fact(cx.unit, scrutinee.syntax().index()) {
-            Fact::Expr(fact) => fact.ty,
-            _ => TypeId::ERROR,
-        };
-        for (i, arm) in m.arms().enumerate() {
-            let Some(pattern) = arm.pattern() else {
-                continue;
-            };
-            let mut env = cx.env.clone();
-            match self.matches(cx.unit, pattern, &value, ty, &mut env) {
-                Matched::Yes => {}
-                Matched::No => continue,
-                Matched::Unknown => {
-                    return self.left_out(cx.unit, m.arms().skip(i).map(MatchArm::syntax));
-                }
-            }
-            let inner = cx.with_env(env);
-            if let Some(guard) = arm.guard() {
-                match self.truth(&inner, guard)? {
-                    Some(true) => {}
-                    Some(false) => continue,
-                    None => {
-                        return self.left_out(cx.unit, m.arms().skip(i).map(MatchArm::syntax));
-                    }
-                }
-            }
-            return match arm.value() {
-                Some(e) => self.expr(&inner, e),
-                None => Err(self.bug(cx.file, at.span, "an arm has no value")),
-            };
-        }
-        Err(self.bug(cx.file, at.span, "no arm of an exhaustive `match` matched"))
-    }
-
     /// Returns whether `value` matches `pattern`, binding its names in
     /// `env` when it does. The value has the type `ty`. A name matches every
     /// value but `none`. So every pattern tests an unknown value, except for

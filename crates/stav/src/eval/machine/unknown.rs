@@ -9,7 +9,7 @@
 use super::super::env::{Env, Slot, lookup};
 use super::super::pattern::Matched;
 use super::super::val::Val;
-use super::super::{Eval, R, Stop};
+use super::super::{Eval, R};
 use super::Machine;
 use super::code::{Kind, Op, Open, PASSAGE, Reg, Tested, Then, WINDOW, Work};
 use super::run::{COUNTED, Place, open_list};
@@ -253,11 +253,7 @@ impl<'c> Eval<'c> {
             };
             let skipped = unsure.skipped.get(way.skipped.range()).unwrap_or_default();
             let skipped = skipped.iter().filter_map(|&node| tree.node(node));
-            let returns = match self.left_out(code.unit, skipped) {
-                Ok(_) => false,
-                Err(Stop::Return(_)) => true,
-                Err(stop) => return Err(stop),
-            };
+            let returns = self.may_return(code.unit, skipped);
             match way.then {
                 // The compiler wrote no way out of the function.
                 Then::Return if next == way.level => return Err(self.no_end(at)),

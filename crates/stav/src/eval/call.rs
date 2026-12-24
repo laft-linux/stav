@@ -53,128 +53,25 @@ pub(crate) struct Through<'a> {
 }
 
 impl<'c> Eval<'c> {
-    /// Evaluates a call. With `parts`, a call of a variant with payload
-    /// also records where each argument was written.
-    pub(crate) fn call(
+    /// Builds the variant that the call `fact` makes, and records in `parts`
+    /// where each argument was written.
+    pub(super) fn variant_call(
         &mut self,
         cx: &Cx<'_>,
-        call: ast::Call<'c>,
         fact: &CallFact,
         at: SourceSpan,
-        parts: Option<&mut Vec<(String, Written)>>,
+        parts: &mut Vec<(String, Written)>,
     ) -> R<Val> {
-        match fact.callee {
-            Callee::Global(g) => {
-                if self.validation.is_some() && self.unchecked_fn(g).is_some() {
-                    for node in fact.args.iter().flatten() {
-                        let e = self.expr_at(cx.unit, *node)?;
-                        self.expr(cx, e)?;
-                    }
-                    return Ok(Val::Unknown);
-                }
-                self.checked_fn(g, at)?;
-                let sig = match &self.c.globals[g.index()].kind {
-                    GlobalKind::Fn(sig) => sig,
-                    GlobalKind::Let(_) => {
-                        return Err(self.bug(
-                            cx.file,
-                            at.span,
-                            "a call of a `let` is not a function",
-                        ));
-                    }
-                };
-                let file = self.c.globals[g.index()].file;
-                let (args, _) =
-                    self.arguments(cx, (file, &sig.params), &fact.args, at, None, false)?;
-                let value = self.call_global(g, args, at)?;
-                self.returned(value, sig.ret, (fact.body_ret, fact.ret), at)
-            }
-            Callee::Variant { sum, variant } => {
-                let def = &self.c.types.sum(sum).variants[variant];
-                let Some(params) = &def.fields else {
-                    return self.new_variant(sum, variant, None, at);
-                };
-                let file = self.c.types.sum(sum).file;
-                let payload = self.arguments(cx, (file, params), &fact.args, at, parts, true)?;
-                self.new_variant_set(sum, variant, Some(payload), at)
-            }
-            Callee::Builtin(b) => self.builtin(cx, b, &fact.args, at, fact.ret),
-            Callee::Host(h) => {
-                let function = self.c.host_fns.function(h);
-                let params = &function.params;
-                if fact.args.len() != params.len() {
-                    return Err(self.bug(
-                        cx.file,
-                        at.span,
-                        "a host call has the wrong number of arguments",
-                    ));
-                }
-                let mut args = Vec::with_capacity(params.len());
-                let mut cost_inputs = Vec::new();
-                for (param, node) in params.iter().zip(&fact.args) {
-                    let Some(node) = *node else {
-                        return Err(self.bug(
-                            cx.file,
-                            at.span,
-                            "a host call has an argument without a value",
-                        ));
-                    };
-                    let e = self.expr_at(cx.unit, node)?;
-                    let value = self.expr(cx, e)?;
-                    if self.validation.is_some() {
-                        continue;
-                    }
-                    let value_at = cx.at(e.syntax().span());
-                    args.push(self.host_value(*param, &value, value_at)?);
-                    if function.callable.cost.is_some() {
-                        cost_inputs.push((value, value_at));
-                    }
-                }
-                if self.validation.is_some() {
-                    return Ok(Val::Unknown);
-                }
-                self.host_call(h, args, cost_inputs, at)
-            }
-            Callee::Constructor(s) => {
-                let Some(Some(node)) = fact.args.first() else {
-                    return Err(self.bug(cx.file, at.span, "a constructor has no argument"));
-                };
-                let e = self.expr_at(cx.unit, *node)?;
-                match self.expr(cx, e)? {
-                    Val::Str(text) => self.symbol(s, &text, cx.at(e.syntax().span())),
-                    Val::Unknown => Ok(Val::Unknown),
-                    _ => Err(self.bug(cx.file, at.span, "a constructor argument is not a string")),
-                }
-            }
-            Callee::Value => {
-                let Some(callee) = call.callee() else {
-                    return Err(self.bug(cx.file, at.span, "a call has no callee"));
-                };
-                let f = match self.expr(cx, callee)? {
-                    Val::Fn(f) => Some(f),
-                    Val::Unknown => None,
-                    _ => {
-                        return Err(self.bug(cx.file, at.span, "a called value is not a function"));
-                    }
-                };
-                let mut args = Vec::new();
-                for node in fact.args.iter().flatten() {
-                    let e = self.expr_at(cx.unit, *node)?;
-                    args.push(self.expr(cx, e)?);
-                }
-                match f {
-                    Some(f) => {
-                        let through = Through {
-                            ty: self.static_type(cx.unit, callee.syntax().index()),
-                            place: (cx.unit, cx.file),
-                            args: &fact.args,
-                        };
-                        self.apply(&f, args, through, at)
-                    }
-                    None => Ok(Val::Unknown),
-                }
-            }
-        }
+        let Callee::Variant { sum, variant } = fact.callee else {
+            return Err(self.bug(cx.file, at.span, "a recorded call builds no variant"));
+        };
+        let def = &self.c.types.sum(sum).variants[variant];
+        let Some(params) = &def.fields else {
+            return self.new_variant(sum, variant, None, at);
+        };
+        let file = self.c.types.sum(sum).file;
+        let payload = self.arguments(cx, (file, params), &fact.args, at, parts)?;
+        self.new_variant_set(sum, variant, Some(payload), at)
     }
 
     /// Gives the result of a call, which was checked for the type `declared`,
@@ -426,19 +323,18 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Evaluates the arguments of a call in parameter order, filling in the
-    /// defaults of the parameters without arguments, and checks each
-    /// against the refinements of its parameter. Returns the values and
-    /// whether each was given. With `parts`, it also records where each
-    /// argument was written, by the name of its parameter.
+    /// Evaluates the payload of a variant in the order of its fields, filling
+    /// in the defaults of the fields without arguments, and checks each
+    /// against the refinements of its field. Returns the values and whether
+    /// each was given. Records in `parts` where each argument was written, by
+    /// the name of its field.
     fn arguments(
         &mut self,
         cx: &Cx<'_>,
         (declared_in, params): (crate::check::FileId, &'c [ParamDef]),
         args: &[Option<usize>],
         at: SourceSpan,
-        mut parts: Option<&mut Vec<(String, Written)>>,
-        cache_defaults: bool,
+        parts: &mut Vec<(String, Written)>,
     ) -> R<(Vec<Val>, Vec<bool>)> {
         let mut values = Vec::with_capacity(params.len());
         let mut given = Vec::with_capacity(params.len());
@@ -447,19 +343,13 @@ impl<'c> Eval<'c> {
             let (value, value_at) = match args.get(i).copied().flatten() {
                 Some(node) => {
                     let e = self.expr_at(cx.unit, node)?;
-                    let value = match parts.as_deref_mut() {
-                        Some(parts) => {
-                            let (value, inner) = self.written(cx, e)?;
-                            let span = e
-                                .syntax()
-                                .parent()
-                                .filter(|arg| arg.kind() == NodeKind::Arg)
-                                .map_or(e.syntax().span(), |arg| arg.span());
-                            parts.push((param.name.clone(), Written { span, parts: inner }));
-                            value
-                        }
-                        None => self.expr(cx, e)?,
-                    };
+                    let (value, inner) = self.written(cx, e)?;
+                    let span = e
+                        .syntax()
+                        .parent()
+                        .filter(|arg| arg.kind() == NodeKind::Arg)
+                        .map_or(e.syntax().span(), |arg| arg.span());
+                    parts.push((param.name.clone(), Written { span, parts: inner }));
                     (value, cx.at(e.syntax().span()))
                 }
                 None => match param.default {
@@ -467,21 +357,7 @@ impl<'c> Eval<'c> {
                         let Some(unit) = self.file_unit(declared_in) else {
                             return Err(self.bug(cx.file, at.span, "a declaration has no unit"));
                         };
-                        let e = self.expr_at(unit, node)?;
-                        let inner = Cx {
-                            unit,
-                            file: declared_in,
-                            env: Env::default(),
-                            frames: &[],
-                        };
-                        (
-                            if cache_defaults {
-                                self.default_fragment(unit, node)?.value
-                            } else {
-                                self.unit(&inner, e)?
-                            },
-                            at,
-                        )
+                        (self.default_fragment(unit, node)?.value, at)
                     }
                     None => (Val::None, at),
                 },
@@ -676,27 +552,11 @@ impl<'c> Eval<'c> {
     /// Calls a top-level function with its arguments in parameter order,
     /// each checked against its parameter.
     pub(crate) fn call_global(&mut self, g: GlobalId, args: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let global = &self.c.globals[g.index()];
-        let GlobalKind::Fn(sig) = &global.kind else {
+        let GlobalKind::Fn(sig) = &self.c.globals[g.index()].kind else {
             return Err(self.bug(at.file, at.span, "a called declaration is not a function"));
         };
         self.calls.push((Called::Function(g), at));
-        let (result, body_at) = match self.function_unit(g, &args) {
-            Some(result) => result,
-            None => {
-                let (mut cx, body) = match self.function_body(g) {
-                    Ok(found) => found,
-                    Err(stop) => {
-                        self.calls.pop();
-                        return Err(stop);
-                    }
-                };
-                for (&id, value) in sig.binds.iter().zip(args) {
-                    cx.env = bind(&cx.env, id, Slot::Ready(value));
-                }
-                (self.expr(&cx, body), cx.at(body.syntax().span()))
-            }
-        };
+        let (result, body_at) = self.function_unit(g, sig, &args);
         self.calls.pop();
         let value = match result {
             Ok(value) => value,
@@ -951,52 +811,6 @@ impl<'c> Eval<'c> {
             fields[index] = Field::Ready(value);
         }
         self.build(id, fields, at)
-    }
-
-    /// Evaluates `base with { field = value }`: a copy of the struct value
-    /// with the named fields replaced, and the same set flags. `id` is the
-    /// type that `base` has in the program, which the new values must
-    /// satisfy. The value may have been built for another one.
-    pub(crate) fn with_value(
-        &mut self,
-        cx: &Cx<'_>,
-        id: StructId,
-        with: ast::WithExpr<'c>,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let (Some(base), Some(fields)) = (with.base(), with.fields()) else {
-            return Err(self.bug(cx.file, at.span, "a record update is incomplete"));
-        };
-        let base = match self.expr(cx, base)? {
-            Val::Struct(base) => base,
-            Val::Unknown => {
-                for value in fields.entries().filter_map(ast::MapEntry::value) {
-                    self.expr(cx, value)?;
-                }
-                return Ok(Val::Unknown);
-            }
-            _ => return Err(self.bug(cx.file, at.span, "a record update has no struct")),
-        };
-        let mut replaced = Vec::new();
-        for entry in fields.entries() {
-            let (Some(key), Some(value)) = (entry.key(), entry.value()) else {
-                continue;
-            };
-            let name = self.static_name(cx, key)?;
-            let Some((index, _)) = self.c.types.structure(id).field(&name) else {
-                return Err(self.bug(
-                    cx.file,
-                    key.span(),
-                    "a record update names an unknown field",
-                ));
-            };
-            let ty = self.c.types.structure(id).fields[index].ty;
-            let value_at = cx.at(value.syntax().span());
-            let value = self.expr(cx, value)?;
-            self.refine(ty, &value, value_at)?;
-            replaced.push((index, value));
-        }
-        self.updated(&base, id, replaced, at)
     }
 
     /// Returns a copy of `base` with other values for some fields, which were

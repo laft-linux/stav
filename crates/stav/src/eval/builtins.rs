@@ -2,8 +2,7 @@
 
 use std::rc::Rc;
 
-use super::call::Through;
-use super::expr::{Cx, map_get};
+use super::expr::map_get;
 use super::val::Val;
 use super::{Eval, R};
 use crate::check::builtins::{Builtin, whole_match_regex};
@@ -15,52 +14,6 @@ use crate::span::SourceSpan;
 const MAX_INDENT: i64 = 64;
 
 impl<'c> Eval<'c> {
-    pub(crate) fn builtin(
-        &mut self,
-        cx: &Cx<'_>,
-        b: Builtin,
-        args: &[Option<usize>],
-        at: SourceSpan,
-        ret: TypeId,
-    ) -> R<Val> {
-        let mut values = Vec::with_capacity(args.len());
-        let mut spans = Vec::with_capacity(args.len());
-        for node in args {
-            let Some(node) = node else {
-                return Err(self.bug(cx.file, at.span, "an argument is missing"));
-            };
-            let e = self.expr_at(cx.unit, *node)?;
-            spans.push(cx.at(e.syntax().span()));
-            values.push(self.expr(cx, e)?);
-        }
-        if values.iter().any(Val::holds_unknown)
-            && let Some(result) = self.unknown_builtin(b, &values, at)
-        {
-            return result;
-        }
-        match b {
-            Builtin::Map
-            | Builtin::Filter
-            | Builtin::Any
-            | Builtin::All
-            | Builtin::Fold
-            | Builtin::MapValues
-            | Builtin::FilterMap
-            | Builtin::SortBy => {
-                let through = Through {
-                    ty: match args.last() {
-                        Some(Some(node)) => self.static_type(cx.unit, *node),
-                        _ => TypeId::ERROR,
-                    },
-                    place: (cx.unit, cx.file),
-                    args: &[],
-                };
-                self.higher_order(b, values, through, at)
-            }
-            _ => self.applied(b, values, &spans, ret, at),
-        }
-    }
-
     /// Applies a built-in function that calls no function value.
     pub(super) fn applied(
         &mut self,
@@ -125,96 +78,6 @@ impl<'c> Eval<'c> {
     pub(super) fn payload_type(&self, sum: SumId, index: usize) -> Option<TypeId> {
         let variant = self.c.types.sum(sum).variants.get(index)?;
         variant.fields.as_ref()?.first().map(|field| field.ty)
-    }
-
-    /// Applies a built-in function that calls a function value. It is kept
-    /// apart from the others, so that the frames of nested calls through
-    /// it stay small.
-    fn higher_order(
-        &mut self,
-        b: Builtin,
-        values: Vec<Val>,
-        through: Through<'_>,
-        at: SourceSpan,
-    ) -> R<Val> {
-        let mut values = values.into_iter();
-        let (a, b0, c0) = (
-            values.next().unwrap_or(Val::None),
-            values.next().unwrap_or(Val::None),
-            values.next().unwrap_or(Val::None),
-        );
-        match b {
-            Builtin::Fold => {
-                let (Val::List(list), Val::Fn(f)) = (&a, &c0) else {
-                    return Err(self.wrong(at));
-                };
-                let mut acc = b0;
-                for item in &list.items {
-                    acc = self.apply(f, vec![acc, item.clone()], through, at)?;
-                    if acc.holds_unknown() {
-                        return Ok(Val::Unknown);
-                    }
-                }
-                Ok(acc)
-            }
-            Builtin::MapValues | Builtin::FilterMap => {
-                let (Val::Map(map), Val::Fn(f)) = (&a, &b0) else {
-                    return Err(self.wrong(at));
-                };
-                let mut entries = Vec::with_capacity(map.entries.len());
-                for (key, value) in &map.entries {
-                    let result = self.apply(f, vec![key.clone(), value.clone()], through, at)?;
-                    if result.holds_unknown() {
-                        return Ok(Val::Unknown);
-                    }
-                    if b == Builtin::MapValues {
-                        entries.push((key.clone(), result));
-                    } else if matches!(result, Val::Bool(true)) {
-                        entries.push((key.clone(), value.clone()));
-                    }
-                }
-                entries.shrink_to_fit();
-                self.new_map(entries, at)
-            }
-            Builtin::SortBy => {
-                let (Val::List(list), Val::Fn(f)) = (&a, &b0) else {
-                    return Err(self.wrong(at));
-                };
-                let mut keyed = Vec::with_capacity(list.items.len());
-                for item in &list.items {
-                    let key = self.apply(f, vec![item.clone()], through, at)?;
-                    if key.holds_unknown() {
-                        return Ok(Val::Unknown);
-                    }
-                    keyed.push((key, item.clone()));
-                }
-                self.sorted(keyed, at)
-            }
-            _ => {
-                let (Val::List(list), Val::Fn(f)) = (&a, &b0) else {
-                    return Err(self.wrong(at));
-                };
-                let mut out = Vec::new();
-                for item in &list.items {
-                    let result = self.apply(f, vec![item.clone()], through, at)?;
-                    if result.holds_unknown() {
-                        return Ok(Val::Unknown);
-                    }
-                    match (b, &result) {
-                        (Builtin::Map, _) => out.push(result),
-                        (Builtin::Filter, Val::Bool(true)) => out.push(item.clone()),
-                        (Builtin::Any, Val::Bool(true)) => return Ok(Val::Bool(true)),
-                        (Builtin::All, Val::Bool(false)) => return Ok(Val::Bool(false)),
-                        _ => {}
-                    }
-                }
-                match b {
-                    Builtin::Any => Ok(Val::Bool(false)),
-                    Builtin::All => Ok(Val::Bool(true)),
-                    _ => self.new_list(out, at),
-                }
-            }
-        }
     }
 
     /// Returns the list of the values in `keyed`, in the order of their keys.

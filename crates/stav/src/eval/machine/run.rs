@@ -220,7 +220,7 @@ impl<'c> Eval<'c> {
         result
     }
 
-    /// Runs the instruction at the place with the functions of the walk.
+    /// Runs an instruction that the loop leaves to the functions of [`Eval`].
     #[inline(never)]
     fn instruction<'k>(&mut self, machine: &mut Machine<'k>, at: &mut Place<'k, '_>) -> R<()> {
         let code = at.code;
@@ -445,7 +445,7 @@ impl<'c> Eval<'c> {
         Ok(())
     }
 
-    /// Checks a value against a type as the walk does for its role.
+    /// Checks a value against a type as its role asks.
     fn refine_as(&mut self, refined: Refined, value: &Val, at: SourceSpan) -> R<()> {
         let Refined { ty, role, .. } = refined;
         let through = |ty| Through {

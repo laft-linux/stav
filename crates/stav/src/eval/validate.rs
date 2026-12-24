@@ -207,32 +207,22 @@ impl Eval<'_> {
         }
     }
 
-    /// Gives up the value of an expression because the code of `skipped`,
-    /// which belongs to it, depends on an unknown value and does not run.
-    ///
-    /// # Errors
-    ///
-    /// A `try` in that code may have returned from the function around it.
-    /// The function then ends here with an unknown result, because an error
-    /// further on is not certain.
-    pub(crate) fn left_out<'a>(
+    /// Returns whether a `try` in the `skipped` nodes of `unit`, which do not run
+    /// because they depend on an unknown value, may return from the function
+    /// around it. The function then ends there with an unknown result, because
+    /// an error further on is not certain.
+    pub(super) fn may_return<'a>(
         &mut self,
         unit: UnitId,
         skipped: impl IntoIterator<Item = SyntaxNode<'a>>,
-    ) -> R<Val> {
+    ) -> bool {
         let Some(validation) = &mut self.validation else {
-            return Ok(Val::Unknown);
+            return false;
         };
-        for node in skipped {
-            let returns = validation
-                .returns
-                .entry((unit, node.index()))
-                .or_insert_with(|| holds_try(node));
-            if *returns {
-                return Err(Stop::Return(Val::Unknown));
-            }
-        }
-        Ok(Val::Unknown)
+        skipped.into_iter().any(|node| {
+            let returns = validation.returns.entry((unit, node.index()));
+            *returns.or_insert_with(|| holds_try(node))
+        })
     }
 
     /// Returns `stop`, which ended a walk that had found the errors `found`.

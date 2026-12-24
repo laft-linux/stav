@@ -1,10 +1,10 @@
 //! The compiler: one pass over the syntax tree of an expression and the facts
 //! that the checker recorded for it.
 //!
-//! The entries of a block are written in the order in which the walk counts
-//! them, which is the order in which the pass meets the expressions. There is
-//! code for every expression that the checker accepts. What the compiler does
-//! not expect breaks an invariant of the checker, and stops the evaluation.
+//! The entries of a block are written in the order in which their steps count,
+//! which is the order in which the pass meets the expressions. There is code
+//! for every expression that the checker accepts. What the compiler does not
+//! expect breaks an invariant of the checker, and stops the evaluation.
 
 use std::borrow::Cow;
 
@@ -781,8 +781,8 @@ impl<'c> Compiler<'_, 'c> {
         }
     }
 
-    /// Emits work that the functions of the walk do, and ends the block,
-    /// because it charges on its own.
+    /// Emits work that [`Eval::work`] does, and ends the block, because it
+    /// charges on its own.
     fn run(&mut self, work: Work, args: &[Operand], dst: (Register, Kind), at: Span) -> C<()> {
         let start = index(self.code.operands.len())?;
         self.code.operands.extend_from_slice(args);
@@ -2432,8 +2432,8 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
-    /// Compiles a pattern of a validation, which the walk tests, because an
-    /// unknown part decides nothing before the other parts are tested.
+    /// Compiles a pattern of a validation, which [`Eval::matches`] tests,
+    /// because an unknown part decides nothing before the others are tested.
     fn tested(
         &mut self,
         pattern: Pattern<'c>,

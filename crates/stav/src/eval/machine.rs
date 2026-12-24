@@ -5,29 +5,27 @@
 //! tags, because the checker knows the type of every expression, and [`run`]
 //! runs them.
 //!
-//! Expressions have two evaluators, this machine and the walk over the syntax
-//! tree, [`Eval::expr`]. Every unit is compiled at its first run. Code that can
-//! run again, such as that of a function, is kept for all evaluations of a
-//! program. The code of a statement outside a loop runs once in an evaluation
-//! and is not kept, so it takes no memory. The walk runs a unit that is one
-//! literal or name, which costs less than starting the machine.
+//! Every unit is compiled at its first run. Code that can run again, such as
+//! that of a function, is kept for all evaluations of a program. The code of a
+//! statement outside a loop runs once in an evaluation and is not kept, so it
+//! takes no memory. [`Eval::direct`] gives the value of a unit that is one
+//! literal or name, which costs less than starting the machine, and builds a
+//! literal that such a statement writes, whose parts are units of their own.
 //!
 //! In a validation a value can be unknown, so it has code of its own, which
 //! says where an unknown value leads. [`unknown`] and one more form of the loop
 //! run that code, and an evaluation carries none of it.
 //!
-//! Nothing but time tells the two apart. The machine charges the same steps
-//! and bytes at the same places, stops where the walk stops, and gives the
-//! same diagnostics. Three things keep them equal:
+//! An evaluation charges a step for each expression it enters, in the order in
+//! which the program writes them, and a limit, a token or a deadline can stop it
+//! at any of them. The machine has code of its own for what is frequent and
+//! small: numbers, jumps, loops, calls, the pieces of lists and texts, and reads
+//! of fields and elements. It counts the steps of a run of expressions at once,
+//! and [`run`] says how it stays exact when one of them stops the evaluation.
+//! [`Op::Run`](code::Op::Run) does everything else that charges or builds.
 //!
-//! - The functions of the walk do most of the work that charges or builds,
-//!   and [`Op::Run`](code::Op::Run) calls them. The machine has code of its
-//!   own for what is frequent and small: numbers, jumps, loops, calls, the
-//!   pieces of lists and texts, and reads of fields and elements. It counts
-//!   the steps of a run of expressions at once, and [`run`] says how it stays
-//!   exact when one of them stops the evaluation.
-//! - The tests compare programs with records of the walk alone, also under
-//!   limits that strike on the way.
+//! The tests compare programs with recorded results, also under limits that
+//! strike on the way.
 
 mod code;
 mod compile;
@@ -49,9 +47,8 @@ use super::expr::Cx;
 use super::val::{Key, Val};
 use super::{Eval, R, Stop, grow};
 use crate::ast::Expr;
-use crate::check::builtins::Builtin;
-use crate::check::decls::GlobalKind;
-use crate::check::model::{CallFact, Callee, Fact, Meaning};
+use crate::check::decls::FnSig;
+use crate::check::model::Fact;
 use crate::check::types::GlobalId;
 use crate::host_fn::HostValue;
 use crate::span::SourceSpan;
@@ -237,21 +234,20 @@ fn inhabited<'r, T>(registers: &'r mut [T], first: usize, next: &mut usize) -> O
 }
 
 impl<'c> Eval<'c> {
-    /// Evaluates an expression that can run again, like [`Eval::expr`].
+    /// Evaluates an expression that can run again, whose code is kept.
     pub(crate) fn unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         if is_leaf(e) {
-            return self.expr(cx, e);
+            return self.direct(cx, e);
         }
-        match self.compiled(cx, e) {
-            Some(result) => result,
-            None => self.expr(cx, e),
+        match self.code(cx, e) {
+            Ok(code) => self.start(code, inputs(code, &cx.env), cx),
+            Err(why) => self.refused(cx, e, why),
         }
     }
 
     /// Evaluates a part of a statement that is short and often alone, such as
-    /// one in a key, like [`Eval::expr`]. A loop needs its code again, which
-    /// is kept until the outermost one ends. Keeping the code of each for good
-    /// took up to 5 MB.
+    /// one in a key. A loop needs its code again, which is kept until the
+    /// outermost one ends. Keeping the code of each for good took up to 5 MB.
     pub(crate) fn passing_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         if is_leaf(e) || self.loops == 0 {
             return self.statement_unit(cx, e);
@@ -275,61 +271,13 @@ impl<'c> Eval<'c> {
         self.start(&code, inputs(&code, &cx.env), cx)
     }
 
-    /// Runs the code of an expression, if it has some.
-    fn compiled(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Option<R<Val>> {
-        match self.code(cx, e) {
-            Ok(code) => {
-                let code = code?;
-                Some(self.start(code, inputs(code, &cx.env), cx))
-            }
-            Err(why) => Some(self.refused(cx, e, why)),
-        }
-    }
-
-    /// Runs the call `e` of a built-in, which the walk has just entered, when
-    /// it loops over a `range`, or over what `map` and `filter` make of one.
-    /// A walk of the call around it would walk the callback for each element.
-    pub(crate) fn loop_unit(
-        &mut self,
-        cx: &Cx<'_>,
-        e: Expr<'c>,
-        fact: &CallFact,
-    ) -> Option<R<Val>> {
-        let mut from = fact;
-        while from.callee != Callee::Builtin(Builtin::Range) {
-            let Callee::Builtin(
-                Builtin::Fold | Builtin::Any | Builtin::All | Builtin::Map | Builtin::Filter,
-            ) = from.callee
-            else {
-                return None;
-            };
-            let Fact::Expr(list) = self.fact(cx.unit, from.args.first().copied().flatten()?) else {
-                return None;
-            };
-            let Meaning::Call(list) = &list.meaning else {
-                return None;
-            };
-            from = list;
-        }
-        if std::ptr::eq(from, fact) {
-            return None;
-        }
-        // The code counts the call itself again.
-        self.steps -= 1;
-        self.nesting -= 1;
-        let result = self.compiled(cx, e);
-        self.steps += u64::from(result.is_none());
-        self.nesting += 1;
-        result
-    }
-
     /// Evaluates an expression that runs again only when a loop around its
-    /// statement does, like [`Eval::expr`].
+    /// statement does.
     pub(crate) fn statement_unit(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> R<Val> {
         // The parts of a literal are units of their own. Code for the whole of
         // a large one took up to 14 MB, and as much time as its value.
         if is_leaf(e) || (is_literal(e) && self.loops == 0) {
-            return self.expr(cx, e);
+            return self.direct(cx, e);
         }
         self.compound(cx, e)
     }
@@ -372,31 +320,30 @@ impl<'c> Eval<'c> {
     }
 
     /// Runs the body of the function `g` with `args`, and returns its result
-    /// and the place of the body. Returns `None` when it has to be walked.
+    /// and the place of the body.
     pub(crate) fn function_unit(
         &mut self,
         g: GlobalId,
+        sig: &'c FnSig,
         args: &[Val],
-    ) -> Option<(R<Val>, SourceSpan)> {
-        let checked = self.c;
-        let cell = self.cells().function(g, checked.globals.len())?;
-        let global = &checked.globals[g.index()];
-        let found = self.found(cell, |eval, code| {
-            let GlobalKind::Fn(sig) = &global.kind else {
-                return Err(Refusal::NoFacts);
-            };
-            let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Incomplete)?;
-            compile(eval, &cx, body, &Inputs::Function(sig), code)
+    ) -> (R<Val>, SourceSpan) {
+        let globals = &self.c.globals;
+        let cell = self.cells().function(g, globals.len());
+        let found = cell.ok_or(Refusal::NoFacts).and_then(|cell| {
+            self.found(cell, |eval, code| {
+                let (cx, body) = eval.function_body(g).map_err(|_| Refusal::Incomplete)?;
+                compile(eval, &cx, body, &Inputs::Function(sig), code)
+            })
         });
         let code = match found {
-            Ok(code) => code?,
+            Ok(code) => code,
             Err(why) => {
-                let (file, span) = (global.file, global.span);
+                let (file, span) = (globals[g.index()].file, globals[g.index()].span);
                 let body = self.function_body(g);
                 let at = body.map_or(SourceSpan { file, span }, |(cx, body)| {
                     cx.at(body.syntax().span())
                 });
-                return Some((Err(self.uncompiled(why, at)), at));
+                return (Err(self.uncompiled(why, at)), at);
             }
         };
         let at = SourceSpan {
@@ -409,7 +356,7 @@ impl<'c> Eval<'c> {
             env: Env::default(),
             frames: &[],
         };
-        Some((self.start(code, args.iter().map(Some), &cx), at))
+        (self.start(code, args.iter().map(Some), &cx), at)
     }
 
     /// Returns the cells of the evaluation or of the validation that runs.
@@ -420,9 +367,8 @@ impl<'c> Eval<'c> {
         }
     }
 
-    /// Returns the code of the unit `e`, compiling it when it has none. Returns
-    /// `None` when the unit has to be walked.
-    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Result<Option<&'c Code>, Refusal> {
+    /// Returns the code of the unit `e`, compiling it when it has none.
+    fn code(&mut self, cx: &Cx<'_>, e: Expr<'c>) -> Result<&'c Code, Refusal> {
         let checked = self.c;
         let node = (e.syntax().index(), e.syntax().tree().node_count());
         let cell = self
@@ -440,9 +386,9 @@ impl<'c> Eval<'c> {
         &mut self,
         cell: &'c Cell,
         compile: impl FnOnce(&mut Self, &mut Code) -> Result<(), Refusal>,
-    ) -> Result<Option<&'c Code>, Refusal> {
+    ) -> Result<&'c Code, Refusal> {
         if let Some(code) = cell.find() {
-            return Ok(Some(code));
+            return Ok(code);
         }
         self.spared(compile, |code| cell.publish(code))
     }
