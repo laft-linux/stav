@@ -6,12 +6,11 @@
 //! numbers mean something only in an optimized build:
 //!
 //! ```sh
-//! cargo test --profile budget -p stav --test data_budget -- --ignored --nocapture
+//! cargo test --release -p stav --test data_budget -- --ignored --nocapture
 //! ```
 //!
-//! The `budget` profile optimizes across crates, as an application that cares
-//! about its speed does. With `--release` in its place the test measures the
-//! plain release profile.
+//! The release profile of the workspace optimizes across crates, as an
+//! application that cares about its speed does.
 //!
 //! It runs on Linux only, because the kernel reports the peak memory of a
 //! process in `/proc/self/status`.

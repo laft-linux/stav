@@ -61,9 +61,9 @@ unwrap_used = "warn"
 undocumented_unsafe_blocks = "warn"
 print_stdout = "warn"
 
-# How an application that cares about its speed builds, for the budget test of
-# the data reader.
-[profile.budget]
-inherits = "release"
-lto = true
+# Speed comes before size and build time. A panic unwinds, because the panic of a
+# host function is caught and reported as an error.
+[profile.release]
+lto = "thin"
 codegen-units = 1
+strip = true
