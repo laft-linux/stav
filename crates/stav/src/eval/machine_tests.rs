@@ -872,6 +872,76 @@ fn host_functions_are_called_as_the_walk_calls_them() {
     }
 }
 
+/// Holds a program with a root to the walk, and fails when a unit is walked.
+fn evaluates(text: &str) {
+    take_refusals();
+    assert!(same(text) > 0, "the machine does not run\n{text}");
+    assert_eq!(take_refusals(), 0, "a unit is walked in\n{text}");
+}
+
+/// A root whose fields are read through `self`.
+const ROOT: &str = "\
+struct Needs { need: Int, other: Int }
+struct Inner {
+  n: Int = 2
+  up: Int = self.n * 3 + 1
+  text: Str = \"n#{self.n}\"
+  opt: Option<Int> = none
+}
+struct Root {
+  a: Int = 1
+  half: Float = 1.5
+  on: Bool = false
+  name: Option<Str> = none
+  inner: Inner = {}
+  many: Map<Str, Inner> = {}
+  missing: Needs = { need = 1, other = 2 }
+  out: Int = 0
+  list: List<Int> = []
+  words: List<Str> = []
+}
+";
+
+#[test]
+fn self_is_read_in_the_blocks_around_the_unit() {
+    for body in [
+        "out = self.a + self.inner.up / (self.a - 1)",
+        "a = 4\nout = if self.on || self.half > 1.0 { self.inner.n } else { 0 }",
+        "a = 3\nlist = [for i in range(0, self.a) if i != self.inner.n -> i * self.a]\nout = self.list[1]",
+        "name = \"x\"\nwords = [self.name ?? \"none\", \"#{self.inner.text} #{self.half}\"]",
+        "words = [self.name ?? \"none\"]\nout = self.inner.opt ?? self.a",
+        "inner.n = self.a + 5\ninner.opt = self.inner.up\nout = self.inner.opt ?? 0",
+        "many = { x = { n = self.a }, y = { up = self.a + 8 } }\nout = self.many[\"x\"].up",
+        "out = let x = self.a, y = x + self.a in x * y + x",
+        "out = self.a / self.a\nout = force(self.a + 1)",
+        "out = default(1 / (self.a - 1))\nout = self.a",
+        "out = default(1 / 0)\nout = self.a",
+        "missing = { need = self.a }\nout = self.missing.need + self.missing.other",
+    ] {
+        evaluates(&format!("{ROOT}{body}\n"));
+    }
+}
+
+#[test]
+fn a_binding_that_reads_self_is_evaluated_as_its_place_asks() {
+    for body in [
+        // For each read, and with its check.
+        "let k = self.a + 1\nout = k * k + k",
+        "let k: Int where ..3 = self.a + 1\na = 2\nout = k + k\nlist = [k]",
+        "let k: Int where ..3 = self.a + 1\na = 3\nout = 1 + k",
+        "let k = 6 / (self.a - 1)\nout = if self.on { k } else { 7 }",
+        "let k = 6 / (self.a - 1)\nout = 1 + k",
+        "let on = self.on\nlet h: Float = self.half\nout = if on || h > 1.0 { 1 } else { 2 }",
+        "let l = [self.a, 2]\nout = len(l) + l[0]\nlist = l ++ [for i in l -> i + l[1]]",
+        "let k = self.a\nlet m = k + k\nout = m + (let n = m in n * n)",
+        "let word = \"w#{self.a}\"\nwords = [word, \"#{word}#{word}\"]\nmany = { for i in [1, 2] -> \"#{word}#{i}\" = { n = i } }",
+        "let k = self.a\nmany = { x = { n = k, up = k + k } }\ninner.n = k",
+        "for i in [1, 2] {\n  let k = self.a + i\n  list = [k, k * i]\n}",
+    ] {
+        evaluates(&format!("{ROOT}{body}\n"));
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {

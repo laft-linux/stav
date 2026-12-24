@@ -7,6 +7,7 @@
 //! it does not expect, it refuses, and the walk runs the unit.
 
 use super::super::Eval;
+use super::super::env::{Env, Slot, lookup};
 use super::super::expr::Cx;
 use super::code::{
     BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, Info, Kind, Label, Like, Made, NO_BLOCK,
@@ -117,6 +118,8 @@ struct Compiler<'e, 'c> {
     code: Code,
     /// The locals in scope, innermost last.
     locals: Vec<(LocalId, Reg, Kind)>,
+    /// The locals that are evaluated for each read.
+    late: Vec<LocalId>,
     next: Next,
     /// The nesting of the expression being compiled.
     depth: u16,
@@ -190,6 +193,7 @@ fn compile_as<'c>(
             edition: e.syntax().edition(),
         },
         locals: Vec::new(),
+        late: Vec::new(),
         next: Next { cells: 0, vals: 0 },
         depth: 0,
         label: 0,
@@ -199,7 +203,7 @@ fn compile_as<'c>(
         open: None,
         nodes: 0,
     };
-    compiler.inputs(e.syntax(), inputs)?;
+    compiler.inputs(e.syntax(), inputs, &cx.env)?;
     if keeps && matches!(inputs, Inputs::Function(_)) {
         compiler.emit(Op::Scope, e.syntax().span())?;
         compiler.unfinished.envs = 1;
@@ -219,14 +223,16 @@ fn compile_as<'c>(
 
 impl<'c> Compiler<'_, 'c> {
     /// Gives a register to every local that the unit reads and does not bind.
-    fn inputs(&mut self, root: SyntaxNode<'c>, inputs: &Inputs<'_>) -> C<()> {
+    fn inputs(&mut self, root: SyntaxNode<'c>, inputs: &Inputs<'_>, env: &Env) -> C<()> {
         let typed: Vec<(LocalId, TypeId)> = match inputs {
             Inputs::Function(sig) => {
                 let types = sig.params.iter().map(|param| param.ty);
                 sig.binds.iter().copied().zip(types).collect()
             }
             Inputs::Free => {
-                let free = self.free(root)?;
+                let mut free = self.free(root)?;
+                let late = |id: &LocalId| matches!(lookup(env, *id), Some(Slot::Late(_)));
+                self.late = free.extract_if(.., |id| late(id)).collect();
                 let ty = |id| self.eval.local_type(self.unit, id);
                 free.into_iter().map(|id| (id, ty(id))).collect()
             }
@@ -335,7 +341,9 @@ impl<'c> Compiler<'_, 'c> {
         let (ty, meaning) = self.meaning(e)?;
         match (e, meaning) {
             (Expr::Paren(paren), _) => self.kind_of(paren.expr().ok_or(Refusal::Unsupported)?),
-            (Expr::Name(_), Meaning::Local(id)) => Ok(self.local(*id)?.1),
+            (Expr::Name(_), Meaning::Local(id)) if !self.late.contains(id) => {
+                Ok(self.local(*id)?.1)
+            }
             (Expr::Call(_), Meaning::Call(fact)) => self.kind(fact.ret),
             (Expr::Literal(literal), _) => Ok(match literal.kind() {
                 Some(LiteralKind::Int) if self.kind(ty)? != Kind::Float => Kind::Int,
@@ -482,7 +490,7 @@ impl<'c> Compiler<'_, 'c> {
     /// the local that it names, or a new one.
     fn operand(&mut self, e: Expr<'c>) -> C<(Reg, Kind)> {
         match (e, self.meaning(e)?.1) {
-            (Expr::Name(_), Meaning::Local(id)) => {
+            (Expr::Name(_), Meaning::Local(id)) if !self.late.contains(id) => {
                 let id = *id;
                 self.nested(e, |c| c.local(id))
             }
@@ -572,6 +580,9 @@ impl<'c> Compiler<'_, 'c> {
                     let inner = paren.expr().ok_or(Refusal::Unsupported)?;
                     self.nested(e, |c| c.into(inner, dst))
                 }
+                (_, Meaning::Local(id)) if self.late.contains(id) => {
+                    self.named(e, meaning, ty, dst)
+                }
                 (_, Meaning::Local(id)) => self.nested(e, |c| {
                     let (reg, kind) = c.local(*id)?;
                     let op = match kind {
@@ -590,7 +601,7 @@ impl<'c> Compiler<'_, 'c> {
                     let text = name.token().map_or("", |t| t.text());
                     c.word(text, Made::Reference(*target), e, dst)
                 }),
-                _ => self.named(e, meaning, dst),
+                _ => self.named(e, meaning, ty, dst),
             },
             Expr::Field(_) => match meaning {
                 Meaning::Global(g) => self.global(e, *g, ty, dst),
@@ -600,7 +611,7 @@ impl<'c> Compiler<'_, 'c> {
                     let (index, optional) = (*index, *optional);
                     self.nested(e, |c| c.field(e, (index, optional), ty, dst))
                 }
-                _ => self.named(e, meaning, dst),
+                _ => self.named(e, meaning, ty, dst),
             },
             Expr::List(list) => self.nested(e, |c| c.list(list, ty, dst)),
             Expr::ListComp(comp) => match meaning {
@@ -747,17 +758,20 @@ impl<'c> Compiler<'_, 'c> {
         Ok(found)
     }
 
-    /// Compiles a name of a variant without payload or of a function.
-    fn named(&mut self, e: Expr<'c>, meaning: &Meaning, dst: Reg) -> C<Kind> {
+    /// Compiles a name of a variant without payload, of a function, of a field
+    /// of `self` or of a local that is evaluated for each read.
+    fn named(&mut self, e: Expr<'c>, meaning: &Meaning, ty: TypeId, dst: Reg) -> C<Kind> {
         let work = match *meaning {
             Meaning::Variant { sum, variant } => Work::Variant(sum, variant, None),
             Meaning::FnName(g) => Work::FnName(g),
             Meaning::Host(id) => Work::HostFn(id),
+            Meaning::SelfField(read) => Work::SelfField(read),
+            Meaning::Local(id) => Work::Late(id),
             _ => return Err(Refusal::Unsupported),
         };
-        let at = e.syntax().span();
-        self.nested(e, |c| c.run(work, Vec::new(), (dst, Kind::Val), at))?;
-        Ok(Kind::Val)
+        let (kind, at) = (self.kind(ty)?, e.syntax().span());
+        self.nested(e, |c| c.run(work, Vec::new(), (dst, kind), at))?;
+        Ok(kind)
     }
 
     /// Compiles a name whose text is the value.

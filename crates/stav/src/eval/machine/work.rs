@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use super::super::call::{Field, Through};
+use super::super::expr::Cx;
 use super::super::val::{FnVal, Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
@@ -79,8 +80,15 @@ impl<'c> Eval<'c> {
         })))
     }
 
-    /// Does `work` with the values of its operands.
-    pub(super) fn work(&mut self, work: &Work, args: Vec<Val>, at: SourceSpan) -> R<Val> {
+    /// Does `work` with the values of its operands. Only the outermost code of
+    /// a run has something `around` it, and only that code can read `self`.
+    pub(super) fn work(
+        &mut self,
+        work: &Work,
+        args: Vec<Val>,
+        around: Option<&Cx<'_>>,
+        at: SourceSpan,
+    ) -> R<Val> {
         match *work {
             Work::Whole(id) => self.new_struct(id, args, at),
             Work::Struct(id, ref fields) => {
@@ -120,6 +128,14 @@ impl<'c> Eval<'c> {
                 let env = self.machine.envs.last().cloned();
                 let env = env.ok_or_else(|| self.wrong(at))?;
                 Ok(Val::Fn(Rc::new(FnVal::Lambda { unit, node, env })))
+            }
+            Work::SelfField(read) => {
+                let cx = around.ok_or_else(|| self.wrong(at))?;
+                self.self_read(cx, read, at)
+            }
+            Work::Late(id) => {
+                let cx = around.ok_or_else(|| self.wrong(at))?;
+                self.local(cx, id, at)
             }
             Work::HostFn(id) => Ok(Val::Fn(Rc::new(FnVal::Host(id)))),
             Work::Apply(unit, node, ty) => {

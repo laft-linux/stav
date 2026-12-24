@@ -44,13 +44,18 @@ pub(super) struct Place<'c, 'f> {
     careful: Option<(u32, u16)>,
     /// How many frames wait below this run.
     bottom: usize,
-    /// The blocks that `self` names in the outermost frame of the run.
+    /// What the outermost frame of the run is evaluated in.
     around: &'f Cx<'f>,
 }
 
-impl<'c> Place<'c, '_> {
+impl<'c, 'f> Place<'c, 'f> {
     fn info(&self) -> Option<&'c Info> {
         self.code.infos.get(self.pc)
+    }
+
+    /// Returns what the frame is evaluated in, when it is the outermost one.
+    fn outermost(&self, machine: &Machine<'c>) -> Option<&'f Cx<'f>> {
+        (machine.frames.len() == self.bottom).then_some(self.around)
     }
 
     /// Goes on after the call of `frame`.
@@ -228,10 +233,7 @@ impl<'c> Eval<'c> {
         };
         let (dst, kind, value) = match op {
             Op::Global(dst, kind, g) => {
-                let around = match machine.frames.len() == at.bottom {
-                    true => at.around.frames,
-                    false => &[],
-                };
+                let around = at.outermost(machine).map_or(&[][..], |cx| cx.frames);
                 let value = self.outside(machine, at, |eval, place| {
                     eval.global(GlobalId::new(g as usize), place, around)
                 })?;
@@ -365,8 +367,9 @@ impl<'c> Eval<'c> {
                 let args = site.args.iter();
                 let args = args.map(|arg| read(machine, usize::from(arg.reg), arg.kind, arg.last));
                 let args = args.collect();
+                let around = at.outermost(machine);
                 let value = self.outside(machine, at, |eval, place| {
-                    eval.work(&site.work, args, place)
+                    eval.work(&site.work, args, around, place)
                 })?;
                 (dst, kind, value)
             }

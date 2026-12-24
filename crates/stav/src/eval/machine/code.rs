@@ -8,7 +8,7 @@ use super::super::val::Val;
 use crate::ast::BinaryOp;
 use crate::check::FileId;
 use crate::check::builtins::Builtin;
-use crate::check::model::{LocalId, UnitId};
+use crate::check::model::{LocalId, SelfRead, UnitId};
 use crate::check::types::{GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
 use crate::edition::Edition;
 use crate::span::Span;
@@ -431,6 +431,10 @@ pub(super) enum Work {
     /// Makes a lambda, a node of the unit, with the innermost environment.
     Lambda(UnitId, usize),
     HostFn(HostId),
+    /// Reads a field of a block or struct around the unit.
+    SelfField(SelfRead),
+    /// Evaluates a local whose binding reads `self`, as each read of it does.
+    Late(LocalId),
     /// Calls the first operand, an expression of this type, as the call at this
     /// node of the unit does.
     Apply(UnitId, usize, TypeId),
