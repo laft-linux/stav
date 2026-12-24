@@ -389,6 +389,17 @@ impl<'a> SyntaxNode<'a> {
             .map(move |index| tree.element(index))
     }
 
+    /// Returns the indexes of the node and of every node inside it. They are
+    /// next to each other, because a node is finished right after the last
+    /// one inside it.
+    pub(crate) fn subtree(self) -> Range<usize> {
+        let mut first = self;
+        while let Some(child) = first.children().next() {
+            first = child;
+        }
+        first.index..self.index + 1
+    }
+
     /// Returns the siblings before the node, the nearest first. Finding the
     /// node among its siblings takes time logarithmic in their number.
     pub(crate) fn preceding(self) -> impl Iterator<Item = SyntaxElement<'a>> {

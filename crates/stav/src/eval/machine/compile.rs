@@ -304,10 +304,9 @@ impl<'c> Compiler<'_, 'c> {
     /// Returns the locals that the unit reads and does not bind.
     fn free(&mut self, root: SyntaxNode<'c>) -> C<Vec<LocalId>> {
         let (mut read, mut bound) = (Vec::new(), Vec::new());
-        let mut work = vec![root];
-        while let Some(node) = work.pop() {
+        for node in root.subtree() {
             self.count_node()?;
-            match self.eval.fact(self.unit, node.index()) {
+            match self.eval.fact(self.unit, node) {
                 Fact::Expr(fact) => match &fact.meaning {
                     Meaning::Local(id) => read.push(*id),
                     Meaning::Binds(ids) => bound.extend(ids),
@@ -327,7 +326,6 @@ impl<'c> Compiler<'_, 'c> {
                 }
                 _ => {}
             }
-            work.extend(node.children());
         }
         bound.sort_unstable();
         read.sort_unstable();
