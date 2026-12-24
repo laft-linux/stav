@@ -34,6 +34,16 @@ version = "1.0.0"
 
 `name` matches `[a-z][a-z0-9-]{0,63}` and `version` is a string, written as a semantic version. The key that another package writes in `deps` is the name used in `pkg/<name>` and in the lock, whatever the package's own manifest calls itself and whatever the archive is called.
 
+A package that uses something that an older Stav lacks, such as a new built-in function, can name the oldest release that it works with:
+
+```stav
+name    = "greet"
+version = "1.0.0"
+stav    = "0.6"
+```
+
+An older Stav then stops with [`E0735`](/reference/error-codes#e0735), which names both releases, instead of an error about the part that it does not know. The release has two or three numbers and is a minimum. There is no maximum, because a newer Stav still reads older files, as [editions](/reference/editions) describe. A Stav from before this field refuses a manifest that has it, so leave it out of a package that still supports one.
+
 The file `lib.stav` next to the manifest is what `pkg/greet` imports. It is a library, as [imports and modules](/guide/modules) describes: declarations, top-level `let` bindings and imports, and no statements.
 
 `greet/lib.stav`:

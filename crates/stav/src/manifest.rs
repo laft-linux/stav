@@ -2,7 +2,7 @@
 //!
 //! A manifest is data only: attribute statements with literal values, checked
 //! against the [`SCHEMA`] root struct. It declares the package's name, its
-//! version and the packages it imports, so a tool reads it without resolving
+//! version, the oldest Stav it works with and the packages it imports, so a tool reads it without resolving
 //! or evaluating anything else.
 
 use std::collections::BTreeMap;
@@ -65,6 +65,7 @@ struct Dep {
 struct Package {
   name: Str where matches(r"[a-z][a-z0-9-]{0,63}")
   version: Str
+  stav: Option<Str> = none
   deps: Map<Str, Dep> = {}
 }
 "#;
@@ -117,7 +118,9 @@ pub struct Manifest {
 /// Returns `E0724` for a construct other than an attribute statement with
 /// literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a
 /// dependency without exactly one of `url` and `path`, and a dependency
-/// URL that is not an `https://` `.tar.gz` or `.tar.xz` URL. The
+/// URL that is not an `https://` `.tar.gz` or `.tar.xz` URL, and a `stav`
+/// that is not a release such as `0.6`. Returns `E0735` alone when `stav`
+/// names a newer release than this one. The
 /// schema check reports `E0801` for a missing field and `E0803` for a package
 /// name outside the pattern. A manifest is checked like a configuration root,
 /// so every other code of a configuration root can appear too. A broken
@@ -188,6 +191,15 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
         return Err(Diagnostics {
             files: files(source),
             items: parse_errors,
+        });
+    }
+    // A manifest for a newer Stav can hold what this one does not know.
+    if parse_errors.is_empty()
+        && let Some(item) = needs_newer(&parsed)
+    {
+        return Err(Diagnostics {
+            files: files(source),
+            items: vec![item],
         });
     }
     let mut errors = Vec::new();
@@ -293,6 +305,14 @@ fn check_source(path: &str, source: &str, package: bool) -> Result<Manifest, Dia
     let spans = spans(&parsed);
     let mut deps = BTreeMap::new();
     let mut errors = Vec::new();
+    if let Some((oldest, span)) = plain_string(&parsed, "stav")
+        && release(&oldest).is_none()
+    {
+        errors.push(entry(
+            span,
+            "`stav` is not a release such as `0.6` or `0.6.2`",
+        ));
+    }
     for (key, dep) in entries {
         let dep_path = AttrPath::new(["deps", key]);
         let key_span = spans
@@ -512,6 +532,60 @@ fn whole(source: &str) -> Span {
         start: 0,
         end: source.len(),
     }
+}
+
+/// Returns `E0735` when the manifest states a release of Stav that is newer
+/// than this one.
+fn needs_newer(parsed: &crate::Parsed) -> Option<FileDiagnostic> {
+    const THIS: &str = env!("CARGO_PKG_VERSION");
+    let (oldest, span) = plain_string(parsed, "stav")?;
+    if release(&oldest)? <= release(THIS.split(['-', '+']).next()?)? {
+        return None;
+    }
+    let name = plain_string(parsed, "name").map_or_else(
+        || "this package".to_owned(),
+        |(name, _)| format!("`{}`", name.escape_debug()),
+    );
+    let message = format!("{name} needs Stav {oldest} or newer, and this is Stav {THIS}");
+    let diagnostic = Diagnostic::error("E0735", span, message)
+        .with_help("install a newer Stav, or use an older release of the package");
+    Some(FileDiagnostic {
+        file: Some(FileId::new(0)),
+        diagnostic,
+    })
+}
+
+/// Reads a release of two or three numbers, such as `0.6` or `0.6.2`.
+fn release(text: &str) -> Option<[u32; 3]> {
+    let mut numbers = [0; 3];
+    let mut count = 0;
+    for part in text.split('.') {
+        let digits = part.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        *numbers.get_mut(count)? = part.parse().ok()?;
+        count += 1;
+    }
+    (count >= 2).then_some(numbers)
+}
+
+/// Returns the first value of the top-level field `name` that is a plain
+/// string, and its span.
+fn plain_string(parsed: &crate::Parsed, name: &str) -> Option<(String, Span)> {
+    parsed.file().items().find_map(|item| {
+        let Item::Stmt(Stmt::Attr(attr)) = item else {
+            return None;
+        };
+        let mut keys = attr.path()?.keys();
+        if key_text(keys.next()?)? != name || keys.next().is_some() {
+            return None;
+        }
+        let Expr::Str(string) = attr.value()? else {
+            return None;
+        };
+        Some((string.value()?, string.syntax().span()))
+    })
 }
 
 fn entry(span: Span, message: &str) -> FileDiagnostic {

@@ -395,3 +395,60 @@ fn manifest_highlighting_stops_above_the_source_limit() {
     assert_eq!(codes(&errors), ["E0706"]);
     assert!(manifest::highlight(&source).is_empty());
 }
+
+#[test]
+fn a_manifest_for_a_newer_stav_reports_nothing_else() {
+    let this = env!("CARGO_PKG_VERSION");
+    for oldest in ["999.0", "999.0.1", "4294967295.0"] {
+        let source =
+            format!("name = \"greet\"\nstav = \"{oldest}\"\nfuture.field = 1\nlet x = f()\n");
+        for check in [manifest::check_root, manifest::check_package] {
+            let errors = check("greet/stav.pkg.stav", &source).expect_err("it is too new");
+            assert_eq!(codes(&errors), ["E0735"], "{errors}");
+            let found = &errors.iter().next().unwrap().diagnostic;
+            assert_eq!(
+                found.message,
+                format!("`greet` needs Stav {oldest} or newer, and this is Stav {this}")
+            );
+            assert_eq!(&source[found.span.range()], format!("\"{oldest}\""));
+        }
+    }
+}
+
+#[test]
+fn a_manifest_for_this_stav_or_an_older_one_checks() {
+    let this = env!("CARGO_PKG_VERSION");
+    for oldest in [this, "0.0", "0.5", "0.4.99"] {
+        let source = format!("name = \"greet\"\nversion = \"1.0.0\"\nstav = \"{oldest}\"\n");
+        manifest::check(&source).unwrap_or_else(|errors| panic!("{oldest}: {errors}"));
+    }
+}
+
+#[test]
+fn the_oldest_stav_is_two_or_three_plain_numbers() {
+    let wrong = [
+        "",
+        "1",
+        "0.6.",
+        ".6",
+        "0..6",
+        "00.6",
+        "0.06",
+        "0.6.0.0",
+        ">=0.6",
+        "0.6-dev",
+        "+0.6",
+        "0.4294967296",
+        " 0.6",
+    ];
+    for oldest in wrong {
+        let source = format!("name = \"greet\"\nversion = \"1.0.0\"\nstav = \"{oldest}\"\n");
+        let errors = manifest::check(&source).expect_err(oldest);
+        assert_eq!(codes(&errors), ["E0724"], "{oldest}: {errors}");
+        let span = errors.iter().next().unwrap().diagnostic.span;
+        assert_eq!(&source[span.range()], format!("\"{oldest}\""));
+    }
+    let number = "name = \"greet\"\nversion = \"1.0.0\"\nstav = 999.0\n";
+    let errors = manifest::check(number).expect_err("a number is no release");
+    assert_eq!(codes(&errors), ["E0401"], "{errors}");
+}

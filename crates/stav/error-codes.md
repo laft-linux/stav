@@ -141,6 +141,7 @@ The first digits of a code name the area it belongs to.
 | [E0732](#e0732) | a file of an edition that its program does not accept |
 | [E0733](#e0733) | a construct that moving a file to the next edition cannot rewrite |
 | [E0734](#e0734) | a program that evaluates to another value after its files moved to a newer edition |
+| [E0735](#e0735) | a package that needs a newer Stav |
 | [E0801](#e0801) | a required field without a value |
 | [E0802](#e0802) | a reference to a block that does not exist |
 | [E0803](#e0803) | a value that violates a refinement |
@@ -3001,7 +3002,7 @@ Here the lock still names the previous URL of `a`. Change the URL back, or run `
 
 ### E0724
 
-A package manifest `stav.pkg.stav` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a dependency without exactly one of `url` and `path`, or a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
+A package manifest `stav.pkg.stav` contains something other than attribute statements with literal values, a dependency name outside `[a-z][a-z0-9-]{0,63}`, a dependency without exactly one of `url` and `path`, a dependency URL that is not an `https://` `.tar.gz` or `.tar.xz` archive, or a `stav` that is not a release such as `0.6` or `0.6.2`. A manifest is data only, so a tool reads it without importing, running or evaluating anything else.
 
 <!-- file: e0724/stav.pkg.stav -->
 
@@ -3173,6 +3174,18 @@ The help names a form that means the same in both editions. Rewrite the construc
 `stav fix` moved the files of a program to a newer [edition](/reference/editions), and the program evaluates to another value than before. The message names the first attribute whose value differs. The rewrite rules of an edition are made to keep the value of every program, so a difference is a mistake in a rule of Stav, and not in the program. No file is changed.
 
 Report the program so that the rule can be fixed, and move the file by hand in the meantime: change its directive, and rewrite what the edition changes as [moving to a new edition](/guide/moving-editions) describes.
+
+### E0735
+
+The manifest `stav.pkg.stav` of the program, or of a package that it uses, names in its field `stav` the oldest release that the package works with, and this Stav is older. The message gives both releases. Nothing else in the manifest is reported, because it can hold what only a newer Stav knows.
+
+```stav
+name    = "greet"
+version = "1.0.1"
+stav    = "0.6"
+```
+
+Install a newer Stav, or depend on an older release of the package. An application that embeds Stav counts with the release that it was built with.
 
 ## Final value and rendering
 

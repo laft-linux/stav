@@ -5650,6 +5650,42 @@ fn check_follows_a_stav_host_file_in_a_parent_directory() {
 }
 
 #[test]
+fn a_package_for_a_newer_stav_is_refused_by_every_command() {
+    const MANIFEST: &str = "name = \"app\"\nversion = \"1.0.0\"\ndeps.greet.path = \"greet\"\n";
+    const LOCK: &str =
+        "format = 1\npackages = exact({ greet = { version = \"1.0.0\", path = \"greet\" } })\n";
+    let dir = fixture(
+        "a_package_for_a_newer_stav_is_refused_by_every_command",
+        &[
+            ("stav.pkg.stav", MANIFEST),
+            (
+                "greet/stav.pkg.stav",
+                "name = \"greet\"\nversion = \"1.0.0\"\nstav = \"999.0\"\n",
+            ),
+            ("greet/lib.stav", "fn hello() -> Str = \"hello\"\n"),
+            (
+                "app.stav",
+                "import \"pkg/greet\" as greet\nstruct Root { a: Str = greet.hello() }\n",
+            ),
+        ],
+    );
+    let refused = |args: &[&str]| {
+        let output = stav(&dir, args, "");
+        assert!(output.starts_with("status: 1\n"), "{args:?}: {output}");
+        assert!(
+            output.contains("`greet` needs Stav 999.0 or newer, and this is Stav "),
+            "{args:?}: {output}"
+        );
+    };
+    refused(&["fetch"]);
+    assert!(!dir.join("stav.lock.stav").exists());
+    fs::write(dir.join("stav.lock.stav"), LOCK).unwrap();
+    refused(&["check", "app.stav"]);
+    refused(&["eval", "app.stav"]);
+    refused(&["check", "greet/stav.pkg.stav"]);
+}
+
+#[test]
 fn check_checks_a_host_file_as_one() {
     let dir = fixture(
         "check_checks_a_host_file_as_one",
