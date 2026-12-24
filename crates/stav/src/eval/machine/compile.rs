@@ -307,6 +307,7 @@ impl<'c> Compiler<'_, 'c> {
                     _ => {}
                 },
                 Fact::Let(LetFact::Local(id)) => bound.push(*id),
+                Fact::For(fact) => bound.extend(&fact.binds),
                 Fact::Pattern(PatternFact::Binder(id)) => bound.push(*id),
                 Fact::Pattern(PatternFact::Variant { fields, .. }) => {
                     bound.extend(fields.iter().filter_map(|&(_, id)| id));
@@ -690,12 +691,15 @@ impl<'c> Compiler<'_, 'c> {
                 Some(UnaryOp::Not) => self.truth(e, dst),
                 None => Err(Refusal::Unsupported),
             },
-            Expr::Lambda(lambda) => {
+            Expr::Lambda(_) | Expr::Part(_) => {
                 if !self.code.keeps {
                     return Err(Refusal::Captured);
                 }
-                let work = Work::Lambda(self.unit, lambda.syntax().index());
-                let at = e.syntax().span();
+                let (node, at) = (e.syntax().index(), e.syntax().span());
+                let work = match e {
+                    Expr::Part(_) => Work::Part(self.unit, node),
+                    _ => Work::Lambda(self.unit, node),
+                };
                 self.nested(e, |c| c.run(work, Vec::new(), (dst, Kind::Val), at))?;
                 Ok(Kind::Val)
             }

@@ -430,6 +430,9 @@ pub(super) enum Work {
     Symbol(SymbolId),
     /// Makes a lambda, a node of the unit, with the innermost environment.
     Lambda(UnitId, usize),
+    /// Evaluates a `part { }`, a node of the unit, with the innermost
+    /// environment.
+    Part(UnitId, usize),
     HostFn(HostId),
     /// Reads a field of a block or struct around the unit.
     SelfField(SelfRead),

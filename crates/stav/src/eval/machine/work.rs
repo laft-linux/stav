@@ -4,13 +4,14 @@
 use std::rc::Rc;
 
 use super::super::call::{Field, Through};
+use super::super::env::Env;
 use super::super::expr::Cx;
 use super::super::val::{FnVal, Holds, Seq, Size, StructVal, Val};
 use super::super::{Eval, R, collection_bytes};
 use super::Machine;
 use super::code::{Kind, Made, Operand, Work};
 use super::run::Place;
-use crate::ast::BinaryOp;
+use crate::ast::{BinaryOp, Expr};
 use crate::check::model::{Fact, Meaning, UnitId};
 use crate::check::types::{StructId, TypeId};
 use crate::span::SourceSpan;
@@ -125,9 +126,20 @@ impl<'c> Eval<'c> {
                 self.new_variant_set(sum, variant, payload, at)
             }
             Work::Lambda(unit, node) => {
-                let env = self.machine.envs.last().cloned();
-                let env = env.ok_or_else(|| self.wrong(at))?;
+                let env = self.captured(at)?;
                 Ok(Val::Fn(Rc::new(FnVal::Lambda { unit, node, env })))
+            }
+            Work::Part(unit, node) => {
+                let Expr::Part(part) = self.expr_at(unit, node)? else {
+                    return Err(self.wrong(at));
+                };
+                let cx = Cx {
+                    unit,
+                    file: at.file,
+                    env: self.captured(at)?,
+                    frames: &[],
+                };
+                self.part(&cx, part)
             }
             Work::SelfField(read) => {
                 let cx = around.ok_or_else(|| self.wrong(at))?;
@@ -251,6 +263,12 @@ impl<'c> Eval<'c> {
                 self.returned(value, declared, (body, ret), at)
             }
         }
+    }
+
+    /// Returns the environment that a value made here captures.
+    fn captured(&self, at: SourceSpan) -> R<Env> {
+        let env = self.machine.envs.last().cloned();
+        env.ok_or_else(|| self.wrong(at))
     }
 
     /// Calls the first of `args` with the others.

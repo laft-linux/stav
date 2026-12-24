@@ -942,6 +942,96 @@ fn a_binding_that_reads_self_is_evaluated_as_its_place_asks() {
     }
 }
 
+/// What the programs with parts share.
+const PARTS: &str = "\
+struct Item { name: Str = \"\", at: Int = 0 }
+struct Root { a: Int = 1, xs: List<Int> = [], ys: List<Int> = [], items: Map<Str, Item> = {} block item }
+fn still(n: Int) -> Fn(Int) -> Int = fn(x: Int) = 5
+fn moved(n: Int) -> Fn(Int) -> Int = fn(x: Int) = x + n
+fn p(f: Fn(Int) -> Int) -> Part<Root> = part { xs = [f(1)] }
+fn listed(l: List<Int>) -> Part<Root> = part { xs = l }
+fn both(n: Int) -> Option<Int> = if n > 0 { n } else { none }
+";
+
+#[test]
+fn a_part_is_the_same_when_everything_around_it_is_equal() {
+    let cases: [(&str, &[i64]); 5] = [
+        // The first form captures a parameter that it does not read.
+        ("include p(still(1))\ninclude p(still(2))", &[5, 5]),
+        ("include p(still(1))\ninclude p(still(1))", &[5]),
+        ("include p(moved(1))\ninclude p(moved(2))", &[2, 3]),
+        ("include p(moved(1))\ninclude p(moved(1))", &[2]),
+        ("include p(still(1))\ninclude p(moved(1))", &[5, 2]),
+    ];
+    for (body, xs) in cases {
+        let text = format!("{PARTS}{body}\n");
+        evaluates(&text);
+        let (phases, _) = forcing(true, || record(&text, DETAIL).expect("the program checks"));
+        let shown = lines(&phases);
+        let found = |index: usize| {
+            let line = format!("xs.{index} = ");
+            shown.iter().find_map(|l| l.split_once(&line).map(|l| l.1))
+        };
+        for (index, x) in xs.iter().enumerate() {
+            let x = format!("Int({x}) ");
+            assert!(found(index).is_some_and(|l| l.starts_with(&x)), "{text}");
+        }
+        assert_eq!(found(xs.len()), None, "{text}");
+    }
+}
+
+#[test]
+fn parts_are_compared_at_the_same_cost() {
+    for (functions, body) in [
+        (
+            "fn q(n: Int) -> Part<Root> = let k = n / 2, l = [k, n] in part { xs = l }",
+            "include q(1)\ninclude q(1)\ninclude q(3)\ninclude q(2)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = match n { 1 => part { xs = [1] }, m if m > 2 => part { xs = [m] }, k => part { ys = [k] } }",
+            "include q(1)\ninclude q(3)\ninclude q(2)\ninclude q(3)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = part { xs = [n]\n  include p(still(n))\n  include p(moved(n)) }",
+            "include q(1)\ninclude q(2)\ninclude q(1)",
+        ),
+        (
+            "fn q(n: Int, m: Int = 1 + 1) -> Part<Root> = let f = fn(x: Int) = x * m in part { ys = [f(n)] }",
+            "include q(1)\ninclude q(1, 2)\ninclude q(1, 3)",
+        ),
+        (
+            "fn q(n: Int) -> List<Part<Root>> = [for i in range(0, n) if i != 1 -> part { xs = [i] }]",
+            "for x in q(3) ++ q(4) {\n  include x\n}",
+        ),
+        (
+            "fn q(n: Int) -> List<Part<Root>> = map(range(0, n), fn(i: Int) -> Part<Root> = part { xs = [i, n] })",
+            "for x in q(2) ++ q(2) ++ q(3) {\n  include x\n}",
+        ),
+        (
+            "fn q(n: Int) -> List<Int> = fold([1, 0, 2], [n], fn(l: List<Int>, i: Int) = l ++ [(fold([i], both(i), fn(o: Option<Int>, j: Int) -> Option<Int> = let k = try both(j), f = moved(k) in f(j))) ?? 9])\nfn r(n: Int) -> Part<Root> = let l = q(n) in part { xs = l }",
+            "include r(1)\ninclude r(1)\ninclude r(0)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = part {\n  let k = self.a + n\n  let m = n * 2\n  xs = [k, m, k]\n  for i in [1, 2] {\n    item \"i#{i}#{m}\" {\n      name = \"#{k}\"\n      at = i\n    }\n  }\n}",
+            "a = 4\ninclude q(1)\ninclude q(2)\ninclude q(1)",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = part { xs = [6 / n] }",
+            "include q(1)\ninclude q(0)",
+        ),
+        (
+            "let shared = [1, 2, 3]",
+            "include listed(shared)\ninclude listed(shared)\ninclude listed([1, 2, 3])\ninclude listed([1, 2, 4])",
+        ),
+        (
+            "fn q(n: Int) -> Part<Root> = if n > 1 { let m = n in part { xs = [m] } } else { part { xs = [n] } }",
+            "let k = self.a\ninclude q(2)\ninclude q(1)\ninclude q(2)\nys = [k]",
+        ),
+    ] {
+        evaluates(&format!("{PARTS}{functions}\n{body}\n"));
+    }
+}
+
 /// Expressions of the locals `a`, `b` and `c`: an integer, a float and a
 /// condition.
 fn number(depth: u32) -> BoxedStrategy<String> {
