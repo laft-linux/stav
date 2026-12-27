@@ -48,15 +48,18 @@ pub struct CallError {
     pub record: Record,
 }
 
-/// The options of one call: the limits, which are deterministic, and a
-/// deadline and a cancellation token, which are not.
+/// The options of one call or evaluation: the limits, which are
+/// deterministic, and a deadline and a cancellation token, which are not.
+///
+/// The evaluations of a [`Checked`](crate::Checked) take these options or
+/// `&Limits`, which gives neither a deadline nor a token.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct CallOptions<'a> {
-    /// The limits of the call, and of the evaluation of every top-level
+    /// The limits of the work, and of the evaluation of every top-level
     /// binding it reads.
     pub limits: Limits,
-    /// The moment after which the call stops with `E0616`.
+    /// The moment after which the work stops with `E0616`.
     pub deadline: Option<std::time::Instant>,
     /// A token that the host trips from another thread to stop the call with
     /// `E0616`. A host function that blocks polls it through
@@ -64,7 +67,24 @@ pub struct CallOptions<'a> {
     pub cancel: Option<&'a CancelToken>,
 }
 
-/// Stops a call from another thread.
+impl From<&Limits> for CallOptions<'_> {
+    /// Returns options with these limits, no deadline and no token.
+    fn from(limits: &Limits) -> Self {
+        Self {
+            limits: *limits,
+            deadline: None,
+            cancel: None,
+        }
+    }
+}
+
+impl<'a> From<&CallOptions<'a>> for CallOptions<'a> {
+    fn from(opts: &CallOptions<'a>) -> Self {
+        *opts
+    }
+}
+
+/// Stops an evaluation or a call from another thread.
 ///
 /// A call checks the token between evaluation steps, and again when a host
 /// function returns, so a token tripped while no host function runs stops
@@ -90,7 +110,7 @@ impl CancelToken {
     }
 
     /// Returns the flag a call checks.
-    fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    pub(crate) fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
         self.0.clone()
     }
 }
@@ -514,9 +534,10 @@ pub struct Function<'p, A, R> {
 
 impl Checked {
     /// Evaluates every top-level `let` of every module, once and under
-    /// `limits`, and returns the program ready to be called. A call copies a
-    /// value into its own evaluation the first time it reads it, and is
-    /// charged for the copy under its own limits.
+    /// `opts`, which are [`CallOptions`] or `&Limits`, and returns the program
+    /// ready to be called. A call copies a value into its own evaluation the
+    /// first time it reads it, and is charged for the copy under its own
+    /// limits.
     ///
     /// A top-level binding that reads the root's `self` is not evaluated
     /// here: only a selected evaluation of the root can need it. A binding
@@ -528,14 +549,15 @@ impl Checked {
     ///
     /// # Errors
     ///
-    /// Returns the diagnostics of the evaluation of the bindings.
-    pub fn prepare(self, limits: &Limits) -> Result<Program, Diagnostics> {
+    /// Returns the diagnostics of the evaluation of the bindings, and `E0616`
+    /// when it was cancelled or passed its deadline.
+    pub fn prepare<'a>(self, opts: impl Into<CallOptions<'a>>) -> Result<Program, Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
         }
         let rooted = self.root.zip(self.root_ty);
         let (result, errors, frozen, records) = {
-            let mut eval = Eval::new(&self, *limits, rooted, None, None);
+            let mut eval = Eval::new(&self, opts.into(), rooted);
             let mut frozen = BTreeMap::new();
             let result = eval.globals_in_order(true).and_then(|()| {
                 let values = eval.freeze();
@@ -774,13 +796,7 @@ impl Program {
     /// and their records ready to be read.
     fn evaluation(&self, opts: &CallOptions<'_>) -> Eval<'_> {
         let checked = &self.checked;
-        let mut eval = Eval::new(
-            checked,
-            opts.limits,
-            checked.root.zip(checked.root_ty),
-            opts.deadline,
-            opts.cancel.map(CancelToken::flag),
-        );
+        let mut eval = Eval::new(checked, *opts, checked.root.zip(checked.root_ty));
         eval.frozen = Some(&self.frozen);
         eval.frozen_records = Some(&self.records);
         eval

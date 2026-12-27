@@ -48,6 +48,7 @@ use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, Holds, MapVal, Seq, Size, StructVal, Val, VariantVal};
 use self::validate::Validation;
+use crate::call::{CallOptions, CancelToken};
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
@@ -814,7 +815,8 @@ impl Evaluated {
 }
 
 impl Checked {
-    /// Evaluates the program within `limits`.
+    /// Evaluates the program under `opts`, which are [`CallOptions`] or
+    /// `&Limits`.
     ///
     /// Statements are evaluated in order: the host's implicit parts first,
     /// then the entry files. Their contributions are merged by priority,
@@ -827,7 +829,8 @@ impl Checked {
     /// error of evaluating an expression, such as a division by zero or a
     /// crossed limit, or every conflict of the merge, every `self` cycle,
     /// every missing required field, every violated refinement and every
-    /// reference to an undeclared block.
+    /// reference to an undeclared block. `E0616` means that the deadline
+    /// passed or the token was tripped.
     ///
     /// # Examples
     ///
@@ -848,11 +851,11 @@ impl Checked {
     /// assert_eq!(evaluated.to_canonical_json().unwrap(), r#"{"port":443}"#);
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
-    pub fn eval(&self, limits: &Limits) -> Result<Evaluated, Diagnostics> {
-        self.eval_with(limits, &HostValues::new())
+    pub fn eval<'a>(&self, opts: impl Into<CallOptions<'a>>) -> Result<Evaluated, Diagnostics> {
+        self.eval_with(opts, &HostValues::new())
     }
 
-    /// Evaluates the program within `limits`, like [`Checked::eval`], with
+    /// Evaluates the program under `opts`, like [`Checked::eval`], with
     /// `values` for the annotated top-level `let` declarations of host
     /// modules in place of the values written in the modules.
     ///
@@ -866,16 +869,16 @@ impl Checked {
     /// names no annotated `let` of a host module or does not fit the type
     /// of its declaration. A value that violates a refinement of the type
     /// is `E0803`.
-    pub fn eval_with(
+    pub fn eval_with<'a>(
         &self,
-        limits: &Limits,
+        opts: impl Into<CallOptions<'a>>,
         values: &HostValues,
     ) -> Result<Evaluated, Diagnostics> {
-        self.eval_selected(limits, values, &[AttrPath::root()])
+        self.eval_selected(opts, values, &[AttrPath::root()])
     }
 
-    /// Evaluates the attributes at `paths` and what they need, within
-    /// `limits` and with the host values `values` of
+    /// Evaluates the attributes at `paths` and what they need, under `opts`
+    /// as [`Checked::eval`] takes them, and with the host values `values` of
     /// [`Checked::eval_with`], which is this function for the root path.
     ///
     /// Every statement of the root is evaluated, in order, and so is every
@@ -935,13 +938,13 @@ impl Checked {
     /// assert_eq!(whole.iter().next().unwrap().diagnostic.code, "E0619");
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
-    pub fn eval_selected(
+    pub fn eval_selected<'a>(
         &self,
-        limits: &Limits,
+        opts: impl Into<CallOptions<'a>>,
         values: &HostValues,
         paths: &[AttrPath],
     ) -> Result<Evaluated, Diagnostics> {
-        self.evaluate_paths(limits, values, paths, false)
+        self.evaluate_paths(opts.into(), values, paths, false)
     }
 
     /// Evaluates a checked expression with deterministic host calls and
@@ -953,7 +956,7 @@ impl Checked {
         ty: TypeId,
         expected: &Value,
     ) -> Result<(), String> {
-        let mut eval = Eval::new(self, Limits::default(), None, None, None);
+        let mut eval = Eval::new(self, CallOptions::default(), None);
         eval.require_determinism = true;
         let cx = expr::Cx {
             unit,
@@ -992,12 +995,12 @@ impl Checked {
 
     /// Evaluates the generated document, stopping before any nondeterministic host call.
     pub(crate) fn verify_rendered_value(&self, limits: &Limits) -> Result<Evaluated, Diagnostics> {
-        self.evaluate_paths(limits, &HostValues::new(), &[AttrPath::root()], true)
+        self.evaluate_paths(limits.into(), &HostValues::new(), &[AttrPath::root()], true)
     }
 
     fn evaluate_paths(
         &self,
-        limits: &Limits,
+        opts: CallOptions<'_>,
         values: &HostValues,
         paths: &[AttrPath],
         require_determinism: bool,
@@ -1039,7 +1042,7 @@ impl Checked {
         chosen.sort_by_key(|(path, _)| path.keys().len());
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
-        let mut eval = Eval::new(self, *limits, Some((root, root_ty)), None, None);
+        let mut eval = Eval::new(self, opts, Some((root, root_ty)));
         eval.require_determinism = require_determinism;
         eval.selection.paths = paths;
         eval.selection.listed = listed;
@@ -1300,11 +1303,14 @@ pub(crate) enum GlobalSlot {
 impl<'c> Eval<'c> {
     pub(crate) fn new(
         c: &'c Checked,
-        limits: Limits,
+        opts: CallOptions<'_>,
         rooted: Option<(StructId, TypeId)>,
-        deadline: Option<std::time::Instant>,
-        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Self {
+        let CallOptions {
+            limits,
+            deadline,
+            cancel,
+        } = opts;
         let (root, root_ty) = match rooted {
             Some((root, root_ty)) => (Some(root), Some(root_ty)),
             None => (None, None),
@@ -1323,7 +1329,7 @@ impl<'c> Eval<'c> {
             limits,
             depth,
             deadline,
-            cancel,
+            cancel: cancel.map(CancelToken::flag),
             require_determinism: false,
             steps: 0,
             bytes: 0,

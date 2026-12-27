@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use stav::{
-    CallOptions, CancelToken, Checked, Diagnostics, Host, ImportRoot, Limits, MemoryLoader,
-    Program, RootSpec, check,
+    AttrPath, CallOptions, CancelToken, Checked, Diagnostics, Host, HostValues, ImportRoot, Limits,
+    MemoryLoader, Program, RootSpec, check,
 };
 
 /// How long the work runs before it is stopped.
@@ -46,14 +46,14 @@ fn ends_soon(name: &str, work: impl Fn(&CallOptions<'_>) -> Result<(), Diagnosti
     }
 }
 
-fn checked(source: &str) -> Checked {
-    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
-    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
-    check(&host, &root).unwrap_or_else(|errors| panic!("the program does not check:\n{errors}"))
+fn host(source: &str) -> Host {
+    Host::new(MemoryLoader::new().with_file("app/main.stav", source))
 }
 
 fn prepared(source: &str) -> Program {
-    checked(source)
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    check(&host(source), &root)
+        .unwrap_or_else(|errors| panic!("the program does not check:\n{errors}"))
         .prepare(&Limits::default())
         .expect("the program prepares")
 }
@@ -91,4 +91,38 @@ fn a_loop_that_compiles_patterns_ends_soon() {
         .function::<(i64,), i64>("compile")
         .expect("it exists");
     ends_soon("compile", |opts| function.call(opts, (100_000,)).map(drop));
+}
+
+#[test]
+fn every_evaluation_ends_soon() {
+    let program = |rounds: usize| -> Checked {
+        let source = format!(
+            "let sum = fold(range(0, {rounds}), 0, fn(acc: Int, i: Int) = acc + i)\n\
+             struct Root {{ sum: Int, other: Int = 1 }}\nsum = sum\n"
+        );
+        let root = RootSpec::new(
+            "Root",
+            vec!["app/main.stav".into()],
+            vec![ImportRoot::new("app")],
+        );
+        check(&host(&source), &root).expect("the program checks")
+    };
+    let none = HostValues::new();
+    let paths = [AttrPath::new(["sum"])];
+    let long = program(9_000_000);
+    ends_soon("eval", |opts| long.eval(opts).map(drop));
+    ends_soon("eval_with", |opts| long.eval_with(opts, &none).map(drop));
+    ends_soon("eval_selected", |opts| {
+        long.eval_selected(opts, &none, &paths).map(drop)
+    });
+    ends_soon("validate", |opts| long.validate(opts));
+    ends_soon("prepare", |opts| program(9_000_000).prepare(opts).map(drop));
+
+    let limits = Limits::default();
+    let short = program(10);
+    let json = |evaluated: stav::Evaluated| evaluated.to_canonical_json().expect("no bytes");
+    let expected = r#"{"other":1,"sum":45}"#;
+    assert_eq!(json(short.eval(&limits).expect("it evaluates")), expected);
+    assert!(short.validate(&limits).is_ok());
+    assert!(short.prepare(&limits).is_ok());
 }

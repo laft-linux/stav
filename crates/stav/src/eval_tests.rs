@@ -1,6 +1,7 @@
 //! Tests for the limits of an evaluation.
 
 use super::{Limits, NO_GROW_DEPTH, effective_depth};
+use crate::call::{CallOptions, CancelToken};
 
 fn limits(depth: u32) -> Limits {
     Limits {
@@ -208,7 +209,7 @@ fn byte_operations_charge_the_decoded_payload_size_at_the_expression() {
                 value_bytes: budget,
                 ..Limits::default()
             };
-            super::Eval::new(&checked, limits, None, None, None).globals_in_order(false)
+            super::Eval::new(&checked, (&limits).into(), None).globals_in_order(false)
         };
         assert!(evaluate_lets(cost).is_ok(), "{expr}");
         let Err(super::Stop::Stop(error)) = evaluate_lets(cost - 1) else {
@@ -240,7 +241,7 @@ let data: List<Data> = [blob, blob]
 "#,
     )
     .unwrap();
-    let mut setup = super::Eval::new(&checked, Limits::default(), None, None, None);
+    let mut setup = super::Eval::new(&checked, CallOptions::default(), None);
     assert!(setup.globals_in_order(false).is_ok());
     for (name, text) in [
         ("items", 6),
@@ -345,7 +346,7 @@ struct Root { list: List<Bytes>, map: Map<Str, Bytes>, record: Four, choice: Cho
                 value_bytes: bytes + wrapper * 144,
                 ..Limits::default()
             };
-            let mut eval = super::Eval::new(&checked, limits, None, None, None);
+            let mut eval = super::Eval::new(&checked, (&limits).into(), None);
             match (eval.host_argument(def.ty, value, at), expected) {
                 (Ok(_), None) => {
                     assert_eq!(eval.steps, limits.steps);
@@ -381,7 +382,7 @@ fn inbound_sets_charge_slots_for_distinct_values() {
             value_bytes: 144,
             ..Limits::default()
         };
-        let mut eval = super::Eval::new(&checked, limits, None, None, None);
+        let mut eval = super::Eval::new(&checked, (&limits).into(), None);
         let Ok(super::Val::Set(set)) = eval.host_argument(field.ty, &input, at) else {
             panic!("expected a set for {}", field.name);
         };
@@ -406,7 +407,7 @@ fn nested_host_views_charge_the_steps_before_the_bytes() {
             file: root.file,
             span: field.span,
         };
-        let mut eval = super::Eval::new(&checked, Limits::default(), None, None, None);
+        let mut eval = super::Eval::new(&checked, CallOptions::default(), None);
         let Ok(value) = eval.host_argument(field.ty, &input, at) else {
             panic!("invalid input")
         };
@@ -438,7 +439,6 @@ fn nested_host_views_charge_the_steps_before_the_bytes() {
 #[test]
 fn inbound_field_limits_precede_unknown_field_diagnostics() {
     use crate::{Value, span::SourceSpan};
-    use std::sync::{Arc, atomic::AtomicBool};
 
     let checked = bytes_program(
         "struct Pair { a: Bytes, b: Bytes }
@@ -474,13 +474,16 @@ fn inbound_field_limits_precede_unknown_field_diagnostics() {
                 value_bytes,
                 ..Limits::default()
             };
-            let mut eval = super::Eval::new(
-                &checked,
+            let token = CancelToken::new();
+            if cancelled {
+                token.cancel();
+            }
+            let opts = CallOptions {
                 limits,
-                None,
-                None,
-                Some(Arc::new(AtomicBool::new(cancelled))),
-            );
+                cancel: Some(&token),
+                ..CallOptions::default()
+            };
+            let mut eval = super::Eval::new(&checked, opts, None);
             match (eval.host_argument(def.ty, &value, at), expected) {
                 (Err(super::input::Failure::Stopped(super::Stop::Stop(error))), Some(code)) => {
                     assert_eq!(error.diagnostic.code, code);
@@ -524,7 +527,7 @@ fn inbound_record_slots_are_held_during_defaults_refinements_and_checks() {
                 value_bytes,
                 ..Limits::default()
             };
-            let mut eval = super::Eval::new(&checked, limits, None, None, None);
+            let mut eval = super::Eval::new(&checked, (&limits).into(), None);
             let result = eval.host_argument(field.ty, &Value::Map(vec![]), at);
             if value_bytes == 208 {
                 assert!(result.is_ok(), "{declaration}");
@@ -587,7 +590,7 @@ fn inbound_surplus_fields_charge_scan_steps_and_keep_the_first_value() {
                 collection_len,
                 ..Limits::default()
             };
-            let mut eval = super::Eval::new(&checked, limits, None, None, None);
+            let mut eval = super::Eval::new(&checked, (&limits).into(), None);
             let result = eval.host_argument(field.ty, &input, at);
             if let Some(code) = error_code {
                 let Err(super::input::Failure::Stopped(super::Stop::Stop(error))) = result else {
@@ -639,7 +642,7 @@ struct Root { record: Record }",
         collection_len: 1,
         ..Limits::default()
     };
-    let mut eval = super::Eval::new(&checked, limits, None, None, None);
+    let mut eval = super::Eval::new(&checked, (&limits).into(), None);
     let Ok(super::Val::Struct(record)) = eval.host_argument(field.ty, &input, at) else {
         panic!("expected the record to fit its single slot")
     };
@@ -650,7 +653,7 @@ struct Root { record: Record }",
 #[test]
 fn a_set_releases_the_storage_of_repeated_elements() {
     let checked = bytes_program("struct Root {}").unwrap();
-    let mut eval = super::Eval::new(&checked, Limits::default(), None, None, None);
+    let mut eval = super::Eval::new(&checked, CallOptions::default(), None);
     let at = eval.root_span();
     let Ok(super::Val::Set(set)) = eval.new_set(vec![super::Val::Int(1); 1000], at) else {
         panic!("the set is built")
@@ -675,7 +678,7 @@ fn a_frozen_copy_is_refused_beforehand_exactly_when_it_would_stop() {
                 steps,
                 ..Limits::default()
             };
-            let mut eval = super::Eval::new(&checked, limits, None, None, None);
+            let mut eval = super::Eval::new(&checked, (&limits).into(), None);
             let at = eval.root_span();
             let accepted = value.check(&eval, at).is_ok();
             assert_eq!(accepted, value.to_val(&mut eval, at).is_ok(), "{steps}");
@@ -693,7 +696,7 @@ fn a_filtered_map_releases_the_storage_of_the_entries_it_drops() {
 let m = filterMap({ for i in range(0, 1000) -> \"#{i}\" = i }, fn(k: Str, v: Int) = v == 1)",
     )
     .unwrap();
-    let mut eval = super::Eval::new(&checked, Limits::default(), None, None, None);
+    let mut eval = super::Eval::new(&checked, CallOptions::default(), None);
     let global = *checked.let_order.last().unwrap();
     let Ok(super::Val::Map(map)) = eval.global_let(global, &[]) else {
         panic!("the map is built")

@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::finish::UNKNOWN_MESSAGE;
 use super::merge::{NodeId, Seg};
 use super::val::{Holds, PartId, Val};
-use super::{Eval, Limits, R, Stop, sorted};
+use super::{Eval, R, Stop, sorted};
+use crate::call::CallOptions;
 use crate::check::Checked;
 use crate::check::builtins::Builtin;
 use crate::check::model::UnitId;
@@ -118,7 +119,8 @@ impl Checked {
     /// the form that [`Checked::eval`] gives them. When
     /// validation reaches a limit, it returns the errors that it found
     /// before and the diagnostic of the limit, which is `E0611`, `E0612` or
-    /// `E0617`.
+    /// `E0617`. `E0616` in its place means that the deadline of `opts`
+    /// passed or its token was tripped.
     ///
     /// # Examples
     ///
@@ -143,11 +145,11 @@ impl Checked {
     /// assert!(codes("import \"app/ui\" as ui\ncols = ui.width(\"x\")\n")?.is_empty());
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
-    pub fn validate(&self, limits: &Limits) -> Result<(), Diagnostics> {
+    pub fn validate<'a>(&self, opts: impl Into<CallOptions<'a>>) -> Result<(), Diagnostics> {
         if let Some(errors) = self.errors() {
             return Err(errors.clone());
         }
-        let mut eval = Eval::new(self, *limits, self.root.zip(self.root_ty), None, None);
+        let mut eval = Eval::new(self, opts.into(), self.root.zip(self.root_ty));
         eval.validation = Some(Validation {
             interface: self.is_from_interface(),
             ..Validation::default()

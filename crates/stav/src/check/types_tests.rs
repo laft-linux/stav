@@ -27,7 +27,7 @@ fn repeated_fields_share_the_byte_classification_of_their_payload() {
         value_bytes: 0,
         ..Limits::default()
     };
-    let eval = Eval::new(&checked, limits, None, None, None);
+    let eval = Eval::new(&checked, (&limits).into(), None);
     for _ in 0..1024 {
         for (field, (explicit, including_data)) in
             record

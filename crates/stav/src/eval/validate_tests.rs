@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Eval, Validation};
+use crate::call::CallOptions;
 use crate::value::AttrPath;
 use crate::{
     Checked, FieldName, Host, HostBuilder, HostError, HostFn, HostModule, ImplicitRefs, ImportRoot,
@@ -926,7 +927,7 @@ fn a_reference_is_not_checked_against_an_interface_of_an_older_stav() {
     let (current, older) = (of("0.6.0"), of("0.5.0"));
     fn start(checked: &Checked) -> Eval<'_> {
         let root = checked.root.zip(checked.root_ty);
-        let mut eval = Eval::new(checked, Limits::default(), root, None, None);
+        let mut eval = Eval::new(checked, CallOptions::default(), root);
         eval.validation = Some(Validation::default());
         eval.selection.paths = vec![AttrPath::root()];
         eval
