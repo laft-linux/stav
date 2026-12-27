@@ -952,6 +952,7 @@ dependencies = [
  "normpath",
  "proptest",
  "regex",
+ "regex-automata",
  "regex-syntax",
  "rustix",
  "saphyr",

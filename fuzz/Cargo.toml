@@ -52,6 +52,8 @@ bench = false
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
+regex-syntax = { version = "0.8.11", default-features = false, features = ["std", "unicode"] }
 stav = { path = "../crates/stav" }
 
 [[bin]]
@@ -78,6 +80,13 @@ bench = false
 [[bin]]
 name = "data_reader"
 path = "fuzz_targets/data_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "regular_expression"
+path = "fuzz_targets/regular_expression.rs"
 test = false
 doc = false
 bench = false

@@ -53,7 +53,7 @@ use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::record::{Record, Recorder};
-use crate::regular_expression::{Invalid, Pattern};
+use crate::regular_expression::{Invalid, Pattern, Scratch, Stopped};
 use crate::render::Format;
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
@@ -1240,6 +1240,8 @@ pub(crate) struct Eval<'c> {
     pub(crate) regexes: BTreeMap<String, Result<Rc<Pattern>, Invalid>>,
     /// The most bytes that one `captures` needed so far.
     pub(crate) group_bytes: u64,
+    /// The memory of a match, which the next one uses again.
+    pub(crate) scratch: Scratch,
     pub(crate) merge: merge::Merge,
     /// The calls and reads this evaluation made.
     pub(crate) record: Recorder,
@@ -1333,6 +1335,7 @@ impl<'c> Eval<'c> {
             caches: merge::Caches::default(),
             regexes: BTreeMap::new(),
             group_bytes: 0,
+            scratch: Scratch::default(),
             merge: merge::Merge::default(),
             record: Recorder::default(),
             frozen_records: None,
@@ -1479,6 +1482,19 @@ impl<'c> Eval<'c> {
             || self
                 .deadline
                 .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }
+
+    /// Runs `work`, which matches with the memory of the evaluation and asks
+    /// whether to stop.
+    pub(crate) fn with_scratch<T>(
+        &mut self,
+        at: SourceSpan,
+        work: impl FnOnce(&mut Scratch, &mut dyn FnMut() -> bool) -> Result<T, Stopped>,
+    ) -> R<T> {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let result = work(&mut scratch, &mut || self.is_cancelled());
+        self.scratch = scratch;
+        result.map_err(|Stopped| self.cancelled(at))
     }
 
     /// Returns the error of a call that was cancelled or passed its

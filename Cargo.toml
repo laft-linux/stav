@@ -31,6 +31,7 @@ nix = { version = "0.31.4", default-features = false, features = ["fs"] }
 normpath = { version = "1.5.0", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "nfa-thompson", "syntax", "unicode-perl", "unicode-word-boundary"] }
 regex-syntax = { version = "0.8.11", default-features = false, features = ["std", "unicode"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 rustyline = { version = "18.0.1", default-features = false, features = ["buffer-redux", "with-file-history"] }

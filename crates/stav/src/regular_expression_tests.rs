@@ -1,4 +1,8 @@
-use super::{Invalid, Measure, Parsed, Pattern};
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::sample::select;
+
+use super::{Invalid, Measure, Parsed, Pattern, Scratch, Stopped};
 
 fn measured(text: &str) -> (u64, u64) {
     let Measure { size, width, .. } = Parsed::new(text).expect("the syntax is right").measure;
@@ -107,4 +111,100 @@ fn a_pattern_that_is_written_too_large_is_refused_before_it_is_compiled() {
         Parsed::new(&"a".repeat(128 * 1024 + 1)).err(),
         Some(Invalid::Limit("its text is longer than 128 KiB"))
     );
+}
+
+/// Compiles `text` as another engine does that matches whole strings.
+fn reference(text: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(&format!("\\A(?:{text})\\z"))
+        .size_limit(super::MAX_COMPILED)
+        .build()
+        .ok()
+}
+
+fn patterns() -> impl Strategy<Value = String> {
+    let atoms = select(vec![
+        "a",
+        "b",
+        "ab",
+        "é",
+        r"\w",
+        r"\d",
+        r"\s",
+        ".",
+        "[ab]",
+        "[^a]",
+        r"\b",
+        r"\B",
+        "^",
+        "$",
+        "(?m:^)",
+        "(?m:$)",
+        r"\pL",
+        "(?i:k)",
+        "",
+        r"(?-u:\b)",
+        r"\b{start}",
+        r"\b{end-half}",
+    ]);
+    let atoms = atoms.prop_map(str::to_owned);
+    atoms.prop_recursive(5, 24, 2, |inner| {
+        let times = select(vec![
+            "*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{0,2}?", "{0}",
+        ]);
+        prop_oneof![
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("{a}{b}")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("(?:{a}|{b})")),
+            (inner.clone(), inner.clone()).prop_map(|(a, b)| format!("({a}|{b})")),
+            inner.clone().prop_map(|a| format!("({a})")),
+            (inner, times).prop_map(|(a, times)| format!("(?:{a}){times}")),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+    #[test]
+    fn answers_and_groups_are_those_of_another_engine(
+        pattern in patterns(),
+        texts in vec("[abéK\\n 1\u{212a}_]{0,7}", 8),
+    ) {
+        let reference = reference(&pattern).expect("the generated pattern is valid");
+        let pattern = Pattern::new(&pattern).expect("the generated pattern is valid");
+        let mut scratch = Scratch::default();
+        for text in &texts {
+            let expected: Option<Vec<&str>> = reference
+                .captures(text)
+                .map(|all| all.iter().skip(1).map(|one| one.map_or("", |one| one.as_str())).collect());
+            prop_assert_eq!(scratch.is_match(&pattern, text), expected.is_some());
+            let found = pattern.captures(text, &mut scratch, &mut || false);
+            prop_assert_eq!(found, Ok(expected), "{:?} on {:?}", pattern.text(), text);
+        }
+    }
+}
+
+#[test]
+fn a_match_ends_when_it_is_stopped() {
+    let pattern = Pattern::new("(?:a{0,1000})*b").expect("a pattern");
+    let text = "a".repeat(1 << 16);
+    let mut scratch = Scratch::default();
+    let mut questions = 0;
+    let answer = pattern.matches(&text, &mut scratch, &mut || {
+        questions += 1;
+        questions > 3
+    });
+    assert_eq!((answer, questions), (Err(Stopped), 4));
+    assert!(scratch.is_match(&pattern, "aab"));
+}
+
+#[test]
+fn a_comment_does_not_hide_the_end_of_a_pattern() {
+    let pattern = Pattern::new("(?x) a b # two letters").expect("a pattern");
+    assert!(Scratch::default().is_match(&pattern, "ab"));
+}
+
+#[test]
+fn a_group_that_is_never_repeated_is_none_of_the_groups() {
+    let pattern = Pattern::new("(a)(?:(b)){0}").expect("a pattern");
+    let found = pattern.captures("a", &mut Scratch::default(), &mut || false);
+    assert_eq!(found, Ok(Some(vec!["a"])));
 }

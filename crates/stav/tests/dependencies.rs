@@ -23,7 +23,7 @@ fn the_direct_dependencies_are_the_reviewed_ones() {
         found,
         BTreeSet::from([
             "blake3",
-            "regex",
+            "regex-automata",
             "regex-syntax",
             "serde",
             "serde_json",

@@ -28,6 +28,7 @@ use crate::check::builtins::Builtin;
 use crate::check::types::Number;
 use crate::edition::Edition;
 use crate::eval::grow;
+use crate::regular_expression::Scratch;
 use crate::span::Span;
 use crate::value::Value;
 
@@ -44,6 +45,7 @@ pub(super) fn open<'de>(schema: &'de Schema, text: &'de str) -> Read<(Reader<'de
         edition: schema.edition,
         scan: Scanner::new(text, schema.edition),
         in_default: false,
+        scratch: Scratch::default(),
     };
     if !text.starts_with(&schema.directive) {
         let line = schema.directive.trim_end();
@@ -71,6 +73,7 @@ pub(super) fn check_default(
         edition,
         scan: Scanner::new(text, edition),
         in_default: true,
+        scratch: Scratch::default(),
     };
     reader.check(Place::of_default(&nodes[node]))?;
     match reader.scan.peek() {
@@ -86,6 +89,8 @@ pub(super) struct Reader<'de> {
     /// Whether the text is the default of a field. It is known to be valid,
     /// and a place in it means nothing to the reader of a document.
     in_default: bool,
+    /// The memory of a match of a refinement.
+    scratch: Scratch,
 }
 
 /// A value of a document, which the scanner stands at.
@@ -217,7 +222,7 @@ impl<'de> Reader<'de> {
                 Text::Decoded => &self.scan.scratch,
             };
             let unmatched = node.rules.iter().find_map(|rule| match rule {
-                Rule::Matches(pattern) if !pattern.matches(string) => {
+                Rule::Matches(pattern) if !self.scratch.is_match(pattern, string) => {
                     Some(format!("the string does not match `{}`", pattern.text()))
                 }
                 _ => None,
@@ -428,6 +433,7 @@ impl<'de> Reader<'de> {
                     edition: self.edition,
                     scan: Scanner::new(text, self.edition),
                     in_default: true,
+                    scratch: Scratch::default(),
                 };
                 reader.seed(seed, Place::of_default(&self.nodes[field.node]))
             }

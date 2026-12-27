@@ -8,10 +8,17 @@
 
 use std::fmt;
 
+use regex_automata::nfa::thompson::{NFA, WhichCaptures};
+use regex_automata::util::primitives::PatternID;
 use regex_syntax::ast::{
     Ast, ClassPerlKind, ClassSet, ClassSetItem, Flag, GroupKind, RepetitionKind, RepetitionRange,
     parse::Parser,
 };
+use regex_syntax::hir::{Hir, Look, translate::Translator};
+
+pub(crate) use self::matcher::{Scratch, Stopped};
+
+mod matcher;
 
 /// The most bytes the text of a pattern may have.
 const MAX_TEXT: usize = 128 * 1024;
@@ -61,7 +68,9 @@ impl fmt::Display for Invalid {
 /// The steps and bytes that a piece of work counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Charge {
+    /// The steps, which count toward `Limits::steps`.
     pub(crate) steps: u64,
+    /// The bytes, which count toward `Limits::value_bytes`.
     pub(crate) bytes: u64,
 }
 
@@ -69,6 +78,7 @@ pub(crate) struct Charge {
 #[derive(Debug)]
 pub(crate) struct Parsed<'t> {
     text: &'t str,
+    ast: Ast,
     measure: Measure,
 }
 
@@ -90,7 +100,7 @@ impl<'t> Parsed<'t> {
         if measure.written > MAX_WRITTEN {
             return Err(Invalid::Limit("its written size is larger than 500000"));
         }
-        Ok(Self { text, measure })
+        Ok(Self { text, ast, measure })
     }
 
     /// Returns what compiling the pattern costs, the reading of its text
@@ -111,26 +121,26 @@ impl<'t> Parsed<'t> {
     /// Returns what is wrong with a class of the pattern, or the limit that
     /// its compiled form crosses.
     pub(crate) fn compile(self) -> Result<Pattern, Invalid> {
-        if let Err(regex_syntax::Error::Translate(error)) =
-            regex_syntax::Parser::new().parse(self.text)
-        {
-            return Err(Invalid::Syntax(error.kind().to_string()));
-        }
-        let regex = regex::RegexBuilder::new(&format!("\\A(?:{})\\z", self.text))
-            .size_limit(MAX_COMPILED)
-            .build()
-            .map_err(|error| match error {
-                regex::Error::CompiledTooBig(_) => {
-                    Invalid::Limit("its compiled form is larger than 1 MiB")
-                }
-                error => Invalid::Syntax(error.to_string()),
+        let pattern = Translator::new()
+            .translate(self.text, &self.ast)
+            .map_err(|error| Invalid::Syntax(error.kind().to_string()))?;
+        let whole = Hir::concat(vec![Hir::look(Look::Start), pattern, Hir::look(Look::End)]);
+        let config = NFA::config()
+            .nfa_size_limit(Some(MAX_COMPILED))
+            .which_captures(WhichCaptures::All);
+        let nfa = NFA::compiler()
+            .configure(config)
+            .build_from_hir(&whole)
+            .map_err(|error| match error.size_limit() {
+                Some(_) => Invalid::Limit("its compiled form is larger than 1 MiB"),
+                None => Invalid::Syntax(error.to_string()),
             })?;
         Ok(Pattern {
             text: self.text.into(),
             charge: self.charge(),
             width: self.measure.width,
             groups: self.measure.groups,
-            regex,
+            nfa,
         })
     }
 }
@@ -156,7 +166,7 @@ pub(crate) struct Pattern {
     charge: Charge,
     width: u64,
     groups: u64,
-    regex: regex::Regex,
+    nfa: NFA,
 }
 
 impl Pattern {
@@ -203,22 +213,52 @@ impl Pattern {
         }
     }
 
-    /// Returns whether the pattern matches the whole of `text`.
-    pub(crate) fn matches(&self, text: &str) -> bool {
-        self.regex.is_match(text)
+    /// Returns whether the pattern matches the whole of `text`. Asks `stop`
+    /// before it starts, and between two states each time it has visited 4096
+    /// more, whether to end without an answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Stopped`] when `stop` said so.
+    pub(crate) fn matches(
+        &self,
+        text: &str,
+        scratch: &mut Scratch,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, Stopped> {
+        let found = matcher::run(&self.nfa, text.as_bytes(), 0, scratch, stop)?;
+        Ok(found.is_some())
     }
 
     /// Returns the text of every group when the pattern matches the whole of
-    /// `text`, which is empty for a group that took no part.
-    pub(crate) fn captures<'t>(&self, text: &'t str) -> Option<Vec<&'t str>> {
-        let found = self.regex.captures(text)?;
-        Some(
-            found
-                .iter()
-                .skip(1)
-                .map(|group| group.map_or("", |group| group.as_str()))
-                .collect(),
-        )
+    /// `text`, which is empty for a group that took no part. Asks `stop` as
+    /// [`Pattern::matches`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Stopped`] when `stop` said so.
+    pub(crate) fn captures<'t>(
+        &self,
+        text: &'t str,
+        scratch: &mut Scratch,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Vec<&'t str>>, Stopped> {
+        // The first group is the whole pattern. A group that is repeated zero
+        // times is in the text and not in the automaton.
+        let groups = self.nfa.group_info().group_len(PatternID::ZERO) - 1;
+        let found = matcher::run(&self.nfa, text.as_bytes(), groups, scratch, stop)?;
+        Ok(found.map(|groups| {
+            let text = |group: Option<_>| group.and_then(|range| text.get(range)).unwrap_or("");
+            groups.into_iter().map(text).collect()
+        }))
+    }
+}
+
+impl Scratch {
+    /// Returns whether `pattern` matches the whole of `text`, in a match that
+    /// nothing ends early.
+    pub(crate) fn is_match(&mut self, pattern: &Pattern, text: &str) -> bool {
+        pattern.matches(text, self, &mut || false) == Ok(true)
     }
 }
 
@@ -231,7 +271,7 @@ struct Measure {
     written: u64,
     /// The places that can read a byte at once.
     width: u64,
-    /// The groups that `captures` gives.
+    /// The groups that are written.
     groups: u64,
 }
 

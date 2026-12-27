@@ -264,7 +264,9 @@ impl<'c> Eval<'c> {
                     self.keep(|eval| eval.hold(more, at))?;
                     self.group_bytes = charge.bytes;
                 }
-                let Some(found) = pattern.captures(s) else {
+                let found =
+                    self.with_scratch(at, |scratch, stop| pattern.captures(s, scratch, stop))?;
+                let Some(found) = found else {
                     return Ok(Val::None);
                 };
                 let mut groups = Vec::with_capacity(found.len());
@@ -537,12 +539,13 @@ impl<'c> Eval<'c> {
         }
         let read = regular_expression::read_charge(text);
         self.pay(read, at)?;
+        self.check_cancelled(at)?;
         let compiled = match Parsed::new(text) {
             Ok(parsed) => {
                 let all = parsed.charge();
                 let rest = Charge {
-                    steps: all.steps - read.steps,
-                    bytes: all.bytes - read.bytes,
+                    steps: all.steps.saturating_sub(read.steps),
+                    bytes: all.bytes.saturating_sub(read.bytes),
                 };
                 self.pay(rest, at)?;
                 parsed.compile().map(Rc::new)
@@ -575,7 +578,7 @@ impl<'c> Eval<'c> {
     /// Returns whether `pattern` matches the whole of `text`.
     pub(crate) fn is_match(&mut self, pattern: &Pattern, text: &str, at: SourceSpan) -> R<bool> {
         self.charge(pattern.match_steps(text), at)?;
-        Ok(pattern.matches(text))
+        self.with_scratch(at, |scratch, stop| pattern.matches(text, scratch, stop))
     }
 }
 
