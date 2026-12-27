@@ -204,8 +204,10 @@ pub(crate) fn read_regular_file(path: &Path, max_len: usize) -> Result<String, S
         nix::fcntl::OFlag::O_NONBLOCK.bits(),
     );
     let file = options.open(path)?;
-    validate(file.metadata()?)?;
-    read_bounded(file, max_len)
+    let metadata = file.metadata()?;
+    let len = metadata.len();
+    validate(metadata)?;
+    read_sized(file, usize::try_from(len).unwrap_or(max_len), max_len)
 }
 
 /// Reads the source text of `path` from `reader`, refusing text of more than
@@ -220,7 +222,12 @@ pub(crate) fn read_stream(reader: impl Read, path: &Path, max_len: usize) -> io:
 ///
 /// Reports errors of the reader, oversized sources and invalid UTF-8.
 pub(crate) fn read_bounded(reader: impl Read, max_len: usize) -> Result<String, SourceError> {
-    let mut bytes = Vec::new();
+    read_sized(reader, 0, max_len)
+}
+
+/// Reads as [`read_bounded`] does, into a buffer for the `expected` bytes.
+fn read_sized(reader: impl Read, expected: usize, max_len: usize) -> Result<String, SourceError> {
+    let mut bytes = Vec::with_capacity(expected.min(max_len) + 1);
     reader
         .take((max_len as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;

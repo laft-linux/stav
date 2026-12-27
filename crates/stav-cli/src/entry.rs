@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec};
 use stav_caps::DiskLoader;
@@ -22,7 +23,7 @@ pub(crate) struct Entry {
     /// The path as it was given, or [`STDIN_NAME`].
     pub(crate) path: PathBuf,
     /// The text, or why the checker refuses the file.
-    text: Result<String, LoadError>,
+    text: Result<Arc<String>, LoadError>,
     /// Whether the text came from standard input.
     pub(crate) stdin: bool,
     /// The largest size in bytes of this and every other file of the program.
@@ -66,7 +67,7 @@ impl Entry {
         max_len: usize,
     ) -> io::Result<Self> {
         let text = match text {
-            Ok(text) => Ok(text),
+            Ok(text) => Ok(Arc::new(text)),
             Err(SourceError::TooLarge(_)) => Err(LoadError::TooLarge),
             Err(SourceError::NotFile) => Err(LoadError::NotAFile),
             Err(SourceError::InvalidUtf8) => {
@@ -85,7 +86,7 @@ impl Entry {
 
     /// Returns the text, or `None` when the checker refuses the file.
     pub(crate) fn text(&self) -> Option<&str> {
-        self.text.as_deref().ok()
+        self.text.as_ref().ok().map(|text| text.as_str())
     }
 
     /// Adds the entry to `root`, which names it `path`. Diagnostics name
@@ -156,7 +157,7 @@ impl Loader for EntryLoader {
             let base = std::fs::canonicalize(root.path().join("."))
                 .map_err(|error| LoadError::Other(error.to_string()))?;
             relative_to_root(&base.join(rel.to_path()), &base)?;
-            return self.entry.text.clone();
+            return self.entry.text.clone().map(|text| text.to_string());
         }
         // The disk still decides whether the import root holds the file.
         let disk = |text| DiskLoader::read_with_buffer_within(root, rel, max_len, |_| text);
