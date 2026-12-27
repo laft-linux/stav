@@ -96,6 +96,10 @@ pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
 /// The bytes that the lexer reads between two looks whether to stop.
 const PIECE: usize = 4096;
 
+/// The bytes that a token of ordinary source has at least, on average, which
+/// decides how many tokens a list has room for at first.
+const BYTES_PER_TOKEN: usize = 4;
+
 /// Splits `source` into tokens.
 ///
 /// Lexing never fails and never panics. Text that cannot be lexed becomes
@@ -177,7 +181,7 @@ fn finished<'a>(source: &'a str, edition: Edition, watch: &'a Watch<'a>) -> Lexe
         edition,
         bytes: source.as_bytes(),
         pos: 0,
-        tokens: Tokens::with_capacity(0),
+        tokens: Tokens::with_capacity(source.len() / BYTES_PER_TOKEN),
         diagnostics: Vec::new(),
         modes: Vec::new(),
         single_line_from: None,

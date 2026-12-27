@@ -3705,6 +3705,8 @@ impl<'c> Eval<'c> {
     /// attributes `roots` and everything inside them, none holding another.
     pub(crate) fn walk_spans(&self, roots: &[NodeId]) -> SpanTree {
         let mut builder = SpanBuilder::default();
+        builder.tree.nodes.reserve(self.merge.nodes.len());
+        builder.tree.places.reserve(self.merge.contribs.len());
         let mut stack = Vec::new();
         let top = builder.add_node(SpanNode::default());
         let mut above: BTreeMap<usize, BTreeMap<String, usize>> = BTreeMap::new();

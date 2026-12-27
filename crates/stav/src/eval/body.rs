@@ -544,7 +544,15 @@ impl<'c> Eval<'c> {
     /// Evaluates the implicit parts and the entry files, in order, and
     /// returns their contributions with paths from the root.
     pub(crate) fn bodies(&mut self) -> R<Vec<Pending>> {
-        let mut out = Vec::new();
+        let nodes = |&unit: &UnitId| {
+            self.c
+                .program
+                .file(self.unit_file(unit))
+                .parsed
+                .tree
+                .node_count()
+        };
+        let mut out = Vec::with_capacity(self.c.entries.iter().map(nodes).sum::<usize>() / 2);
         let validates = self.validation.is_some();
         if validates && self.c.is_from_older_interface() {
             let at = self.root_span();

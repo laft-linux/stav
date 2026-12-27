@@ -552,14 +552,18 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
+    /// Returns a builder for a tree over `token_count` tokens. Its lists have
+    /// room for the usual number of nodes, because one that grows step by step
+    /// uses far more memory.
     pub(crate) fn new(token_count: usize) -> Self {
+        let nodes = token_count * 5 / 8;
         Self {
             nodes: Nodes {
-                kinds: Vec::new(),
-                starts: Numbers::with_capacity(0),
-                ends: Numbers::with_capacity(0),
-                parents: Numbers::with_capacity(0),
-                first_children: Numbers::with_capacity(0),
+                kinds: Vec::with_capacity(nodes),
+                starts: Numbers::with_capacity(nodes),
+                ends: Numbers::with_capacity(nodes),
+                parents: Numbers::with_capacity(nodes),
+                first_children: Numbers::with_capacity(nodes),
             },
             elements: Numbers::with_capacity(token_count + token_count / 2),
             token_parents: Numbers::zeros(token_count),
