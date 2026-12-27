@@ -96,11 +96,11 @@ impl Eval<'_> {
         )
     }
 
-    fn fits_at(
-        &self,
+    fn fits_at<'v>(
+        &'v self,
         ty: TypeId,
-        value: &Value,
-        path: &mut Vec<String>,
+        value: &'v Value,
+        path: &mut Vec<Step<'v>>,
         at: SourceSpan,
         depth: u32,
         storage: &mut Storage<'_, '_>,
@@ -223,7 +223,7 @@ impl Eval<'_> {
                         if !seen.insert(name.as_str()) {
                             return Err(misfit(path, "a key appears twice"));
                         }
-                        path.push(name.clone());
+                        path.push(Step::Name(name));
                         let result = self.fits_at(inner, item, path, at, depth + 1, storage);
                         path.pop();
                         result?;
@@ -258,7 +258,7 @@ impl Eval<'_> {
                                 ),
                             ));
                         };
-                        path.push(key.to_owned());
+                        path.push(Step::Name(key));
                         let result = match by_name.get(key).copied().flatten() {
                             Some(item) => {
                                 self.fits_at(field.ty, item, path, at, depth + 1, storage)
@@ -298,7 +298,7 @@ impl Eval<'_> {
                         (Some(_), None) => Err(misfit(path, format!("`{name}` needs its fields"))),
                         (Some(params), Some(given)) => {
                             storage.check(depth + 1, params.len(), 0, Some((ty, given.len())))?;
-                            path.push(name.clone());
+                            path.push(Step::Name(name));
                             let by_name = self.index_input_fields(
                                 params.iter().map(|p| p.name.as_str()),
                                 given,
@@ -309,7 +309,7 @@ impl Eval<'_> {
                             )?;
                             for (i, param) in params.iter().enumerate() {
                                 self.loop_check(i, at).map_err(Failure::Stopped)?;
-                                path.push(param.name.clone());
+                                path.push(Step::Name(&param.name));
                                 let result = match by_name
                                     .get(param.name.as_str())
                                     .copied()
@@ -352,7 +352,7 @@ impl Eval<'_> {
         names: impl Iterator<Item = &'a str>,
         given: &'b [(String, Value)],
         owner: &str,
-        path: &[String],
+        path: &[Step<'_>],
         at: SourceSpan,
         hidden: impl Fn(&str) -> bool,
     ) -> Result<BTreeMap<&'a str, Option<&'b Value>>, Failure> {
@@ -377,18 +377,18 @@ impl Eval<'_> {
         Ok(by_name)
     }
 
-    fn fits_items(
-        &self,
+    fn fits_items<'v>(
+        &'v self,
         ty: TypeId,
-        items: &[Value],
-        path: &mut Vec<String>,
+        items: &'v [Value],
+        path: &mut Vec<Step<'v>>,
         at: SourceSpan,
         depth: u32,
         storage: &mut Storage<'_, '_>,
     ) -> Result<(), Failure> {
         for (index, item) in items.iter().enumerate() {
             self.loop_check(index, at).map_err(Failure::Stopped)?;
-            path.push(index.to_string());
+            path.push(Step::Index(index));
             let result = self.fits_at(ty, item, path, at, depth + 1, storage);
             path.pop();
             result?;
@@ -397,10 +397,10 @@ impl Eval<'_> {
     }
 
     /// Checks a host `Data` value, preserving the path to the first mismatch.
-    fn fits_data(
-        &self,
-        value: &Value,
-        path: &mut Vec<String>,
+    fn fits_data<'v>(
+        &'v self,
+        value: &'v Value,
+        path: &mut Vec<Step<'v>>,
         at: SourceSpan,
         depth: u32,
         in_set: bool,
@@ -432,7 +432,7 @@ impl Eval<'_> {
                 let in_set = in_set || set;
                 for (index, item) in items.iter().enumerate() {
                     self.loop_check(index, at).map_err(Failure::Stopped)?;
-                    path.push(index.to_string());
+                    path.push(Step::Index(index));
                     let result = self.fits_data(item, path, at, depth + 1, in_set, storage);
                     path.pop();
                     result?;
@@ -451,7 +451,7 @@ impl Eval<'_> {
                 // Conversion wraps the payload map in a single-entry variant map.
                 storage.check(depth + 1, 1, 0, None)?;
                 let payload_depth = depth + u32::from(storage.callback.is_some());
-                path.push(name.clone());
+                path.push(Step::Name(name));
                 let result = self.fits_entries(fields, path, at, payload_depth, in_set, storage);
                 path.pop();
                 result
@@ -459,10 +459,10 @@ impl Eval<'_> {
         })
     }
 
-    fn fits_entries(
-        &self,
-        entries: &[(String, Value)],
-        path: &mut Vec<String>,
+    fn fits_entries<'v>(
+        &'v self,
+        entries: &'v [(String, Value)],
+        path: &mut Vec<Step<'v>>,
         at: SourceSpan,
         depth: u32,
         in_set: bool,
@@ -475,7 +475,7 @@ impl Eval<'_> {
             if !seen.insert(name.as_str()) {
                 return Err(misfit(path, "a key appears twice"));
             }
-            path.push(name.clone());
+            path.push(Step::Name(name));
             let result = self.fits_data(item, path, at, depth + 1, in_set, storage);
             path.pop();
             result?;
@@ -484,15 +484,31 @@ impl Eval<'_> {
     }
 }
 
+/// A step from a value to a part of it, which only an error writes out.
+#[derive(Clone, Copy)]
+pub(super) enum Step<'a> {
+    Name(&'a str),
+    Index(usize),
+}
+
+impl Step<'_> {
+    fn text(&self) -> String {
+        match self {
+            Self::Name(name) => (*name).to_owned(),
+            Self::Index(index) => index.to_string(),
+        }
+    }
+}
+
 /// Returns a misfit at `path`, or of the whole value when the path is empty.
-fn misfit(path: &[String], reason: impl Into<String>) -> Failure {
+fn misfit(path: &[Step<'_>], reason: impl Into<String>) -> Failure {
     let reason = reason.into();
     if path.is_empty() {
         Failure::Mismatch(reason)
     } else {
         Failure::Mismatch(format!(
             "at `{}`, {reason}",
-            AttrPath::new(path.iter().cloned())
+            AttrPath::new(path.iter().map(Step::text))
         ))
     }
 }

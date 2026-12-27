@@ -624,8 +624,8 @@ impl<'c> Eval<'c> {
         found: &mut Vec<Diagnostic>,
     ) -> R<()> {
         let def = self.c.types.structure(id);
-        let (file, name) = (def.file, def.name.clone());
-        for check in def.checks.clone() {
+        let (file, name) = (def.file, &def.name);
+        for check in &def.checks {
             let Some(unit) = self.file_unit(file) else {
                 return Err(self.bug(at.file, at.span, "a declaration has no unit"));
             };

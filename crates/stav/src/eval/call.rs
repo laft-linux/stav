@@ -881,6 +881,13 @@ impl<'c> Eval<'c> {
         set: &[bool],
         at: SourceSpan,
     ) -> R<Vec<Val>> {
+        if self.c.types.structure(id).checks.is_empty() && set.iter().all(|&given| given) {
+            let ready = fields.into_iter().filter_map(|field| match field {
+                Field::Ready(value) => Some(value),
+                _ => None,
+            });
+            return Ok(ready.collect());
+        }
         let count = fields.len();
         let index = self.caches.building.len();
         self.caches.building.push(Building { id, fields });
