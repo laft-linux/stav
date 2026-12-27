@@ -203,9 +203,22 @@ pub(crate) struct Merge {
     possible: Possibles,
     /// Whether a whole value of unknown parts was ever contributed.
     unknown_wholes: bool,
+    /// Whether a contribution that can be a late whole value was ever added.
+    may_be_late: bool,
+    /// Whether the coverage of any attribute was ever asked for.
+    measured: Cell<bool>,
 }
 
 impl Merge {
+    /// Makes room for `count` contributions, the attributes that they set and
+    /// some defaults. A list that grows step by step uses far more memory.
+    fn reserve(&mut self, count: usize) {
+        let count = count + count / 2;
+        self.contribs.reserve(count);
+        self.locations.reserve(count);
+        self.nodes.reserve(count);
+    }
+
     fn node(&self, n: NodeId) -> &Node {
         &self.nodes[n.index()]
     }
@@ -215,6 +228,9 @@ impl Merge {
     }
 
     fn invalidate_coverage(&self, n: NodeId, priority: Option<Prio>) {
+        if !self.measured.get() {
+            return;
+        }
         let mut current = Some(n);
         while let Some(n) = current {
             let node = self.node(n);
@@ -255,9 +271,19 @@ impl Merge {
     fn set_kind(&mut self, id: u32, kind: Kind) {
         let priority = self.contrib(id).prio;
         self.dropped.remove(&id);
-        self.unknown_wholes |= matches!(kind, Kind::Unknown);
+        self.note(&kind);
         self.contribs[id as usize].kind = kind;
         self.invalidate_coverage(self.locations[id as usize], Some(priority));
+    }
+
+    /// Remembers what the passes over all attributes have to look for.
+    fn note(&mut self, kind: &Kind) {
+        self.unknown_wholes |= matches!(kind, Kind::Unknown);
+        self.may_be_late |= match kind {
+            Kind::Deferred(deferred) => deferred.is_late(),
+            Kind::Unchecked(_) => true,
+            _ => false,
+        };
     }
 
     /// Discards a winner that an including body overrides, keeping its kind
@@ -327,7 +353,7 @@ impl Merge {
 
     /// Adds a contribution to the attribute `n`.
     fn attach(&mut self, n: NodeId, contrib: Contrib) {
-        self.unknown_wholes |= matches!(contrib.kind, Kind::Unknown);
+        self.note(&contrib.kind);
         let id = u32::try_from(self.contribs.len()).unwrap_or(u32::MAX);
         let priority = contrib.prio;
         self.contribs.push(contrib);
@@ -403,6 +429,7 @@ impl Merge {
         for seg in path {
             n = self.child_or_new(n, seg.clone());
         }
+        self.note(&contrib.kind);
         let id = u32::try_from(self.contribs.len()).unwrap_or(u32::MAX);
         let priority = contrib.prio;
         self.contribs.push(contrib);
@@ -632,6 +659,7 @@ impl<'c> Eval<'c> {
         pending: Vec<Pending>,
         paths: &[Vec<Seg>],
     ) -> R<Vec<(Selected, Val)>> {
+        self.merge.reserve(pending.len());
         self.merge.nodes.push(Node::new(None, None, 0));
         let mut trail = Vec::new();
         for p in pending {
@@ -652,16 +680,16 @@ impl<'c> Eval<'c> {
             };
             return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
         };
-        self.static_paths(NodeId::ROOT, root_ty, false)?;
+        self.type_paths(NodeId::ROOT, root_ty);
         self.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
         self.structure(NodeId::ROOT, root_ty)?;
-        self.static_paths(NodeId::ROOT, root_ty, true)?;
+        self.static_paths(NodeId::ROOT, root_ty)?;
         if !self.errors.is_empty() {
             return Ok(Vec::new());
         }
         self.phase = Phase::Shapes;
         if self.prepare_default_shapes()? {
-            self.static_paths(NodeId::ROOT, root_ty, true)?;
+            self.static_paths(NodeId::ROOT, root_ty)?;
         }
         self.merge.static_checked = true;
         if !self.errors.is_empty() {
@@ -977,10 +1005,9 @@ impl<'c> Eval<'c> {
     }
 
     fn structure(&mut self, n: NodeId, ty: TypeId) -> R<()> {
-        let at = self.node_at(n);
         if self.merge.node(n).depth > self.depth {
             return Err(self.fail(
-                at,
+                self.node_at(n),
                 "E0617",
                 format!("a value nests more than {} levels deep", self.depth),
             ));
@@ -1097,17 +1124,10 @@ impl<'c> Eval<'c> {
                 if !waiting || !self.merge.static_checked {
                     self.add_defaults(n, s, waiting)?;
                 }
-                let fields: Vec<TypeId> = self
-                    .c
-                    .types
-                    .structure(s)
-                    .fields
-                    .iter()
-                    .map(|f| f.ty)
-                    .collect();
-                for (i, field_ty) in fields.into_iter().enumerate() {
+                let types = &self.c.types;
+                for (i, field) in types.structure(s).fields.iter().enumerate() {
                     let child = self.merge.child_or_new(n, field_seg(i));
-                    self.structure(child, field_ty)?;
+                    self.structure(child, field.ty)?;
                 }
             }
             Type::Map(k, v) => {
@@ -1320,24 +1340,27 @@ impl<'c> Eval<'c> {
         true
     }
 
-    /// Types fixed paths before coverage queries, optionally validating wholes.
-    /// Absent options and unselected variants are included, but late values are not.
-    fn static_paths(&mut self, n: NodeId, ty: TypeId, validate: bool) -> R<()> {
+    /// Types every attribute at and inside `n` that has a fixed path, those of
+    /// absent options and unselected variants too, and finds the late whole
+    /// values among them.
+    fn type_paths(&mut self, n: NodeId, ty: TypeId) {
+        let mut open = vec![(n, ty)];
+        while let Some((n, ty)) = open.pop() {
+            self.merge.set_type(n, ty);
+            self.classify_wholes(n);
+            self.typed_children(n, &mut open);
+        }
+    }
+
+    /// Types the attributes as [`Self::type_paths`] does, and reports the late
+    /// whole values that conflict with a part or another value of theirs.
+    fn static_paths(&mut self, n: NodeId, ty: TypeId) -> R<()> {
+        if !self.merge.may_be_late {
+            return Ok(());
+        }
         self.merge.set_type(n, ty);
         self.classify_wholes(n);
-        let inner = self
-            .c
-            .types
-            .unwrap_option(ty)
-            .unwrap_or_else(|| self.c.types.peel(ty));
-        if validate
-            && (matches!(
-                self.c.types.get(inner),
-                Type::Struct(_) | Type::Map(_, _) | Type::Data
-            ) || matches!(
-                self.c.types.get(inner),
-                Type::Sum(s) if !self.c.types.sum(*s).is_nullary()
-            ))
+        if self.is_structural(ty)
             && let Some(ids) = self.whole_conflict(n)
         {
             self.conflict(n, &ids, "E0504")?;
@@ -1345,65 +1368,63 @@ impl<'c> Eval<'c> {
         if self.merge.node(n).shape == Shape::Unknown {
             return Ok(());
         }
-        let children: Vec<(Seg, NodeId)> = self
-            .merge
-            .node(n)
-            .children
-            .iter()
-            .map(|(seg, &child)| (seg.clone(), child))
-            .collect();
-        for (seg, child) in children {
-            let child_ty = match (seg, self.c.types.get(inner)) {
-                (Seg::Field(i), Type::Struct(s)) => self
-                    .c
-                    .types
-                    .structure(*s)
-                    .fields
-                    .get(i as usize)
-                    .map(|f| f.ty),
-                (Seg::Key(_) | Seg::Placeholder(_), Type::Map(_, v)) => Some(*v),
-                (Seg::Variant(v), Type::Sum(s)) => {
-                    let params = self
-                        .c
-                        .types
-                        .sum(*s)
-                        .variants
-                        .get(v as usize)
-                        .and_then(|variant| variant.fields.as_ref());
-                    let fields: Vec<(usize, TypeId)> = params
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .map(|(i, field)| (i, field.ty))
-                        .collect();
-                    for (i, ty) in fields {
-                        if let Some(field) = self.merge.child(child, &field_seg(i)) {
-                            grow(|| self.static_paths(field, ty, validate))?;
-                        }
-                    }
-                    None
-                }
-                _ => None,
-            };
-            if let Some(ty) = child_ty {
-                grow(|| self.static_paths(child, ty, validate))?;
-            }
+        let mut children = Vec::new();
+        self.typed_children(n, &mut children);
+        for (child, ty) in children {
+            grow(|| self.static_paths(child, ty))?;
         }
         Ok(())
     }
 
-    /// Classifies only expressions that genuinely read `self` as late wholes.
-    fn classify_wholes(&mut self, n: NodeId) {
+    /// Returns whether the value of a type has attributes inside it, or its
+    /// `Option` does.
+    fn is_structural(&self, ty: TypeId) -> bool {
+        let types = &self.c.types;
+        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+        match types.get(inner) {
+            Type::Struct(_) | Type::Map(_, _) | Type::Data => true,
+            Type::Sum(s) => !types.sum(*s).is_nullary(),
+            _ => false,
+        }
+    }
+
+    /// Adds the attributes inside `n` that its type gives a type to `out`. The
+    /// fields of a variant are inside the sum.
+    fn typed_children(&self, n: NodeId, out: &mut Vec<(NodeId, TypeId)>) {
         let types = &self.c.types;
         let node = self.merge.node(n);
         let inner = types
             .unwrap_option(node.ty)
             .unwrap_or_else(|| types.peel(node.ty));
-        let structural = matches!(
-            types.get(inner),
-            Type::Struct(_) | Type::Map(_, _) | Type::Data
-        ) || matches!(types.get(inner), Type::Sum(s) if !types.sum(*s).is_nullary());
-        let late = structural
+        let inner = types.get(inner);
+        for (seg, &child) in &node.children {
+            match (seg, inner) {
+                (Seg::Field(i), Type::Struct(s)) => {
+                    let field = types.structure(*s).fields.get(*i as usize);
+                    out.extend(field.map(|field| (child, field.ty)));
+                }
+                (Seg::Key(_) | Seg::Placeholder(_), Type::Map(_, value)) => {
+                    out.push((child, *value));
+                }
+                (Seg::Variant(v), Type::Sum(s)) => {
+                    let variant = types.sum(*s).variants.get(*v as usize);
+                    let fields = variant.and_then(|variant| variant.fields.as_ref());
+                    out.extend(fields.into_iter().flatten().enumerate().filter_map(
+                        |(i, field)| Some((self.merge.child(child, &field_seg(i))?, field.ty)),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Classifies only expressions that genuinely read `self` as late wholes.
+    fn classify_wholes(&mut self, n: NodeId) {
+        if !self.merge.may_be_late {
+            return;
+        }
+        let node = self.merge.node(n);
+        let late = self.is_structural(node.ty)
             && node.contribs.iter().chain(&node.checks).any(|&id| {
                 matches!(&self.merge.contrib(id).kind, Kind::Deferred(d) if d.is_late())
                     || matches!(&self.merge.contrib(id).kind, Kind::Unchecked(u) if u.whole)
@@ -1513,6 +1534,7 @@ impl<'c> Eval<'c> {
         if let Some(found) = self.merge.node(n).coverage.get()[priority as usize] {
             return found;
         }
+        self.merge.measured.set(true);
         let result = grow(|| self.covered_inner(n, priority));
         let node = self.merge.node(n);
         let mut cache = node.coverage.get();
@@ -2268,7 +2290,6 @@ impl<'c> Eval<'c> {
         if self.under_unknown(n) {
             return Ok(Some(Val::Unknown));
         }
-        let at = self.node_at(n);
         match self.merge.node(n).shape.clone() {
             Shape::Unknown => Ok(Some(Val::Unknown)),
             Shape::Open | Shape::Unset | Shape::Deleted => Ok(None),
@@ -2286,9 +2307,10 @@ impl<'c> Eval<'c> {
                     }
                     values.push(value);
                 }
-                self.new_struct(s, values, at).map(Some)
+                self.new_struct(s, values, self.node_at(n)).map(Some)
             }
             Shape::Map(k) => {
+                let at = self.node_at(n);
                 let children: Vec<(Seg, NodeId)> = self
                     .merge
                     .node(n)
@@ -2316,14 +2338,10 @@ impl<'c> Eval<'c> {
             },
             Shape::Tagged(None) => Ok(None),
             Shape::Payload(s, variant) => {
-                let params = self
-                    .c
-                    .types
-                    .sum(s)
-                    .variants
-                    .get(variant as usize)
-                    .and_then(|v| v.fields.clone());
-                let Some(params) = params else {
+                let at = self.node_at(n);
+                let variants = &self.c.types.sum(s).variants;
+                let params = variants.get(variant as usize);
+                let Some(params) = params.and_then(|v| v.fields.as_ref()) else {
                     return self.new_variant(s, variant as usize, None, at).map(Some);
                 };
                 let mut values = Vec::with_capacity(params.len());
