@@ -45,7 +45,7 @@ use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
 use super::val::{Key, Val};
-use super::{Eval, R, Stop, grow};
+use super::{Called, Eval, R, Stop, grow};
 use crate::ast::Expr;
 use crate::check::decls::FnSig;
 use crate::check::model::Fact;
@@ -97,22 +97,26 @@ struct Frame<'k> {
 
 thread_local! {
     /// The empty storage of the last call that ended on this thread.
-    static SPARE: std::cell::Cell<Option<Machine<'static>>> = const { std::cell::Cell::new(None) };
+    static SPARE: std::cell::Cell<Option<Spare>> = const { std::cell::Cell::new(None) };
 }
+
+/// A machine and the list of the calls that an evaluation is inside of.
+type Spare = (Machine<'static>, Vec<(Called, SourceSpan)>);
 
 /// The most entries of a list that a thread keeps for its next call.
 const KEPT: usize = 1024;
 
-/// Returns an empty machine for a call, with the storage of the last one, so
-/// that a short call does not spend its time on allocating it.
-pub(crate) fn spare() -> Machine<'static> {
+/// Returns an empty machine and list for a call, with the storage of the last
+/// one, so that a short call does not spend its time on allocating it.
+pub(crate) fn spare() -> Spare {
     let spare = SPARE.try_with(std::cell::Cell::take);
     spare.ok().flatten().unwrap_or_default()
 }
 
-/// Empties a machine and keeps its storage for the next call of this thread,
-/// unless it grew large.
-pub(crate) fn keep(mut machine: Machine<'static>) {
+/// Empties a machine and a list, and keeps their storage for the next call of
+/// this thread, unless it grew large. The cells keep their numbers, because the
+/// code of a frame writes each of its cells before it reads it.
+pub(crate) fn keep((mut machine, mut calls): Spare) {
     let Machine {
         cells,
         unknown,
@@ -126,7 +130,7 @@ pub(crate) fn keep(mut machine: Machine<'static>) {
         frames,
         clock,
     } = &mut machine;
-    cells.clear();
+    calls.clear();
     unknown.clear();
     vals.clear();
     callers.clear();
@@ -143,7 +147,7 @@ pub(crate) fn keep(mut machine: Machine<'static>) {
         <= KEPT
     {
         // A thread that ends has no next call.
-        let _ = SPARE.try_with(|spare| spare.set(Some(machine)));
+        let _ = SPARE.try_with(|spare| spare.set(Some((machine, calls))));
     }
 }
 

@@ -22,6 +22,7 @@ mod finish;
 mod fits;
 pub(crate) mod frozen;
 mod globals;
+mod ids;
 pub(crate) mod input;
 pub(crate) mod machine;
 mod merge;
@@ -1274,7 +1275,7 @@ pub(crate) struct Eval<'c> {
     /// The identity of every part value evaluated so far.
     pub(crate) part_ids: BTreeMap<body::PartKey, u32>,
     /// The steps that comparing the keys of `part_ids` may still take.
-    pub(crate) key_steps: Rc<std::cell::Cell<u64>>,
+    pub(crate) key_steps: Option<Rc<std::cell::Cell<u64>>>,
     /// Errors that do not stop the current phase: host values that name no
     /// input, found before evaluation starts, and merge conflicts. `run`
     /// stops after the phase that reported them.
@@ -1309,19 +1310,21 @@ impl<'c> Eval<'c> {
     pub(crate) fn of_call(program: &'c Program, opts: CallOptions<'_>) -> Self {
         let c = &program.checked;
         let globals = Globals::Read(BTreeMap::new());
-        Self {
-            order: &program.unfrozen,
-            frozen: Some(&program.frozen),
-            frozen_records: Some(&program.records),
-            machine: machine::spare(),
-            ..Self::with_globals(c, opts, c.root.zip(c.root_ty), globals)
-        }
+        let mut eval = Self::with_globals(c, opts, c.root.zip(c.root_ty), globals);
+        eval.order = &program.unfrozen;
+        eval.frozen = Some(&program.frozen);
+        eval.frozen_records = Some(&program.records);
+        (eval.machine, eval.calls) = machine::spare();
+        eval
     }
 
-    /// Ends the evaluation, and keeps the storage of the machine for the next
-    /// call of this thread.
-    pub(crate) fn retire(self) {
-        machine::keep(self.machine);
+    /// Keeps the storage of the machine for the next call of this thread, at the
+    /// end of the evaluation.
+    pub(crate) fn retire(&mut self) {
+        machine::keep((
+            std::mem::take(&mut self.machine),
+            std::mem::take(&mut self.calls),
+        ));
     }
 
     fn with_globals(
@@ -1370,7 +1373,7 @@ impl<'c> Eval<'c> {
             included: BTreeSet::new(),
             bodies: body::Bodies::default(),
             part_ids: BTreeMap::new(),
-            key_steps: Rc::default(),
+            key_steps: None,
             errors: Vec::new(),
             phase: Phase::Statements,
             finalizing: Vec::new(),

@@ -166,6 +166,10 @@ pub(crate) enum DeferredForm {
     MapLiteral,
 }
 
+/// The paths of the blocks around a statement, outermost first. The statements
+/// of a block share them.
+pub(crate) type Blocks = Rc<[Rc<[Seg]>]>;
+
 /// A suspended right side, including read-free declared defaults.
 #[derive(Debug, Clone)]
 pub(crate) struct Deferred {
@@ -177,7 +181,7 @@ pub(crate) struct Deferred {
     pub(crate) env: super::env::Env,
     /// The paths of the blocks around the statement, outermost first,
     /// which the depths of `self` reads index.
-    pub(crate) frames: Vec<Rc<[Seg]>>,
+    pub(crate) frames: Blocks,
     /// The type of the attribute.
     pub(crate) ty: TypeId,
     pub(crate) reads: Vec<SelfRead>,
@@ -422,7 +426,7 @@ pub(crate) struct Body {
     /// The path of the innermost block.
     pub(crate) base: Vec<Seg>,
     /// The paths of the blocks around the statement, outermost first.
-    pub(crate) frames: Vec<Vec<Seg>>,
+    pub(crate) frames: Blocks,
     pub(crate) env: super::env::Env,
     pub(crate) via: Option<Rc<Vec<SourceSpan>>>,
     /// The body the statements belong to, by its index in [`Bodies`], or
@@ -562,7 +566,7 @@ impl<'c> Eval<'c> {
                 unit,
                 file,
                 base: Vec::new(),
-                frames: vec![Vec::new()],
+                frames: Blocks::from([Rc::default()]),
                 env: Env::default(),
                 via: None,
                 body: Some(self.bodies.root()),
@@ -626,7 +630,7 @@ impl<'c> Eval<'c> {
         let mut body = Body {
             unit,
             file,
-            frames: vec![base.clone()],
+            frames: Blocks::from([base.as_slice().into()]),
             base,
             env: Env::default(),
             via,
@@ -824,7 +828,7 @@ impl<'c> Eval<'c> {
                 unit: body.unit,
                 node: x.syntax().index(),
                 env: body.env.clone(),
-                frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
+                frames: body.frames.clone(),
                 ty,
                 reads: reads.to_vec(),
             })))
@@ -966,7 +970,7 @@ impl<'c> Eval<'c> {
                                 unit: body.unit,
                                 node: e.syntax().index(),
                                 env: body.env.clone(),
-                                frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
+                                frames: body.frames.clone(),
                                 ty,
                                 reads,
                             }))),
@@ -1008,7 +1012,7 @@ impl<'c> Eval<'c> {
                             unit: body.unit,
                             node: e.syntax().index(),
                             env: body.env.clone(),
-                            frames: body.frames.iter().map(|f| f.as_slice().into()).collect(),
+                            frames: body.frames.clone(),
                             ty,
                             reads: reads.clone(),
                         };
@@ -1165,7 +1169,7 @@ impl<'c> Eval<'c> {
             unit: deferred.unit,
             file,
             base: Vec::new(),
-            frames: deferred.frames.iter().map(|path| path.to_vec()).collect(),
+            frames: deferred.frames.clone(),
             env: deferred.env.clone(),
             via: template.via.clone(),
             body: template.body,
@@ -1523,10 +1527,12 @@ impl<'c> Eval<'c> {
         let Some(inner) = block.body() else {
             return Ok(());
         };
-        let base = std::mem::replace(&mut body.base, path.clone());
-        body.frames.push(path);
+        let around = body.frames.iter().cloned();
+        let frames = around.chain([path.as_slice().into()]).collect();
+        let frames = std::mem::replace(&mut body.frames, frames);
+        let base = std::mem::replace(&mut body.base, path);
         let result = self.statements(body, inner.statements(), out);
-        body.frames.pop();
+        body.frames = frames;
         body.base = base;
         result
     }
@@ -1825,7 +1831,7 @@ impl<'c> Eval<'c> {
             unit: cx.unit,
             file: cx.file,
             base: Vec::new(),
-            frames: vec![Vec::new()],
+            frames: Blocks::from([Rc::default()]),
             env: cx.env.clone(),
             via: None,
             body: None,
@@ -1839,18 +1845,19 @@ impl<'c> Eval<'c> {
         };
         let frame = self.parts.pop().unwrap_or_default();
         result?;
+        let left = Rc::clone(self.key_steps.get_or_insert_default());
         let key = PartKey {
             unit: cx.unit,
             node: part.syntax().index(),
             env: cx.env.clone(),
-            left: self.key_steps.clone(),
+            left: left.clone(),
         };
         let next = u32::try_from(self.part_ids.len()).unwrap_or(u32::MAX);
         // One step past the limit, so that a walk that ends early is an error.
         let steps = (self.limits.steps.saturating_sub(self.steps)).saturating_add(1);
-        self.key_steps.set(steps);
+        left.set(steps);
         let id = *self.part_ids.entry(key).or_insert(next);
-        self.charge(steps - self.key_steps.get(), cx.at(part.syntax().span()))?;
+        self.charge(steps - left.get(), cx.at(part.syntax().span()))?;
         let holds = cx.env.holds().min(Holds::Captured);
         if let Some(validation) = &mut self.validation {
             validation.part(id, (cx.unit, part.syntax().index()), holds);
@@ -1915,7 +1922,7 @@ impl<'c> Eval<'c> {
                 unit: deferred.unit,
                 file,
                 base: Vec::new(),
-                frames: deferred.frames.iter().map(|path| path.to_vec()).collect(),
+                frames: deferred.frames.clone(),
                 env: deferred.env.clone(),
                 via: template.via.clone(),
                 body: template.body,

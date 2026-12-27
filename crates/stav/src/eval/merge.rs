@@ -8,6 +8,7 @@
 //! computes attributes on demand, evaluates participating contributions after
 //! their dependencies, and memoizes the resulting values.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -15,11 +16,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::body::{
-    Body, Contrib, DefaultFragment, Deferred, DeferredForm, Kind, Parts, Pending, Prio, Removal,
-    Written,
+    Blocks, Body, Contrib, DefaultFragment, Deferred, DeferredForm, Kind, Parts, Pending, Prio,
+    Removal, Written,
 };
 use super::call::Building;
 use super::env::Env;
+use super::ids::Ids;
 use super::opaque::{Need, Phase};
 use super::possible::{Possibles, Reach};
 use super::val::{Key, Val};
@@ -129,15 +131,15 @@ struct Node {
     seg: Option<Seg>,
     depth: u32,
     children: BTreeMap<Seg, NodeId>,
-    contribs: Vec<u32>,
+    contribs: Ids,
     /// Declared defaults retained for the static dependency graph.
-    checks: Vec<u32>,
+    checks: Ids,
     ty: TypeId,
     shape: Shape,
-    winners: Vec<u32>,
+    winners: Ids,
     /// Deferred contributions to a struct, map, option or tagged sum,
     /// which must be evaluated before anything inside it is final.
-    pending: Vec<u32>,
+    pending: Ids,
     defaults: bool,
     /// Whether possible fallback defaults were registered for this instance.
     checked_defaults: bool,
@@ -160,12 +162,12 @@ impl Node {
             seg,
             depth,
             children: BTreeMap::new(),
-            contribs: Vec::new(),
-            checks: Vec::new(),
+            contribs: Ids::default(),
+            checks: Ids::default(),
             ty: TypeId::ERROR,
             shape: Shape::Open,
-            winners: Vec::new(),
-            pending: Vec::new(),
+            winners: Ids::default(),
+            pending: Ids::default(),
             defaults: false,
             checked_defaults: false,
             late_whole: false,
@@ -421,7 +423,7 @@ impl Merge {
         checks
     }
 
-    fn static_at(&self, n: NodeId) -> Vec<u32> {
+    fn static_at(&self, n: NodeId) -> Ids {
         self.node(n).contribs.clone()
     }
 
@@ -922,7 +924,7 @@ impl<'c> Eval<'c> {
         let mut stack = vec![top];
         while let Some(n) = stack.pop() {
             let mut checks = std::mem::take(&mut self.merge.node_mut(n).checks);
-            checks.retain(|&id| !self.merge.is_default_of(id, top));
+            checks.retain(|id| !self.merge.is_default_of(id, top));
             let node = self.merge.node_mut(n);
             node.checks = checks;
             node.checked_defaults = false;
@@ -990,8 +992,8 @@ impl<'c> Eval<'c> {
         self.merge.set_type(n, ty);
         {
             let node = self.merge.node_mut(n);
-            node.winners.clear();
-            node.pending.clear();
+            node.winners = Ids::default();
+            node.pending = Ids::default();
         }
         if self.node_field(n).is_some() {
             let shape = match self.validation {
@@ -1016,7 +1018,7 @@ impl<'c> Eval<'c> {
             && types.sum(*s).is_nullary()
         {
             let ids = self.merge.node(n).contribs.clone();
-            for id in ids {
+            for &id in &ids {
                 if let Kind::Select(variant) = self.merge.contrib(id).kind {
                     self.merge.set_kind(
                         id,
@@ -1061,7 +1063,7 @@ impl<'c> Eval<'c> {
                 Presence::Present => {}
             }
         }
-        let deferred: Vec<u32> = self
+        let deferred: Ids = self
             .merge
             .node(n)
             .contribs
@@ -1138,7 +1140,7 @@ impl<'c> Eval<'c> {
             }
             Type::Sum(s) if self.has_selection(n) => self.tagged(n, s, deferred, reach)?,
             _ => {
-                let candidates: Vec<u32> = self
+                let candidates: Ids = self
                     .merge
                     .node(n)
                     .contribs
@@ -1161,8 +1163,9 @@ impl<'c> Eval<'c> {
                     self.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
-                let mut winners: Vec<u32> = candidates
-                    .into_iter()
+                let mut winners: Ids = candidates
+                    .iter()
+                    .copied()
                     .filter(|&id| Some(self.merge.contrib(id).prio) == top)
                     .collect();
                 if top == Some(Prio::Default)
@@ -1177,7 +1180,7 @@ impl<'c> Eval<'c> {
                     }
                     self.drop_included(&mut winners)?;
                 }
-                winners.sort_by_key(|&id| self.merge.contrib(id).seq);
+                winners.sort_by_key(|id| self.merge.contrib(id).seq);
                 let node = self.merge.node_mut(n);
                 node.winners = winners;
                 self.merge.set_shape(n, Shape::Leaf);
@@ -1235,6 +1238,13 @@ impl<'c> Eval<'c> {
     /// contribution there, also one of its own priority, and one that a
     /// higher contribution outranks is discarded itself.
     fn replace_or_delete(&mut self, n: NodeId) -> bool {
+        let decides = |&id: &u32| {
+            let contrib = self.merge.contrib(id);
+            contrib.prio == Prio::Exact || matches!(contrib.kind, Kind::Absent)
+        };
+        if !self.merge.node(n).contribs.iter().any(decides) {
+            return false;
+        }
         let live = |merge: &Merge, id: u32| !matches!(merge.contrib(id).kind, Kind::Spent);
         let at: Vec<u32> = self
             .merge
@@ -1825,12 +1835,12 @@ impl<'c> Eval<'c> {
     /// Removes from `winners`, which merge as one value, the ones that an
     /// including body overrides, and discards them so that they take no
     /// part anywhere.
-    fn drop_included(&mut self, winners: &mut Vec<u32>) -> R<()> {
+    fn drop_included(&mut self, winners: &mut Ids) -> R<()> {
         let dropped = self.included_winners(winners)?;
         for &id in &dropped {
             self.merge.drop_winner(id);
         }
-        winners.retain(|id| !dropped.contains(id));
+        winners.retain(|id| !dropped.contains(&id));
         Ok(())
     }
 
@@ -2019,7 +2029,7 @@ impl<'c> Eval<'c> {
             unit,
             file,
             base: Vec::new(),
-            frames: vec![self.merge.path(n)],
+            frames: Blocks::from([self.merge.path(n).into()]),
             env: Env::default(),
             via: None,
             body: None,
@@ -2125,9 +2135,9 @@ impl<'c> Eval<'c> {
 
     /// Structures a sum selected by tagged blocks. Whole values become a
     /// selection and payload contributions at their own priority.
-    fn tagged(&mut self, n: NodeId, s: SumId, deferred: Vec<u32>, reach: Reach) -> R<()> {
+    fn tagged(&mut self, n: NodeId, s: SumId, deferred: Ids, reach: Reach) -> R<()> {
         let ids = self.merge.node(n).contribs.clone();
-        for id in ids {
+        for &id in &ids {
             self.expand_sum_payload(n, s, id)?;
         }
         let selections: Vec<u32> = self
@@ -2456,8 +2466,8 @@ impl<'c> Eval<'c> {
             }
             let Some(c) = outermost else { return Ok(()) };
             let mut pending = std::mem::take(&mut self.merge.node_mut(c).pending);
-            pending.sort_by_key(|&id| std::cmp::Reverse(self.merge.contrib(id).prio));
-            for id in pending {
+            pending.sort_by_key(|id| std::cmp::Reverse(self.merge.contrib(id).prio));
+            for &id in &pending {
                 let contrib = self.merge.contrib(id).clone();
                 if self.replaced(c, contrib.prio) {
                     self.merge.set_kind(id, Kind::Spent);
@@ -2514,7 +2524,7 @@ impl<'c> Eval<'c> {
 
     fn run_deferred(&mut self, deferred: &Deferred, template: &Contrib) -> R<Vec<Pending>> {
         let mut frames = Vec::with_capacity(deferred.frames.len());
-        for path in &deferred.frames {
+        for path in &*deferred.frames {
             match self.merge.resolve(path) {
                 Some(node) => frames.push(Frame::Node(node)),
                 None => {
@@ -2772,7 +2782,7 @@ impl<'c> Eval<'c> {
         self.merge
             .node_mut(n)
             .winners
-            .retain(|id| !spent.contains(id));
+            .retain(|id| !spent.contains(&id));
         Ok(())
     }
 
@@ -3135,14 +3145,14 @@ impl<'c> Eval<'c> {
         self.describe_value(value, at)
     }
 
-    fn variant_name(&self, n: NodeId, variant: u32) -> String {
+    fn variant_name(&self, n: NodeId, variant: u32) -> Cow<'c, str> {
         let ty = self.merge.node(n).ty;
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         types
             .as_sum(inner)
             .and_then(|s| types.sum(s).variants.get(variant as usize))
-            .map_or_else(|| variant.to_string(), |v| v.name.clone())
+            .map_or_else(|| variant.to_string().into(), |v| v.name.as_str().into())
     }
 
     /// Returns `file:line:column` of a place.
@@ -3157,16 +3167,16 @@ impl<'c> Eval<'c> {
     }
 
     /// Returns the name of the step from the parent of `n` to `n`.
-    pub(crate) fn key_name(&self, n: NodeId) -> String {
+    pub(crate) fn key_name(&self, n: NodeId) -> Cow<'_, str> {
         let node = self.merge.node(n);
         let Some(parent) = node.parent else {
-            return String::new();
+            return Cow::Borrowed("");
         };
         let types = &self.c.types;
         let parent_node = self.merge.node(parent);
         match &node.seg {
-            Some(Seg::Key(k)) => k.to_string(),
-            Some(Seg::Placeholder(i)) => format!("#{i}"),
+            Some(Seg::Key(k)) => Cow::Borrowed(k),
+            Some(Seg::Placeholder(i)) => format!("#{i}").into(),
             Some(Seg::Variant(v)) => self.variant_name(parent, *v),
             Some(Seg::Field(i)) => {
                 let i = *i as usize;
@@ -3177,19 +3187,19 @@ impl<'c> Eval<'c> {
                         .get(v as usize)
                         .and_then(|v| v.fields.as_ref())
                         .and_then(|f| f.get(i))
-                        .map(|p| p.name.clone()),
+                        .map(|p| p.name.as_str()),
                     _ => {
                         let ty = parent_node.ty;
                         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
                         types
                             .as_struct(inner)
                             .and_then(|s| types.structure(s).fields.get(i))
-                            .map(|f| f.name.clone())
+                            .map(|f| f.name.as_str())
                     }
                 };
-                name.unwrap_or_else(|| format!("#{i}"))
+                name.map_or_else(|| format!("#{i}").into(), Cow::Borrowed)
             }
-            Some(Seg::Any) | None => String::new(),
+            Some(Seg::Any) | None => Cow::Borrowed(""),
         }
     }
 
@@ -3198,7 +3208,7 @@ impl<'c> Eval<'c> {
         let mut current = Some(n);
         while let Some(c) = current {
             if c != NodeId::ROOT {
-                keys.push(self.key_name(c));
+                keys.push(self.key_name(c).into_owned());
             }
             current = self.merge.node(c).parent;
         }
@@ -3214,7 +3224,7 @@ impl<'c> Eval<'c> {
                 if c != NodeId::ROOT {
                     keys.push(match self.merge.node(c).seg {
                         Some(Seg::Placeholder(i)) => format!("#{i}"),
-                        _ => AttrPath::new(vec![self.key_name(c)]).to_string(),
+                        _ => AttrPath::new(vec![self.key_name(c).into_owned()]).to_string(),
                     });
                 }
                 current = self.merge.node(c).parent;
@@ -3396,8 +3406,8 @@ impl<'c> Eval<'c> {
             {
                 leaf_deferred.extend(node.checks.iter().copied());
             }
-            let structural: Vec<u32> = node.pending.clone();
-            for id in leaf_deferred {
+            let structural = node.pending.clone();
+            for &id in &leaf_deferred {
                 for target in self.read_targets(id) {
                     if let Some(j) = index.get(target) {
                         edges[i].push((j, Some(id)));
@@ -3406,7 +3416,7 @@ impl<'c> Eval<'c> {
             }
             if !structural.is_empty() {
                 let below = self.merge.reached(n);
-                for id in structural {
+                for &id in &structural {
                     let targets = self.read_targets(id);
                     let computed_map = matches!(
                         &self.merge.contrib(id).kind,
@@ -3691,12 +3701,14 @@ impl<'c> Eval<'c> {
             stack.push((root, slot));
         }
         for (slot, children) in above {
-            builder.add_children(slot, children.into_iter().collect());
+            let children = children.into_iter().map(|(key, slot)| (key.into(), slot));
+            builder.add_children(slot, &mut children.collect());
         }
+        let mut children = Vec::new();
         while let Some((n, slot)) = stack.pop() {
             let node = self.merge.node(n);
-            let mut ids: Vec<u32> = node.contribs.clone();
-            ids.sort_by_key(|&id| {
+            let mut ids = node.contribs.clone();
+            ids.sort_by_key(|id| {
                 let c = self.merge.contrib(id);
                 (std::cmp::Reverse(c.prio), c.seq)
             });
@@ -3708,7 +3720,7 @@ impl<'c> Eval<'c> {
             };
             let mut seen: HashSet<Place> = HashSet::new();
             let start = builder.tree.places.len();
-            for id in ids {
+            for &id in &ids {
                 let c = self.merge.contrib(id);
                 let won = match &c.kind {
                     Kind::Spent => false,
@@ -3733,9 +3745,7 @@ impl<'c> Eval<'c> {
                 .iter()
                 .map(|&id| self.merge.contrib(id).prio)
                 .max();
-            let inside = self.merge.inside(n);
-            let mut children = Vec::with_capacity(inside.len());
-            for c in inside {
+            for c in self.merge.inside(n) {
                 let index = builder.add_node(SpanNode::default());
                 children.push((self.key_name(c), index));
                 stack.push((c, index));
@@ -3749,7 +3759,7 @@ impl<'c> Eval<'c> {
                 transparent: matches!(node.shape, Shape::Tagged(Some(_))),
                 ..SpanNode::default()
             };
-            builder.add_children(slot, children);
+            builder.add_children(slot, &mut children);
         }
         builder.tree
     }
@@ -3787,7 +3797,7 @@ impl<'a> Origin<'a> {
     }
 }
 
-impl Eval<'_> {
+impl<'c> Eval<'c> {
     /// Adds the span nodes inside the attribute `n` that holds a whole
     /// value, and returns them keyed for its node.
     ///
@@ -3803,7 +3813,7 @@ impl Eval<'_> {
         builder: &mut SpanBuilder,
         n: NodeId,
         prio: Option<Prio>,
-    ) -> Vec<(String, usize)> {
+    ) -> Vec<(Cow<'_, str>, usize)> {
         let Some(value) = self.final_value(n) else {
             return Vec::new();
         };
@@ -3851,12 +3861,12 @@ impl Eval<'_> {
     /// Adds a span node for each part of a value with the places that
     /// wrote it, and the nodes inside each, and returns them keyed for
     /// the node of the value. A part that no place wrote gets no node.
-    fn add_spans(
+    fn add_spans<'n>(
         &self,
         builder: &mut SpanBuilder,
-        children: Vec<(String, &Val, Vec<Origin<'_>>)>,
+        children: Vec<(Cow<'n, str>, &Val, Vec<Origin<'_>>)>,
         prio: Option<Prio>,
-    ) -> Vec<(String, usize)> {
+    ) -> Vec<(Cow<'n, str>, usize)> {
         grow(|| {
             let mut out = Vec::new();
             for (key, value, origins) in children {
@@ -3874,8 +3884,11 @@ impl Eval<'_> {
                     prio,
                     ..SpanNode::default()
                 });
-                let inner = self.add_spans(builder, self.inner_origins(value, &origins), prio);
-                builder.add_children(index, inner);
+                if !origins.iter().all(|origin| origin.parts.is_none()) {
+                    let inner = self.inner_origins(value, &origins);
+                    let mut inner = self.add_spans(builder, inner, prio);
+                    builder.add_children(index, &mut inner);
+                }
                 out.push((key, index));
             }
             out
@@ -3890,9 +3903,9 @@ impl Eval<'_> {
         &self,
         value: &'v Val,
         origins: &[Origin<'a>],
-    ) -> Vec<(String, &'v Val, Vec<Origin<'a>>)> {
+    ) -> Vec<(Cow<'c, str>, &'v Val, Vec<Origin<'a>>)> {
         let types = &self.c.types;
-        let named: Vec<(String, &Val)> = match value {
+        let named: Vec<(Cow<'c, str>, &Val)> = match value {
             Val::List(s) | Val::Set(s) => {
                 let groups = origins
                     .iter()
@@ -3920,20 +3933,27 @@ impl Eval<'_> {
                     })
                     .collect();
                 if !calls.is_empty() {
-                    return vec![(variant.name.clone(), value, calls)];
+                    return vec![(variant.name.as_str().into(), value, calls)];
                 }
                 let params = variant.fields.iter().flatten();
-                params.map(|p| p.name.clone()).zip(&v.fields).collect()
+                params
+                    .map(|p| Cow::from(p.name.as_str()))
+                    .zip(&v.fields)
+                    .collect()
             }
             Val::Struct(s) => {
                 let fields = &types.structure(s.id).fields;
                 fields
                     .iter()
-                    .map(|f| f.name.clone())
+                    .map(|f| Cow::from(f.name.as_str()))
                     .zip(&s.fields)
                     .collect()
             }
-            Val::Map(m) => m.entries.iter().map(|(k, v)| (k.text(types), v)).collect(),
+            Val::Map(m) => m
+                .entries
+                .iter()
+                .map(|(k, v)| (Cow::from(k.text(types)), v))
+                .collect(),
             _ => return Vec::new(),
         };
         named
@@ -3944,7 +3964,7 @@ impl Eval<'_> {
                     .filter_map(|o| match o.parts {
                         Some(Parts::Entries(entries)) => {
                             let i = entries
-                                .binary_search_by(|(k, _)| k.as_str().cmp(&name))
+                                .binary_search_by(|(k, _)| k.as_str().cmp(&*name))
                                 .ok()?;
                             o.from.map(|from| Origin::new(from, &entries[i].1))
                         }
@@ -3962,11 +3982,11 @@ impl Eval<'_> {
 /// make up the whole value. An element of a list gets its element of each
 /// group as long as the value, and an element of a set every written
 /// element equal to it.
-fn element_origins<'v, 'a>(
+fn element_origins<'c, 'v, 'a>(
     set: bool,
     items: &'v [Val],
     groups: Vec<Vec<(&Val, Origin<'a>)>>,
-) -> Vec<(String, &'v Val, Vec<Origin<'a>>)> {
+) -> Vec<(Cow<'c, str>, &'v Val, Vec<Origin<'a>>)> {
     let mut found: Vec<Vec<Origin<'a>>> = vec![Vec::new(); items.len()];
     if set {
         let mut written: Vec<(&Val, Origin<'a>)> = groups.into_iter().flatten().collect();
@@ -3987,7 +4007,7 @@ fn element_origins<'v, 'a>(
         .iter()
         .zip(found)
         .enumerate()
-        .map(|(i, (item, origins))| (i.to_string(), item, origins))
+        .map(|(i, (item, origins))| (i.to_string().into(), item, origins))
         .collect()
 }
 
@@ -4098,12 +4118,12 @@ impl SpanBuilder {
     }
 
     /// Sets the nodes inside a node, which come with their keys in any
-    /// order.
-    fn add_children(&mut self, node: usize, mut children: Vec<(String, usize)>) {
+    /// order, and leaves `children` empty.
+    fn add_children(&mut self, node: usize, children: &mut Vec<(Cow<'_, str>, usize)>) {
         children.sort();
         let tree = &mut self.tree;
         let start = tree.children.len();
-        for (key, child) in children {
+        for (key, child) in children.drain(..) {
             tree.children.push(u32::try_from(child).unwrap_or(u32::MAX));
             tree.keys.push_str(&key);
             tree.key_ends.push(tree.keys.len());

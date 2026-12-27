@@ -825,9 +825,9 @@ impl Program {
 
     /// Checks the cancellation token once more before a call reports success,
     /// and returns the record of what it read.
-    fn finish(&self, mut eval: Eval<'_>, at: SourceSpan) -> Result<Record, CallError> {
+    fn finish(&self, eval: &mut Eval<'_>, at: SourceSpan) -> Result<Record, CallError> {
         if let Err(stop) = eval.check_cancelled(at) {
-            return Err(self.stopped(&mut eval, stop));
+            return Err(self.stopped(eval, stop));
         }
         let record = eval.take_record();
         eval.retire();
@@ -952,7 +952,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
         };
-        let record = self.program.finish(eval, at)?;
+        let record = self.program.finish(&mut eval, at)?;
         match R::from_stav(HostValue::Data(value)) {
             Ok(value) => Ok((value, record)),
             Err(reason) => Err(CallError {
@@ -1163,7 +1163,7 @@ impl FunctionDyn<'_> {
         eval.charge_copy(&raw, at)
             .map_err(|stop| self.program.stopped(&mut eval, stop))?;
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
-        let record = self.program.finish(eval, at)?;
+        let record = self.program.finish(&mut eval, at)?;
         Ok((value, record))
     }
 
