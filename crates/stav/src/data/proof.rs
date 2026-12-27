@@ -34,7 +34,8 @@ pub(super) fn limits_for(schema: &Schema, text: &str, value: &Value) -> Option<L
     let value_bytes = parts
         .saturating_add(1)
         .saturating_mul(part)
-        .saturating_add(text.saturating_mul(4));
+        .saturating_add(text.saturating_mul(4))
+        .saturating_add(schema.patterns.bytes);
 
     // Each struct around a part may check it against its type again, with its
     // key, and the final value is checked once more.
@@ -45,7 +46,12 @@ pub(super) fn limits_for(schema: &Schema, text: &str, value: &Value) -> Option<L
     let texts = checks.saturating_mul(schema.rules).saturating_add(8);
     let steps = steps
         .saturating_add((text / 64).saturating_mul(texts))
-        .saturating_add(schema.patterns);
+        .saturating_add(schema.patterns.steps)
+        .saturating_add(
+            (text.saturating_mul(schema.width) / 16)
+                .saturating_add(parts)
+                .saturating_mul(texts),
+        );
     Some(Limits {
         steps,
         value_bytes,

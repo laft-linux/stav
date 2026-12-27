@@ -84,6 +84,7 @@ mod numbers;
 pub mod packages;
 mod parser;
 mod record;
+mod regular_expression;
 mod render;
 mod span;
 mod syntax;

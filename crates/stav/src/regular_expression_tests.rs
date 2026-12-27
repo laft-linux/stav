@@ -1,0 +1,110 @@
+use super::{Invalid, Measure, Parsed, Pattern};
+
+fn measured(text: &str) -> (u64, u64) {
+    let Measure { size, width, .. } = Parsed::new(text).expect("the syntax is right").measure;
+    (size, width)
+}
+
+#[test]
+fn a_pattern_is_measured_on_its_syntax() {
+    for (text, size, width) in [
+        ("", 1, 1),
+        ("a", 1, 1),
+        ("^", 1, 1),
+        (r"\b", 1, 1),
+        ("é", 4, 4),
+        ("(?i)a", 1 + 1 + 4, 1 + 4),
+        ("(?i)1", 1 + 1 + 1, 1 + 1),
+        ("[a-z]", 1, 1),
+        ("[a-z0-9-]", 3, 1),
+        ("[^a]", 41, 4),
+        ("[a-é]", 41, 4),
+        ("[[:alpha:]_]", 2, 1),
+        ("[[:^alpha:]]", 41, 4),
+        ("(?i:[a-z])", 41 + 2, 4 + 1),
+        ("(?i:[0-9])", 1 + 2, 1 + 1),
+        (".", 40, 4),
+        (r"\s", 40, 4),
+        (r"[\s,]", 81, 4),
+        (r"\d", 600, 4),
+        (r"\w", 6_400, 4),
+        (r"\pL", 3_000, 4),
+        (r"(?i:\pL)", 20_000 + 2, 4 + 1),
+        (r"(?i:[é-\x{1000}])", 40 + 3_000 + 386 + 2, 4 + 1),
+        ("(a)", 1 + 2, 1 + 1),
+        ("(?:a)", 1 + 2, 1 + 1),
+        ("ab", 3, 2),
+        ("a|b", 3, 2),
+        ("a*", 2, 1),
+        ("a{0}", 2, 1),
+        ("a{3}", 6, 3),
+        ("a{3,}", 6, 3),
+        ("a{3,5}", 10, 5),
+        ("[a-z][a-z0-9-]{0,62}", 250, 63),
+        ("(?:a7b?){1,900}", 7_200, 3_600),
+        ("(?:a{10}){10}", 230, 110),
+        (
+            "(?:(?:(?:(?:(?:a{4000000000}){4000000000}){4000000000}))){4000000000}",
+            u64::MAX,
+            u64::MAX,
+        ),
+    ] {
+        assert_eq!(measured(text), (size, width), "{text}");
+    }
+}
+
+#[test]
+fn a_flag_holds_until_its_group_ends() {
+    assert_eq!(measured("((?i)a|a)a"), (15, 11));
+}
+
+#[test]
+fn compiling_and_matching_cost_what_the_pattern_can_need() {
+    let name = Pattern::new("[a-z][a-z0-9-]{0,62}").expect("a pattern");
+    assert_eq!(name.match_steps("twenty-bytes-of-text"), 79);
+    for (text, steps, bytes) in [
+        ("(?:a7b?){1,900}", 7_200, 234_511),
+        (r"\w+", 6_401, 208_931),
+    ] {
+        let charge = Pattern::new(text).expect("a pattern").charge();
+        assert_eq!((charge.steps, charge.bytes), (steps, bytes), "{text}");
+    }
+    let groups = Pattern::new("(a?)(b?)").expect("a pattern");
+    let charge = groups.captures_charge(&"a".repeat(32));
+    assert_eq!(groups.match_steps(&"a".repeat(32)), 8);
+    assert_eq!((charge.steps, charge.bytes), (8 + 1, 32 * 4 * 2));
+}
+
+#[test]
+fn the_compiled_form_bounds_repetitions() {
+    for (part, largest) in [
+        (r"\w", 50),
+        (".", 2_471),
+        ("(a|bc)", 4_227),
+        ("(?:a{0,30})", 471),
+        ("a", 32_762),
+    ] {
+        let repeated = |times: usize| Pattern::new(&format!("{part}{{{times}}}"));
+        assert!(repeated(largest).is_ok(), "{part}{{{largest}}}");
+        assert_eq!(
+            repeated(largest + 1).err(),
+            Some(Invalid::Limit("its compiled form is larger than 1 MiB")),
+            "{part}"
+        );
+    }
+    assert!(Pattern::new("a{0,14560}").is_ok());
+    assert!(Pattern::new("a{0,14561}").is_err());
+}
+
+#[test]
+fn a_pattern_that_is_written_too_large_is_refused_before_it_is_compiled() {
+    let classes = format!("(?i){}", r"\pL".repeat(8_000));
+    assert_eq!(
+        Parsed::new(&classes).err(),
+        Some(Invalid::Limit("its written size is larger than 500000"))
+    );
+    assert_eq!(
+        Parsed::new(&"a".repeat(128 * 1024 + 1)).err(),
+        Some(Invalid::Limit("its text is longer than 128 KiB"))
+    );
+}

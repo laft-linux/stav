@@ -366,9 +366,9 @@ baseline/long_texts.stav
   call keyed ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 104 steps 3557 bytes | result=dcd6394603 steps=7aff72414e bytes=ee849671e5 both=324c6d157b string=6977f71f0d length=3ba114ee1f depth=f845e19c3b cancel=d299d9f664
   call compared ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefz"] | ok 72 steps 3009 bytes | result=b0f2409ac6 steps=f00ccd7306 bytes=ef461238c9 both=96e09877f8 string=b7824cf54e length=3601d4189b depth=9e4fdbfceb cancel=209bf3acbd
   call sorted ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 104 steps 5454 bytes | result=e70006e261 steps=4c2113cc20 bytes=01fb811a06 both=9cd04bd16c string=6472e3a7ac length=e5bcf205da depth=6a0c20aa48 cancel=e28d7c23a8
-  call searched ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 58 steps 2061 bytes | result=7bca39086d steps=d6c2be60a6 bytes=8908a9d862 both=77287a114a string=3e632a0ac6 length=c60b77ff33 depth=ef89f05f73 cancel=de2623b778
+  call searched ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 67 steps 6454 bytes | result=ecbfab0a34 steps=784a446360 bytes=9fcb0701da both=50c91a4775 string=6cdbb3a985 length=b5dd2f8124 depth=411323a6df cancel=de2623b778
   call matched ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 19 steps 614 bytes | result=fb2528842b steps=0b8ebe491a bytes=11aa53b144 both=a1112e4a79 string=bd899a5c7f length=8933b9ffb3 depth=71ebc4696a cancel=c8f39be8af
-  call converted ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 215 steps 12375 bytes | result=afa2264944 steps=6c8a96c38d bytes=7968f843d9 both=3a44db150b string=a3cc220e76 length=37d88e8a43 depth=e44c84bba0 cancel=b2c92bb464
+  call converted ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 406 steps 20000 bytes | result=0f89a6d861 steps=10aca30922 bytes=b93133c904 both=19451886cc string=739b08d6cf length=440699889e depth=3ac3895c88 cancel=b2c92bb464
   call selected ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] | ok 24 steps 1823 bytes | result=0f38aeb4e1 steps=cd3d23e030 bytes=ba73b6f03b both=1f8aefb59c string=05dfcbac3a length=552ef70a29 depth=cc7cd36861 cancel=8cda3f1515
 baseline/numbers.stav
   validate | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
@@ -460,13 +460,13 @@ baseline/recursion.stav
   call bad [3] | E0603 38 steps 0 bytes | result=855da463cb steps=2485ad4fb0 bytes=17b92a254a both=af1349b9f5 string=1d5e183b4b length=35277dfdfd depth=41a9b10f5c cancel=0ac809a7f8
   typed call bad [3] | E0603 38 steps 0 bytes | result=855da463cb steps=d8d9061989 bytes=17b92a254a both=af1349b9f5 string=1d5e183b4b length=35277dfdfd depth=fdd3c43607
 baseline/refinements.stav
-  eval | ok 200 steps 13348 bytes | result=433136792c steps=0c5c0f5c06 bytes=22762d43bf both=657c81bd40 string=e7d6da62ca length=3036901ed1 depth=b71ce16a92
-  select a | ok 95 steps 7168 bytes | result=9dc6baebc5 steps=6282cfad50 bytes=306d530ffe both=ee2d4c9f66 string=90e2b79d8f length=2a199d593d depth=5bada065c2
-  select b | ok 82 steps 7022 bytes | result=cff3391992 steps=803e083c4f bytes=f77f49ae2d both=5e73ccc816 string=264ad087ba length=51753a8fad depth=d84815741f
-  select c | ok 79 steps 6744 bytes | result=27ec3142d6 steps=823b6977f3 bytes=d1bc4cf2e9 both=b8f9b5f3b4 string=12d8b13a43 length=23f1f66fd4 depth=a255790aac
+  eval | ok 205 steps 17510 bytes | result=194534f387 steps=863a482061 bytes=85e0b08bea both=969008433c string=9b7d9408df length=69014f97fd depth=31a9838221
+  select a | ok 97 steps 11330 bytes | result=5636268931 steps=23f42086d2 bytes=faf19d07a7 both=63bd77622f string=25c651c1eb length=0efb04c4d4 depth=9434d048f7
+  select b | ok 83 steps 11184 bytes | result=493084abab steps=bf96de785c bytes=41c73db20b both=0b05782cd2 string=8aa37e0d4c length=cb35ee5b47 depth=69d74defef
+  select c | ok 81 steps 10906 bytes | result=117dcd5b19 steps=eb07b5dfdc bytes=9ee9868faf both=78992a34c6 string=6cdbb535aa length=71ef33306b depth=e5ea76cc23
   select d | ok 69 steps 5803 bytes | result=f7ae383efd steps=8c9dafcf2f bytes=eb91184079 both=219d8550ae string=671d29b060 length=a4b96e6362 depth=3788889231
-  select d c b a | ok 186 steps 12115 bytes | result=d915bb1dbd steps=9f50f1183e bytes=47ecb09c34 both=549bf1a85a string=2cf1e87b5c length=a5d47d37f1 depth=d84a6f16f3
-  validate | ok 200 steps 7889 bytes | result=31dc8ce735 steps=45905358da bytes=72ffdb5e93 both=ba3702a596 string=8fca7c81e7 length=476adb1628 depth=4a933fdccd
+  select d c b a | ok 191 steps 16277 bytes | result=8d30a9248b steps=fb391d3de9 bytes=dbc076f47d both=4539f7f2db string=3012aabe21 length=fb83ca922b depth=d70040e77c
+  validate | ok 205 steps 12051 bytes | result=14ece5d457 steps=5f10aac549 bytes=7a936c5b7a both=1f4ef76e27 string=7edf1cb173 length=c76b80e896 depth=05532659f3
   prepare | ok 22 steps 2464 bytes | result=30e8fcc67a steps=323247cdeb bytes=9a99d162a9 both=7d44d37874 string=ff63bf99da length=53e742bebd depth=4d2fa08bed
 baseline/refinements_fail.stav
   eval | E0803+E0803+E0803+E0803 92 steps 10772 bytes | result=0062783047 steps=869dceaf3f bytes=797eb75d7a both=cafd3d2951 string=7c7f5784d0 length=d28f28654b depth=9a744fb2fa
@@ -490,11 +490,11 @@ baseline/strings.stav
   call edited ["a.b..c", "."] | ok 49 steps 3313 bytes | result=6829edf16f steps=684c731748 bytes=4acc0fb185 both=dc5642f1ae string=2a51b9befe length=b3686428e1 depth=a64d4c3c9e cancel=eba133d900
   call edited ["a.b", ""] | E0803 4 steps 3 bytes | result=e86d34ab0e steps=93bf98ca8b bytes=d0a07d0e5f both=c7f05c8b3a string=d32b6b847e length=daa9c66503 depth=62bedf1194 cancel=6b931f4f36
   call words ["Alpha beta\n\n gamma \n"] | ok 87 steps 3357 bytes | result=c59ffe9f31 steps=e79f8160d2 bytes=d6ba5efb84 both=d095ef9503 string=a78e6de62c length=5364d7d289 depth=193e751e45 cancel=c1e313dff8
-  call found ["2026-11-30"] | ok 27 steps 1243 bytes | result=56ae335855 steps=5cea3e921b bytes=c63c794fa7 both=167a817ab2 string=1aab3dba93 length=19271c2644 depth=cde96415f7 cancel=0119def4ea
-  call found ["x"] | ok 21 steps 274 bytes | result=49ab4f1614 steps=faff01dc53 bytes=3e534f207d both=f12c9fba1d string=20855214d6 length=033b3f5198 depth=fbb2a8514f cancel=97c8827ecc
+  call found ["2026-11-30"] | ok 1836 steps 64972 bytes | result=ce5bfb953d steps=46a2cf9e49 bytes=14c1334fab both=105e11e677 string=59bdabb55a length=0b73ced0ee depth=43f7982922 cancel=0119def4ea
+  call found ["x"] | ok 1819 steps 64003 bytes | result=576208385e steps=1635721037 bytes=1ae040b287 both=c92b837c0c string=f09e4a1212 length=c431a177bb depth=c1a78bbbda cancel=97c8827ecc
   call number ["42"] | ok 8 steps 258 bytes | result=3790f5c0d4 steps=ae6c7a657d bytes=6350484af2 both=66aefb23b0 string=3b48e73ef8 length=89fb8f77b2 depth=ce26000bee cancel=fc7de99a1c
   call number ["4x"] | ok 10 steps 258 bytes | result=13cb6bddf0 steps=e430be37f7 bytes=477c77e602 both=c1be254cf9 string=d89ea8f74d length=a028addf18 depth=6f56b40f9d cancel=fc7de99a1c
-  call by_pattern ["ab", "a("] | E0609 16 steps 10 bytes | result=0c0c9c2795 steps=2f652e8b9a bytes=fc60c3af6c both=3057967edb string=3282491b43 length=2eca116a2f depth=2dde8de34a cancel=47c5696770
+  call by_pattern ["ab", "a("] | E0609 19 steps 8335 bytes | result=9b40e24781 steps=d50e4cc407 bytes=4400e00b06 both=b92184f60e string=a7190ce188 length=3ce5daa619 depth=95e542d93d cancel=47c5696770
 baseline/structs.stav
   validate | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
@@ -569,11 +569,11 @@ baseline/unknown.stav
   validate | ok 211 steps 18135 bytes | result=9e5ed60e04 steps=68698e87ac bytes=b057586d86 both=259b74439f string=31bf56136d length=6ca0607df4 depth=810b1806a0
   prepare | ok 21 steps 1280 bytes | result=1b0c91670c steps=2796ca5fbb bytes=fa2e217cf6 both=7a1ba310dd string=2f8b751c1f length=55ec22893d depth=bedc89c828
 fixtures/check/collections.stav
-  eval | ok 324 steps 35879 bytes | result=22677dfe9c steps=1cd04ca56f bytes=1ecc7b6059 both=27e72250e4 string=fc67d53412 length=73bed718ec depth=73687d4bf8
+  eval | ok 2136 steps 103901 bytes | result=43716ae85c steps=7f29202d15 bytes=86fd220c57 both=a4c566c86e string=e306fa59b6 length=a9346808d5 depth=79a10185ab
   select xs | ok 18 steps 2408 bytes | result=704b75848c steps=3b2204a03a bytes=2a5b4ed7de both=e46edf48e0 string=2a191fb251 length=19fed3ad60 depth=36fb2b361d
   select m | ok 9 steps 2729 bytes | result=d27a6b6a01 steps=9c510e58c4 bytes=547582df56 both=e46edf48e0 string=8cf4c04b57 length=a05c83be3d depth=e0f2e64c08
   select m xs | ok 27 steps 4875 bytes | result=5cf06b9e81 steps=8170ce4807 bytes=4ef573c46b both=e46edf48e0 string=9135d4b2fb length=b936d0dc4a depth=44d559bfa8
-  validate | ok 324 steps 21733 bytes | result=f3386b0d41 steps=3664d05312 bytes=d190743455 both=7e5ca1bbb7 string=7729cf47bc length=f28b36a13f depth=82b951a668
+  validate | ok 2136 steps 89755 bytes | result=b89e6358a2 steps=94a9b493ee bytes=d91c19969b both=a4c566c86e string=78953b4dae length=d0e278f2b2 depth=f616be920e
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/check/example_application.stav
   eval | ok 97 steps 8006 bytes | result=1c3a817a09 steps=fbc7d2aab1 bytes=3c13715a1d both=01a5a76f00 string=95d4de6090 length=0af51eea1d depth=29923619df
@@ -590,11 +590,11 @@ fixtures/check/example_bounded_iteration.stav
   validate | ok 71 steps 2432 bytes | result=59fc8e31ec steps=d0c2d72033 bytes=1970f6ca53 both=40cdcf42c8 string=817891312b length=abb7477902 depth=e582765671
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/check/example_first.stav
-  eval | ok 82 steps 11863 bytes | result=d7fa693f7b steps=fbaa6e44be bytes=f571470ade both=24ec5e1c29 string=2da65b2d45 length=c380ea3d1b depth=7e5a130b0a
-  select listen | ok 45 steps 6522 bytes | result=43313a1634 steps=7d83319266 bytes=8da2994854 both=26fe25e044 string=18981c763e length=dfba404e5c depth=ad0f7fd5b2
-  select log_level | ok 43 steps 5738 bytes | result=c331b856fe steps=76a16b2af7 bytes=d1c77025da both=26fe25e044 string=c35dd87481 length=cffbc05acc depth=dcdfd65910
-  select log_level listen | ok 46 steps 6796 bytes | result=53b7337d17 steps=a81a3ac512 bytes=c3dbb3a330 both=26fe25e044 string=03d8cd95a6 length=cfb89d049a depth=b7690cbc7c
-  validate | ok 82 steps 8354 bytes | result=706ba52c3b steps=c7a95dd6c0 bytes=19918fd6f0 both=14e3f53360 string=04af2e1a75 length=0be3122a2d depth=a30ac15a81
+  eval | ok 186 steps 17602 bytes | result=258ab288bf steps=140e015238 bytes=8f13e21713 both=8befc29923 string=27a8c37543 length=48c2a179da depth=5f11c0d7e6
+  select listen | ok 101 steps 12261 bytes | result=4785ffd08a steps=a0b356d266 bytes=d808455ef0 both=26fe25e044 string=b10c9b65c1 length=a0ea5f94aa depth=33287727de
+  select log_level | ok 99 steps 11477 bytes | result=d002934c15 steps=05ddb4c5fa bytes=8f56e616f0 both=26fe25e044 string=5a26b0a5d7 length=d4393e833a depth=d44edf99dd
+  select log_level listen | ok 102 steps 12535 bytes | result=98c0a5c31d steps=d17dbc75c1 bytes=70503b3e9f both=26fe25e044 string=0e9aff301d length=72cd07d708 depth=a28b4e20e4
+  validate | ok 186 steps 14093 bytes | result=303ed3776b steps=55904ec556 bytes=6427be0c26 both=a3ef3018c9 string=e2f35ff075 length=8db14764c7 depth=e73dcef25c
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/check/example_merging.stav
   eval | ok 33 steps 6140 bytes | result=ee38669fed steps=5e391b613a bytes=e06dbff64b both=72408fab9c string=7d4d2f34fb length=a8b4016378 depth=d99c2aaff9
@@ -645,11 +645,11 @@ fixtures/check/ok_blocks.stav
   validate | ok 158 steps 17204 bytes | result=b02a852664 steps=196ee17ce2 bytes=c3379668df both=6303257cd0 string=fd20cea7a2 length=f305efea3b depth=0ae1d89594
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/check/ok_builtins.stav
-  eval | E0501 392 steps 16621 bytes | result=31eb9ae34b steps=fbe193cf6e bytes=d5dbad1e53 both=a7f00df926 string=e9f1a49c2f length=b2da62269e depth=02ef02854e
-  select a | ok 392 steps 20698 bytes | result=2a61fddb09 steps=759bbac287 bytes=eb9b1bd4f5 both=a34f09b34f string=7da6114e8d length=3db0ece5c5 depth=02f752984c
-  select b | ok 328 steps 15508 bytes | result=d933d07ee2 steps=ce94b75002 bytes=d85c23e479 both=a34f09b34f string=0fbf1884b7 length=2cf0d55962 depth=7815d4a613
-  select b a | ok 397 steps 21629 bytes | result=2d170a751f steps=fcb64c2272 bytes=86a08e12e6 both=a34f09b34f string=f02b5914f5 length=20ac8b7fa5 depth=9e0ca9a19f
-  validate | E0501 392 steps 16621 bytes | result=31eb9ae34b steps=fbe193cf6e bytes=d5dbad1e53 both=a7f00df926 string=e9f1a49c2f length=b2da62269e depth=02ef02854e
+  eval | E0501 434 steps 22162 bytes | result=7ce4e17ee2 steps=40dd127385 bytes=43b512359c both=7d2b0b38d5 string=0a472ccc12 length=6d9554d023 depth=dfb84435b1
+  select a | ok 434 steps 26239 bytes | result=c722a9e6d8 steps=284b0cf2dc bytes=f8582dca2e both=a34f09b34f string=0627f09f89 length=2ae6ad4e6b depth=0057ef695e
+  select b | ok 370 steps 21049 bytes | result=ffd66009bc steps=8eef2f5d14 bytes=e649d95321 both=a34f09b34f string=b038b964f3 length=0ff03d4c91 depth=611afca0c1
+  select b a | ok 439 steps 27170 bytes | result=c170d8e0ef steps=7fefcbd792 bytes=f7afdb30ec both=a34f09b34f string=b828b1eb6b length=a04a35dca5 depth=1f7fdb9de6
+  validate | E0501 434 steps 22162 bytes | result=7ce4e17ee2 steps=40dd127385 bytes=43b512359c both=7d2b0b38d5 string=0a472ccc12 length=6d9554d023 depth=dfb84435b1
   prepare | ok 21 steps 2132 bytes | result=cd693b98a7 steps=aa50863ed5 bytes=03836a5bd5 both=56b7fc160e string=7c8312f06b length=f4d4824b3d depth=563bba68ed
 fixtures/check/ok_expressions.stav
   eval | ok 218 steps 22660 bytes | result=695b5249e4 steps=7b396f0443 bytes=e6d97aa8fe both=f25aeecd8a string=3e97b15cc4 length=6888f74d28 depth=b2d304988d
@@ -814,18 +814,18 @@ fixtures/editions/1/eval/block_alias_namespaces.stav
   validate | ok 52 steps 6632 bytes | result=ae2260fe24 steps=b12ac9d259 bytes=2c219c0164 both=9c18ab0c23 string=977d707e07 length=2db5891711 depth=9c879b3b65
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/builtins.stav
-  eval | ok 743 steps 43857 bytes | result=29490a2293 steps=61d0b47d8a bytes=28ffd03e27 both=eb60a8e967 string=182f1e6b3a length=cd38d27787 depth=e2f316f52c
-  select strings | ok 547 steps 19665 bytes | result=54fbed7501 steps=d6c18e3725 bytes=52da5815cd both=48c9029b55 string=aa01798442 length=7bafee4089 depth=bd60654602
-  select numbers | ok 543 steps 19331 bytes | result=80b624f4af steps=43637791bd bytes=e50243bf2b both=48c9029b55 string=dcf441194b length=3be36e7a41 depth=38799d5d5e
-  select numbers strings | ok 583 steps 23048 bytes | result=60d3b5ffe2 steps=0e70473c22 bytes=4c8d674aae both=48c9029b55 string=45b5c48542 length=f14766a0de depth=32019e3d27
-  validate | ok 743 steps 17880 bytes | result=deea4824b6 steps=78502edcc9 bytes=c1904b17ba both=8bfa56fcd6 string=9830dc0507 length=d980c98a30 depth=bee5a332b3
+  eval | ok 1341 steps 71419 bytes | result=32c062cbe9 steps=a72ffaa561 bytes=b5b8c82c9f both=2831731c38 string=9c402dac10 length=43fbfa1cb1 depth=a1c4622fe6
+  select strings | ok 1145 steps 47227 bytes | result=8f1b9cc197 steps=432ee0e732 bytes=7b52487c6e both=48c9029b55 string=eb6513a39b length=88468ec3d6 depth=45d1b6adb1
+  select numbers | ok 1141 steps 46893 bytes | result=d169ab14a9 steps=b27bcc1c1a bytes=6dfb70370e both=48c9029b55 string=184a204211 length=7a6bf83743 depth=defe2d647b
+  select numbers strings | ok 1181 steps 50610 bytes | result=e840ce6240 steps=b475b2d29f bytes=b7ab6b35c9 both=48c9029b55 string=bd66d0fa60 length=b9a0f4ee12 depth=3ec24fb4e2
+  validate | ok 1341 steps 45442 bytes | result=fb155d0cab steps=9e858f3d40 bytes=453ebfa809 both=293c4e7ac5 string=83d55c2d77 length=2a6cd0e58d depth=07df158492
   prepare | ok 14 steps 1206 bytes | result=eb7ef5b0e0 steps=8adbaca467 bytes=10f63be4b8 both=bfe13c1d3e string=b550dc1acf length=700fee6182 depth=67a52a4aea
 fixtures/editions/1/eval/collections.stav
-  eval | ok 638 steps 64330 bytes | result=ada01b07dd steps=4ca5e72b31 bytes=c858d29849 both=197715d041 string=6efbec5018 length=3e9a37fe85 depth=d7198092e3
+  eval | ok 2457 steps 140872 bytes | result=ab4114e1a3 steps=c339cbc134 bytes=3c65f6aaa0 both=b14f42b31c string=9d084409c0 length=abadb45099 depth=ee6e1e1a6c
   select xs | ok 64 steps 6695 bytes | result=7f781d9397 steps=300da04627 bytes=165403c8c8 both=0ecb1adf4d string=2179427d23 length=51ea6405ac depth=daa73e66e3
   select m | ok 55 steps 7016 bytes | result=2442f0f8c7 steps=2648d5513b bytes=044922fe83 both=0ecb1adf4d string=b7d72d8233 length=02cfaa39fb depth=558898cb98
   select m xs | ok 73 steps 9162 bytes | result=6757efcbfd steps=ea5f3c5981 bytes=e68822fb91 both=0ecb1adf4d string=d97215c667 length=b21ecb861c depth=8736e28b90
-  validate | ok 638 steps 40874 bytes | result=02462ecd21 steps=491f5b8875 bytes=36bc014ef7 both=1f7ef69ed7 string=07dd172417 length=3e885da856 depth=b585b1b42b
+  validate | ok 2457 steps 117416 bytes | result=689bc15b51 steps=ad454b19d5 bytes=74e855620e both=b14f42b31c string=f007273bd5 length=9cc13cd1ec depth=43db58fd4f
   prepare | ok 2 steps 274 bytes | result=13cdbde277 steps=ab0d12ef9a bytes=437fa34ac0 both=065755f629 string=be0a23e382 length=fc4b4cce9b depth=853fe5b932
 fixtures/editions/1/eval/constructed_defaults_nested.stav
   eval | ok 120 steps 11443 bytes | result=6eef33a68a steps=de92d1ad80 bytes=aef2bf7147 both=8158d06982 string=87552f8297 length=5d04c2c740 depth=4a19d13b70
@@ -929,9 +929,9 @@ fixtures/editions/1/eval/err_alias_refinements.stav
   validate | E0803+E0803 15 steps 2232 bytes | result=9b8754a1d7 steps=690c65cadb bytes=14a06b5e6c both=c94d7f54f7 string=669f0d1fb5 length=b2c6892349 depth=bc49725325
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/err_captures_regex.stav
-  eval | E0609 10 steps 5 bytes | result=c482b7c663 steps=82c067ff7c bytes=2696904fb7 both=4c873725f3 string=aa2ba99de7 length=84a02141de depth=ebbf84e652
-  select ok | E0609 10 steps 5 bytes | result=c482b7c663 steps=40603a3d02 bytes=8f49206612 both=56089c05ca string=aa2ba99de7 length=84a02141de depth=ebbf84e652
-  validate | E0609 10 steps 5 bytes | result=c482b7c663 steps=82c067ff7c bytes=2696904fb7 both=4c873725f3 string=aa2ba99de7 length=84a02141de depth=ebbf84e652
+  eval | E0609 10 steps 4103 bytes | result=acb78babb6 steps=19bac9e5bf bytes=ea0dddd4fb both=1490bc787b string=6fbd2b2c5a length=8a7860cb7a depth=7c0820044d
+  select ok | E0609 10 steps 4103 bytes | result=acb78babb6 steps=dfa5f86037 bytes=aae585f3aa both=56089c05ca string=6fbd2b2c5a length=8a7860cb7a depth=7c0820044d
+  validate | E0609 10 steps 4103 bytes | result=acb78babb6 steps=19bac9e5bf bytes=ea0dddd4fb both=1490bc787b string=6fbd2b2c5a length=8a7860cb7a depth=7c0820044d
   prepare | ok 4 steps 262 bytes | result=94e67b5678 steps=df4fd4cd64 bytes=11ad3a6c43 both=cb514e372f string=66fd94cffe length=ec13e480df depth=3ec6108dd0
 fixtures/editions/1/eval/err_conflict_through_include.stav
   eval | E0501 13 steps 2454 bytes | result=9d2c167e94 steps=6813926924 bytes=8026740fb6 both=9a8f26ad2d string=63ffe54d6f length=f15c6adbf8 depth=3a5fb166e8
@@ -1049,9 +1049,9 @@ fixtures/editions/1/eval/err_integer_overflow.stav
   validate | E0601 6 steps 0 bytes | result=761e444954 steps=463cf239b1 bytes=287b4f47b2 both=af1349b9f5 string=3c39aa0bde length=a5bba076a3 depth=21ef05ed0f
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/err_invalid_computed_regex.stav
-  eval | E0609 9 steps 5 bytes | result=84e603de9c steps=365b70d8fe bytes=b11c5d3778 both=4c873725f3 string=9475b8d848 length=e15913ef8f depth=8e926f5f81
-  select ok | E0609 9 steps 5 bytes | result=84e603de9c steps=e2b7fb721a bytes=166dc5dc5a both=56089c05ca string=9475b8d848 length=e15913ef8f depth=8e926f5f81
-  validate | E0609 9 steps 5 bytes | result=84e603de9c steps=365b70d8fe bytes=b11c5d3778 both=4c873725f3 string=9475b8d848 length=e15913ef8f depth=8e926f5f81
+  eval | E0609 9 steps 4103 bytes | result=36b5d950ce steps=5309332116 bytes=0ca4a5d341 both=da783db8db string=9c0f4885ec length=96115ec412 depth=90d931bc2e
+  select ok | E0609 9 steps 4103 bytes | result=36b5d950ce steps=877f73ebfd bytes=705ed516c2 both=56089c05ca string=9c0f4885ec length=96115ec412 depth=90d931bc2e
+  validate | E0609 9 steps 4103 bytes | result=36b5d950ce steps=5309332116 bytes=0ca4a5d341 both=da783db8db string=9c0f4885ec length=96115ec412 depth=90d931bc2e
   prepare | ok 4 steps 262 bytes | result=94e67b5678 steps=df4fd4cd64 bytes=11ad3a6c43 both=cb514e372f string=66fd94cffe length=ec13e480df depth=3ec6108dd0
 fixtures/editions/1/eval/err_lambda_params.stav
   eval | E0803 8 steps 256 bytes | result=373838b5a6 steps=11a28f9961 bytes=a937132c68 both=15cfa2df76 string=6ee4f13f43 length=b2de9bb796 depth=0b28270ea7
@@ -1196,11 +1196,11 @@ fixtures/editions/1/eval/err_refinement_struct_in_list.stav
   validate | E0803 7 steps 256 bytes | result=c07fbac79c steps=b186cec45a bytes=48da96278e both=fd23cfa9b6 string=2ccb13f088 length=8d609ef9bd depth=479b7e2068
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/err_refinements.stav
-  eval | E0803+E0803+E0803+E0803+E0803 107 steps 13672 bytes | result=514374b863 steps=74e28c0aa1 bytes=fa6021fbad both=aca0f29c22 string=087a426c5c length=9ac7e2460a depth=2cd91873a9
-  select upstreams | E0803+E0803+E0803 82 steps 11771 bytes | result=8031f0225f steps=5b23e352ac bytes=664388a6d7 both=76d3333d0f string=42139bb49c length=beb9de0675 depth=1190e48d06
+  eval | E0803+E0803+E0803+E0803+E0803 178 steps 19411 bytes | result=d51ed0250f steps=854bb78d9a bytes=1e798c1b43 both=c7fcb20ae3 string=6c6051a339 length=638b7da2bc depth=1dfb7864b7
+  select upstreams | E0803+E0803+E0803 153 steps 17510 bytes | result=1e74cdaad0 steps=8b913ee428 bytes=a8b8b884a8 both=76d3333d0f string=7a69352c8a length=61965fc879 depth=4ec7031098
   select count | E0803 39 steps 6115 bytes | result=62c348f334 steps=2b7cfe7143 bytes=9740967712 both=76d3333d0f string=bd4dfba0ea length=bb2d64cfd0 depth=305a5d0e45
-  select count upstreams | E0803+E0803+E0803+E0803 91 steps 12288 bytes | result=a34cbdb163 steps=de569b12c1 bytes=8811f9a2e9 both=76d3333d0f string=b342ee4e70 length=538cee0b16 depth=651f1119f2
-  validate | E0803+E0803+E0803+E0803+E0803 107 steps 9197 bytes | result=398957a61d steps=63d3f0248c bytes=578afef08e both=947bddba48 string=19d161eec4 length=ece5a4d6bf depth=eef73449a2
+  select count upstreams | E0803+E0803+E0803+E0803 162 steps 18027 bytes | result=9582e3bb98 steps=f9f5d704e3 bytes=31beb6bc93 both=76d3333d0f string=fd339bd2c4 length=4bc2c17c95 depth=d74ebb6f32
+  validate | E0803+E0803+E0803+E0803+E0803 178 steps 14936 bytes | result=1913c73838 steps=b16d0f9b72 bytes=4e3dae1f82 both=cd858d0adf string=b97e8e7669 length=12b51da196 depth=5746e1200c
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/err_replaced_whole_required.stav
   eval | E0801 36 steps 7954 bytes | result=44af7c6ecd steps=7217fae703 bytes=abcc7e1f19 both=499675f4be string=9e2e2f27c3 length=2b0cc43fa1 depth=0473092a0a
@@ -1377,11 +1377,11 @@ fixtures/editions/1/eval/example_data.stav
   validate | ok 48 steps 2450 bytes | result=ffe264db3d steps=71df06c163 bytes=1fdcded270 both=c3882f0c47 string=0713b478a8 length=46b77a24fc depth=1416e9c29f
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/example_first.stav
-  eval | ok 82 steps 11863 bytes | result=d7fa693f7b steps=fbaa6e44be bytes=f571470ade both=24ec5e1c29 string=2da65b2d45 length=c380ea3d1b depth=7e5a130b0a
-  select listen | ok 45 steps 6522 bytes | result=43313a1634 steps=7d83319266 bytes=8da2994854 both=26fe25e044 string=18981c763e length=dfba404e5c depth=ad0f7fd5b2
-  select log_level | ok 43 steps 5738 bytes | result=c331b856fe steps=76a16b2af7 bytes=d1c77025da both=26fe25e044 string=c35dd87481 length=cffbc05acc depth=dcdfd65910
-  select log_level listen | ok 46 steps 6796 bytes | result=53b7337d17 steps=a81a3ac512 bytes=c3dbb3a330 both=26fe25e044 string=03d8cd95a6 length=cfb89d049a depth=b7690cbc7c
-  validate | ok 82 steps 8354 bytes | result=706ba52c3b steps=c7a95dd6c0 bytes=19918fd6f0 both=14e3f53360 string=04af2e1a75 length=0be3122a2d depth=a30ac15a81
+  eval | ok 186 steps 17602 bytes | result=258ab288bf steps=140e015238 bytes=8f13e21713 both=8befc29923 string=27a8c37543 length=48c2a179da depth=5f11c0d7e6
+  select listen | ok 101 steps 12261 bytes | result=4785ffd08a steps=a0b356d266 bytes=d808455ef0 both=26fe25e044 string=b10c9b65c1 length=a0ea5f94aa depth=33287727de
+  select log_level | ok 99 steps 11477 bytes | result=d002934c15 steps=05ddb4c5fa bytes=8f56e616f0 both=26fe25e044 string=5a26b0a5d7 length=d4393e833a depth=d44edf99dd
+  select log_level listen | ok 102 steps 12535 bytes | result=98c0a5c31d steps=d17dbc75c1 bytes=70503b3e9f both=26fe25e044 string=0e9aff301d length=72cd07d708 depth=a28b4e20e4
+  validate | ok 186 steps 14093 bytes | result=303ed3776b steps=55904ec556 bytes=6427be0c26 both=a3ef3018c9 string=e2f35ff075 length=8db14764c7 depth=e73dcef25c
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/editions/1/eval/example_late_self.stav
   eval | ok 20 steps 4308 bytes | result=096d20b4d2 steps=713961cb21 bytes=8d86475072 both=b7ff265ad0 string=a019b14403 length=e77f1216f3 depth=8c0a106921
@@ -1720,16 +1720,16 @@ fixtures/editions/1/eval/yaml_quoting.stav
   validate | ok 124 steps 4532 bytes | result=f56743d4a7 steps=3eac75c2bc bytes=1270f4c865 both=703bd4db53 string=d12c479b41 length=be976b5836 depth=92f7050238
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
 fixtures/eval/err_refinement_keys.stav
-  eval | E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803 208 steps 30437 bytes | result=e515c68e39 steps=06dea52656 bytes=175a5b53db both=bf9f8cb671 string=03beccef54 length=1f313d4d99 depth=68cc17548e
-  select hosts | E0803+E0803+E0803 89 steps 16554 bytes | result=3b425fcee3 steps=902b303b03 bytes=e5b3f68df8 both=f2aab36e6d string=63306cc310 length=5c31ad9528 depth=43eb0e5ecc
-  select labels | E0803 73 steps 14419 bytes | result=a6d4d9eeeb steps=7a04a19bde bytes=705fc1630a both=f2aab36e6d string=5c0e3f3904 length=75058a3e30 depth=3e1b55c96e
-  select labels hosts | E0803+E0803+E0803+E0803 98 steps 17752 bytes | result=a114fc8652 steps=6190dc6cdc bytes=b195bc6868 both=f2aab36e6d string=c82c408544 length=2bda4158b5 depth=cf665c189b
-  validate | E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803 208 steps 21078 bytes | result=26862fdf10 steps=1d8d6f966f bytes=cce2782dc8 both=6ec6d55ceb string=5e02daad47 length=8261df21ba depth=e3e81624ab
+  eval | E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803 225 steps 34731 bytes | result=824462578d steps=01aef87be7 bytes=a9454ee91e both=83df20dbaf string=46a458baf8 length=3ce4c646f8 depth=58d32f9510
+  select hosts | E0803+E0803+E0803 93 steps 20848 bytes | result=689e4f003b steps=aa4f8aacba bytes=9c33aa23ea both=f2aab36e6d string=74ebb82c1c length=68c833d46d depth=2e881d9a81
+  select labels | E0803 75 steps 18713 bytes | result=8eee564d6b steps=0954dfa802 bytes=eb9791390a both=f2aab36e6d string=c9e6eb8a17 length=4b35f64c54 depth=0dca4d514d
+  select labels hosts | E0803+E0803+E0803+E0803 104 steps 22046 bytes | result=ea188812a2 steps=0fb5428bb7 bytes=faf49c5a02 both=f2aab36e6d string=19fe4242a7 length=9ac3cc2dd9 depth=6b1b7ea2f4
+  validate | E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803+E0803 225 steps 25372 bytes | result=8caa15353a steps=0f1fa3dce1 bytes=504a22bed2 both=f926f55796 string=e9ee6c53e0 length=bc0aef6ba0 depth=5a8eddb270
   prepare | ok 10 steps 936 bytes | result=f4deb94631 steps=b5d0efd368 bytes=7f4bfc1613 both=be68484268 string=953e5f1b2d length=17d75a7b97 depth=b6faeac208
 fixtures/eval/map_key_refinements.stav
-  eval | ok 43 steps 6254 bytes | result=4a777a1ff9 steps=7745d1e720 bytes=28baac8c17 both=925e3a6922 string=7e80c3d7a9 length=b5a5702b00 depth=253db4f70a
-  select hosts | ok 28 steps 4749 bytes | result=2823bede7f steps=8327b62bdd bytes=10f45fd9d3 both=34a3daf9ca string=db20942a24 length=a7146f069b depth=7e0686e999
-  select labels | ok 26 steps 4341 bytes | result=55114d0283 steps=369b67ae87 bytes=e76795deac both=34a3daf9ca string=ddf0163893 length=47028170d1 depth=74edb395e9
-  select labels hosts | ok 33 steps 5413 bytes | result=0c32ff409d steps=be5b66af88 bytes=e678d4d140 both=34a3daf9ca string=cc9a9e78aa length=89d8c58b8d depth=f60bd9a045
-  validate | ok 43 steps 4169 bytes | result=905d77530a steps=efe17fbf61 bytes=855d2d2aa8 both=223ea7208a string=b643bf3009 length=0fc3c24dad depth=3f14de337f
+  eval | ok 45 steps 10548 bytes | result=2c6c056042 steps=1cc30e581a bytes=d7942637fb both=819213757a string=8d5618cff3 length=08016c21f1 depth=7c74cd0713
+  select hosts | ok 29 steps 9043 bytes | result=66e8514a10 steps=ad2087a4bb bytes=9ba24a1912 both=34a3daf9ca string=d5068f180e length=0fc6efc125 depth=63bd40f22f
+  select labels | ok 27 steps 8635 bytes | result=f6a9f589fa steps=81364c07f7 bytes=ec5613119e both=34a3daf9ca string=0ec0d21f2b length=6122eee6e7 depth=7319c5bea9
+  select labels hosts | ok 35 steps 9707 bytes | result=b61140a0cb steps=2ec35128fd bytes=5b784e0f97 both=34a3daf9ca string=4c0e8a996e length=015bb4f13d depth=fa7da01cd2
+  validate | ok 45 steps 8463 bytes | result=e0947910f9 steps=171bbfdd49 bytes=9043c2f889 both=819213757a string=5114dc3133 length=33f097db0d depth=2963a1d809
   prepare | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0

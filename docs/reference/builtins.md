@@ -360,7 +360,7 @@ error[E0803]: value violates a refinement
   = help: the argument `sep` of `split` must not be empty
 ```
 
-`matches` tests the whole string, as if the pattern were anchored at both ends, so `matches("abc", r"b")` is `false`. Write `r".*b.*"` to search anywhere. Patterns use a syntax with linear time matching: no backreferences and no lookaround. The compiled form of a pattern may take at most 1 MiB. A pattern written as a literal is checked before evaluation and an invalid one is [`E0415`](/reference/error-codes#e0415). A pattern computed during evaluation is checked when it is used, and an invalid one is [`E0609`](/reference/error-codes#e0609). The same rules hold for the pattern of `captures`:
+`matches` tests the whole string, as if the pattern were anchored at both ends, so `matches("abc", r"b")` is `false`. Write `r".*b.*"` to search anywhere. Patterns use a syntax with linear time matching: no backreferences and no lookaround. The size of a pattern has [limits](/reference/totality#regular-expressions), and its size and the length of the string decide what a match costs. A pattern written as a literal is checked before evaluation and an invalid one is [`E0415`](/reference/error-codes#e0415). A pattern computed during evaluation is checked when it is used, and an invalid one is [`E0609`](/reference/error-codes#e0609). The same rules hold for the pattern of `captures`:
 
 <!-- file: regex.stav -->
 

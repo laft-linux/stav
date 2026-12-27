@@ -5,9 +5,10 @@ use std::rc::Rc;
 use super::expr::map_get;
 use super::val::Val;
 use super::{Eval, R};
-use crate::check::builtins::{Builtin, whole_match_regex};
+use crate::check::builtins::Builtin;
 use crate::check::types::{SumId, Type, TypeId};
 use crate::diagnostic::Diagnostic;
+use crate::regular_expression::{self, Charge, Invalid, Parsed, Pattern};
 use crate::span::SourceSpan;
 
 /// The largest indentation `indent` accepts.
@@ -249,33 +250,26 @@ impl<'c> Eval<'c> {
                 let (Val::Str(s), Val::Str(pattern)) = (&a, &b0) else {
                     return Err(self.wrong(at));
                 };
-                let Some(regex) = self.regex(pattern, span(1))? else {
-                    return Err(self.fail(
-                        span(1),
-                        "E0609",
-                        format!("`{pattern}` is not a valid regular expression"),
-                    ));
-                };
-                Ok(Val::Bool(regex.is_match(s)))
+                let pattern = self.computed_pattern(pattern, span(1))?;
+                Ok(Val::Bool(self.is_match(&pattern, s, at)?))
             }
             Builtin::Captures => {
                 let (Val::Str(s), Val::Str(pattern)) = (&a, &b0) else {
                     return Err(self.wrong(at));
                 };
-                let Some(regex) = self.regex(pattern, span(1))? else {
-                    return Err(self.fail(
-                        span(1),
-                        "E0609",
-                        format!("`{pattern}` is not a valid regular expression"),
-                    ));
-                };
-                let Some(found) = regex.captures(s) else {
+                let pattern = self.computed_pattern(pattern, span(1))?;
+                let charge = pattern.captures_charge(s);
+                self.charge(charge.steps, at)?;
+                if let Some(more) = charge.bytes.checked_sub(self.group_bytes) {
+                    self.keep(|eval| eval.hold(more, at))?;
+                    self.group_bytes = charge.bytes;
+                }
+                let Some(found) = pattern.captures(s) else {
                     return Ok(Val::None);
                 };
-                let mut groups = Vec::with_capacity(found.len().saturating_sub(1));
-                for group in found.iter().skip(1) {
-                    let text = group.map_or("", |m| m.as_str()).to_owned();
-                    groups.push(self.new_str(text, at)?);
+                let mut groups = Vec::with_capacity(found.len());
+                for text in found {
+                    groups.push(self.new_str(text.to_owned(), at)?);
                 }
                 self.new_list(groups, at)
             }
@@ -531,17 +525,57 @@ impl<'c> Eval<'c> {
         )
     }
 
-    /// Returns the compiled regular expression that matches whole strings,
-    /// or `None` when the pattern is invalid.
-    pub(crate) fn regex(&mut self, pattern: &str, at: SourceSpan) -> R<Option<Rc<regex::Regex>>> {
-        if let Some(found) = self.regexes.get(pattern) {
+    /// Returns the compiled form of `text`, which an evaluation makes and
+    /// pays for once.
+    pub(crate) fn pattern(
+        &mut self,
+        text: &str,
+        at: SourceSpan,
+    ) -> R<Result<Rc<Pattern>, Invalid>> {
+        if let Some(found) = self.regexes.get(text) {
             return Ok(found.clone());
         }
-        let len = u64::try_from(pattern.len()).unwrap_or(u64::MAX);
-        self.keep(|eval| eval.charge(len, at))?;
-        let compiled = whole_match_regex(pattern).ok().map(Rc::new);
-        self.regexes.insert(pattern.to_owned(), compiled.clone());
+        let read = regular_expression::read_charge(text);
+        self.pay(read, at)?;
+        let compiled = match Parsed::new(text) {
+            Ok(parsed) => {
+                let all = parsed.charge();
+                let rest = Charge {
+                    steps: all.steps - read.steps,
+                    bytes: all.bytes - read.bytes,
+                };
+                self.pay(rest, at)?;
+                parsed.compile().map(Rc::new)
+            }
+            Err(invalid) => Err(invalid),
+        };
+        self.regexes.insert(text.to_owned(), compiled.clone());
         Ok(compiled)
+    }
+
+    /// Charges for work whose result the evaluation keeps.
+    fn pay(&mut self, charge: Charge, at: SourceSpan) -> R<()> {
+        self.keep(|eval| {
+            eval.charge(charge.steps, at)?;
+            eval.hold(charge.bytes, at)
+        })
+    }
+
+    /// Returns the compiled form of a pattern that the program computed.
+    fn computed_pattern(&mut self, text: &str, at: SourceSpan) -> R<Rc<Pattern>> {
+        self.pattern(text, at)?.map_err(|invalid| {
+            let message = match invalid {
+                Invalid::Syntax(_) => format!("`{text}` is not a valid regular expression"),
+                Invalid::Limit(limit) => format!("the regular expression is too large: {limit}"),
+            };
+            self.fail(at, "E0609", message)
+        })
+    }
+
+    /// Returns whether `pattern` matches the whole of `text`.
+    pub(crate) fn is_match(&mut self, pattern: &Pattern, text: &str, at: SourceSpan) -> R<bool> {
+        self.charge(pattern.match_steps(text), at)?;
+        Ok(pattern.matches(text))
     }
 }
 

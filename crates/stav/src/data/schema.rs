@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 
 use super::read;
-use crate::check::builtins::whole_match_regex;
 use crate::check::decls::{GlobalKind, TypeItem};
 use crate::check::types::{
     FieldDef, Number, ParamDef, Predicate, StructId, SumId, Type, TypeId, range_text,
@@ -16,6 +15,7 @@ use crate::check::types::{
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::edition::Edition;
+use crate::regular_expression::{Charge, Pattern};
 use crate::render::stav::{directive, field_key, takes_exact};
 use crate::span::{SourceSpan, Span};
 use crate::token::TokenKind;
@@ -30,8 +30,10 @@ pub(super) struct Schema {
     pub(super) nodes: Vec<Node>,
     /// The most rules that one value is checked against.
     pub(super) rules: u64,
-    /// The length of all patterns together.
-    pub(super) patterns: u64,
+    /// What compiling all patterns costs.
+    pub(super) patterns: Charge,
+    /// The largest width of a pattern.
+    pub(super) width: u64,
 }
 
 /// How large a value is, or a bound of it.
@@ -115,7 +117,7 @@ pub(super) enum Rule {
         inclusive: bool,
     },
     NotEmpty,
-    Matches(regex::Regex),
+    Matches(Pattern),
 }
 
 impl Rule {
@@ -135,10 +137,10 @@ impl Rule {
         }
     }
 
-    fn pattern_len(&self) -> u64 {
+    fn pattern(&self) -> Option<&Pattern> {
         match self {
-            Self::Matches(regex) => regex.as_str().len() as u64,
-            _ => 0,
+            Self::Matches(pattern) => Some(pattern),
+            _ => None,
         }
     }
 }
@@ -221,6 +223,10 @@ impl Schema {
                     .with_help(refused.help),
             }])
         })?;
+        let patterns = || {
+            let rules = builder.nodes.iter().flat_map(|n| &n.rules);
+            rules.filter_map(Rule::pattern)
+        };
         Ok(Self {
             edition,
             directive: directive(edition),
@@ -230,12 +236,14 @@ impl Schema {
                 .map(|n| n.rules.len() as u64)
                 .max()
                 .unwrap_or(0),
-            patterns: builder
-                .nodes
-                .iter()
-                .flat_map(|n| &n.rules)
-                .map(Rule::pattern_len)
-                .sum(),
+            patterns: patterns().map(Pattern::charge).fold(
+                Charge { steps: 0, bytes: 0 },
+                |sum, one| Charge {
+                    steps: sum.steps.saturating_add(one.steps),
+                    bytes: sum.bytes.saturating_add(one.bytes),
+                },
+            ),
+            width: patterns().map(Pattern::width).max().unwrap_or(0),
             nodes: builder.nodes,
         })
     }
@@ -696,16 +704,14 @@ fn rule(predicate: &Predicate, kind: &Kind, at: SourceSpan) -> Prepare<Rule> {
             inclusive: *inclusive,
         }),
         Predicate::NonEmpty if measured => Ok(Rule::NotEmpty),
-        Predicate::Matches(pattern) if matches!(kind, Kind::Str) => {
-            match whole_match_regex(pattern) {
-                Ok(regex) => Ok(Rule::Matches(regex)),
-                Err(why) => refuse(
-                    at,
-                    format!("the pattern of the refinement is invalid: {why}"),
-                    "correct the pattern",
-                ),
-            }
-        }
+        Predicate::Matches(pattern) if matches!(kind, Kind::Str) => match Pattern::new(pattern) {
+            Ok(pattern) => Ok(Rule::Matches(pattern)),
+            Err(why) => refuse(
+                at,
+                format!("the pattern of the refinement is invalid: {why}"),
+                "correct the pattern",
+            ),
+        },
         _ => refuse(
             at,
             "a data reader cannot evaluate this refinement",

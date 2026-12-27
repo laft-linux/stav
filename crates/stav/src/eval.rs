@@ -53,6 +53,7 @@ use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::record::{Record, Recorder};
+use crate::regular_expression::{Invalid, Pattern};
 use crate::render::Format;
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
@@ -82,10 +83,19 @@ pub struct Limits {
     /// `toJson`, one per part of the result of a call whose type names an
     /// instantiation of a generic type, one per `include` from one body to
     /// another that it follows to find the `default(...)` winners that an
-    /// including body overrides, one per byte of every regular expression it
-    /// compiles and one per 64 bytes of every string that it gives to a
-    /// built-in function, checks against a refinement, sorts, orders or looks
-    /// up in a map. Comparing two values costs a step per pair of parts and one
+    /// including body overrides, and one per 64 bytes of every string that it
+    /// gives to a built-in function, checks against a refinement, sorts, orders
+    /// or looks up in a map.
+    ///
+    /// A regular expression costs a step for each unit of its size and at least
+    /// one per byte of its text, up to 500 000 and once in an evaluation. A
+    /// match costs one per 16 bytes of the string times the width of the
+    /// pattern, and a sixteenth of that more for each group that `captures`
+    /// gives. The size and the width follow the syntax of the pattern:
+    /// `[a-z][a-z0-9-]{0,62}` has the size 250 and the width 63, and `\w+` has
+    /// 6401 and 4.
+    ///
+    /// Comparing two values costs a step per pair of parts and one
     /// per 64 bytes of two strings, keys or byte sequences of one length. A
     /// part that a value repeats counts at each place. Crossing the limit is
     /// `E0611`.
@@ -111,6 +121,11 @@ pub struct Limits {
     /// each time their statement runs. A reference that names no declared block
     /// counts 256 bytes and the bytes of its path and label, and a symbol in the
     /// output 256 bytes and the bytes of its path, its type and its text.
+    ///
+    /// A regular expression counts 4096 bytes, the bytes of its text and 32 for
+    /// each step that compiling it costs, once in an evaluation. The largest
+    /// `captures` counts 32 bytes for each unit of the width times the number
+    /// of groups.
     ///
     /// This bounds the memory that an evaluation can take. Crossing it is
     /// `E0612`.
@@ -1222,7 +1237,9 @@ pub(crate) struct Eval<'c> {
     file_units: BTreeMap<FileId, UnitId>,
     pub(crate) globals: Vec<GlobalSlot>,
     pub(crate) caches: merge::Caches,
-    pub(crate) regexes: BTreeMap<String, Option<Rc<regex::Regex>>>,
+    pub(crate) regexes: BTreeMap<String, Result<Rc<Pattern>, Invalid>>,
+    /// The most bytes that one `captures` needed so far.
+    pub(crate) group_bytes: u64,
     pub(crate) merge: merge::Merge,
     /// The calls and reads this evaluation made.
     pub(crate) record: Recorder,
@@ -1315,6 +1332,7 @@ impl<'c> Eval<'c> {
             globals: vec![GlobalSlot::Unset; c.globals.len()],
             caches: merge::Caches::default(),
             regexes: BTreeMap::new(),
+            group_bytes: 0,
             merge: merge::Merge::default(),
             record: Recorder::default(),
             frozen_records: None,

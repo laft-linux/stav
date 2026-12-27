@@ -511,7 +511,7 @@ fn a_comparison_stops_at_the_step_limit() {
 }
 
 /// The ways in which a program reads a string `s`, with how often it does.
-const READS: [(&str, u64); 11] = [
+const READS: [(&str, u64); 10] = [
     ("s == t", 1),
     ("[s] == [t]", 1),
     ("{ \"#{s}\" = 1 } == { \"#{t}\" = 1 }", 5),
@@ -521,7 +521,6 @@ const READS: [(&str, u64); 11] = [
     ("sort([s, t]) == []", 2),
     ("unique([s, t]) == []", 2),
     ("startsWith(s, \"b\")", 1),
-    ("matches(s, \"b\")", 1),
     ("len(s) == 1", 1),
 ];
 
@@ -544,7 +543,7 @@ fn reading_a_string_costs_a_step_for_each_64_bytes() {
 
 #[test]
 fn a_refinement_costs_a_step_for_each_64_bytes_of_a_string() {
-    for refinement in ["matches(r\"x*\")", "1..", "nonEmpty"] {
+    for refinement in ["1..", "nonEmpty"] {
         let cost = |blocks: usize| {
             let text = "x".repeat(64 * blocks);
             let program = |ty: &str| {

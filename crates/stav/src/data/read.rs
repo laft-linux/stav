@@ -217,11 +217,8 @@ impl<'de> Reader<'de> {
                 Text::Decoded => &self.scan.scratch,
             };
             let unmatched = node.rules.iter().find_map(|rule| match rule {
-                Rule::Matches(regex) if !regex.is_match(string) => {
-                    let pattern = regex.as_str();
-                    let pattern = pattern.strip_prefix("\\A(?:").unwrap_or(pattern);
-                    let pattern = pattern.strip_suffix(")\\z").unwrap_or(pattern);
-                    Some(format!("the string does not match `{pattern}`"))
+                Rule::Matches(pattern) if !pattern.matches(string) => {
+                    Some(format!("the string does not match `{}`", pattern.text()))
                 }
                 _ => None,
             });

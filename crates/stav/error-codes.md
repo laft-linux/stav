@@ -1373,7 +1373,7 @@ Declare one field such as `units: Map<Str, Unit> = {} block unit`.
 
 ### E0415
 
-A regular expression literal is invalid, either in a `matches(...)` refinement or as the pattern of the `matches` or `captures` builtin. Literal patterns are checked before evaluation. Patterns that compile to more than 1 MiB are rejected too.
+A regular expression literal is invalid, either in a `matches(...)` refinement or as the pattern of the `matches` or `captures` builtin. Literal patterns are checked before evaluation. A pattern that is too large is refused too, and the message names the limit: 128 KiB for its text, 500 000 for its written size and 1 MiB for its compiled form.
 
 <!-- file: e0415.stav -->
 
@@ -2562,7 +2562,7 @@ Change the configuration so that the failing branch is not taken.
 
 ### E0609
 
-A regular expression computed during evaluation is invalid. Literal patterns are checked earlier and report [E0415](#e0415).
+A regular expression computed during evaluation is invalid. Literal patterns are checked earlier and report [E0415](#e0415). The same limits on the size of a pattern hold here, and the message names the one that the pattern crosses.
 
 <!-- file: e0609.stav -->
 

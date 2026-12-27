@@ -781,13 +781,15 @@ impl<'c> Eval<'c> {
                 let Val::Str(text) = value else {
                     return Ok(None);
                 };
-                match self.regex(pattern, at)? {
-                    Some(regex) if regex.is_match(text) => Ok(None),
-                    _ => Ok(Some(format!(
-                        "{} does not match `{pattern}`",
-                        self.describe_value(value, at)?
-                    ))),
+                if let Ok(compiled) = self.pattern(pattern, at)?
+                    && self.is_match(&compiled, text, at)?
+                {
+                    return Ok(None);
                 }
+                Ok(Some(format!(
+                    "{} does not match `{pattern}`",
+                    self.describe_value(value, at)?
+                )))
             }
             Predicate::Call { function, args } => {
                 let Some(unit) = self.file_unit(declared_in) else {

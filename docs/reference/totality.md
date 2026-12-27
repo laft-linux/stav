@@ -300,7 +300,8 @@ The size limit bounds the memory that an evaluation can take. It counts:
 - 768 bytes for every contribution that a value splits into, also when it loses, 24 bytes for every step of its path and the bytes of its key,
 - the bytes of the label of a block and of the key of an entry each time a statement with it runs,
 - 256 bytes for every reference that names no declared block, and the bytes of its path and label,
-- 256 bytes for every symbol in the output, and the bytes of its path, its type and its text.
+- 256 bytes for every symbol in the output, and the bytes of its path, its type and its text,
+- the compiled form of every [regular expression](#regular-expressions) and the memory that `captures` needs.
 
 Evaluation counts one step for:
 
@@ -313,12 +314,39 @@ Evaluation counts one step for:
 - every part of a value that it turns into another form, which happens to the output, to the arguments of a host function, to the result of a call from the host, to a top level value that calls from the host use, to the argument of `toJson` and to the result of any call whose type names an instantiation of a generic type,
 - every pair of parts that it compares for equality, and every 64 bytes of two strings, keys or byte sequences of one length,
 - every `include` from one body to another that it follows to find the `default(...)` winners that an including body overrides, once from each body however many attributes have such winners, and every body it then tests at an attribute against the bodies that another winner's body includes ([merging](/reference/merging#defaults-through-include)),
-- every byte of every regular expression it compiles,
+- the size of every [regular expression](#regular-expressions) it compiles, and the work of every match,
 - every 64 bytes of every string that it gives to a built-in function, checks against a refinement, sorts, orders with `<` and its like, or looks up in a map.
 
 A part of a value is a field, an element, an entry or a scalar. A part that occurs at several places of a value counts at each of them. A small program can bind a value to a name and use it twice, then bind the result and use that twice, so a value can have far more parts than the program has expressions.
 
 The depth limit counts calls and expressions, and every collection that holds another. Stav grows the stack of its own walks as it needs to, so the limit describes the shape of a program rather than the stack of the host's thread. A host sets the limit through `Limits::depth`, and a host that drops a deep value on a small stack calls `Value::drop_deep` instead of dropping it directly.
+
+### Regular expressions
+
+A short pattern can need much work and memory, because it repeats its parts and because one class can stand for hundreds of ranges. So the charges follow two numbers of its syntax. The **size** bounds what compiling builds, and the **width** bounds how many places of the pattern can read one byte of the string.
+
+| Part of the pattern | Size | Width |
+|---|---|---|
+| a character, an assertion such as `^` or `\b`, or nothing | 1 | 1 |
+| a character outside ASCII, or a letter where case is ignored | 4 | 4 |
+| a class in brackets that matches only ASCII | 1 for each item | 1 |
+| `.`, `\s`, and every other class in brackets | 40, and the size of its items | 4 |
+| `\d` | 600 | 4 |
+| `\w` | 6400 | 4 |
+| `\p{...}` | 3000, or 20 000 where case is ignored | 4 |
+| a range that ends outside ASCII where case is ignored | 3000, and 1 for each 10 characters it spans | 4 |
+| a group | its content and 2 | its content and 1 |
+| a sequence or an alternation | the sum of its parts and 1 | the sum of its parts |
+| a repetition | its content and 1, times the largest count | its content times the largest count |
+
+A repetition without a largest count, such as `*` or `{3,}`, counts with the smallest one, and at least once. Where case is ignored, a class with a letter matches more than ASCII.
+
+- Compiling costs a step for each unit of the size, at least one for each byte of the pattern and at most 500 000. It counts 4096 bytes, the bytes of the pattern and 32 for each of these steps toward the size limit. An evaluation compiles each distinct pattern once.
+- A match costs a step for each 16 bytes of the string, times the width. For `captures`, each group adds a sixteenth of that, and the largest call of an evaluation counts 32 bytes for each unit of the width times the number of groups toward the size limit.
+
+For example, `[a-z][a-z0-9-]{0,62}` has the size 250 and the width 63, so matching a name of 20 bytes costs 79 steps. `\w+` has the size 6401.
+
+Three limits are fixed: the text of a pattern has at most 128 KiB, its size with every repetition counted once is at most 500 000, and its compiled form has at most 1 MiB. A pattern over one of them is [`E0415`](/reference/error-codes#e0415) as a literal and [`E0609`](/reference/error-codes#e0609) when it is computed.
 
 ### Step limit
 

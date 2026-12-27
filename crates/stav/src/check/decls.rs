@@ -21,6 +21,7 @@ use crate::ast::{self, Expr, Item, LiteralKind, Stmt, UnaryOp};
 use crate::diagnostic::Diagnostic;
 use crate::eval::grow;
 use crate::lexer::{parse_float, parse_int};
+use crate::regular_expression::Pattern;
 use crate::span::Span;
 use crate::syntax::SyntaxToken;
 
@@ -2209,7 +2210,7 @@ impl<'p> Checker<'p> {
     /// Reports an invalid regular expression and returns whether it is
     /// valid.
     pub(super) fn check_regex(&mut self, file: FileId, pattern: &str, span: Span) -> bool {
-        let Err(error) = super::builtins::whole_match_regex(pattern) else {
+        let Err(error) = Pattern::new(pattern) else {
             return true;
         };
         self.error(
