@@ -57,6 +57,7 @@ jobs:
         run: |
           rustup target add "$TARGET"
           export "CC_${TARGET//-/_}=musl-gcc"
+          export RUSTFLAGS="-C relocation-model=static"
           cargo build --release --locked --target "$TARGET" -p stav-cli
       - name: Check that the binary is static
         run: |
