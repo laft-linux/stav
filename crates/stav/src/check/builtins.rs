@@ -770,11 +770,7 @@ impl<'p> Checker<'p> {
             Some(v) => self
                 .units
                 .get(cx.unit.index())
-                .and_then(|u| u.facts.get(v.syntax().index()))
-                .and_then(|fact| match fact {
-                    super::model::Fact::Expr(e) => Some(e.ty),
-                    _ => None,
-                })
+                .and_then(|u| u.facts.expr_type(v.syntax().index()))
                 .unwrap_or(f),
             None => f,
         };

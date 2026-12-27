@@ -1384,11 +1384,7 @@ impl<'p> Checker<'p> {
             self.expr(&mut cx, body, Some(ret));
             body_ret = self.units[cx.unit.index()]
                 .facts
-                .get(body.syntax().index())
-                .and_then(|fact| match fact {
-                    Fact::Expr(expr) => Some(expr.ty),
-                    _ => None,
-                })
+                .expr_type(body.syntax().index())
                 .unwrap_or(ret);
         }
         if let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind {

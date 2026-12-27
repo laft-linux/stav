@@ -204,12 +204,8 @@ impl<'p> Checker<'p> {
     }
 
     fn set_fact(&mut self, cx: &Cx, node: usize, fact: Fact) {
-        if let Some(slot) = self
-            .units
-            .get_mut(cx.unit.index())
-            .and_then(|u| u.facts.get_mut(node))
-        {
-            *slot = fact;
+        if let Some(unit) = self.units.get_mut(cx.unit.index()) {
+            unit.facts.set(node, fact);
         }
     }
 

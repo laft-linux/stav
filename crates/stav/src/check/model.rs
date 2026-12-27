@@ -25,6 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::facts::Facts;
 use super::host::RelPath;
 use super::load::FileId;
 use super::types::{GlobalId, HostId, StructId, SumId, SymbolId, TypeId};
@@ -70,8 +71,8 @@ pub(crate) struct Unit {
     /// The struct the top level of a part file is a body of. `None` for
     /// files that are not part files.
     pub(crate) target: Option<StructId>,
-    /// The fact of every node, by node index.
-    pub(crate) facts: Vec<Fact>,
+    /// What the checker learned about the nodes.
+    pub(crate) facts: Facts,
     pub(crate) locals: Vec<LocalDef>,
 }
 
@@ -93,10 +94,9 @@ pub(crate) struct LocalDef {
 }
 
 /// What the checker learned about one node.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) enum Fact {
     /// Nothing: the node is not one the evaluator looks up.
-    #[default]
     None,
     Expr(ExprFact),
     Attr(AttrFact),

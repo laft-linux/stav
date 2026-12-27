@@ -344,11 +344,7 @@ impl<'p> Checker<'p> {
         let ty = self.expr(cx, operand, expected);
         let found = self.units[cx.unit.index()]
             .facts
-            .get(operand.syntax().index())
-            .and_then(|fact| match fact {
-                Fact::Expr(expr) => Some(expr.ty),
-                _ => None,
-            })
+            .expr_type(operand.syntax().index())
             .unwrap_or(ty);
         if self.types.has_error(found) {
             return (TypeId::ERROR, Meaning::Plain);
@@ -2949,11 +2945,7 @@ impl<'p> Checker<'p> {
             let returned = self.expr_in_context(cx, body, context);
             ty = self.units[cx.unit.index()]
                 .facts
-                .get(body.syntax().index())
-                .and_then(|fact| match fact {
-                    Fact::Expr(expr) => Some(expr.ty),
-                    _ => None,
-                })
+                .expr_type(body.syntax().index())
                 .unwrap_or(returned);
         }
         cx.scope.truncate(mark);

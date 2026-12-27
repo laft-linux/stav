@@ -15,6 +15,7 @@ mod call;
 mod complete;
 pub(crate) mod decls;
 mod expr;
+mod facts;
 mod fixes;
 pub(crate) mod graph;
 mod highlight;
@@ -1374,12 +1375,8 @@ impl<'p> Checker<'p> {
         if matches!(fact, Fact::Unchecked(_) | Fact::Opaque(_)) {
             self.lets.skip(cx.file);
         }
-        if let Some(slot) = self
-            .units
-            .get_mut(cx.unit.index())
-            .and_then(|unit| unit.facts.get_mut(node.index()))
-        {
-            *slot = fact;
+        if let Some(unit) = self.units.get_mut(cx.unit.index()) {
+            unit.facts.set(node.index(), fact);
         }
     }
 
@@ -1400,7 +1397,7 @@ impl<'p> Checker<'p> {
         self.units.push(Unit {
             file,
             target,
-            facts: vec![Fact::None; count],
+            facts: facts::Facts::new(count),
             locals: Vec::new(),
         });
         self.unit_keys.insert((file, target), unit);

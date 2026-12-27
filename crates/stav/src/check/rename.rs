@@ -345,7 +345,7 @@ impl Checked {
     /// has one.
     fn unchecked_code(&self) -> Option<Option<SourceSpan>> {
         for unit in &self.units {
-            for (index, fact) in unit.facts.iter().enumerate() {
+            for (index, fact) in unit.facts.iter() {
                 if matches!(fact, Fact::Unchecked(_) | Fact::Opaque(_)) {
                     return Some(self.place_of(unit.file, index));
                 }
@@ -371,7 +371,7 @@ impl Checked {
     /// Finds a call that reads a document or data into a type.
     fn document_read(&self) -> Option<SourceSpan> {
         self.units.iter().find_map(|unit| {
-            let index = unit.facts.iter().position(|fact| {
+            let (index, _) = unit.facts.iter().find(|(_, fact)| {
                 let Fact::Expr(expr) = fact else { return false };
                 let Meaning::Call(call) = &expr.meaning else {
                     return false;
