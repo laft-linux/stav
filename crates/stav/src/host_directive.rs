@@ -98,6 +98,11 @@ impl<'a> HostRef<'a> {
     reason = "the public API returns a single Diagnostic by value"
 )]
 pub fn host_directive(text: &str) -> Result<Option<HostDirective<'_>>, Diagnostic> {
+    // A directive names its host in one comment, and few files have one.
+    let mut comments = text.match_indices("#!");
+    if !comments.any(|(at, mark)| text[at + mark.len()..].trim_start().starts_with("host")) {
+        return Ok(None);
+    }
     let mut leading = true;
     let mut found = None;
     for token in lex_file(text, &Watch::never()).0.iter() {

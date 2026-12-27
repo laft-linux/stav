@@ -90,7 +90,7 @@ pub(crate) fn run(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
     loop {
         let kept: Vec<Stamp> = worked.iter().map(|path| stamp(path)).collect();
         let asked = Asked::recording();
-        let status = match eval_once(args, emitter, &asked) {
+        let status = match eval_once(args, emitter, &asked, false) {
             Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Err(error),
             Err(error) => {
                 writeln!(io::stderr().lock(), "error: {error}")?;

@@ -415,17 +415,24 @@ pub(crate) fn eval(args: &EvalArgs, emitter: &Emitter) -> io::Result<Status> {
     if args.watch {
         watch::run(args, emitter)
     } else {
-        eval_once(args, emitter, &Asked::default())
+        eval_once(args, emitter, &Asked::default(), true)
     }
 }
 
 /// Does what [`eval`] does without `--watch`, and adds the paths that the
-/// program asks for to `asked`.
+/// program asks for to `asked`. When it is the `last` work of the process, the
+/// program and its value are left to the end of the process, which frees them
+/// all at once.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`eval`].
-pub(crate) fn eval_once(args: &EvalArgs, emitter: &Emitter, asked: &Asked) -> io::Result<Status> {
+pub(crate) fn eval_once(
+    args: &EvalArgs,
+    emitter: &Emitter,
+    asked: &Asked,
+    last: bool,
+) -> io::Result<Status> {
     let source = &args.root.source;
     let stdin = is_stdin(&source.entry);
     let entry = match hosted::evaluable(source, stdin, args.max_source_size, asked, emitter)? {
@@ -438,9 +445,16 @@ pub(crate) fn eval_once(args: &EvalArgs, emitter: &Emitter, asked: &Asked) -> io
     emitter.diagnostics(checked.warnings())?;
     let mut limits = Limits::default();
     limits.steps = args.fuel;
-    let rendered = checked
-        .eval(&limits)
-        .and_then(|evaluated| render(&evaluated, args));
+    let rendered = checked.eval(&limits).and_then(|evaluated| {
+        let text = render(&evaluated, args);
+        if last {
+            std::mem::forget(evaluated);
+        }
+        text
+    });
+    if last {
+        std::mem::forget(checked);
+    }
     match rendered {
         Ok(text) => {
             io::stdout().lock().write_all(text.as_bytes())?;
