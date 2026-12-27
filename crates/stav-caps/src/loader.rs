@@ -95,7 +95,16 @@ impl DiskLoader {
         max_len: usize,
         buffer: impl FnOnce(&Path) -> Option<&'a str>,
     ) -> Result<String, LoadError> {
-        read(&canonical_root(root.path())?, rel, max_len, buffer)
+        let requested = root.path().join(rel.to_path());
+        let resolved = requested.canonicalize();
+        // No part of a path that resolves to itself is a link, so the root in
+        // front of it is resolved too.
+        match &resolved {
+            Ok(real) if real.as_os_str() == requested.as_os_str() => {
+                read(root.path(), &requested, resolved, max_len, buffer)
+            }
+            _ => read_below(&canonical_root(root.path())?, rel, max_len, buffer),
+        }
     }
 }
 
@@ -116,7 +125,7 @@ impl Loader for DiskLoader {
         let dir = self.std_dir.as_deref().ok_or(LoadError::NotFound)?;
         let rel = RelPath::new(format!("{name}.stav")).ok_or(LoadError::NotFound)?;
         let base = canonical_root(dir)?;
-        read(&base, &rel, max_len, |_| None).map(Cow::Owned)
+        read_below(&base, &rel, max_len, |_| None).map(Cow::Owned)
     }
 
     fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
@@ -221,23 +230,38 @@ fn canonical_root(root: &Path) -> Result<PathBuf, LoadError> {
     fs::canonicalize(root).map_err(load_error)
 }
 
-fn read<'a>(
+/// Reads the file `rel` below the resolved import root `base`.
+fn read_below<'a>(
     base: &Path,
     rel: &RelPath,
     max_len: usize,
     buffer: impl FnOnce(&Path) -> Option<&'a str>,
 ) -> Result<String, LoadError> {
     let requested = base.join(rel.to_path());
-    relative_to_root(&requested, base)?;
+    let resolved = requested.canonicalize();
+    read(base, &requested, resolved, max_len, buffer)
+}
+
+/// Reads the file `requested` below the resolved import root `base`, where
+/// `resolved` is what resolving its links gave.
+fn read<'a>(
+    base: &Path,
+    requested: &Path,
+    resolved: io::Result<PathBuf>,
+    max_len: usize,
+    buffer: impl FnOnce(&Path) -> Option<&'a str>,
+) -> Result<String, LoadError> {
+    relative_to_root(requested, base)?;
     let mut text = None;
     let real = resolve_module_source(
-        &requested,
+        requested,
+        resolved,
         |real| match real == requested {
             true => Ok(()),
             false => relative_to_root(real, base).map(|_| ()),
         },
         || {
-            text = buffer(&requested);
+            text = buffer(requested);
             text.is_some()
         },
     );

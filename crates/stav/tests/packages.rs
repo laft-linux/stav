@@ -3083,7 +3083,7 @@ fn a_failed_module_lookup_preserves_only_earlier_verified_legacy_names() {
         (legacy.clone(), true),
     ] {
         let Err(stav::LoadError::Other(message)) =
-            resolve_module_source(&path, |_| Ok(()), || false)
+            resolve_module_source(&path, path.canonicalize(), |_| Ok(()), || false)
         else {
             panic!("expected a module read error");
         };

@@ -1608,6 +1608,7 @@ impl Packages {
         let requested = base.join(rel.to_path());
         let real = resolve_module_source(
             &requested,
+            requested.canonicalize(),
             |path| {
                 if path.starts_with(&base) || relative_to_directory(path, &base).is_some() {
                     Ok(())
@@ -1672,7 +1673,8 @@ fn confine_missing_target(
 }
 
 /// Resolves a selected module and checks its file links before returning its target.
-/// The caller checks the selected path's import boundary first. `confine` checks
+/// The caller checks the selected path's import boundary first, and `resolved` is
+/// what [`Path::canonicalize`] gives for it. `confine` checks
 /// the resolved target or its deepest existing ancestor, and the location of
 /// any selected package manifest or lock. An editor buffer can supply a missing filename in
 /// an existing directory.
@@ -1684,10 +1686,10 @@ fn confine_missing_target(
 /// error alongside the reason the source was refused.
 pub fn resolve_module_source(
     requested: &Path,
+    resolved: io::Result<PathBuf>,
     confine: impl Fn(&Path) -> Result<(), LoadError>,
     has_buffer: impl FnOnce() -> bool,
 ) -> Result<PathBuf, LoadError> {
-    let resolved = requested.canonicalize();
     let supplied = match &resolved {
         Ok(real) => {
             confine(real)?;
