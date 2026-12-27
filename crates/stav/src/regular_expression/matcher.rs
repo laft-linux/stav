@@ -10,6 +10,8 @@ use std::ops::Range;
 use regex_automata::nfa::thompson::{NFA, State};
 use regex_automata::util::primitives::StateID;
 
+use crate::watch::Stopped;
+
 /// The states that are visited before the next question whether to stop. It
 /// comes after everything that the last state led to.
 const VISITS: usize = 4096;
@@ -19,10 +21,6 @@ const NOWHERE: usize = usize::MAX;
 
 /// The slots of the group for the whole pattern, which come first.
 const WHOLE: usize = 2;
-
-/// The match ended before it had an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stopped;
 
 /// The memory of a match, which later matches use again.
 #[derive(Debug, Default)]

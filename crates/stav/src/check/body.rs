@@ -143,6 +143,9 @@ impl<'p> Checker<'p> {
         included: &mut BTreeMap<FileId, Span>,
     ) {
         for statement in statements {
+            if self.watch.stopped() {
+                return;
+            }
             self.statement(cx, statement, target, included);
         }
     }
@@ -1112,6 +1115,9 @@ impl<'p> Checker<'p> {
         let mut next = 0;
         while let Some(&(unit, file, s)) = self.parts.get(next) {
             next += 1;
+            if self.watch.stopped() {
+                break;
+            }
             let mut cx = Cx::new(unit, file, SelfMode::Forbidden("a part file"), None);
             let statements = self
                 .program
@@ -1148,6 +1154,9 @@ impl<'p> Checker<'p> {
             };
             if let Stmt::Let(_) = statement {
                 continue;
+            }
+            if self.watch.stopped() {
+                break;
             }
             cx.limit = Some(statement.syntax().span().start);
             self.statement(&mut cx, statement, Target::Struct(root), &mut included);
@@ -1225,6 +1234,9 @@ impl<'p> Checker<'p> {
         let unit = self.file_unit(id);
         let items: Vec<Item<'p>> = file.parsed.file().items().collect();
         for item in &items {
+            if self.watch.stopped() {
+                return;
+            }
             if let Item::Fn(decl) = item
                 && let Some(g) = self.declared_global(id, decl.name(), decl.syntax().index())
             {
@@ -1232,6 +1244,9 @@ impl<'p> Checker<'p> {
             }
         }
         for item in &items {
+            if self.watch.stopped() {
+                return;
+            }
             if let Item::Stmt(Stmt::Let(decl)) = item
                 && let Some(g) = self.declared_global(id, decl.name(), decl.syntax().index())
             {
@@ -1239,6 +1254,9 @@ impl<'p> Checker<'p> {
             }
         }
         for s in 0..self.types.structs.len() {
+            if self.watch.stopped() {
+                return;
+            }
             if self.types.structs[s].file != id || self.types.structs[s].decl.is_some() {
                 continue;
             }
@@ -1281,6 +1299,9 @@ impl<'p> Checker<'p> {
             self.pop_params(saved);
         }
         for s in 0..self.types.sums.len() {
+            if self.watch.stopped() {
+                return;
+            }
             if self.types.sums[s].file != id
                 || self.types.sums[s].decl.is_some()
                 || self.types.sums[s].builtin

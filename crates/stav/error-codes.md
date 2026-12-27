@@ -111,7 +111,7 @@ The first digits of a code name the area it belongs to.
 | [E0613](#e0613) | a symbol whose text the host rejects |
 | [E0614](#e0614) | a host value that names no input or does not fit its type |
 | [E0615](#e0615) | a host function panicked |
-| [E0616](#e0616) | the call was cancelled or its deadline passed |
+| [E0616](#e0616) | the work was cancelled or its deadline passed |
 | [E0617](#e0617) | the depth limit was exceeded |
 | [E0618](#e0618) | a host function stopped the call |
 | [E0619](#e0619) | an evaluation needs the value of an opaque field |
@@ -2687,9 +2687,9 @@ Fix what the host function does, or report the panic to whoever wrote it.
 
 ### E0616
 
-The host cancelled the call, or the deadline it gave has passed. A call checks the token and the deadline between evaluation steps, and again when a host function returns, so a token tripped while no host function runs stops the call within a step. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
+The host cancelled a check, an evaluation or a call, or the deadline it gave has passed. An evaluation and a call look at the token and the deadline between their steps, while one long regular expression matches, and again when a host function returns, so a token tripped while no host function runs stops them within a step. A check looks at them while it loads, parses and checks, and then reports this error alone and without a file. A host function that blocks polls `CallCx::cancelled` or `CallCx::deadline` itself and returns an error of its own, so that it stops as soon as it polls. Neither is a limit: the step, size and depth limits are deterministic, and a deadline and a cancellation are not. The `stav` command passes neither, so only a host reports this.
 
-Cancel the call again with a smaller workload, or raise the deadline.
+Give the work a later deadline, or less to do.
 
 ### E0617
 

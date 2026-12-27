@@ -1,6 +1,7 @@
 //! Reading the host interface named by a source directive.
 
 use crate::lexer::{directive, lex_file};
+use crate::watch::Watch;
 use crate::{Diagnostic, Span, TokenKind};
 
 /// The host interface named by a leading `#! host` line.
@@ -99,7 +100,7 @@ impl<'a> HostRef<'a> {
 pub fn host_directive(text: &str) -> Result<Option<HostDirective<'_>>, Diagnostic> {
     let mut leading = true;
     let mut found = None;
-    for token in lex_file(text).0.iter() {
+    for token in lex_file(text, &Watch::never()).0.iter() {
         match token.kind {
             TokenKind::Whitespace | TokenKind::Newline | TokenKind::DocComment => {}
             TokenKind::Error if blank_carriage_return(text, token.span) => {}

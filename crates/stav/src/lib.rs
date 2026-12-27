@@ -91,9 +91,13 @@ mod syntax;
 mod token;
 mod tree;
 mod value;
+mod watch;
 #[cfg(any(test, fuzzing))]
 mod work;
 
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub use watch::check_stopping_at;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub use work::charged;
@@ -103,11 +107,11 @@ pub use call::{
     Program, Signature,
 };
 pub use check::{
-    Checked, Completion, CompletionKind, Description, Edit, FieldName, FileId, Fix, Highlight,
-    HighlightKind, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN,
-    MAX_SOURCE_LIMIT, MemoryLoader, Occurrence, Profile, RelPath, RenameError, RootSpec,
-    SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, SignatureHelp, Source,
-    SymbolType, ValueSource, analyze, check, is_builtin_type_name,
+    CheckOptions, Checked, Completion, CompletionKind, Description, Edit, FieldName, FileId, Fix,
+    Highlight, HighlightKind, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
+    MAX_SOURCE_LEN, MAX_SOURCE_LIMIT, MemoryLoader, Occurrence, Profile, RelPath, RenameError,
+    RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, SignatureHelp,
+    Source, SymbolType, ValueSource, analyze, check, check_with, is_builtin_type_name,
 };
 pub use data::{DataError, DataReader, Lenient};
 pub use de::ConvertError;

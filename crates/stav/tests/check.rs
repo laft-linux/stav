@@ -133,7 +133,11 @@ fn fixture(text: &str) -> Fixture {
 /// warnings.
 fn run(text: &str) -> String {
     let fixture = fixture(text);
-    match check(&fixture.host, &fixture.root) {
+    rendered(check(&fixture.host, &fixture.root))
+}
+
+fn rendered(result: Result<stav::Checked, stav::Diagnostics>) -> String {
+    match result {
         Ok(checked) => {
             let mut out = checked.summary();
             if !checked.warnings().is_empty() {
@@ -339,6 +343,20 @@ fn checking_twice_gives_the_same_result() {
             "{} is not deterministic",
             path.display()
         );
+    }
+}
+
+#[test]
+fn a_check_with_a_deadline_that_is_far_away_gives_what_a_check_gives() {
+    let token = stav::CancelToken::new();
+    for path in fixtures() {
+        let text = fs::read_to_string(&path).expect("the fixture is readable");
+        let fixture = fixture(&text);
+        let mut opts = stav::CheckOptions::default();
+        opts.deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+        opts.cancel = Some(&token);
+        let watched = stav::check_with(&fixture.host, &fixture.root, &opts);
+        assert_eq!(rendered(watched), run(&text), "{}", path.display());
     }
 }
 

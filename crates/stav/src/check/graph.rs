@@ -17,6 +17,7 @@ pub(crate) fn components(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut stack = Vec::new();
     let mut out = Vec::new();
     let mut next = 0;
+    let mut frames = Vec::new();
     for start in 0..n {
         if index[start] != UNSET {
             continue;
@@ -26,7 +27,7 @@ pub(crate) fn components(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
         next += 1;
         stack.push(start);
         on_stack[start] = true;
-        let mut frames = vec![(start, 0usize)];
+        frames.push((start, 0usize));
         while let Some(&(v, i)) = frames.last() {
             if let Some(&w) = adj[v].get(i) {
                 if let Some(frame) = frames.last_mut() {

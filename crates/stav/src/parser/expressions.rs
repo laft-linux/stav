@@ -281,7 +281,8 @@ impl Parser<'_> {
         let end = self.end_of_string(self.pos);
         self.bump_raw();
         let mut interpolation = None;
-        while self.pos < end {
+        // A parser that is stopped lowers the limit while it reads the string.
+        while self.pos < end.min(self.limit) {
             if self.tokens.kind(self.pos) == T::InterpStart {
                 let span = self.interpolation();
                 interpolation.get_or_insert(span);

@@ -408,6 +408,54 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 
 `CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made, the reads its host functions reported, and the records of the frozen values it read. An empty record means that the result can be cached under the inputs and the arguments.
 
+## Source from somebody else
+
+A plugin or a file from the network may be written to cost as much as it can. Stav has no recursion that runs forever, no ambient access and no panics, but each step takes time and memory. These bound it:
+
+| step | bounded by | how to stop it |
+|---|---|---|
+| reading a file | [`Host::max_source_len`](#the-size-of-a-source-file) for each file | the loader, which decides what it reads |
+| checking | the size of the source | the deadline and the token of `CheckOptions` |
+| evaluating and preparing | [the limits](/reference/totality#limits) | the deadline and the token of `CallOptions` |
+| calling | the limits, once for each call | the deadline and the token of `CallOptions` |
+
+The limits are deterministic: a program that crosses one does so on every machine. A deadline and a token depend on the clock, so they belong around the limits and do not replace them. The same options serve every step:
+
+```rust
+# use stav::{Host, ImportRoot, Limits, MemoryLoader, RootSpec};
+# fn main() -> Result<(), stav::Diagnostics> {
+# let source = "struct Root { size: Int = 2 }\nfn double(n: Int) -> Int = n * 2\n";
+# let host = Host::new(MemoryLoader::new().with_file("plugin/main.stav", source));
+# let root = RootSpec::new("Root", vec!["plugin/main.stav".into()], vec![ImportRoot::new("plugin")]);
+use std::time::{Duration, Instant};
+use stav::{CallOptions, CancelToken, CheckOptions};
+
+let closing = CancelToken::new();
+let deadline = Some(Instant::now() + Duration::from_secs(2));
+
+let mut checking = CheckOptions::default();
+checking.deadline = deadline;
+checking.cancel = Some(&closing);
+
+let mut options = CallOptions::default();
+options.limits.steps = 1_000_000;
+options.deadline = deadline;
+options.cancel = Some(&closing);
+
+let checked = stav::check_with(&host, &root, &checking)?;
+let evaluated = checked.eval(&options)?;
+let program = checked.prepare(&options)?;
+# assert_eq!(evaluated.to_canonical_json().unwrap(), r#"{"size":2}"#);
+# let double = program.function::<(i64,), i64>("double").unwrap();
+# assert_eq!(double.call(&options, (4,)).unwrap(), 8);
+# Ok(())
+# }
+```
+
+A step that stops returns [`E0616`](/reference/error-codes#e0616). From a check it is the only diagnostic, because what else was found by then depends on the clock. The step ends a few milliseconds after the deadline, plus the time to free what it had built, which takes tens of milliseconds for files of several megabytes. A loader or a host function that blocks delays the end: a host function that waits polls `CallCx::cancelled` itself.
+
+`analyze` and `DataReader::read` take no options. The first is for the files of an editor, and the time of the second grows with the document, whose size the host knows.
+
 ## Capabilities
 
 Some parameters have no data form, such as the directory a plugin may read. The host declares an **opaque type** for the authority and registers its methods. A closure receives the capability as `Capability<T>`, which reads through `&T` and never `&mut T`:

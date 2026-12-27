@@ -71,6 +71,22 @@ impl Numbers {
         }
     }
 
+    pub(crate) fn extend(&mut self, numbers: impl IntoIterator<Item = usize>) {
+        let mut numbers = numbers.into_iter();
+        if let Self::Narrow(list) = self {
+            for number in numbers.by_ref() {
+                let Ok(narrow) = u32::try_from(number) else {
+                    self.push(number);
+                    break;
+                };
+                list.push(narrow);
+            }
+        }
+        for number in numbers {
+            self.push(number);
+        }
+    }
+
     pub(crate) fn pop(&mut self) {
         match self {
             Self::Narrow(list) => drop(list.pop()),

@@ -9,7 +9,7 @@ use super::decls::GlobalKind;
 use super::load::{self, FileId, Origin};
 use super::model::{Callee, Fact, Meaning};
 use super::references::Occurrence;
-use super::{Checked, check_loaded};
+use super::{Checked, check_unstopped};
 use crate::ast;
 use crate::diagnostic::Severity;
 use crate::parser::parse;
@@ -538,7 +538,7 @@ impl Checked {
         }
         let host = self.captured_host();
         let (program, found) = load::reload(&host, &self.spec, &program);
-        Ok(check_loaded(
+        Ok(check_unstopped(
             &host,
             &self.spec,
             program,

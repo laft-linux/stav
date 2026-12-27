@@ -16,7 +16,8 @@ use regex_syntax::ast::{
 };
 use regex_syntax::hir::{Hir, Look, translate::Translator};
 
-pub(crate) use self::matcher::{Scratch, Stopped};
+pub(crate) use self::matcher::Scratch;
+use crate::watch::Stopped;
 
 mod matcher;
 

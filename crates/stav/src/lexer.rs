@@ -39,6 +39,7 @@ use crate::diagnostic::Diagnostic;
 use crate::edition::{self, Edition};
 use crate::span::Span;
 use crate::token::{Token, TokenKind, Tokens};
+use crate::watch::Watch;
 
 pub(crate) const MAX_IDENT_LEN: usize = 255;
 
@@ -92,6 +93,9 @@ pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
         .flatten()
 }
 
+/// The bytes that the lexer reads between two looks whether to stop.
+const PIECE: usize = 4096;
+
 /// Splits `source` into tokens.
 ///
 /// Lexing never fails and never panics. Text that cannot be lexed becomes
@@ -130,7 +134,7 @@ pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
 /// assert_eq!(text, source);
 /// ```
 pub fn lex(source: &str) -> Lexed {
-    let (tokens, diagnostics, _) = lex_file(source);
+    let (tokens, diagnostics, _) = lex_file(source, &Watch::never());
     Lexed {
         tokens: tokens.iter().collect(),
         diagnostics,
@@ -141,10 +145,14 @@ pub fn lex(source: &str) -> Lexed {
 /// declares, which is read first, and returns that edition, or `None` when
 /// the directive is repeated or cannot be read. The diagnostics of such a file are those
 /// of its directives alone, because the rest of its text may be written for
-/// an edition that this release does not read.
-pub(crate) fn lex_file(source: &str) -> (Tokens, Vec<Diagnostic>, Option<Edition>) {
+/// an edition that this release does not read. When `watch` stops it, the
+/// tokens are those found until then.
+pub(crate) fn lex_file(
+    source: &str,
+    watch: &Watch<'_>,
+) -> (Tokens, Vec<Diagnostic>, Option<Edition>) {
     let header = edition::header(source);
-    let lexer = finished(source, header.edition.unwrap_or(Edition::FIRST));
+    let lexer = finished(source, header.edition.unwrap_or(Edition::FIRST), watch);
     let mut diagnostics = match header.edition {
         Some(_) => lexer.diagnostics,
         None => Vec::new(),
@@ -158,13 +166,14 @@ pub(crate) fn lex_file(source: &str) -> (Tokens, Vec<Diagnostic>, Option<Edition
 /// Splits `source` into tokens as a file of `edition` reads it, whatever
 /// its own directive says.
 pub(crate) fn lex_as(source: &str, edition: Edition) -> Tokens {
-    finished(source, edition).tokens
+    finished(source, edition, &Watch::never()).tokens
 }
 
 /// Lexes `source` under `edition` and returns the finished lexer.
-fn finished(source: &str, edition: Edition) -> Lexer<'_> {
+fn finished<'a>(source: &'a str, edition: Edition, watch: &'a Watch<'a>) -> Lexer<'a> {
     let mut lexer = Lexer {
         src: source,
+        watch,
         edition,
         bytes: source.as_bytes(),
         pos: 0,
@@ -188,6 +197,7 @@ fn finished(source: &str, edition: Edition) -> Lexer<'_> {
 
 struct Lexer<'a> {
     src: &'a str,
+    watch: &'a Watch<'a>,
     /// The edition whose keywords the lexer reads.
     edition: Edition,
     bytes: &'a [u8],
@@ -448,20 +458,23 @@ impl<'a> Lexer<'a> {
                 Some("save the file as UTF-8 without a byte order mark".to_owned()),
             );
         }
-        while self.pos < self.bytes.len() {
-            if self.single_line_from.is_some() && self.peek(0) == Some(b'\n') {
-                self.end_single_line_strings();
-                continue;
-            }
-            match self.modes.last() {
-                Some(Mode::Str(frame)) => {
-                    let (form, hashes) = (frame.form, frame.hashes);
-                    match form {
-                        StrForm::Plain | StrForm::Raw => self.lex_single_line(form, hashes),
-                        StrForm::Multi | StrForm::RawMulti => self.lex_multi_line(form, hashes),
-                    }
+        while self.pos < self.bytes.len() && !self.watch.stopped_now() {
+            let piece = self.bytes.len().min(self.pos + PIECE);
+            while self.pos < piece {
+                if self.single_line_from.is_some() && self.peek(0) == Some(b'\n') {
+                    self.end_single_line_strings();
+                    continue;
                 }
-                _ => self.lex_code(),
+                match self.modes.last() {
+                    Some(Mode::Str(frame)) => {
+                        let (form, hashes) = (frame.form, frame.hashes);
+                        match form {
+                            StrForm::Plain | StrForm::Raw => self.lex_single_line(form, hashes),
+                            StrForm::Multi | StrForm::RawMulti => self.lex_multi_line(form, hashes),
+                        }
+                    }
+                    _ => self.lex_code(),
+                }
             }
         }
         while let Some(mode) = self.pop_mode() {

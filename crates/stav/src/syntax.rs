@@ -613,8 +613,8 @@ impl Builder {
                 false => &mut self.token_parents,
             };
             parents.set(child.index(), index);
-            self.elements.push(child.0);
         }
+        self.elements.extend(children.iter().map(|child| child.0));
         self.pending.truncate(first);
         self.pending.push(Element::node(index));
     }

@@ -64,12 +64,14 @@ use self::model::{Fact, LocalId, SelfRead, Target, Unit, UnitId};
 use self::suggest::Suggestion;
 use self::totality::{CallGraph, Node};
 use self::types::{StructId, SumId, TypeId, Types};
+use crate::call::CancelToken;
 use crate::diagnostic::{
     Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, NamedSource, Proposal, Severity,
 };
 use crate::edition::Edition;
 use crate::span::Span;
 use crate::syntax::SyntaxNode;
+use crate::watch::{Stopped, Watch};
 
 /// A program that passed every check, ready to be evaluated, or, from
 /// [`analyze`], one that has errors, whose analysis a tool may still read.
@@ -158,7 +160,7 @@ impl Checked {
     pub(crate) fn check_rendered_entry(&self, entry: load::File) -> Self {
         let host = self.captured_host();
         let (program, found) = load::load_captured_entry(&host, &self.spec, entry, &self.program);
-        check_loaded(&host, &self.spec, program, found, false, |_| {})
+        check_unstopped(&host, &self.spec, program, found, false, |_| {})
     }
 
     fn captured_host(&self) -> Host {
@@ -187,7 +189,7 @@ impl Checked {
         let file = FileId::new(program.files.len());
         program.files.push(entry);
         let mut target = None;
-        let checked = check_loaded(
+        let checked = check_unstopped(
             &self.captured_host(),
             &self.spec,
             program,
@@ -648,7 +650,61 @@ fn host_input(host: &Host, module: &str, source: &str) -> String {
 /// assert_eq!(error.help.as_deref(), Some("did you mean `debug`?"));
 /// ```
 pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
-    let mut checked = run(host, root, false);
+    check_with(host, root, &CheckOptions::default())
+}
+
+/// The options of a check: a deadline and a cancellation token, for a host
+/// that checks source it did not write.
+///
+/// There are no limits, because the size of the source bounds a check.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct CheckOptions<'a> {
+    /// The moment after which the check stops with `E0616`.
+    pub deadline: Option<std::time::Instant>,
+    /// A token that the host trips from another thread to stop the check
+    /// with `E0616`.
+    pub cancel: Option<&'a CancelToken>,
+}
+
+/// Loads and type checks the root `root` of `host`, as [`check`] does, until
+/// the deadline of `opts` passes or its token is tripped.
+///
+/// The check notices it within a few milliseconds. It then frees what it
+/// had built, which takes tens of milliseconds for files of several megabytes.
+/// A [`Loader`] that blocks delays the end, because nothing interrupts it.
+///
+/// # Errors
+///
+/// Returns the errors of [`check`]. A check that stopped returns `E0616`
+/// alone, without a file: which other errors it would have found by then
+/// depends on the clock.
+///
+/// # Examples
+///
+/// ```
+/// use std::time::{Duration, Instant};
+/// use stav::{CheckOptions, Host, ImportRoot, MemoryLoader, RootSpec, check_with};
+///
+/// let source = "struct Root { port: Int }\nport = 80\n";
+/// let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+/// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+///
+/// let mut opts = CheckOptions::default();
+/// opts.deadline = Some(Instant::now() + Duration::from_secs(5));
+/// assert!(check_with(&host, &root, &opts).is_ok());
+///
+/// opts.deadline = Some(Instant::now());
+/// let errors = check_with(&host, &root, &opts).unwrap_err();
+/// assert_eq!(errors.iter().next().unwrap().diagnostic.code, "E0616");
+/// ```
+pub fn check_with(
+    host: &Host,
+    root: &RootSpec,
+    opts: &CheckOptions<'_>,
+) -> Result<Checked, Diagnostics> {
+    let watch = Watch::new(opts);
+    let mut checked = run(host, root, false, &watch).map_err(|Stopped| watch.diagnostics())?;
     match checked.errors.take() {
         Some(errors) => Err(errors),
         None => Ok(checked),
@@ -691,16 +747,35 @@ pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
 /// assert!(analyzed.eval(&Limits::default()).is_err());
 /// ```
 pub fn analyze(host: &Host, root: &RootSpec) -> Checked {
-    run(host, root, true)
+    run(host, root, true, &Watch::never()).expect("nothing stops this check")
 }
 
 /// Loads and checks a root. With `tolerant`, the checker runs on a program
 /// that fails to load or parse too, for the types a tool reads; without it,
 /// such a program is not checked, because its checker diagnostics would not
 /// be reported.
-fn run(host: &Host, root: &RootSpec, tolerant: bool) -> Checked {
-    let (program, found) = load::load(host, root);
-    check_loaded(host, root, program, found, tolerant, |_| {})
+pub(crate) fn run(
+    host: &Host,
+    root: &RootSpec,
+    tolerant: bool,
+    watch: &Watch<'_>,
+) -> Result<Checked, Stopped> {
+    let (program, found) = load::load(host, root, watch)?;
+    check_loaded(host, root, program, found, tolerant, watch, |_| {})
+}
+
+/// Checks a file graph as [`check_loaded`] does, with nothing that stops it.
+fn check_unstopped(
+    host: &Host,
+    root: &RootSpec,
+    program: Program,
+    found: Vec<FileDiagnostic>,
+    tolerant: bool,
+    check_extra: impl FnOnce(&mut Checker<'_>),
+) -> Checked {
+    let watch = Watch::never();
+    check_loaded(host, root, program, found, tolerant, &watch, check_extra)
+        .expect("nothing stops this check")
 }
 
 /// Checks a loaded file graph, including any diagnostics recorded while loading it.
@@ -712,18 +787,25 @@ fn check_loaded(
     program: Program,
     mut found: Vec<FileDiagnostic>,
     tolerant: bool,
+    watch: &Watch<'_>,
     check_extra: impl FnOnce(&mut Checker<'_>),
-) -> Checked {
+) -> Result<Checked, Stopped> {
     for (i, file) in program.files.iter().enumerate() {
-        let mut syntax = file.parsed.diagnostics.clone();
-        if file.parsed.tree.edition().is_some() {
-            syntax.extend(file.parsed.file().validate(file_kind(file.role)));
-        }
-        found.extend(syntax.into_iter().map(|diagnostic| FileDiagnostic {
+        let in_file = |diagnostic| FileDiagnostic {
             file: Some(FileId::new(i)),
             diagnostic,
-        }));
+        };
+        let syntax = watch.each(&file.parsed.diagnostics).cloned();
+        found.extend(syntax.map(in_file));
+        if file.parsed.tree.edition().is_some() {
+            let misplaced = file
+                .parsed
+                .file()
+                .validate_watched(file_kind(file.role), watch);
+            found.extend(watch.each(misplaced).map(in_file));
+        }
     }
+    watch.finished()?;
     let loaded = !found
         .iter()
         .any(|d| d.diagnostic.severity == Severity::Error);
@@ -740,9 +822,10 @@ fn check_loaded(
         }
     }
     let (checked, parts) = {
-        let mut checker = Checker::new(&program, host, root.profile);
+        let mut checker = Checker::new(&program, host, root.profile, watch);
         if loaded || tolerant {
             checker.run(root, check_extra);
+            watch.finished()?;
         }
         if !found
             .iter()
@@ -759,6 +842,7 @@ fn check_loaded(
         }
         false => checked,
     };
+    watch.finished()?;
     let diagnostics = diagnostics(&program, found);
     let warnings = Diagnostics {
         files: diagnostics.files.clone(),
@@ -774,7 +858,8 @@ fn check_loaded(
     let root_ty = parts
         .root
         .map(|root| types.intern(types::Type::Struct(root)));
-    Checked {
+    watch.finished()?;
+    Ok(Checked {
         program,
         byte_types: types::ByteTypes::new(&types),
         types,
@@ -816,7 +901,7 @@ fn check_loaded(
         document_reader: std::sync::OnceLock::new(),
         cells: crate::eval::machine::Cells::default(),
         validated: crate::eval::machine::Cells::default(),
-    }
+    })
 }
 
 /// What a run of the checker produced.
@@ -1028,6 +1113,7 @@ const SUGGESTIONS: usize = 100;
 
 struct Checker<'p> {
     program: &'p Program,
+    watch: &'p Watch<'p>,
     /// How many more diagnostics may suggest a name. Each suggestion scans
     /// every candidate, so a program with many misspellings stops getting
     /// them, and checking stays linear in its size.
@@ -1128,9 +1214,15 @@ impl<'p> Checker<'p> {
         self.suggestions.get() > 0
     }
 
-    fn new(program: &'p Program, host: &'p Host, profile: crate::check::host::Profile) -> Self {
+    fn new(
+        program: &'p Program,
+        host: &'p Host,
+        profile: crate::check::host::Profile,
+        watch: &'p Watch<'p>,
+    ) -> Self {
         Self {
             program,
+            watch,
             suggestions: std::cell::Cell::new(SUGGESTIONS),
             host,
             profile,
@@ -1176,18 +1268,29 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Runs every pass over the program. Once the watch stops the check, the
+    /// passes that are left do not run, because what they rely on may be
+    /// missing.
     fn run(&mut self, spec: &RootSpec, check_extra: impl FnOnce(&mut Self)) {
-        self.declare();
-        self.check_interface_forms();
-        self.declare_opaque_types();
-        self.declare_interface_opaques();
-        self.find_opaque_structs(&spec.opaque);
-        self.resolve_declarations();
-        self.declare_host_functions();
-        self.check_opaque_fields();
-        self.find_root(spec.root_struct.as_deref());
-        self.check_structure();
-        self.check_declaration_bodies();
+        let declarations: [&dyn Fn(&mut Self); 11] = [
+            &Self::declare,
+            &Self::check_interface_forms,
+            &Self::declare_opaque_types,
+            &Self::declare_interface_opaques,
+            &|checker| checker.find_opaque_structs(&spec.opaque),
+            &Self::resolve_declarations,
+            &Self::declare_host_functions,
+            &Self::check_opaque_fields,
+            &|checker| checker.find_root(spec.root_struct.as_deref()),
+            &Self::check_structure,
+            &Self::check_declaration_bodies,
+        ];
+        for pass in declarations {
+            pass(self);
+            if self.watch.stopped_now() {
+                return;
+            }
+        }
         if let Some(root) = self.root {
             for &file in &self.program.implicit_parts {
                 let unit = self.part_unit(file, root);
@@ -1202,6 +1305,12 @@ impl<'p> Checker<'p> {
         while !self.parts.is_empty() || !self.predicate_args.is_empty() {
             self.check_parts();
             self.check_predicate_args();
+            if self.watch.stopped() {
+                return;
+            }
+        }
+        if self.watch.stopped_now() {
+            return;
         }
         self.check_totality();
         self.report_dollar_names();

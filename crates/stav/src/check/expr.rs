@@ -5,6 +5,7 @@
 //! expression either uses it, for example to resolve a variant name, or
 //! synthesizes its own type, which is then coerced to the expected one.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -90,7 +91,7 @@ impl<'p> Checker<'p> {
         e: Expr<'p>,
         context: Expected,
     ) -> TypeId {
-        if cx.unchecked.is_some() {
+        if cx.unchecked.is_some() || self.watch.stopped() {
             return TypeId::ERROR;
         }
         let start = cx.reads.len();
@@ -1456,7 +1457,7 @@ impl<'p> Checker<'p> {
     ) -> (TypeId, Meaning) {
         let want =
             want.filter(|want| !matches!(self.types.get(self.types.resolve(*want)), Type::Var(_)));
-        let items: Vec<Expr<'p>> = list.items().collect();
+        let items: Vec<Expr<'p>> = self.watch.each(list.items()).collect();
         let elem = want.and_then(|w| match self.types.get(w) {
             Type::List(t) | Type::Set(t) => Some(*t),
             Type::Data => Some(TypeId::DATA),
@@ -1770,11 +1771,11 @@ impl<'p> Checker<'p> {
     /// reports duplicates.
     fn check_map_keys(&mut self, cx: &mut Cx, key: TypeId, entries: &[ast::MapEntry<'p>]) {
         let sum = self.types.as_sum(key);
-        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
-        for entry in entries {
+        let mut seen: BTreeMap<Cow<'_, str>, Span> = BTreeMap::new();
+        for entry in self.watch.each(entries) {
             let Some(k) = entry.key() else { continue };
             let text = match k {
-                Key::Name(token) => Some(token.text().to_owned()),
+                Key::Name(token) => Some(Cow::Borrowed(token.text())),
                 Key::Str(string) => {
                     let saved = std::mem::replace(
                         &mut cx.self_mode,
@@ -1782,7 +1783,7 @@ impl<'p> Checker<'p> {
                     );
                     self.interpolations(cx, string);
                     cx.self_mode = saved;
-                    string.value()
+                    string.value().map(Cow::Owned)
                 }
             };
             let Some(text) = text else { continue };

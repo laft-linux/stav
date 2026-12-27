@@ -11,10 +11,11 @@ use crate::ast::{Expr, FileKind, FnDecl, Item};
 use crate::diagnostic::{Diagnostic, FileDiagnostic, InterfaceSection, Proposal};
 use crate::edition::{self, Edition};
 use crate::packages::{Packages, legacy_advice, reserved_document};
-use crate::parser::{Parsed, parse_proposing};
+use crate::parser::{Parsed, parse_watched};
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode};
 use crate::token::TokenKind;
+use crate::watch::{Stopped, Watch};
 
 /// The size in bytes up to which a host accepts a source file unless it sets
 /// another limit in [`Host::max_source_len`]. A larger file is reported as
@@ -161,6 +162,7 @@ impl Program {
 
 struct Loader<'h> {
     host: &'h Host,
+    watch: &'h Watch<'h>,
     captured: Option<BTreeMap<(Origin, Role), &'h File>>,
     packages: Option<&'h Packages>,
     /// The editions that the files of the root may declare.
@@ -182,8 +184,12 @@ struct Loader<'h> {
 /// Loads and parses every file of the root, and reports files that cannot
 /// be loaded, unsupported import paths, syntax errors, items that do not
 /// belong in their file and cycles of imports and part files.
-pub(crate) fn load(host: &Host, spec: &RootSpec) -> (Program, Vec<FileDiagnostic>) {
-    load_entries(host, spec, None, None)
+pub(crate) fn load(
+    host: &Host,
+    spec: &RootSpec,
+    watch: &Watch<'_>,
+) -> Result<(Program, Vec<FileDiagnostic>), Stopped> {
+    load_entries(host, spec, None, None, watch)
 }
 
 /// Resolves the supplied entry using only sources in the checked program.
@@ -193,7 +199,8 @@ pub(crate) fn load_captured_entry(
     entry: File,
     captured: &Program,
 ) -> (Program, Vec<FileDiagnostic>) {
-    load_entries(host, spec, Some(entry), Some(captured))
+    load_entries(host, spec, Some(entry), Some(captured), &Watch::never())
+        .expect("nothing stops this loader")
 }
 
 /// Resolves the entries again using only the sources in `program`, whose
@@ -203,7 +210,8 @@ pub(crate) fn reload(
     spec: &RootSpec,
     program: &Program,
 ) -> (Program, Vec<FileDiagnostic>) {
-    load_entries(host, spec, None, Some(program))
+    load_entries(host, spec, None, Some(program), &Watch::never())
+        .expect("nothing stops this loader")
 }
 
 fn load_entries(
@@ -211,7 +219,8 @@ fn load_entries(
     spec: &RootSpec,
     supplied: Option<File>,
     captured: Option<&Program>,
-) -> (Program, Vec<FileDiagnostic>) {
+    watch: &Watch<'_>,
+) -> Result<(Program, Vec<FileDiagnostic>), Stopped> {
     let host_modules = captured.map_or_else(
         || {
             host.host_modules
@@ -226,6 +235,7 @@ fn load_entries(
     });
     let mut loader = Loader {
         host,
+        watch,
         host_modules: &host_modules,
         package_modules,
         captured: captured.map(|program| {
@@ -335,8 +345,10 @@ fn load_entries(
         }
     }
     while let Some(file) = loader.queue.pop() {
+        watch.finished()?;
         loader.scan(file, &spec.import_roots);
     }
+    watch.finished()?;
     for (file, index, origin) in std::mem::take(&mut loader.signature_imports) {
         loader.files[file.index()].imports[index].target =
             loader.keys.get(&(origin, Role::Module)).copied();
@@ -353,7 +365,7 @@ fn load_entries(
         host_modules,
         package_modules: package_modules.clone(),
     };
-    (program, diagnostics)
+    Ok((program, diagnostics))
 }
 
 /// Returns the import root that contains `path`, the innermost one when
@@ -661,7 +673,9 @@ impl Loader<'_> {
         if text.len() > limit {
             return Err(Box::new(oversized(&name)));
         }
-        let (parsed, proposals) = parse_proposing(&text);
+        // Nobody reads the diagnostic of a loader that is stopped.
+        let (parsed, proposals) = parse_watched(&text, self.watch)
+            .map_err(|Stopped| Diagnostic::error("E0616", span, "the check is stopped"))?;
         Ok(file(name, parsed, proposals))
     }
 

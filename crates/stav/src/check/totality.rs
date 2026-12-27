@@ -105,12 +105,15 @@ impl Checker<'_> {
             + self.types.sums.len()
             + self.aliases.len();
         let mut adj = vec![Vec::new(); total];
-        for &(from, to) in self.calls.edges.keys() {
+        for &(from, to) in self.watch.each(self.calls.edges.keys()) {
             adj[self.node_index(from)].push(self.node_index(to));
         }
         for list in &mut adj {
             list.sort_unstable();
             list.dedup();
+        }
+        if self.watch.stopped_now() {
+            return;
         }
         let components = graph::components(&adj);
         let mut component_of = vec![0usize; total];

@@ -54,11 +54,12 @@ use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
 use crate::record::{Record, Recorder};
-use crate::regular_expression::{Invalid, Pattern, Scratch, Stopped};
+use crate::regular_expression::{Invalid, Pattern, Scratch};
 use crate::render::Format;
 use crate::span::{SourceSpan, Span};
 use crate::syntax::SyntaxTree;
 use crate::value::{AttrPath, Key, Value};
+use crate::watch::Stopped;
 
 /// Limits on the work, the memory and the nesting one evaluation may use.
 ///

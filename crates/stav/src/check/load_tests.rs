@@ -13,7 +13,8 @@ fn verification_refuses_an_import_absent_from_the_checked_program() {
         vec!["app/in.stav".into()],
         vec![ImportRoot::new("app")],
     );
-    let (captured, errors) = load(&host, &spec);
+    let (captured, errors) =
+        load(&host, &spec, &Watch::never()).expect("nothing stops this loader");
     assert!(errors.is_empty());
     let entry = File {
         name: "app/out.stav".into(),

@@ -10,7 +10,9 @@ fn a_number_past_32_bits_keeps_every_number() {
         pushed.push(number);
         set.set(index, number);
     }
-    for list in [pushed, set] {
+    let mut extended = Numbers::default();
+    extended.extend([7, limit, limit + 1, 8]);
+    for list in [pushed, set, extended] {
         let numbers: Vec<usize> = (0..list.len()).map(|i| list.get(i)).collect();
         assert_eq!(numbers, [7, limit, limit + 1, 8]);
     }

@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use stav::{
-    AttrPath, CallOptions, CancelToken, Checked, Diagnostics, Host, HostValues, ImportRoot, Limits,
-    MemoryLoader, Program, RootSpec, check,
+    AttrPath, CallOptions, CancelToken, CheckOptions, Checked, Diagnostics, Host, HostValues,
+    ImportRoot, Limits, MemoryLoader, Program, RootSpec, check, check_with,
 };
 
 /// How long the work runs before it is stopped.
@@ -125,4 +125,92 @@ fn every_evaluation_ends_soon() {
     assert_eq!(json(short.eval(&limits).expect("it evaluates")), expected);
     assert!(short.validate(&limits).is_ok());
     assert!(short.prepare(&limits).is_ok());
+}
+
+/// Returns a source of about `size` bytes: `head`, then each piece with its
+/// number, then `tail`.
+fn filled(size: usize, head: &str, piece: impl Fn(usize) -> String, tail: &str) -> String {
+    let mut source = head.to_owned();
+    for i in 0.. {
+        let piece = piece(i);
+        if source.len() + piece.len() + tail.len() > size {
+            break;
+        }
+        source.push_str(&piece);
+    }
+    source + tail
+}
+
+#[test]
+fn a_check_ends_soon() {
+    const LARGE: usize = 4 << 20;
+    let nested = |_| format!("{}1{},", "(".repeat(100), ")".repeat(100));
+    let sources = [
+        ("list", filled(LARGE, "let x = [", |_| "1,".into(), "]\n")),
+        ("sum", filled(LARGE, "let x = 1", |_| "+1".into(), "\n")),
+        ("lets", filled(LARGE, "", |i| format!("let v{i} = 1, "), "")),
+        (
+            "blocks",
+            filled(
+                LARGE,
+                "struct S { n: Int }\nstruct Root { s: Map<Str, S> = {} block s }\n",
+                |i| format!("s b{i} {{ n = {i} }}\n"),
+                "",
+            ),
+        ),
+        (
+            "names",
+            filled(LARGE, "let x = [", |i| format!("n{i},"), "]\n"),
+        ),
+        ("syntax", filled(LARGE, "", |_| "let = )\n".into(), "")),
+        ("parentheses", filled(LARGE, "let x = [", nested, "]\n")),
+        (
+            "patterns",
+            filled(
+                256 << 10,
+                "",
+                |i| format!("type T{i} = Str where matches(\"(?:a{i}b?){{1,90}}\")\n"),
+                "",
+            ),
+        ),
+    ];
+    let imports = "import \"./large.stav\" as large\n";
+    for (name, source) in sources {
+        for entry in [source.as_str(), imports] {
+            let loader = MemoryLoader::new()
+                .with_file("app/main.stav", entry)
+                .with_file("app/large.stav", source.as_str());
+            let host = Host::new(loader);
+            let root =
+                RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+            ends_soon(name, |opts| {
+                let mut checking = CheckOptions::default();
+                (checking.deadline, checking.cancel) = (opts.deadline, opts.cancel);
+                check_with(&host, &root, &checking).map(drop)
+            });
+        }
+    }
+}
+
+#[test]
+fn a_stopped_check_says_why() {
+    let host = host("struct Root { n: Int = 1 }\n");
+    let root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    let token = CancelToken::new();
+    token.cancel();
+    let mut cancelled = CheckOptions::default();
+    cancelled.cancel = Some(&token);
+    let mut late = CheckOptions::default();
+    late.deadline = Some(Instant::now());
+    for (opts, message) in [
+        (cancelled, "the host cancelled the check"),
+        (late, "the check passed its deadline"),
+    ] {
+        let errors = check_with(&host, &root, &opts).expect_err("the check stops");
+        let all: Vec<_> = errors.iter().collect();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].file, None);
+        assert_eq!(all[0].diagnostic.code, "E0616");
+        assert_eq!(all[0].diagnostic.message, message);
+    }
 }

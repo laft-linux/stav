@@ -3,7 +3,8 @@
 //! required, and checks that checking never
 //! panics, that every diagnostic points into its file, that checking
 //! twice gives the same result, that highlighting gives tokens of the
-//! file in order without overlap, that every name belongs to a
+//! file in order without overlap, that a check may stop anywhere, that every
+//! name belongs to a
 //! declaration in a file, that the edits of a rename point into their files,
 //! and that the edits of a fix can be applied to them.
 //!
@@ -98,6 +99,14 @@ fuzz_target!(|input: &str| {
     root.opaque = vec![FieldName::new("Root", "a"), FieldName::new("S", "x")];
     let first = run(&host, &root);
     assert_eq!(first, run(&host, &root));
+    // Such a check has to end, and nothing else is known about it.
+    let places = input.len().max(1);
+    for place in [
+        input.bytes().map(usize::from).sum::<usize>() % places,
+        places,
+    ] {
+        let _ = stav::check_stopping_at(&host, &root, place);
+    }
     root.unique_attributes = true;
     let first = run(&host, &root);
     assert_eq!(first, run(&host, &root));
@@ -110,7 +119,11 @@ fuzz_target!(|input: &str| {
         for offset in (0..=len).step_by((len / 64).max(1)).chain(past) {
             let _ = analyzed.complete(file, offset);
             if let Some(found) = analyzed.signature(file, offset) {
-                assert!(found.active.is_none_or(|index| index < found.parameters.len()));
+                assert!(
+                    found
+                        .active
+                        .is_none_or(|index| index < found.parameters.len())
+                );
                 let label = |span: &stav::Span| found.label.get(span.range()).is_some();
                 assert!(found.parameters.iter().all(label));
             }
@@ -127,7 +140,10 @@ fuzz_target!(|input: &str| {
             assert!(tree.text().get(found.span.range()).is_some());
         }
         // A rename checks the program again, so only a few are tried.
-        let declarations = analyzed.occurrences(file).into_iter().map(|f| f.declaration);
+        let declarations = analyzed
+            .occurrences(file)
+            .into_iter()
+            .map(|f| f.declaration);
         for declaration in declarations.step_by(16).take(4) {
             for edit in analyzed.rename(declaration, "Fresh").unwrap_or_default() {
                 let edited = analyzed.source(edit.file).expect("the file has a source");

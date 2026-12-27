@@ -369,6 +369,9 @@ impl<'p> Checker<'p> {
             .items()
             .filter(|_| file.role != Role::Part);
         for item in items {
+            if self.watch.stopped() {
+                return;
+            }
             match item {
                 Item::Struct(decl) => {
                     let Some((name, span)) = token_name(decl.name()) else {
@@ -628,6 +631,9 @@ impl<'p> Checker<'p> {
             }
             let scope = self.scopes[i].clone();
             for item in file.parsed.file().items() {
+                if self.watch.stopped() {
+                    return;
+                }
                 match item {
                     Item::Struct(decl) => {
                         let Some(name) = decl.name() else { continue };
@@ -2211,6 +2217,9 @@ impl<'p> Checker<'p> {
     /// Reports an invalid regular expression and returns whether it is
     /// valid.
     pub(super) fn check_regex(&mut self, file: FileId, pattern: &str, span: Span) -> bool {
+        if self.watch.stopped_now() {
+            return true;
+        }
         let Err(error) = Pattern::new(pattern) else {
             return true;
         };
@@ -2523,9 +2532,16 @@ impl<'p> Checker<'p> {
     /// value (and none at all under `config`), valid
     /// `block` clauses, and a unique target map for every `Ref<T>`.
     pub(super) fn check_structure(&mut self) {
-        self.check_recursion();
-        self.check_block_clauses();
-        self.check_ref_targets();
+        for check in [
+            Self::check_recursion,
+            Self::check_block_clauses,
+            Self::check_ref_targets,
+        ] {
+            check(self);
+            if self.watch.stopped_now() {
+                return;
+            }
+        }
     }
 
     /// Returns the structs and sums a type contains, with the type, through

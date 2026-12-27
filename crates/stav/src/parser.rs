@@ -43,6 +43,7 @@ use crate::numbers::Numbers;
 use crate::span::Span;
 use crate::syntax::{Builder, NodeKind, SyntaxTree};
 use crate::token::{TokenKind, Tokens};
+use crate::watch::{Stopped, Watch};
 
 /// The deepest nesting the parser accepts. Each nested expression,
 /// statement, type or pattern is a level, and so is each operator of a
@@ -96,15 +97,25 @@ impl Parsed {
 /// assert_eq!(block.kind().map(|t| t.text()), Some("service"));
 /// ```
 pub fn parse(source: &str) -> Parsed {
-    parse_proposing(source).0
+    let (parsed, _) = parse_watched(source, &Watch::never()).expect("nothing stops this parser");
+    parsed
 }
 
 /// Parses `source` as [`parse`] does, and returns the edits proposed for its
 /// errors too.
-pub(crate) fn parse_proposing(source: &str) -> (Parsed, Vec<Proposal>) {
-    let (tokens, mut diagnostics, edition) = lex_file(source);
-    let mut parser = Parser::new(source, tokens);
+///
+/// # Errors
+///
+/// Returns [`Stopped`] when `watch` stopped the parser.
+pub(crate) fn parse_watched(
+    source: &str,
+    watch: &Watch<'_>,
+) -> Result<(Parsed, Vec<Proposal>), Stopped> {
+    let (tokens, mut diagnostics, edition) = lex_file(source, watch);
+    watch.finished()?;
+    let mut parser = Parser::new(source, tokens, watch);
     parser.file();
+    watch.finished()?;
     parser.drop_hints_for_bound_words();
     let Parser {
         mut tokens,
@@ -144,7 +155,7 @@ pub(crate) fn parse_proposing(source: &str) -> (Parsed, Vec<Proposal>) {
         diagnostics.extend(syntax_diagnostics);
     }
     diagnostics.sort_by_key(|d| d.span.start);
-    (Parsed { tree, diagnostics }, proposals)
+    Ok((Parsed { tree, diagnostics }, proposals))
 }
 
 /// A help, with the edits that carry it out when it says all of what to
@@ -192,6 +203,9 @@ pub enum Ending {
     InString,
 }
 
+/// The tokens that the layout reads between two looks whether to stop.
+const PIECE: usize = 4096;
+
 /// Tokens that continue an expression or another construct on the next line,
 /// where the line feed before them is ignored.
 const CONTINUATIONS: [&str; 16] = [
@@ -216,7 +230,7 @@ const CONTINUATIONS: [&str; 16] = [
 /// ```
 pub fn ending(source: &str) -> Ending {
     let text = format!("{source}\n");
-    unrefuted(&text).map_or(Ending::Complete, |parser| parser.ending(&text))
+    unrefuted(&text, &Watch::never()).map_or(Ending::Complete, |parser| parser.ending(&text))
 }
 
 /// Returns how `source` ends when none of its lines that start at `from` or
@@ -239,7 +253,8 @@ pub fn ending(source: &str) -> Ending {
 /// ```
 pub fn unfinished_since(source: &str, from: usize) -> Option<Ending> {
     let text = format!("{source}\n");
-    let parser = unrefuted(&text)?;
+    let watch = Watch::never();
+    let parser = unrefuted(&text, &watch)?;
     let ending = parser.ending(&text);
     let opened = parser.tokens.start(parser.layout.outermost?);
     if ending == Ending::Complete || opened >= from {
@@ -271,9 +286,9 @@ fn is_string_content(kind: TokenKind) -> bool {
 
 /// Parses `source` and returns the parser, unless it found an error that no
 /// further text can repair.
-fn unrefuted(source: &str) -> Option<Parser<'_>> {
-    let (tokens, diagnostics, edition) = lex_file(source);
-    let mut parser = Parser::new(source, tokens);
+fn unrefuted<'s>(source: &'s str, watch: &'s Watch<'s>) -> Option<Parser<'s>> {
+    let (tokens, diagnostics, edition) = lex_file(source, watch);
+    let mut parser = Parser::new(source, tokens, watch);
     // An open string is an error of the lexer, but the end of it can follow.
     if edition.is_none() || diagnostics.len() != parser.layout.open_strings {
         return None;
@@ -296,6 +311,7 @@ enum Failure {
 
 pub(crate) struct Parser<'s> {
     source: &'s str,
+    watch: &'s Watch<'s>,
     /// The tokens of the lexer, ending with [`TokenKind::Eof`].
     tokens: Tokens,
     layout: Layout,
@@ -350,11 +366,12 @@ const OPERATOR_WORDS: [(&str, &str, &str); 3] = [
 ];
 
 impl<'s> Parser<'s> {
-    fn new(source: &'s str, tokens: Tokens) -> Self {
-        let layout = Layout::new(tokens.kinds());
+    fn new(source: &'s str, tokens: Tokens, watch: &'s Watch<'s>) -> Self {
+        let layout = Layout::new(tokens.kinds(), watch);
         let limit = tokens.len() - 1;
         let mut parser = Self {
             source,
+            watch,
             builder: Builder::new(tokens.len()),
             tokens,
             layout,
@@ -507,8 +524,19 @@ impl<'s> Parser<'s> {
         self.builder.start_node_at(checkpoint, kind);
     }
 
+    /// Ends the file here when the parser is stopped, so that every loop over
+    /// its tokens ends too.
+    #[inline]
+    fn stop(&mut self) {
+        if self.watch.stopped() {
+            self.limit = self.pos;
+            self.seek(self.pos);
+        }
+    }
+
     fn finish_node(&mut self) {
         self.builder.finish_node(&self.tokens, self.pos);
+        self.stop();
     }
 
     /// Bumps the opening delimiter at the current position and returns its
@@ -604,6 +632,7 @@ impl<'s> Parser<'s> {
                 started = true;
             }
             self.bump();
+            self.stop();
         }
         if started {
             self.finish_node();
@@ -940,7 +969,8 @@ impl<'s> Parser<'s> {
         };
         let continues = |token: &&str| {
             let text = format!("{text}{token}");
-            unrefuted(&text).is_some_and(|parser| match parser.failure {
+            let watch = Watch::never();
+            unrefuted(&text, &watch).is_some_and(|parser| match parser.failure {
                 Some(Failure::At(index)) => parser.tokens.kind(index) == TokenKind::Eof,
                 _ => true,
             })
@@ -1023,7 +1053,7 @@ impl Open {
 }
 
 impl Layout {
-    fn new(kinds: &[TokenKind]) -> Self {
+    fn new(kinds: &[TokenKind], watch: &Watch<'_>) -> Self {
         use TokenKind as T;
         let mut layout = Self {
             ignored: vec![false; kinds.len()],
@@ -1042,6 +1072,9 @@ impl Layout {
         let mut outermost = 0;
 
         for (index, &kind) in kinds.iter().enumerate() {
+            if index % PIECE == 0 && watch.stopped_now() {
+                break;
+            }
             if kind.is_trivia() {
                 continue;
             }

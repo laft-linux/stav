@@ -12,6 +12,7 @@ use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
 use crate::token::TokenKind;
+use crate::watch::Watch;
 
 /// Returns the doc comment directly before `node`, without the `##`
 /// markers and their one leading space, with the lines joined by `\n`.
@@ -62,7 +63,7 @@ fn doc_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
 
 /// Returns a warning for every doc block that attaches to no declaration,
 /// field or variant.
-fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
+fn dangling_doc_blocks(file: SourceFile<'_>, watch: &Watch<'_>) -> Vec<Diagnostic> {
     if !file.0.tree().has_token(TokenKind::DocComment) {
         return Vec::new();
     }
@@ -102,7 +103,7 @@ fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
             );
         }
     };
-    for token in file.0.tree().tokens() {
+    for token in watch.each(file.0.tree().tokens()) {
         match token.kind() {
             TokenKind::DocComment if !attached.contains(&token.span().start) => {
                 if line_feeds > 1 {
@@ -445,8 +446,14 @@ impl<'a> SourceFile<'a> {
     /// doc block that no declaration, field or variant follows directly is
     /// `W0101`.
     pub fn validate(self, kind: FileKind) -> Vec<Diagnostic> {
+        self.validate_watched(kind, &Watch::never())
+    }
+
+    /// Validates the items as [`SourceFile::validate`] does, until `watch`
+    /// stops it.
+    pub(crate) fn validate_watched(self, kind: FileKind, watch: &Watch<'_>) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for item in self.items() {
+        for item in watch.each(self.items()) {
             let node = item.syntax();
             let span = first_token(node).map_or(node.span(), SyntaxToken::span);
             match (kind, item) {
@@ -470,7 +477,7 @@ impl<'a> SourceFile<'a> {
                 _ => {}
             }
         }
-        diagnostics.extend(dangling_doc_blocks(self));
+        diagnostics.extend(dangling_doc_blocks(self, watch));
         diagnostics
     }
 }

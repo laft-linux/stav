@@ -2041,6 +2041,15 @@ fn independent_errors_are_all_reported() {
 }
 
 #[test]
+fn errors_come_in_the_order_of_the_source() {
+    for source in ["x = [1, *\ny = 2\n", "x = [1, *\ny = 2\nz = \"\\q\"\n"] {
+        let found = parse(source).diagnostics;
+        let starts: Vec<usize> = found.iter().map(|d| d.span.start).collect();
+        assert!(starts.len() > 1 && starts.is_sorted(), "{found:?}");
+    }
+}
+
+#[test]
 fn one_mistake_gives_one_error() {
     assert_snapshot!(errors("a = f(1 2 3 4)\nb = [1, = = =, 2]\nc = { x y z }\n"), @"
     error[E0210] 8..9: expected `,` or `)`, found `2`
