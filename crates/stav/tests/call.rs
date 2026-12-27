@@ -335,6 +335,55 @@ fn a_deadline_in_the_past_stops_the_call_with_e0616() {
 }
 
 #[test]
+fn calls_inside_and_after_each_other_do_not_share_state() {
+    let numbers = MemoryLoader::new().with_file(
+        "app/numbers.stav",
+        "fn count(n: Int) -> Int = fold(range(0, n), 0, fn(sum: Int, i: Int) = sum + 1)
+         fn missing(n: Int) -> Int = [n][1]\n",
+    );
+    let host = Host::new(numbers);
+    let root = RootSpec::library(
+        vec!["app/numbers.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let inner = check(&host, &root).expect("the program checks");
+    let inner = inner.prepare(&Limits::default()).expect("it prepares");
+
+    let outer = MemoryLoader::new().with_file(
+        "app/rules.stav",
+        "import \"ns/rules\" as rules
+
+         fn around(n: Int) -> List<Int> = [n, rules.inner(n), n + 1, rules.inner(n + 1), n + 2]\n",
+    );
+    let mut builder = HostBuilder::new(outer);
+    builder.module("ns/rules").function(
+        "inner",
+        HostFn::new(move |_: &stav::CallCx, n: i64| {
+            let count = inner.function::<(i64,), i64>("count").expect("it exists");
+            let missing = inner.function::<(i64,), i64>("missing").expect("it exists");
+            missing
+                .call(&CallOptions::default(), (n,))
+                .expect_err("the list has one item");
+            count
+                .call(&CallOptions::default(), (n * 100,))
+                .map_err(|error| HostError::Message(error.to_string()))
+        }),
+    );
+    let host = builder.build().expect("the host is valid");
+    let root = RootSpec::library(vec!["app/rules.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&host, &root).expect("the program checks");
+    let program = program.prepare(&Limits::default()).expect("it prepares");
+    let around = program
+        .function::<(i64,), Vec<i64>>("around")
+        .expect("it exists");
+    for n in [3, 0, 7] {
+        let list = around.call(&CallOptions::default(), (n,));
+        let list = list.expect("the call succeeds");
+        assert_eq!(list, [n, n * 100, n + 1, (n + 1) * 100, n + 2]);
+    }
+}
+
+#[test]
 fn a_host_call_that_trips_the_token_stops_with_e0616() {
     let loader = MemoryLoader::new().with_file(
         "app/rules.stav",

@@ -95,6 +95,58 @@ struct Frame<'k> {
     dst: Reg,
 }
 
+thread_local! {
+    /// The empty storage of the last call that ended on this thread.
+    static SPARE: std::cell::Cell<Option<Machine<'static>>> = const { std::cell::Cell::new(None) };
+}
+
+/// The most entries of a list that a thread keeps for its next call.
+const KEPT: usize = 1024;
+
+/// Returns an empty machine for a call, with the storage of the last one, so
+/// that a short call does not spend its time on allocating it.
+pub(crate) fn spare() -> Machine<'static> {
+    let spare = SPARE.try_with(std::cell::Cell::take);
+    spare.ok().flatten().unwrap_or_default()
+}
+
+/// Empties a machine and keeps its storage for the next call of this thread,
+/// unless it grew large.
+pub(crate) fn keep(mut machine: Machine<'static>) {
+    let Machine {
+        cells,
+        unknown,
+        vals,
+        callers,
+        texts,
+        maps,
+        hosted,
+        envs,
+        top,
+        frames,
+        clock,
+    } = &mut machine;
+    cells.clear();
+    unknown.clear();
+    vals.clear();
+    callers.clear();
+    texts.clear();
+    maps.clear();
+    hosted.clear();
+    envs.clear();
+    frames.clear();
+    (*top, *clock) = (0, 0);
+    if cells
+        .capacity()
+        .max(vals.capacity())
+        .max(callers.capacity())
+        <= KEPT
+    {
+        // A thread that ends has no next call.
+        let _ = SPARE.try_with(|spare| spare.set(Some(machine)));
+    }
+}
+
 // None of these is part of the loop of the machine, which gets slower for
 // numbers when it copies and drops values itself.
 impl Machine<'_> {

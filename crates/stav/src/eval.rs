@@ -21,6 +21,7 @@ mod expr;
 mod finish;
 mod fits;
 pub(crate) mod frozen;
+mod globals;
 pub(crate) mod input;
 pub(crate) mod machine;
 mod merge;
@@ -44,11 +45,12 @@ use serde::de::DeserializeOwned;
 
 use self::env::Env;
 use self::frozen::Frozen;
+use self::globals::Globals;
 use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, Holds, MapVal, Seq, Size, StructVal, Val, VariantVal};
 use self::validate::Validation;
-use crate::call::{CallOptions, CancelToken};
+use crate::call::{CallOptions, CancelToken, Program};
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
@@ -1238,8 +1240,10 @@ pub(crate) struct Eval<'c> {
     /// The calls being evaluated, innermost last, with the function and the
     /// place of the call.
     pub(crate) calls: Vec<(Called, SourceSpan)>,
-    file_units: BTreeMap<FileId, UnitId>,
-    pub(crate) globals: Vec<GlobalSlot>,
+    /// The top-level `let`s that are evaluated before anything else, each
+    /// after those that it reads.
+    pub(crate) order: &'c [GlobalId],
+    pub(crate) globals: Globals,
     pub(crate) caches: merge::Caches,
     pub(crate) regexes: BTreeMap<String, Result<Rc<Pattern>, Invalid>>,
     /// The most bytes that one `captures` needed so far.
@@ -1291,21 +1295,40 @@ pub(crate) struct Eval<'c> {
     pub(crate) loops: u32,
 }
 
-/// The state of a top-level `let` or function.
-#[derive(Debug, Clone)]
-pub(crate) enum GlobalSlot {
-    Unset,
-    Ready(Val),
-    /// A top-level `let` of an entry file that reads `self` of the root,
-    /// evaluated when a deferred contribution first uses it.
-    Late,
-}
-
 impl<'c> Eval<'c> {
     pub(crate) fn new(
         c: &'c Checked,
         opts: CallOptions<'_>,
         rooted: Option<(StructId, TypeId)>,
+    ) -> Self {
+        Self::with_globals(c, opts, rooted, Globals::all(c.globals.len()))
+    }
+
+    /// Returns an evaluation of a call of `program`, which reads the values
+    /// that the program holds.
+    pub(crate) fn of_call(program: &'c Program, opts: CallOptions<'_>) -> Self {
+        let c = &program.checked;
+        let globals = Globals::Read(BTreeMap::new());
+        Self {
+            order: &program.unfrozen,
+            frozen: Some(&program.frozen),
+            frozen_records: Some(&program.records),
+            machine: machine::spare(),
+            ..Self::with_globals(c, opts, c.root.zip(c.root_ty), globals)
+        }
+    }
+
+    /// Ends the evaluation, and keeps the storage of the machine for the next
+    /// call of this thread.
+    pub(crate) fn retire(self) {
+        machine::keep(self.machine);
+    }
+
+    fn with_globals(
+        c: &'c Checked,
+        opts: CallOptions<'_>,
+        rooted: Option<(StructId, TypeId)>,
+        globals: Globals,
     ) -> Self {
         let CallOptions {
             limits,
@@ -1317,12 +1340,6 @@ impl<'c> Eval<'c> {
             None => (None, None),
         };
         let depth = effective_depth(limits, stacker::remaining_stack());
-        let mut file_units = BTreeMap::new();
-        for (i, unit) in c.units.iter().enumerate() {
-            if unit.target.is_none() {
-                file_units.entry(unit.file).or_insert(UnitId::new(i));
-            }
-        }
         Self {
             c,
             root,
@@ -1337,8 +1354,8 @@ impl<'c> Eval<'c> {
             kept: Spent::default(),
             nesting: 0,
             calls: Vec::new(),
-            file_units,
-            globals: vec![GlobalSlot::Unset; c.globals.len()],
+            order: &c.let_order,
+            globals,
             caches: merge::Caches::default(),
             regexes: BTreeMap::new(),
             group_bytes: 0,
@@ -1381,7 +1398,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the unit of a file that is not a part file.
     pub(crate) fn file_unit(&self, file: FileId) -> Option<UnitId> {
-        self.file_units.get(&file).copied()
+        self.c.file_units.get(file.index()).copied().flatten()
     }
 
     pub(crate) fn unit_file(&self, unit: UnitId) -> FileId {
@@ -2059,21 +2076,14 @@ impl<'c> Eval<'c> {
     /// Evaluates every top-level `let` in an order where each comes after
     /// the declarations it uses.
     pub(crate) fn globals_in_order(&mut self, track: bool) -> R<()> {
-        for g in self.c.let_order.clone() {
-            if matches!(
-                self.globals.get(g.index()),
-                Some(GlobalSlot::Ready(_) | GlobalSlot::Late)
-            ) {
-                continue;
-            }
-            if self.c.let_unchecked(g) {
+        let order = self.order;
+        for &g in order {
+            #[cfg(test)]
+            crate::work::count();
+            if self.globals.get(g).is_some() || !self.c.is_evaluated_first(g) {
                 continue;
             }
             if self.frozen.is_some_and(|values| values.contains_key(&g)) {
-                continue;
-            }
-            if self.c.let_reads(g) {
-                self.globals[g.index()] = GlobalSlot::Late;
                 continue;
             }
             if track {
@@ -2087,7 +2097,7 @@ impl<'c> Eval<'c> {
                 let own = self.record.pop_scope();
                 self.records.insert(g, own);
             }
-            self.globals[g.index()] = GlobalSlot::Ready(value);
+            self.globals.set(g, value);
         }
         Ok(())
     }
@@ -2109,14 +2119,7 @@ impl<'c> Eval<'c> {
     /// Returns the value of every top-level `let` that was evaluated, for a
     /// prepared program to freeze.
     pub(crate) fn freeze(&self) -> BTreeMap<GlobalId, Val> {
-        self.globals
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| match slot {
-                GlobalSlot::Ready(value) => Some((GlobalId::new(index), value.clone())),
-                _ => None,
-            })
-            .collect()
+        self.globals.copied()
     }
 
     /// Evaluates the value of a top-level `let`, checking it against its
@@ -2171,7 +2174,7 @@ impl<'c> Eval<'c> {
         if let Some(record) = self.frozen_records.and_then(|records| records.get(&g)) {
             self.record.to_cumulative(record);
         }
-        self.globals[g.index()] = GlobalSlot::Ready(value.clone());
+        self.globals.set(g, value.clone());
         Ok(value)
     }
 
@@ -2182,29 +2185,27 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
         frames: &[merge::Frame],
     ) -> R<Val> {
-        match self.globals.get(g.index()).cloned() {
-            Some(GlobalSlot::Ready(v)) => {
-                if let Some(record) = self.records.get(&g) {
-                    self.record.dependency(record);
-                }
-                Ok(v)
+        if let Some(value) = self.globals.get(g).cloned() {
+            if let Some(record) = self.records.get(&g) {
+                self.record.dependency(record);
             }
-            Some(GlobalSlot::Late) => {
-                let root = [merge::Frame::Node(NodeId::ROOT)];
-                let frames = if frames.is_empty() { &root[..] } else { frames };
-                let value = self.keep(|eval| eval.global_let(g, &frames[..1]))?;
-                self.globals[g.index()] = GlobalSlot::Ready(value.clone());
-                Ok(value)
-            }
-            None => Err(self.bug(at.file, at.span, "a `let` is missing")),
-            _ if self.frozen.is_some_and(|values| values.contains_key(&g)) => self.thaw(g, at),
-            _ if self.c.is_fn(g) => Ok(Val::Fn(Rc::new(FnVal::Global(g)))),
-            _ => {
-                let value = self.keep(|eval| eval.global_let(g, frames))?;
-                self.globals[g.index()] = GlobalSlot::Ready(value.clone());
-                Ok(value)
-            }
+            return Ok(value);
         }
+        if self.frozen.is_some_and(|values| values.contains_key(&g)) {
+            return self.thaw(g, at);
+        }
+        if self.c.is_fn(g) {
+            return Ok(Val::Fn(Rc::new(FnVal::Global(g))));
+        }
+        let root = [merge::Frame::Node(NodeId::ROOT)];
+        let frames = match self.c.let_reads(g) {
+            true if frames.is_empty() => &root[..],
+            true => &frames[..1],
+            false => frames,
+        };
+        let value = self.keep(|eval| eval.global_let(g, frames))?;
+        self.globals.set(g, value.clone());
+        Ok(value)
     }
 }
 

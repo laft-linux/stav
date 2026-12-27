@@ -257,10 +257,7 @@ let data: List<Data> = [blob, blob]
         let GlobalKind::Let(binding) = &global.kind else {
             panic!("{name}")
         };
-        let super::GlobalSlot::Ready(value) = &setup.globals[i] else {
-            panic!("{name}")
-        };
-        let value = value.clone();
+        let value = setup.globals.get(super::GlobalId::new(i)).unwrap().clone();
         let at = SourceSpan {
             file: global.file,
             span: global.span,

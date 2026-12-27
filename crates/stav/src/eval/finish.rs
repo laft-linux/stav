@@ -10,6 +10,7 @@ use super::merge::{Frame, Merge, NodeId, Seg, Selected, SpanTree};
 use super::val::{RefVal, Size, Val};
 use super::{Eval, R, Spent, Stop, grow};
 use crate::check::FileId;
+use crate::check::contents::parts;
 use crate::check::decls::GlobalKind;
 use crate::check::model::Fact;
 use crate::check::suggest::did_you_mean;
@@ -55,10 +56,7 @@ impl<'c> Eval<'c> {
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             let types = &self.c.types;
             let named = |found: &Type| matches!(found, Type::Ref(_) | Type::Symbol(_) | Type::Data);
-            if self
-                .root_ty
-                .is_none_or(|ty| contains(types, &mut Vec::new(), ty, named))
-            {
+            if self.root_ty.is_none_or(|ty| contains(types, ty, named)) {
                 self.check_refs(root, Some(&value))?;
                 self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
             }
@@ -523,26 +521,14 @@ impl<'c> Eval<'c> {
 
     /// Returns whether a refinement is anywhere inside `ty`, which may be
     /// recursive.
-    pub(crate) fn is_refined(&mut self, ty: TypeId) -> bool {
-        contains(&self.c.types, &mut self.caches.refined, ty, |found| {
-            matches!(found, Type::Refined(..))
-        })
+    pub(crate) fn is_refined(&self, ty: TypeId) -> bool {
+        self.c.contents.is_refined(ty)
     }
 
     /// Returns whether an instantiation of a generic type is anywhere inside
     /// `ty`.
-    pub(crate) fn is_instantiated(&mut self, ty: TypeId) -> bool {
-        let types = &self.c.types;
-        contains(
-            types,
-            &mut self.caches.instantiated,
-            ty,
-            |found| match found {
-                Type::Struct(s) => types.structure(*s).decl.is_some(),
-                Type::Sum(s) => types.sum(*s).decl.is_some(),
-                _ => false,
-            },
-        )
+    pub(crate) fn is_instantiated(&self, ty: TypeId) -> bool {
+        self.c.contents.is_instantiated(ty)
     }
 
     /// Returns what is known of the parts of a value that `part` picks from
@@ -1134,60 +1120,19 @@ fn capability_error(value: &Val, at: SourceSpan) -> Option<Diagnostic> {
 }
 
 /// Returns whether a type that `is_match` accepts is anywhere inside `ty`,
-/// which may be recursive. `cache` keeps the answer for each type.
-fn contains(
-    types: &Types,
-    cache: &mut Vec<Option<bool>>,
-    ty: TypeId,
-    is_match: impl Fn(&Type) -> bool,
-) -> bool {
-    if let Some(Some(found)) = cache.get(ty.index()) {
-        return *found;
-    }
-    cache.resize(cache.len().max(ty.index() + 1), None);
+/// which may be recursive.
+fn contains(types: &Types, ty: TypeId, is_match: impl Fn(&Type) -> bool) -> bool {
     let mut reached = BTreeSet::from([ty]);
     let mut pending = vec![ty];
-    let mut found = false;
     while let Some(next) = pending.pop() {
-        let known = cache.get(next.index()).copied().flatten();
-        if known == Some(true) || is_match(types.get(next)) {
-            found = true;
-            break;
+        if is_match(types.get(next)) {
+            return true;
         }
-        if known == Some(false) {
-            continue;
-        }
-        let mut add = |ty: TypeId| {
-            if reached.insert(ty) {
-                pending.push(ty);
+        parts(types, types.get(next), &mut |part| {
+            if reached.insert(part) {
+                pending.push(part);
             }
-        };
-        match types.get(next) {
-            Type::Var(_) => add(types.resolve(next)),
-            Type::List(t) | Type::Set(t) | Type::Option(t) | Type::Refined(t, _) => add(*t),
-            Type::Map(k, v) => {
-                add(*k);
-                add(*v);
-            }
-            Type::Struct(s) => {
-                let fields = &types.structure(*s).fields;
-                fields.iter().for_each(|field| add(field.ty));
-            }
-            Type::Sum(s) => {
-                let variants = types.sum(*s).variants.iter();
-                let fields = variants.flat_map(|v| v.fields.iter().flatten());
-                fields.for_each(|field| add(field.ty));
-            }
-            _ => {}
-        }
-    }
-    if found {
-        cache[ty.index()] = Some(true);
-        return true;
-    }
-    for ty in reached {
-        cache.resize(cache.len().max(ty.index() + 1), None);
-        cache[ty.index()] = Some(false);
+        });
     }
     false
 }

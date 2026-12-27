@@ -9,7 +9,7 @@ use super::super::env::{Env, Slot, bind};
 use super::super::expr::Cx;
 use super::super::pattern::variant_fields;
 use super::super::val::{Holds, MapVal, Seq, Size, Val};
-use super::super::{Called, Eval, GlobalSlot, R, SHOWN_CALLS, Stop};
+use super::super::{Called, Eval, R, SHOWN_CALLS, Stop};
 use super::code::{
     Code, DefaultOf, Info, Kind, Label, NO_BLOCK, Op, Refined, Reg, Role, Test, WINDOW, Work,
     cell_float, float_cell,
@@ -680,8 +680,8 @@ impl<'c> Eval<'c> {
                     Op::Global(dst, kind, g) => {
                         // Reading a value again costs nothing, and only the
                         // records of a preparation note it.
-                        let value = match self.globals.get(g as usize) {
-                            Some(GlobalSlot::Ready(value)) if self.records.is_empty() => value,
+                        let value = match self.globals.get(GlobalId::new(g as usize)) {
+                            Some(value) if self.records.is_empty() => value,
                             _ => break Exit::Outside,
                         };
                         if kind == Kind::Val {

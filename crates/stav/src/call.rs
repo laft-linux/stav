@@ -37,6 +37,9 @@ pub struct Program {
     pub(crate) records: BTreeMap<GlobalId, Record>,
     /// The union of the records of the frozen values, in top-level order.
     pub(crate) record: Record,
+    /// The top-level `let`s whose value has no owned form, such as a function,
+    /// which every call evaluates.
+    pub(crate) unfrozen: Vec<GlobalId>,
 }
 
 /// A call that failed, with the record of what it read before it failed.
@@ -597,7 +600,12 @@ impl Checked {
                         record.merge_unique(found);
                     }
                 }
+                let unfrozen = self.let_order.iter().copied();
+                let unfrozen = unfrozen
+                    .filter(|g| self.is_evaluated_first(*g) && !frozen.contains_key(g))
+                    .collect();
                 Ok(Program {
+                    unfrozen,
                     checked: self,
                     frozen,
                     records,
@@ -792,16 +800,6 @@ impl Program {
         })
     }
 
-    /// Returns an evaluation of a call under `opts`, with the frozen values
-    /// and their records ready to be read.
-    fn evaluation(&self, opts: &CallOptions<'_>) -> Eval<'_> {
-        let checked = &self.checked;
-        let mut eval = Eval::new(checked, *opts, checked.root.zip(checked.root_ty));
-        eval.frozen = Some(&self.frozen);
-        eval.frozen_records = Some(&self.records);
-        eval
-    }
-
     /// Evaluates the top-level bindings a call reads and then calls `global`
     /// with `values`, returning its raw result.
     ///
@@ -827,11 +825,13 @@ impl Program {
 
     /// Checks the cancellation token once more before a call reports success,
     /// and returns the record of what it read.
-    fn finish(&self, eval: &mut Eval<'_>, at: SourceSpan) -> Result<Record, CallError> {
+    fn finish(&self, mut eval: Eval<'_>, at: SourceSpan) -> Result<Record, CallError> {
         if let Err(stop) = eval.check_cancelled(at) {
-            return Err(self.stopped(eval, stop));
+            return Err(self.stopped(&mut eval, stop));
         }
-        Ok(eval.take_record())
+        let record = eval.take_record();
+        eval.retire();
+        Ok(record)
     }
 
     /// Returns the failure of a call that stopped, with the errors that did
@@ -901,7 +901,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             span: global.span,
         };
         let files = || checked.named_sources();
-        let mut eval = self.program.evaluation(opts);
+        let mut eval = Eval::of_call(self.program, *opts);
         let mut inputs = sealed::Inputs {
             eval: &mut eval,
             function: self,
@@ -952,7 +952,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
                 });
             }
         };
-        let record = self.program.finish(&mut eval, at)?;
+        let record = self.program.finish(eval, at)?;
         match R::from_stav(HostValue::Data(value)) {
             Ok(value) => Ok((value, record)),
             Err(reason) => Err(CallError {
@@ -1112,7 +1112,7 @@ impl FunctionDyn<'_> {
                 record: Record::default(),
             });
         }
-        let mut eval = self.program.evaluation(opts);
+        let mut eval = Eval::of_call(self.program, *opts);
         let given = self
             .validate_arguments(&eval, &args, at)
             .map_err(|diagnostics| CallError {
@@ -1163,7 +1163,7 @@ impl FunctionDyn<'_> {
         eval.charge_copy(&raw, at)
             .map_err(|stop| self.program.stopped(&mut eval, stop))?;
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
-        let record = self.program.finish(&mut eval, at)?;
+        let record = self.program.finish(eval, at)?;
         Ok((value, record))
     }
 
@@ -1372,3 +1372,7 @@ fn sorted(mut items: Vec<FileDiagnostic>) -> Vec<FileDiagnostic> {
     items.sort_by_key(|d| (d.file, d.diagnostic.span.start, d.diagnostic.span.end));
     items
 }
+
+#[cfg(test)]
+#[path = "call_tests.rs"]
+mod tests;

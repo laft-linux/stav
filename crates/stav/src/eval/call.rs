@@ -155,7 +155,7 @@ impl<'c> Eval<'c> {
     /// Returns whether the checked type can hold bytes in its stored fields.
     /// Typed adapters can also receive bytes through a declared `Data` element.
     pub(crate) fn may_hold_bytes(&self, ty: TypeId, include_data: bool) -> bool {
-        self.c.byte_types.may_hold_bytes(ty, include_data)
+        self.c.contents.may_hold_bytes(ty, include_data)
     }
 
     /// Checks the cumulative minimum cost of the intermediate Rust conversion.

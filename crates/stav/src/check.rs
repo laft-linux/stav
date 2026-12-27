@@ -13,6 +13,7 @@ mod body;
 pub(crate) mod builtins;
 mod call;
 mod complete;
+pub(crate) mod contents;
 pub(crate) mod decls;
 mod expr;
 mod facts;
@@ -84,7 +85,7 @@ pub struct Checked {
     pub(crate) program: Program,
     pub(crate) types: Types,
     /// Reachability of byte values in the finalized type graph.
-    pub(crate) byte_types: types::ByteTypes,
+    pub(crate) contents: contents::Contents,
     pub(crate) globals: Vec<Global>,
     pub(crate) units: Vec<Unit>,
     /// The profile this root was checked under.
@@ -95,6 +96,8 @@ pub struct Checked {
     pub(crate) entries: Vec<UnitId>,
     pub(crate) implicit_parts: Vec<UnitId>,
     pub(crate) let_order: Vec<types::GlobalId>,
+    /// The unit of each file that is not a part file, by file.
+    pub(crate) file_units: Vec<Option<UnitId>>,
     calls: CallGraph,
     /// The names of the type aliases, which the call graph refers to.
     alias_names: Vec<String>,
@@ -439,6 +442,13 @@ impl Checked {
                 ..
             }) if !reads.is_empty()
         )
+    }
+
+    /// Returns whether an evaluation starts with the top-level `let` `g`.
+    /// One that reads `self` is evaluated where it is used, and one that reads
+    /// an opaque field is not evaluated at all.
+    pub(crate) fn is_evaluated_first(&self, g: types::GlobalId) -> bool {
+        !self.let_unchecked(g) && !self.let_reads(g)
     }
 
     /// Returns whether the value of a top-level `let` reads an opaque
@@ -854,6 +864,12 @@ fn check_loaded(
     };
     let errors = diagnostics.has_errors().then_some(diagnostics);
     let inputs = inputs(&program, root, host);
+    let mut file_units = vec![None; program.files.len()];
+    for (index, unit) in parts.units.iter().enumerate().rev() {
+        if unit.target.is_none() {
+            file_units[unit.file.index()] = Some(UnitId::new(index));
+        }
+    }
     let mut types = parts.types;
     let root_ty = parts
         .root
@@ -861,7 +877,7 @@ fn check_loaded(
     watch.finished()?;
     Ok(Checked {
         program,
-        byte_types: types::ByteTypes::new(&types),
+        contents: contents::Contents::new(&types),
         types,
         profile: root.profile,
         root_ty,
@@ -871,6 +887,7 @@ fn check_loaded(
         entries: parts.entries,
         implicit_parts: parts.implicit_parts,
         let_order: parts.let_order,
+        file_units,
         calls: parts.calls,
         alias_names: parts.alias_names,
         ref_targets: parts.ref_targets,

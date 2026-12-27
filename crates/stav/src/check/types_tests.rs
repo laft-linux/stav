@@ -1,4 +1,5 @@
-use super::{ByteTypes, TypeId, Types};
+use super::{TypeId, Types};
+use crate::check::contents::Contents;
 use crate::eval::Eval;
 use crate::{Host, ImportRoot, Limits, MemoryLoader, Profile, RootSpec, check};
 
@@ -57,7 +58,7 @@ fn recursive_payloads_reach_bytes_from_both_sides_of_a_cycle() {
         .find(|d| &*d.name == "Root")
         .unwrap();
     for field in &record.fields {
-        assert!(checked.byte_types.may_hold_bytes(field.ty, false));
+        assert!(checked.contents.may_hold_bytes(field.ty, false));
     }
 }
 
@@ -73,7 +74,7 @@ fn deeply_chained_inference_variables_use_their_final_binding() {
         binding = ty;
     }
     let unbound = types.fresh_var();
-    let bytes = ByteTypes::new(&types);
+    let bytes = Contents::new(&types);
     assert!(!bytes.may_hold_bytes(unbound, true));
     for ty in inferred {
         assert!(bytes.may_hold_bytes(ty, false));
