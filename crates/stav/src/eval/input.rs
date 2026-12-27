@@ -277,15 +277,7 @@ impl Eval<'_> {
                         }
                     }
                 }
-                (Type::Path, Value::Path { root, rel }) => {
-                    let joined = root.join(rel);
-                    self.path_input(&joined).ok_or_else(|| {
-                        Mismatch(format!(
-                            "`{}` is not inside an import root",
-                            joined.display()
-                        ))
-                    })?
-                }
+                (Type::Path, Value::Path { root, rel }) => self.known_path(root, rel)?,
                 (Type::Symbol(s), Value::Str(text) | Value::Symbol { text, .. }) => {
                     self.symbol(s, text, at).map_err(Stopped)?
                 }
@@ -413,7 +405,7 @@ impl Eval<'_> {
                     };
                     self.new_variant(s, index, payload, at).map_err(Stopped)?
                 }
-                (Type::Data, _) => self.data(value, at, depth, false)?,
+                (Type::Data, _) => self.data(value, at, depth, false, input)?,
                 _ => return Err(wrong(found)),
             };
             Ok(val)
@@ -794,13 +786,15 @@ impl Eval<'_> {
     pub(super) const BYTES_IN_SET: &'static str = "a set element cannot contain `Bytes`";
 
     /// Converts a value of type `Data`: maps, structs and variants become
-    /// maps, and symbols, references and paths become strings.
+    /// maps, and symbols and references become strings. A path of the host
+    /// becomes a string too, while one that the program read stays a path.
     fn data(
         &mut self,
         value: &Value,
         at: SourceSpan,
         depth: u32,
         in_set: bool,
+        input: Input,
     ) -> Result<Val, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
@@ -810,7 +804,7 @@ impl Eval<'_> {
                 let mut out = this.input_items(entries, at, |eval, (key, item)| {
                     Ok((
                         Val::Str(key.as_str().into()),
-                        eval.data(item, at, depth + 1, in_set)?,
+                        eval.data(item, at, depth + 1, in_set, input)?,
                     ))
                 })?;
                 this.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
@@ -831,18 +825,21 @@ impl Eval<'_> {
                 Value::Str(s) | Value::Symbol { text: s, .. } | Value::Ref(s) => {
                     self.new_str(s.clone(), at).map_err(Stopped)?
                 }
+                Value::Path { root, rel } if matches!(input, Input::Document) => {
+                    self.known_path(root, rel)?
+                }
                 Value::Path { rel, .. } => self
                     .new_str(crate::render::path_text(rel), at)
                     .map_err(Stopped)?,
                 Value::List(items) => {
                     let out = self.input_items(items, at, |eval, item| {
-                        eval.data(item, at, depth + 1, in_set)
+                        eval.data(item, at, depth + 1, in_set, input)
                     })?;
                     self.new_list(out, at).map_err(Stopped)?
                 }
-                Value::Set(items) => {
-                    self.input_set(items, at, |eval, item| eval.data(item, at, depth + 1, true))?
-                }
+                Value::Set(items) => self.input_set(items, at, |eval, item| {
+                    eval.data(item, at, depth + 1, true, input)
+                })?,
                 Value::Map(fields) | Value::Struct { fields, .. } => entries(self, fields)?,
                 Value::Variant {
                     name, fields: None, ..
@@ -857,6 +854,18 @@ impl Eval<'_> {
                         .map_err(Stopped)?
                 }
             })
+        })
+    }
+
+    /// Returns the path value of `rel` inside `root`, which has to be inside
+    /// one of the import roots.
+    fn known_path(&self, root: &std::path::Path, rel: &str) -> Result<Val, Failure> {
+        let joined = root.join(rel);
+        self.path_input(&joined).ok_or_else(|| {
+            Mismatch(format!(
+                "`{}` is not inside an import root",
+                joined.display()
+            ))
         })
     }
 

@@ -345,7 +345,7 @@
         },
         {
           "name": "support.function.builtin.stav",
-          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|encodeUtf8|decodeUtf8|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson)\\b(?=\\()"
+          "match": "\\b(fail|toStr|toFloat|toInt|parseInt|encodeUtf8|decodeUtf8|len|nonEmpty|join|split|replace|trim|trimEnd|lower|upper|startsWith|endsWith|contains|matches|captures|lines|indent|map|filter|fold|flatten|sort|sortBy|unique|reverse|remove|range|any|all|first|last|get|toList|toSet|keys|values|hasKey|mapValues|filterMap|union|min|max|abs|parseJson|parseToml|toJson|fromData)\\b(?=\\()"
         },
         {
           "name": "support.function.builtin.stav",

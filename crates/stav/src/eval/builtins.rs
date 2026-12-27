@@ -43,14 +43,17 @@ impl<'c> Eval<'c> {
                 };
                 self.text_variant(sum, index, text, at)
             }
-            Builtin::ParseJson | Builtin::ParseToml => {
+            Builtin::ParseJson | Builtin::ParseToml | Builtin::FromData => {
                 let Type::Sum(result) = self.c.types.get(self.c.types.peel(ret)).clone() else {
-                    return Err(self.bug(at.file, at.span, "a parse does not give a `Result`"));
+                    return Err(self.bug(at.file, at.span, "a read does not give a `Result`"));
                 };
                 let Some((parsed, _)) = self.c.types.result_parts(ret) else {
-                    return Err(self.bug(at.file, at.span, "a parse has no type to give"));
+                    return Err(self.bug(at.file, at.span, "a read has no type to give"));
                 };
                 let parsed = self.c.types.resolve(parsed);
+                if b == Builtin::FromData {
+                    return self.read_data(values, result, parsed, at);
+                }
                 self.parse(b, values, result, parsed, at)
             }
             _ => self.first_order(b, values, spans, at),
@@ -101,11 +104,13 @@ impl<'c> Eval<'c> {
         let (a, b0, c0) = (arg(0), arg(1), arg(2));
         match b {
             Builtin::Default | Builtin::Force | Builtin::Exact | Builtin::Remove => Ok(a),
-            Builtin::DecodeUtf8 | Builtin::ParseJson | Builtin::ParseToml => Err(self.bug(
-                at.file,
-                at.span,
-                "a result constructor reached the first-order builtins",
-            )),
+            Builtin::DecodeUtf8 | Builtin::ParseJson | Builtin::ParseToml | Builtin::FromData => {
+                Err(self.bug(
+                    at.file,
+                    at.span,
+                    "a result constructor reached the first-order builtins",
+                ))
+            }
             Builtin::EncodeUtf8 => {
                 let Val::Str(s) = &a else {
                     return Err(self.wrong(at));

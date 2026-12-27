@@ -684,7 +684,7 @@ error[E0802]: `units.api.after` refers to `cahce`, which is not a declared `unit
 - Functions, parts and capabilities cannot be stored in `Data`. The [Stav source renderer](/guide/embedding#check-evaluate-read) supports plain values in a `Data` field and reports [E0807](/reference/error-codes#e0807) for unsupported shapes.
 - Where `Data` is expected, literals are checked element by element against `Data`, so lists and maps may mix types. The identifier keys of such a map literal are strings.
 - Both `none` and byte sequences fit `Data`. Bytes keep their contents, including invalid UTF-8. JSON, TOML and YAML output report an error if a `Data` value contains bytes at any depth.
-- A `Data` value can be stored, merged, compared and rendered, and nothing else. It has no fields and no operators, and it cannot be matched.
+- A `Data` value can be stored, merged, compared and rendered. It has no fields and no operators, and it cannot be matched. To work with its content, read it as a type with [`fromData`](/reference/builtins#reading-data).
 - Two `Data` values merge by their shape: maps merge per key, lists concatenate and scalars follow priorities. The details are on the [merging](/reference/merging) page.
 
 <!-- file: data.stav -->

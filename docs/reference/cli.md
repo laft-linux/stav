@@ -917,7 +917,7 @@ It gives every open document:
 - **Rename** of a binding, a parameter, a function, a struct, a sum type or an import alias, in the programs of all open documents. The programs are checked again with the new name before anything changes, and every name must still belong to the same declaration, so the programs evaluate to the same values. Otherwise the server refuses and says why, with the place that is in the way. With a renamed binding `level`, `Heading { level }` becomes `Heading { level = rank }`. The server refuses to rename:
   - a field or a variant, whose name is part of the value, and a type alias
   - a name that the host, a package or a standard module declares, and the root struct
-  - a function or an import alias in a program that has an `FnName` type, and a struct or a sum type in a program that calls `parseJson` or `parseToml`, because data may hold the name
+  - a function or an import alias in a program that has an `FnName` type, and a struct or a sum type in a program that calls `parseJson`, `parseToml` or `fromData`, because data may hold the name
   - anything in a program with errors, or when a file has changed since it was checked
 
   A file that imports the renamed declaration and belongs to no open program is not changed. Open it, or a file whose program reads it, before you rename.

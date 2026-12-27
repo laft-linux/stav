@@ -264,7 +264,7 @@ impl Checked {
             ),
             Kind::Type => match self.document_read() {
                 Some(place) => refuse(
-                    "the program reads a document here, whose errors name types",
+                    "the program reads data here, whose errors name types",
                     Some(place),
                 ),
                 None if self.is_root(declaration) => {
@@ -368,7 +368,7 @@ impl Checked {
         }))
     }
 
-    /// Finds a call that reads a document into a type.
+    /// Finds a call that reads a document or data into a type.
     fn document_read(&self) -> Option<SourceSpan> {
         self.units.iter().find_map(|unit| {
             let index = unit.facts.iter().position(|fact| {
@@ -378,7 +378,7 @@ impl Checked {
                 };
                 matches!(
                     call.callee,
-                    Callee::Builtin(Builtin::ParseJson | Builtin::ParseToml)
+                    Callee::Builtin(Builtin::ParseJson | Builtin::ParseToml | Builtin::FromData)
                 )
             })?;
             self.place_of(unit.file, index)

@@ -1,4 +1,4 @@
-//! The `parseJson`, `parseToml` and `toJson` builtins.
+//! The `parseJson`, `parseToml`, `toJson` and `fromData` builtins.
 
 use stav::{Diagnostics, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Value, check};
 
@@ -1169,6 +1169,101 @@ struct Root { same: Bool = match back { ok(value) => toJson(value) == text, err(
     assert_eq!(root.get("same"), Some(&Value::Bool(true)));
 }
 
+#[test]
+fn data_reads_back_as_the_type_that_is_expected() {
+    let root = evaluate(
+        r#"
+type Shape = circle(r: Int) | point
+struct Window { app: Str, at: Path, icon: Bytes, shape: Shape, seen: Set<Int>, hidden n: Int = 1 }
+struct Named { app: Str, seen: List<Float>, title: Option<Str>, shape: Map<Str, Map<Str, Data>> }
+struct Count { windows: Map<Str, Data> }
+fn window() -> Window = Window {
+  app = "term"
+  at = ./main.stav
+  icon = b"\xff"
+  shape = circle(2)
+  seen = [2, 1]
+  n = 5
+}
+fn named(data: Data) -> Result<Named, Str> = fromData(data)
+fn windows(data: Data) -> Result<Int, Str> =
+  let count: Count = try fromData(data) in
+  let first: Window = try fromData(count.windows["1"]) in
+  ok(first.n + (match first.shape { circle(r) => r * 10, point => 0 }))
+struct Root {
+  same: Result<Window, Str> = fromData(window())
+  nested: Result<Int, Str> = windows({ windows = { "1" = window() } })
+  other: Result<Named, Str> = named({ app = "x", seen = window().seen, shape = window().shape })
+  name: Result<Str, Str> = fromData(point())
+  none_given: Result<Option<Int>, Str> = fromData(none)
+}
+fn point() -> Shape = point
+"#,
+    );
+    let field = |name: &str| ok(root.get(name).expect("the attribute is in the value"));
+    let same = field("same");
+    assert_eq!(same.get("icon"), Some(&Value::Bytes(vec![0xff])));
+    assert!(matches!(same.get("at"), Some(Value::Path { rel, .. }) if rel == "main.stav"));
+    assert_eq!(field("nested"), Value::Int(21));
+    assert_eq!(
+        field("other").get("seen"),
+        Some(&Value::List(vec![Value::Float(1.0), Value::Float(2.0)]))
+    );
+    assert_eq!(field("name"), Value::Str("point".to_owned()));
+    assert_eq!(field("none_given"), Value::None);
+}
+
+#[test]
+fn data_that_does_not_fit_gives_the_path_and_the_reason() {
+    let root = evaluate(
+        r#"
+struct Item { n: Int, note: Str = "" }
+fn items(data: Data) -> Result<List<Item>, Str> = fromData(data)
+struct Root {
+  kind: Result<List<Item>, Str> = items([{ n = 1 }, { n = "two" }])
+  unknown: Result<List<Item>, Str> = items([{ n = 1, m = 2 }])
+  missing: Result<List<Item>, Str> = items([{ note = "x" }])
+  float: Result<Int, Str> = fromData(1.0)
+}
+"#,
+    );
+    let field = |name: &str| err(root.get(name).expect("the attribute is in the value"));
+    assert_eq!(field("kind"), "at `1.n`, expected `Int`, found a `Str`");
+    assert_eq!(field("unknown"), "at `0`, `Item` has no field `m`");
+    assert_eq!(field("missing"), "at `0.n`, the field `n` is missing");
+    assert_eq!(field("float"), "expected `Int`, found a `Float`");
+}
+
+#[test]
+fn reading_data_needs_a_known_type_without_functions() {
+    let error = check_error("let r = fromData(1)\nstruct Root { n: Int }\n");
+    assert_eq!(error.code, "E0430");
+    let error = check_error(
+        "struct Root { r: Result<Fn(Int) -> Int, Str> = fromData(1) }\nfn f() -> Int = 1\n",
+    );
+    assert_eq!(error.code, "E0412");
+    let error =
+        check_error("fn f() -> Int = 1\nstruct Root { r: Result<Int, Str> = fromData(f) }\n");
+    assert_eq!(error.code, "E0412");
+}
+
+#[test]
+fn reading_data_counts_toward_the_limits() {
+    let source = "let items = map(range(0, 2000), fn(i: Int) = \"item #{i}\")\n\
+                  fn read(n: Int) -> Result<List<Str>, Str> = fromData(items)\n\
+                  struct Root { r: Int = 0 }\n\
+                  r = len(flatten(map(range(0, 1000), fn(i: Int) = match read(i) { ok(value) => value, err(error) => [] })))\n";
+    let checked = check_source(source).expect("the program checks");
+    let mut steps = Limits::default();
+    steps.steps = 200_000;
+    let mut bytes = Limits::default();
+    bytes.value_bytes = 8 << 20;
+    for (limits, code) in [(steps, "E0611"), (bytes, "E0612")] {
+        let errors = checked.eval(&limits).expect_err("the limit strikes");
+        assert!(errors.iter().any(|d| d.diagnostic.code == code), "{errors}");
+    }
+}
+
 fn document_values() -> impl proptest::strategy::Strategy<Value = (String, String)> {
     use proptest::prelude::*;
     let leaves = prop_oneof![
@@ -1206,7 +1301,8 @@ struct Envelope<T> {{ item: T as "payload", hidden label: Str = "private" }}
 type Tagged<T> = | item(value: T)
 let original: {ty} = {value}
 let back: Result<{ty}, Str> = parseJson(toJson(original))
-struct Root {{ same: Bool = match back {{ ok(value) => value == original, err(error) => false }} }}
+let read: Result<{ty}, Str> = fromData(original)
+struct Root {{ same: Bool = match back {{ ok(value) => value == original && back == read, err(error) => false }} }}
 "#);
         proptest::prop_assert_eq!(evaluate(&program).get("same").cloned(), Some(Value::Bool(true)), "{}", program);
     }

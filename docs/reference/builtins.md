@@ -196,8 +196,9 @@ results:
 | `parseJson<T>(s: Str) -> Result<T, Str>` | Parses `s` as a JSON document into a `T`, or gives `err` with the reason. |
 | `parseToml<T>(s: Str) -> Result<T, Str>` | Parses `s` as a TOML document into a `T`, or gives `err` with the reason. |
 | `toJson(x: Data) -> Str` | The canonical JSON text of `x`. |
+| `fromData<T>(x: Data) -> Result<T, Str>` | Reads `x` as a `T`, or gives `err` with the reason. See [Reading data](#reading-data). |
 
-`T` is not written in the call. It is the type that the position expects, so the result needs a declared type, which a field type or a `let` gives: `let issue: Result<Issue, Str> = parseJson(text)`. Where nothing is expected, the type cannot be inferred ([`E0430`](/reference/error-codes#e0430)). `T` holds no function, part or capability ([`E0412`](/reference/error-codes#e0412)), and no type parameter, because a document is checked against a type that is known where it is parsed ([`E0430`](/reference/error-codes#e0430)). Inside a function, `try` takes the value of an `ok` and returns the `err` to the caller, as for any other `Result`.
+`T` is not written in the call. It is the type that the position expects, so the result needs a declared type, which a field type or a `let` gives: `let issue: Result<Issue, Str> = parseJson(text)`. Where nothing is expected, the type cannot be inferred ([`E0430`](/reference/error-codes#e0430)). `T` holds no function, part or capability ([`E0412`](/reference/error-codes#e0412)), and no type parameter, because a document is checked against a type that is known where it is read ([`E0430`](/reference/error-codes#e0430)). Inside a function, `try` takes the value of an `ok` and returns the `err` to the caller, as for any other `Result`.
 
 An object can supply a struct, map or payload variant. For a struct, each entry must match the output key of a visible field. Write the key declared with `as` for a renamed field. Omit hidden fields. Each omitted field, including a hidden one, takes its declared default or, for an `Option` without a default, `none`. A default that reads `self` sees the fields of the struct being built. If a hidden field needs a value and has no default, the result is `err` naming that field. An unknown key also gives `err`.
 
@@ -264,6 +265,52 @@ Parsing counts toward the [limits](/reference/totality#limits) like any other ev
 A struct field with an opaque field is built by the parse, so the parse [reads the opaque field](/guide/self#defaults-in-constructed-values) when the struct holds one.
 
 `toJson` writes canonical JSON as defined by RFC 8785: object keys in sorting order, no whitespace, one line and no final line feed. Integers are written exactly, also beyond the range a double holds without loss. It is the text that `stav eval --canonical` prints, without the line feed the command ends it with. A `none` is `null`, a variant without payload is its name and a variant with payload is an object with that one entry. A `Bytes` value fits `Data`, so passing it to `toJson` type checks. If the argument contains bytes, evaluation stops with [E0620](/reference/error-codes#e0620) and reports the path to the bytes, including nested fields, keys and list positions.
+
+### Reading data
+
+`fromData` gives the content of a [`Data`](/reference/types#data) value a type. It follows the rules of `parseJson` for the document that `toJson` would write, without writing the text: the expected type fixes `T`, structs and maps read by their keys, a missing field takes its default, and a value that does not fit gives `err` with its path. Two things differ, because the value never becomes text:
+
+- A `Path` and a byte sequence keep their types.
+- A `Float` without a fraction stays a `Float`, so it does not read as an `Int`.
+
+A hidden field is no part of the output, so it is not read. It takes its default. The parts of the value and the bytes of its texts count toward the [limits](/reference/totality#limits).
+
+Data often says itself what it is. Read the part that is always there first, with the rest left as `Data`, and read that when its type is known:
+
+<!-- file: events.stav -->
+
+```stav
+struct Event { kind: Str, detail: Data }
+struct Resize { width: Int, height: Int }
+
+fn area(event: Data) -> Result<Int, Str> =
+  let known: Event = try fromData(event)
+  in if known.kind == "resize" {
+    let size: Resize = try fromData(known.detail) in ok(size.width * size.height)
+  } else {
+    err("no size in `#{known.kind}`")
+  }
+
+struct Root {
+  resize: Result<Int, Str> = area({ kind = "resize", detail = { width = 80, height = 24 } })
+  close:  Result<Int, Str> = area({ kind = "close", detail = none })
+  wrong:  Result<Int, Str> = area({ kind = "resize", detail = { width = "80", height = 24 } })
+}
+```
+
+<!-- run: eval -o yaml events.stav -->
+
+```yaml
+resize:
+  ok:
+    value: 1920
+close:
+  err:
+    error: "no size in `close`"
+wrong:
+  err:
+    error: "at `width`, expected `Int`, found a `Str`"
+```
 
 ## Strings
 

@@ -341,9 +341,17 @@ fn a_name_that_data_may_hold_is_refused() {
                 a = match d { ok(value) => \"\", err(error) => error }\n";
     assert_eq!(
         refused_main(main, "Doc", "X"),
-        "the program reads a document here, whose errors name types (3)"
+        "the program reads data here, whose errors name types (3)"
     );
     renamed_main(main, "d: Result", "x");
+
+    let main = "struct Doc { n: Int }\nstruct Root { a: Str = \"\" }\n\
+                let d: Result<Doc, Str> = fromData(1)\n\
+                a = match d { ok(value) => \"\", err(error) => error }\n";
+    assert_eq!(
+        refused_main(main, "Doc", "X"),
+        "the program reads data here, whose errors name types (3)"
+    );
 }
 
 #[test]

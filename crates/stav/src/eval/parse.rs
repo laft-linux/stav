@@ -1,4 +1,4 @@
-//! The `parseJson` and `parseToml` builtins.
+//! The `parseJson`, `parseToml` and `fromData` builtins.
 
 use super::input::{Failure, Input};
 use super::val::Val;
@@ -58,9 +58,36 @@ impl Eval<'_> {
         };
         let mut kept = Kept::default();
         kept.push(document);
-        let document = &mut kept.0[0];
         self.allocate(spent.bytes, at)?;
         self.charge(spent.values, at)?;
+        self.read(kept, result, parsed, at)
+    }
+
+    /// Converts the data in the argument to `parsed`, giving `ok` with the
+    /// value or `err` with the reason.
+    ///
+    /// The data reads as the document it is written as, except that a path
+    /// and a byte sequence keep their types.
+    pub(crate) fn read_data(
+        &mut self,
+        values: Vec<Val>,
+        result: SumId,
+        parsed: TypeId,
+        at: SourceSpan,
+    ) -> R<Val> {
+        let Some(value) = values.into_iter().next() else {
+            return Err(self.bug(at.file, at.span, "a read of data has no argument"));
+        };
+        self.charge_copy(&value, at)?;
+        let mut kept = Kept::default();
+        kept.push(value.to_value(&self.c.types, &self.c.spec.import_roots));
+        self.read(kept, result, parsed, at)
+    }
+
+    /// Converts the one value in `kept` to `parsed`, giving `ok` with the
+    /// value or `err` with the reason.
+    fn read(&mut self, mut kept: Kept, result: SumId, parsed: TypeId, at: SourceSpan) -> R<Val> {
+        let document = &mut kept.0[0];
         let fits = self
             .conform(parsed, document, at)
             .map_err(Failure::Stopped)
@@ -83,13 +110,17 @@ impl Eval<'_> {
         self.text_variant(result, 1, reason, at)
     }
 
-    /// Prepares a decoded document for `fits` and `convert`: a variant
-    /// with payload is written as an object with one entry, the way JSON
-    /// output writes it, and becomes a variant again.
+    /// Prepares a decoded document or data for `fits` and `convert`: a
+    /// variant with payload is written as an object with one entry, the way
+    /// JSON output writes it, and becomes a variant again.
     fn conform(&mut self, ty: TypeId, value: &mut Value, at: SourceSpan) -> R<()> {
         super::grow(|| {
             let types = &self.c.types;
-            match (types.get(types.peel(ty)).clone(), &mut *value) {
+            let expected = types.get(types.peel(ty)).clone();
+            if expected != Type::Data {
+                self.open(&expected, value, at)?;
+            }
+            match (expected, &mut *value) {
                 (Type::Option(_), Value::None) => Ok(()),
                 (Type::Option(inner), _) => self.conform(inner, value, at),
                 #[allow(
@@ -163,6 +194,34 @@ impl Eval<'_> {
                 _ => Ok(()),
             }
         })
+    }
+}
+
+impl Eval<'_> {
+    /// Gives a value of data the form it has in a document, without its
+    /// content: a set for a list is a list, a variant is its name or an
+    /// object with one entry, and a symbol or a reference is a string.
+    fn open(&mut self, expected: &Type, value: &mut Value, at: SourceSpan) -> R<()> {
+        match value {
+            Value::Set(items) if matches!(expected, Type::List(_)) => {
+                *value = Value::List(std::mem::take(items));
+            }
+            Value::Symbol { text, .. } | Value::Ref(text) => {
+                *value = Value::Str(std::mem::take(text));
+            }
+            Value::Variant { name, fields, .. } => {
+                let name = std::mem::take(name);
+                *value = match fields.take() {
+                    None => Value::Str(name),
+                    Some(fields) => {
+                        self.hold(NODE + KEY, at)?;
+                        Value::Map(vec![(name, Value::Map(fields))])
+                    }
+                };
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

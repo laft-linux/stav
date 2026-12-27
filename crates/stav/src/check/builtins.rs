@@ -97,11 +97,12 @@ pub(crate) enum Builtin {
     ParseJson,
     ParseToml,
     ToJson,
+    FromData,
     EncodeUtf8,
     DecodeUtf8,
 }
 
-const BUILTINS: [(&str, Builtin, usize); 55] = [
+const BUILTINS: [(&str, Builtin, usize); 56] = [
     ("default", Builtin::Default, 1),
     ("force", Builtin::Force, 1),
     ("exact", Builtin::Exact, 1),
@@ -157,6 +158,7 @@ const BUILTINS: [(&str, Builtin, usize); 55] = [
     ("encodeUtf8", Builtin::EncodeUtf8, 1),
     ("decodeUtf8", Builtin::DecodeUtf8, 1),
     ("toJson", Builtin::ToJson, 1),
+    ("fromData", Builtin::FromData, 1),
 ];
 
 /// Returns the built-in function with the given name.
@@ -646,6 +648,10 @@ impl<'p> Checker<'p> {
                 arg(self, cx, 0, s);
                 self.parse_result(cx, b, expected, span)
             }
+            Builtin::FromData => {
+                arg(self, cx, 0, Some(TypeId::DATA));
+                self.parse_result(cx, b, expected, span)
+            }
             Builtin::EncodeUtf8 => {
                 arg(self, cx, 0, s);
                 TypeId::BYTES
@@ -668,9 +674,9 @@ impl<'p> Checker<'p> {
         }
     }
 
-    /// Types a call of `parseJson` or `parseToml`, whose expected type
-    /// fixes the type the document is checked against, and returns its
-    /// `Result`.
+    /// Types a call of `parseJson`, `parseToml` or `fromData`, whose
+    /// expected type fixes the type the document or the data is checked
+    /// against, and returns its `Result`.
     fn parse_result(
         &mut self,
         cx: &mut Cx,
@@ -679,6 +685,10 @@ impl<'p> Checker<'p> {
         span: Span,
     ) -> TypeId {
         let name = format!("`{}`", b.name());
+        let (argument, input) = match b {
+            Builtin::FromData => ("data", "data"),
+            _ => ("text", "a document"),
+        };
         if expected.is_some_and(|e| self.types.has_error(e)) {
             return TypeId::ERROR;
         }
@@ -697,7 +707,7 @@ impl<'p> Checker<'p> {
                     format!("{name} gives a `Result<T, Str>`, and nothing says what `T` is{found}"),
                 )
                 .with_help(format!(
-                    "annotate it, for example `let issue: Result<Issue, Str> = {}(text)`",
+                    "annotate it, for example `let issue: Result<Issue, Str> = {}({argument})`",
                     b.name()
                 )),
             );
@@ -707,8 +717,9 @@ impl<'p> Checker<'p> {
             let ty = self.types.show(parsed);
             self.error(
                 cx.file,
-                Diagnostic::error("E0412", span, format!("{name} cannot give a `{ty}`"))
-                    .with_help("a parsed type holds no function, part or capability"),
+                Diagnostic::error("E0412", span, format!("{name} cannot give a `{ty}`")).with_help(
+                    format!("the type of {input} holds no function, part or capability"),
+                ),
             );
             return TypeId::ERROR;
         }
@@ -721,7 +732,9 @@ impl<'p> Checker<'p> {
                     span,
                     format!("{name} cannot give a `{ty}` that holds a type parameter"),
                 )
-                .with_help("a document is checked against a type that is known where it is parsed"),
+                .with_help(format!(
+                    "{input} is checked against a type that is known where it is read"
+                )),
             );
             return TypeId::ERROR;
         }
