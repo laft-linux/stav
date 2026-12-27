@@ -1524,7 +1524,7 @@ impl<'c> Eval<'c> {
         result.map_err(|Stopped| self.cancelled(at))
     }
 
-    /// Returns the error of a call that was cancelled or passed its
+    /// Returns the error of an evaluation that was cancelled or passed its
     /// deadline.
     pub(crate) fn cancelled(&self, at: SourceSpan) -> Stop {
         let cancelled = self
@@ -1532,9 +1532,9 @@ impl<'c> Eval<'c> {
             .as_ref()
             .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
         let what = if cancelled {
-            "the host cancelled the call"
+            "the host cancelled the evaluation"
         } else {
-            "the call passed its deadline"
+            "the evaluation passed its deadline"
         };
         self.stop(at, Diagnostic::error("E0616", at.span, what))
     }

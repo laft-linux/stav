@@ -335,8 +335,8 @@ baseline/host.stav
   typed call priced [5] | ok 12 steps 768 bytes | result=ae57716e42 steps=bfe1ef680e bytes=276816f30e both=2e789c89ad string=5e953735b7 length=76c34dfc92 depth=3451aee14f
   call priced [100000000] | E0611 100000005 steps 512 bytes | result=c820350021 steps=a3cf7a1841 bytes=8716513f22 both=93ca53ebf2 string=49cf7ec02d length=48798cd903 depth=b04e2c71c2 cancel=2bd54e6fc2
   typed call priced [100000000] | E0611 100000005 steps 512 bytes | result=c820350021 steps=a3cf7a1841 bytes=8716513f22 both=93ca53ebf2 string=49cf7ec02d length=48798cd903 depth=b04e2c71c2
-  call tripped [1] | E0616 16 steps 256 bytes | result=757a390186 steps=6eae920da2 bytes=78d8b3312a both=9bb95e9885 string=b4c09bc0c2 length=bc8f44161c depth=eebfe8c6a1 cancel=8b55342fa7
-  typed call tripped [1] | E0616 16 steps 256 bytes | result=757a390186 steps=6eae920da2 bytes=78d8b3312a both=9bb95e9885 string=b4c09bc0c2 length=bc8f44161c depth=89aa747016
+  call tripped [1] | E0616 16 steps 256 bytes | result=98af738da1 steps=6eae920da2 bytes=78d8b3312a both=9bb95e9885 string=b4c09bc0c2 length=bc8f44161c depth=eebfe8c6a1 cancel=8b55342fa7
+  typed call tripped [1] | E0616 16 steps 256 bytes | result=98af738da1 steps=6eae920da2 bytes=78d8b3312a both=9bb95e9885 string=b4c09bc0c2 length=bc8f44161c depth=89aa747016
   call tripped_by_cost [1] | E0611 18446744073709551615 steps 512 bytes | result=973d114a5b steps=09944925b7 bytes=3cd58363a4 both=a8a61a322b string=eb40114763 length=f6393384d3 depth=4a0532e842 cancel=f33e9504c0
   typed call tripped_by_cost [1] | E0611 18446744073709551615 steps 512 bytes | result=973d114a5b steps=4de9319701 bytes=3cd58363a4 both=a8a61a322b string=eb40114763 length=f6393384d3 depth=b8a48f35e7
   call mapped [3] | ok 79 steps 4688 bytes | result=79b4f34d8b steps=86b834c8e4 bytes=59a192f4ef both=b19fdc2f3d string=d2c01615d8 length=358f88abca depth=3f641205b0 cancel=530ad0e8be
