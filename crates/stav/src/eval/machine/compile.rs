@@ -367,10 +367,15 @@ impl<'c> Compiler<'_, 'c> {
         Ok(())
     }
 
-    /// Returns the locals that the unit reads and does not bind.
+    /// Returns the locals that the unit reads and does not bind. An unchecked
+    /// definition reads none, because it is never evaluated.
     fn free(&mut self, root: SyntaxNode<'c>) -> C<Vec<LocalId>> {
         let (mut read, mut bound) = (Vec::new(), Vec::new());
-        for node in root.subtree() {
+        let nodes = root.subtree();
+        let mut next = nodes.end;
+        while next > nodes.start {
+            next -= 1;
+            let node = next;
             self.count_node()?;
             match self.eval.fact(self.unit, node) {
                 Fact::Expr(fact) => match &fact.meaning {
@@ -389,6 +394,10 @@ impl<'c> Compiler<'_, 'c> {
                 Fact::Pattern(PatternFact::Binder(id)) => bound.push(*id),
                 Fact::Pattern(PatternFact::Variant { fields, .. }) => {
                     bound.extend(fields.iter().filter_map(|&(_, id)| id));
+                }
+                Fact::Unchecked(_) => {
+                    let unchecked = root.tree().node(node).ok_or(Refusal::Incomplete)?;
+                    next = unchecked.subtree().start;
                 }
                 _ => {}
             }

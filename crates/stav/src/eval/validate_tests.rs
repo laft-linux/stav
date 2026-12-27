@@ -2140,6 +2140,16 @@ fn a_write_of_an_opaque_field_makes_what_holds_it_present() {
 }
 
 #[test]
+fn a_part_may_bind_names_in_a_definition_that_reads_an_opaque_field() {
+    let types = "struct Root {\n  hidden: Int = 0\n  list: List<Int> = []\n}\n";
+    let list = "list = [for i in [0, 1] if i != self.hidden -> i + 1]";
+    let source = format!(
+        "include (let p: Part<Root> = if 0 < 1 {{ part {{ {list} }} }} else {{ part {{ }} }} in p)\n"
+    );
+    assert_accepted_beside_opaque(types, &[("Root", "hidden")], &source);
+}
+
+#[test]
 fn a_try_in_a_definition_that_reads_an_opaque_field_has_no_function_to_end() {
     let head = "struct H { x: Option<Int>, y: Int = (try (H { }).x) }\n\
                 fn accepts(n: Int, x: Int) -> Bool = true\n\

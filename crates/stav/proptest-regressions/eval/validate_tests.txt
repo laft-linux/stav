@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 36165c3a762db929738f7da665f6f05c59de0abb7515f40eae136ceda0ebccd1 # shrinks to source = "import \"ns/app\" as app\nfn tries(b: Bool, u: Option<Int>, o: Option<Int>, n: Int) -> Option<Int> =\n  let x = if b { try o } else { 0 } in x + 6 / n\nlet top = 0\nneed = default(1)\ntray { }\ninclude (let p: Part<Root> = if (0 < 0) { part {\ninclude (let p: Part<Root> = if (0 < 0) { part {\nlist = default([for i in [0, 1] if i != (if (self.secret.x < 0) { 0 } else { 0 }) -> i + 1])\n} } else { part { } } in p)\n} } else { part { } } in p)\n", extra = Extra { part: Some(("import \"ns/app\" as app\nlet top = 2\nif (7 < top) {\none = default(make(6 / self.n))\nfor top in [0] {\none = force(Item { v = (app.pick(3) ?? 5) })\n}\n} else if app.flag(3) {\nlayout = force(tall(gap = 1))\nn = match self.layout { tall(ratio, ..) => 6 / (ratio - 1), slim => 1, wide(..) => 2 }\nif (78 == app.seven) {\nlayout tall { ratio = 3 }\nlayout tall { ratio = 3 }\n}\nopt = force(app.pick(18))\n}\n", false)), refs: true }, seeds = [184163436076257436, 1630448432820541447, 1064191910408551136, 17655435407511086950, 5276726153712546911, 8285212792873456029, 9823393944071242456, 5892853942967502882]
