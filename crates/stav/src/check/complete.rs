@@ -1,6 +1,8 @@
 //! What a tool such as an editor offers to complete at a position of a
 //! checked program.
 
+use std::sync::Arc;
+
 use crate::check::decls::{
     BUILTIN_TYPE_NAMES, FileScope, GlobalKind, LetState, TypeItem, UNRESERVED_TYPE_NAMES, ValueItem,
 };
@@ -266,7 +268,7 @@ impl Checked {
             });
         match qualifier.and_then(|name| self.value_item(file, name)) {
             Some(ValueItem::Module(Some(module))) => {
-                self.types_of_scope(self.scopes.get(module.index()))
+                self.types_of_scope(self.scopes.get(module.index()).map(Arc::as_ref))
             }
             _ => Vec::new(),
         }
@@ -653,6 +655,7 @@ impl Checked {
         for scope in self
             .scopes
             .get(file.index())
+            .map(Arc::as_ref)
             .into_iter()
             .chain([&self.prelude])
         {
@@ -677,7 +680,7 @@ impl Checked {
             detail: format!("built-in function {name}"),
             doc: None,
         }));
-        found.extend(self.types_of_scope(self.scopes.get(file.index())));
+        found.extend(self.types_of_scope(self.scopes.get(file.index()).map(Arc::as_ref)));
         found.extend(self.types_of_scope(Some(&self.prelude)));
         dedup(found)
     }
@@ -713,7 +716,7 @@ impl Checked {
                 )
             });
         let mut found: Vec<Completion> = params.collect();
-        let scope = self.scopes.get(file.index());
+        let scope = self.scopes.get(file.index()).map(Arc::as_ref);
         let unshadowed = UNRESERVED_TYPE_NAMES.into_iter().filter(|name| {
             !scope.is_some_and(|s| s.types.contains_key(*name))
                 && !self.prelude.types.contains_key(*name)

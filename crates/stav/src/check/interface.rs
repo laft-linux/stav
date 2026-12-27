@@ -2,6 +2,7 @@
 //! host functions, which have no body, and opaque types.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::Checker;
 use super::decls::{TypeItem, ValueItem};
@@ -131,7 +132,7 @@ impl Checker<'_> {
                     span: Some(name.span()),
                     doc: ast::doc_comment(decl.syntax()),
                 });
-                self.scopes[index]
+                Arc::make_mut(&mut self.scopes[index])
                     .types
                     .insert(name.text().to_owned(), TypeItem::Opaque(opaque));
             }

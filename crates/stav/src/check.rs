@@ -40,6 +40,7 @@ mod unread;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
@@ -111,7 +112,7 @@ pub struct Checked {
     /// The type aliases, by alias identifier.
     pub(crate) aliases: Vec<AliasDef>,
     /// The names each file declares or imports, by file.
-    pub(crate) scopes: Vec<decls::FileScope>,
+    pub(crate) scopes: Vec<Arc<decls::FileScope>>,
     /// The names the prelude declares, which every file sees.
     pub(crate) prelude: decls::FileScope,
     pub(crate) type_refs: Vec<(FileId, usize, decls::TypeItem)>,
@@ -647,9 +648,9 @@ fn host_input(host: &Host, module: &str, source: &str) -> String {
 /// assert_eq!(error.help.as_deref(), Some("did you mean `debug`?"));
 /// ```
 pub fn check(host: &Host, root: &RootSpec) -> Result<Checked, Diagnostics> {
-    let checked = run(host, root, false);
-    match &checked.errors {
-        Some(errors) => Err(errors.clone()),
+    let mut checked = run(host, root, false);
+    match checked.errors.take() {
+        Some(errors) => Err(errors),
         None => Ok(checked),
     }
 }
@@ -759,7 +760,6 @@ fn check_loaded(
         false => checked,
     };
     let diagnostics = diagnostics(&program, found);
-    let errors = diagnostics.has_errors().then(|| diagnostics.clone());
     let warnings = Diagnostics {
         files: diagnostics.files.clone(),
         items: diagnostics
@@ -768,6 +768,7 @@ fn check_loaded(
             .cloned()
             .collect(),
     };
+    let errors = diagnostics.has_errors().then_some(diagnostics);
     let inputs = inputs(&program, root, host);
     let mut types = parts.types;
     let root_ty = parts
@@ -839,7 +840,7 @@ struct Parts {
     aliases: Vec<AliasDef>,
     type_refs: Vec<(FileId, usize, decls::TypeItem)>,
     field_refs: Vec<(FileId, usize, model::FieldRef)>,
-    scopes: Vec<decls::FileScope>,
+    scopes: Vec<Arc<decls::FileScope>>,
     prelude: decls::FileScope,
 }
 
@@ -1039,7 +1040,7 @@ struct Checker<'p> {
     proposals: Vec<(FileId, Proposal)>,
     seen: BTreeSet<(Option<FileId>, &'static str, Span, String)>,
     types: Types,
-    scopes: Vec<FileScope>,
+    scopes: Vec<Arc<FileScope>>,
     prelude: FileScope,
     globals: Vec<Global>,
     units: Vec<Unit>,
@@ -1137,9 +1138,7 @@ impl<'p> Checker<'p> {
             proposals: Vec::new(),
             seen: BTreeSet::new(),
             types: Types::new(),
-            scopes: (0..program.files.len())
-                .map(|_| FileScope::default())
-                .collect(),
+            scopes: (0..program.files.len()).map(|_| Arc::default()).collect(),
             prelude: FileScope::default(),
             globals: Vec::new(),
             units: Vec::new(),

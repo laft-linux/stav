@@ -63,6 +63,9 @@ fn doc_tokens(node: SyntaxNode<'_>) -> Vec<SyntaxToken<'_>> {
 /// Returns a warning for every doc block that attaches to no declaration,
 /// field or variant.
 fn dangling_doc_blocks(file: SourceFile<'_>) -> Vec<Diagnostic> {
+    if !file.0.tree().has_token(TokenKind::DocComment) {
+        return Vec::new();
+    }
     let mut attached = std::collections::BTreeSet::new();
     let mut attach = |node: SyntaxNode<'_>| {
         attached.extend(doc_tokens(node).iter().map(|t| t.span().start));

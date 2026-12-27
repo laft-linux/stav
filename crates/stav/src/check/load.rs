@@ -685,17 +685,10 @@ impl Loader<'_> {
                     imports.push((path, alias, import.syntax().span()));
                 }
             }
-            let mut stack = vec![f.parsed.tree.root()];
-            while let Some(node) = stack.pop() {
-                if node.kind() == NodeKind::Include
-                    && let Some(path) = include_path(node)
-                {
-                    includes.push((node.index(), path));
-                }
-                stack.extend(node.children());
+            for node in f.parsed.tree.nodes_of(NodeKind::Include) {
+                includes.extend(include_path(node).map(|path| (node.index(), path)));
             }
         }
-        includes.sort_by_key(|(index, _)| *index);
         let role = self.files[file.index()].role;
         if role == Role::Prelude && !imports.is_empty() {
             for (_, _, span) in &imports {

@@ -1,6 +1,7 @@
 //! Declarations: collecting the names of every file, resolving the types of
 //! fields, variants and signatures, and the checks on the shape of types.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -239,8 +240,8 @@ pub(crate) struct PredicateArgs<'p> {
     pub(crate) args: Vec<(Expr<'p>, TypeId)>,
 }
 
-fn token_name(token: Option<SyntaxToken<'_>>) -> Option<(String, Span)> {
-    token.map(|t| (t.text().to_owned(), t.span()))
+fn token_name(token: Option<SyntaxToken<'_>>) -> Option<(&str, Span)> {
+    token.map(|t| (t.text(), t.span()))
 }
 
 /// What [`Checker::changed`] does to a type.
@@ -303,7 +304,7 @@ impl<'p> Checker<'p> {
                 );
                 continue;
             }
-            self.scopes[file.index()]
+            Arc::make_mut(&mut self.scopes[file.index()])
                 .types
                 .insert(decl.name, TypeItem::Opaque(id));
         }
@@ -332,11 +333,11 @@ impl<'p> Checker<'p> {
         }
         for &file in &program.prelude {
             let scope = self.scopes[file.index()].clone();
-            for (name, item) in scope.values {
-                self.prelude.values.entry(name).or_insert(item);
+            for (name, item) in &scope.values {
+                self.prelude.values.entry(name.clone()).or_insert(*item);
             }
-            for (name, item) in scope.types {
-                self.prelude.types.entry(name).or_insert(item);
+            for (name, item) in &scope.types {
+                self.prelude.types.entry(name.clone()).or_insert(*item);
             }
         }
         for (i, file) in program.files.iter().enumerate() {
@@ -350,18 +351,18 @@ impl<'p> Checker<'p> {
     fn declare_file(&mut self, id: FileId) {
         let file = self.program.file(id);
         let mut scope = FileScope::default();
-        let mut spans: BTreeMap<String, Span> = BTreeMap::new();
+        let mut spans: BTreeMap<&str, Span> = BTreeMap::new();
         for link in &file.imports {
-            if let Some(&first) = spans.get(&link.alias) {
+            if let Some(&first) = spans.get(link.alias.as_str()) {
                 self.duplicate(id, &link.alias, link.alias_span, first);
                 continue;
             }
-            spans.insert(link.alias.clone(), link.alias_span);
+            spans.insert(&link.alias, link.alias_span);
             scope
                 .values
                 .insert(link.alias.clone(), ValueItem::Module(link.target));
         }
-        let mut type_spans: BTreeMap<String, Span> = BTreeMap::new();
+        let mut type_spans: BTreeMap<&str, Span> = BTreeMap::new();
         let items = file
             .parsed
             .file()
@@ -373,14 +374,14 @@ impl<'p> Checker<'p> {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
                     };
-                    if !self.type_name_ok(id, &name, span, &type_spans) {
+                    if !self.type_name_ok(id, name, span, &type_spans) {
                         continue;
                     }
-                    type_spans.insert(name.clone(), span);
+                    type_spans.insert(name, span);
                     let sid = StructId::new(self.types.structs.len());
                     let params = self.decl_type_params(id, decl.type_params());
                     self.types.structs.push(StructDef {
-                        name: name.as_str().into(),
+                        name: name.into(),
                         file: id,
                         span,
                         fields: Vec::new(),
@@ -394,21 +395,21 @@ impl<'p> Checker<'p> {
                         args: Vec::new(),
                         filled: false,
                     });
-                    scope.types.insert(name, TypeItem::Struct(sid));
+                    scope.types.insert(name.to_owned(), TypeItem::Struct(sid));
                 }
                 Item::Type(decl) => {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
                     };
-                    if !self.type_name_ok(id, &name, span, &type_spans) {
+                    if !self.type_name_ok(id, name, span, &type_spans) {
                         continue;
                     }
-                    type_spans.insert(name.clone(), span);
+                    type_spans.insert(name, span);
                     if let Some(ty) = decl.aliased() {
                         let alias = AliasId::new(self.aliases.len());
                         let params = self.decl_type_params(id, decl.type_params());
                         self.aliases.push(Alias {
-                            name: name.clone(),
+                            name: name.to_owned(),
                             file: id,
                             span,
                             ty,
@@ -416,13 +417,13 @@ impl<'p> Checker<'p> {
                             state: AliasState::Pending,
                             doc: ast::doc_comment(decl.syntax()),
                         });
-                        scope.types.insert(name, TypeItem::Alias(alias));
+                        scope.types.insert(name.to_owned(), TypeItem::Alias(alias));
                         continue;
                     }
                     let sid = SumId::new(self.types.sums.len());
                     let params = self.decl_type_params(id, decl.type_params());
                     self.types.sums.push(SumDef {
-                        name: name.as_str().into(),
+                        name: name.into(),
                         file: id,
                         span,
                         variants: Vec::new(),
@@ -435,14 +436,14 @@ impl<'p> Checker<'p> {
                         filled: false,
                         builtin: false,
                     });
-                    scope.types.insert(name, TypeItem::Sum(sid));
+                    scope.types.insert(name.to_owned(), TypeItem::Sum(sid));
                 }
                 Item::Fn(decl) if decl.is_signature() && self.is_interface_module(id) => {}
                 Item::Fn(decl) => {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
                     };
-                    self.check_marker_name(id, &name, span);
+                    self.check_marker_name(id, name, span);
                     if name == PATH_CONSTRUCTOR {
                         self.error(
                             id,
@@ -452,15 +453,15 @@ impl<'p> Checker<'p> {
                                 ),
                         );
                     }
-                    if let Some(&first) = spans.get(&name) {
-                        self.duplicate(id, &name, span, first);
+                    if let Some(&first) = spans.get(name) {
+                        self.duplicate(id, name, span, first);
                         continue;
                     }
-                    spans.insert(name.clone(), span);
+                    spans.insert(name, span);
                     let g = GlobalId::new(self.globals.len());
                     let type_params = self.decl_type_params(id, decl.type_params());
                     self.globals.push(Global {
-                        name: name.clone(),
+                        name: name.to_owned(),
                         file: id,
                         span,
                         node: decl.syntax().index(),
@@ -473,20 +474,20 @@ impl<'p> Checker<'p> {
                             unchecked: None,
                         }),
                     });
-                    scope.values.insert(name, ValueItem::Global(g));
+                    scope.values.insert(name.to_owned(), ValueItem::Global(g));
                 }
                 Item::Stmt(Stmt::Let(decl)) => {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
                     };
-                    if let Some(&first) = spans.get(&name) {
-                        self.duplicate(id, &name, span, first);
+                    if let Some(&first) = spans.get(name) {
+                        self.duplicate(id, name, span, first);
                         continue;
                     }
-                    spans.insert(name.clone(), span);
+                    spans.insert(name, span);
                     let g = GlobalId::new(self.globals.len());
                     self.globals.push(Global {
-                        name: name.clone(),
+                        name: name.to_owned(),
                         file: id,
                         span,
                         node: decl.syntax().index(),
@@ -497,12 +498,12 @@ impl<'p> Checker<'p> {
                             unchecked: None,
                         }),
                     });
-                    scope.values.insert(name, ValueItem::Global(g));
+                    scope.values.insert(name.to_owned(), ValueItem::Global(g));
                 }
                 Item::Import(_) | Item::Stmt(_) | Item::Opaque(_) => {}
             }
         }
-        self.scopes[id.index()] = scope;
+        self.scopes[id.index()] = Arc::new(scope);
     }
 
     fn type_name_ok(
@@ -510,7 +511,7 @@ impl<'p> Checker<'p> {
         file: FileId,
         name: &str,
         span: Span,
-        seen: &BTreeMap<String, Span>,
+        seen: &BTreeMap<&str, Span>,
     ) -> bool {
         if BUILTIN_TYPE_NAMES.contains(&name) {
             self.error(
@@ -849,23 +850,23 @@ impl<'p> Checker<'p> {
     }
 
     fn resolve_struct(&mut self, file: FileId, sid: StructId, decl: ast::StructDecl<'p>) {
-        let base = self.types.structs[sid.index()].clone();
-        let saved = self.push_params(&base.params);
-        let decl_args = self.decl_args(&base.params);
+        let params = self.types.structs[sid.index()].params.clone();
+        let saved = self.push_params(&params);
+        let decl_args = self.decl_args(&params);
         self.decl_stack.push((DeclKey::Struct(sid), decl_args));
         let owner = Some(Node::StructDefaults(sid));
         let mut fields: Vec<FieldDef> = Vec::new();
-        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
-        let mut keys: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
+        let mut keys: BTreeMap<Cow<'_, str>, (&str, Span)> = BTreeMap::new();
         for field in decl.fields() {
             let Some((name, span)) = token_name(field.name()) else {
                 continue;
             };
-            if let Some(&first) = seen.get(&name) {
-                self.duplicate(file, &name, span, first);
+            if let Some(&first) = seen.get(name) {
+                self.duplicate(file, name, span, first);
                 continue;
             }
-            seen.insert(name.clone(), span);
+            seen.insert(name, span);
             let hidden = field.hidden();
             let mut key = None;
             if let Some(literal) = field.key() {
@@ -887,8 +888,8 @@ impl<'p> Checker<'p> {
                 }
             }
             if !hidden {
-                let key = key.clone().unwrap_or_else(|| name.clone());
-                if let Some(&(ref first, at)) = keys.get(&key) {
+                let key = key.clone().map_or(Cow::Borrowed(name), Cow::Owned);
+                if let Some(&(first, at)) = keys.get(&key) {
                     let mut diagnostic = Diagnostic::error(
                         "E0308",
                         span,
@@ -900,17 +901,17 @@ impl<'p> Checker<'p> {
                         diagnostic.with_help("give one of the two fields another key"),
                     );
                 } else {
-                    keys.insert(key, (name.clone(), span));
+                    keys.insert(key, (name, span));
                 }
             }
-            let opaque = self.opaque_requested(sid, &name);
+            let opaque = self.opaque_requested(sid, name);
             let ty = match field.ty() {
                 Some(ty) if !opaque => self.resolve_type(file, ty, owner),
                 _ => TypeId::ERROR,
             };
             self.check_field_type(file, ty, field.ty().map_or(span, |t| t.syntax().span()));
             fields.push(FieldDef {
-                name,
+                name: name.to_owned(),
                 span,
                 ty,
                 ty_span: field.ty().map_or(span, |t| t.syntax().span()),
@@ -960,26 +961,26 @@ impl<'p> Checker<'p> {
     }
 
     fn resolve_sum(&mut self, file: FileId, sid: SumId, decl: ast::TypeDecl<'p>) {
-        let base = self.types.sums[sid.index()].clone();
-        let saved = self.push_params(&base.params);
-        let decl_args = self.decl_args(&base.params);
+        let params = self.types.sums[sid.index()].params.clone();
+        let saved = self.push_params(&params);
+        let decl_args = self.decl_args(&params);
         self.decl_stack.push((DeclKey::Sum(sid), decl_args));
         let owner = Some(Node::SumDefaults(sid));
         let mut variants: Vec<VariantDef> = Vec::new();
-        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
+        let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
         for variant in decl.variants() {
             let Some((name, span)) = token_name(variant.name()) else {
                 continue;
             };
-            if let Some(&first) = seen.get(&name) {
-                self.duplicate(file, &name, span, first);
+            if let Some(&first) = seen.get(name) {
+                self.duplicate(file, name, span, first);
                 continue;
             }
-            seen.insert(name.clone(), span);
+            seen.insert(name, span);
             if variant.params().is_some() {
-                self.check_marker_name(file, &name, span);
+                self.check_marker_name(file, name, span);
             }
-            if BUILTIN_TYPE_NAMES.contains(&name.as_str()) {
+            if BUILTIN_TYPE_NAMES.contains(&name) {
                 self.error(
                     file,
                     Diagnostic::error(
@@ -1004,7 +1005,7 @@ impl<'p> Checker<'p> {
                 params
             });
             variants.push(VariantDef {
-                name,
+                name: name.to_owned(),
                 span,
                 fields,
                 doc: ast::doc_comment(variant.syntax()),
@@ -1030,16 +1031,16 @@ impl<'p> Checker<'p> {
         inferred: Option<&[TypeId]>,
     ) -> Vec<ParamDef> {
         let mut out: Vec<ParamDef> = Vec::new();
-        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
+        let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
         for (index, param) in params.params().enumerate() {
             let Some((name, span)) = token_name(param.name()) else {
                 continue;
             };
-            if let Some(&first) = seen.get(&name) {
-                self.duplicate(file, &name, span, first);
+            if let Some(&first) = seen.get(name) {
+                self.duplicate(file, name, span, first);
                 continue;
             }
-            seen.insert(name.clone(), span);
+            seen.insert(name, span);
             let ty = match param.ty() {
                 Some(ty) => self.resolve_type(file, ty, owner),
                 None => {
@@ -1065,7 +1066,7 @@ impl<'p> Checker<'p> {
                 }
             };
             out.push(ParamDef {
-                name,
+                name: name.to_owned(),
                 span,
                 ty,
                 ty_span: param.ty().map_or(span, |t| t.syntax().span()),

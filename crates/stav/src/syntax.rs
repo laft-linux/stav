@@ -238,6 +238,19 @@ impl SyntaxTree {
         self.source.clone()
     }
 
+    /// Returns every node of `kind`, in the order of their indexes.
+    pub(crate) fn nodes_of(&self, kind: NodeKind) -> impl Iterator<Item = SyntaxNode<'_>> {
+        let kinds = self.nodes.kinds.iter().enumerate();
+        kinds
+            .filter(move |(_, found)| **found == kind)
+            .filter_map(|(index, _)| self.node(index))
+    }
+
+    /// Returns whether the source has a token of `kind`.
+    pub(crate) fn has_token(&self, kind: TokenKind) -> bool {
+        self.tokens.kinds().contains(&kind)
+    }
+
     /// Returns every token in source order, including trivia.
     pub(crate) fn tokens(&self) -> impl Iterator<Item = SyntaxToken<'_>> {
         (0..self.tokens.len()).map(|index| SyntaxToken { tree: self, index })
