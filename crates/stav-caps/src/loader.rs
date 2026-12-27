@@ -232,7 +232,10 @@ fn read<'a>(
     let mut text = None;
     let real = resolve_module_source(
         &requested,
-        |real| relative_to_root(real, base).map(|_| ()),
+        |real| match real == requested {
+            true => Ok(()),
+            false => relative_to_root(real, base).map(|_| ()),
+        },
         || {
             text = buffer(&requested);
             text.is_some()
@@ -252,7 +255,7 @@ fn read<'a>(
     if metadata.len() > max_len as u64 {
         return Err(LoadError::TooLarge);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     File::open(&real)
         .and_then(|file| {
             file.take((max_len as u64).saturating_add(1))

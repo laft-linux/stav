@@ -354,9 +354,15 @@ fn metadata_with_stored_name(
 /// Links retain their own names, including dangling links and separate hard
 /// links. Missing or unverifiable components, separators and `..` are kept.
 pub fn stored_path(path: &Path) -> PathBuf {
+    stored_path_after(path, 0)
+}
+
+/// Returns the path as [`stored_path`] does, and keeps the spelling of its
+/// first `kept` components without a lookup.
+fn stored_path_after(path: &Path, kept: usize) -> PathBuf {
     let mut result = OsString::new();
     let mut rest = path.as_os_str().as_encoded_bytes();
-    for component in path.components() {
+    for (index, component) in path.components().enumerate() {
         match component {
             Component::Prefix(prefix) => {
                 result.push(prefix.as_os_str());
@@ -375,6 +381,11 @@ pub fn stored_path(path: &Path) -> PathBuf {
                     return path.to_owned();
                 };
                 result.push(gap);
+                rest = &rest[start + name.len()..];
+                if index < kept {
+                    result.push(name);
+                    continue;
+                }
                 let mut requested = result.clone();
                 requested.push(name);
                 let requested = Path::new(&requested);
@@ -382,7 +393,6 @@ pub fn stored_path(path: &Path) -> PathBuf {
                     .symlink_metadata()
                     .and_then(|entry| stored_name(requested, &entry));
                 result.push(stored.ok().flatten().as_deref().unwrap_or(name));
-                rest = &rest[start + name.len()..];
             }
             _ => {}
         }
@@ -404,6 +414,9 @@ pub fn relative_to_directory(path: &Path, root: &Path) -> Option<PathBuf> {
         || path.iter().chain(root.iter()).any(|p| p == "..")
     {
         return None;
+    }
+    if let Some(relative) = literally_below(path, root) {
+        return Some(relative);
     }
     let path = stored_path(path);
     let root = stored_path(root);
@@ -436,6 +449,18 @@ pub fn relative_to_directory(path: &Path, root: &Path) -> Option<PathBuf> {
             return None;
         }
     }
+    Some(parts.as_path().to_owned())
+}
+
+/// Returns the stored spelling of the part of `path` below `root` when `path`
+/// begins with the very names of `root`. Their spelling is then the same on
+/// both sides, so only the entries below `root` are looked up.
+fn literally_below(path: &Path, root: &Path) -> Option<PathBuf> {
+    path.strip_prefix(root).ok()?;
+    let below = root.components().count();
+    let stored = stored_path_after(path, below);
+    let mut parts = stored.components();
+    parts.by_ref().take(below).for_each(drop);
     Some(parts.as_path().to_owned())
 }
 
@@ -651,10 +676,29 @@ fn expanded_name(path: &Path) -> Option<OsString> {
     Some(path.expand().ok()?.file_name()?.to_owned())
 }
 
+/// Whether a lookup of `name` finds an entry that is stored under this very
+/// name, which saves listing the directory. A directory that tells one case
+/// of an ASCII name from another compares such names byte by byte. A name with
+/// a `~` can also be the generated short name of another entry, and one that
+/// resembles a package document has rules of its own.
+#[cfg(unix)]
+fn selects_one_spelling(path: &Path, name: &OsStr, metadata: &fs::Metadata) -> bool {
+    let is_ordinary = !RESERVED_NAMES
+        .iter()
+        .any(|marker| case_variant(name, OsStr::new(marker)));
+    is_ordinary && !name.as_encoded_bytes().contains(&b'~') && has_distinct_case(path, metadata)
+}
+
 // None means the lookup succeeded and only ordinary hard-link names remain,
 // but the listing does not establish which one supplied the entry.
 fn stored_name(path: &Path, _metadata: &fs::Metadata) -> io::Result<Option<OsString>> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(unix)]
+    if selects_one_spelling(path, name, _metadata) {
+        return Ok(Some(name.to_owned()));
+    }
+    #[cfg(test)]
+    crate::work::count();
     #[cfg(windows)]
     let expanded = expanded_name(path);
     #[cfg(windows)]

@@ -85,3 +85,22 @@ fn named_descriptor_displays_must_identify_the_open_file_or_directory() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_below_a_root_is_found_without_listing_each_directory() {
+    let base = std::env::temp_dir().join(format!("stav-listing-{}", std::process::id()));
+    fs::create_dir_all(base.join("app/sub")).unwrap();
+    let root = base.canonicalize().unwrap().join("app");
+    let (upper, file) = (root.join("SUB"), root.join("sub/main.stav"));
+    fs::write(&file, "").unwrap();
+    let ignores_case = upper.exists();
+    let (relative, listings) = crate::work::measured(|| relative_to_directory(&file, &root));
+    let aliased = relative_to_directory(&upper.join("main.stav"), &root);
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(relative.as_deref(), Some(Path::new("sub/main.stav")));
+    assert_eq!(listings, if ignores_case { 2 } else { 0 });
+    if ignores_case {
+        assert_eq!(aliased, relative);
+    }
+}
