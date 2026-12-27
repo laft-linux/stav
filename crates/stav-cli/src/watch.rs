@@ -47,6 +47,11 @@ impl Asked {
         Self(Some(Rc::default()))
     }
 
+    /// Returns whether [`Asked::add`] keeps a path.
+    pub(crate) fn is_recording(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Adds `path`, which the run is about to look at.
     pub(crate) fn add(&self, path: &Path) {
         if let Some(paths) = &self.0 {

@@ -96,6 +96,15 @@ impl DiskLoader {
         buffer: impl FnOnce(&Path) -> Option<&'a str>,
     ) -> Result<String, LoadError> {
         let requested = root.path().join(rel.to_path());
+        #[cfg(target_os = "linux")]
+        if let Some((file, len)) = open_plain(&requested, rel) {
+            // The kernel gives the current directory without links.
+            let absolute = std::path::absolute(&requested).map_err(load_error)?;
+            return match buffer(&absolute) {
+                Some(text) => buffer_text(text, max_len),
+                None => read_file(file, len, max_len),
+            };
+        }
         let resolved = requested.canonicalize();
         // No part of a path that resolves to itself is a link, so the root in
         // front of it is resolved too.
@@ -276,15 +285,63 @@ fn read<'a>(
     if let Some(text) = text {
         return buffer_text(text, max_len);
     }
-    if metadata.len() > max_len as u64 {
+    read_file(
+        File::open(&real).map_err(load_error)?,
+        metadata.len(),
+        max_len,
+    )
+}
+
+/// Opens the regular file `requested`, which is `rel` below its import root,
+/// and returns it with its size.
+///
+/// Returns `None` for a path that needs a closer look, and for a file that
+/// cannot be opened: a path through a link or a parent directory, a name that
+/// may stand for a package document, and one that may name version control
+/// data. Every other path names the file itself, so the import root holds it.
+#[cfg(target_os = "linux")]
+fn open_plain(requested: &Path, rel: &RelPath) -> Option<(File, u64)> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+    use std::path::Component;
+
+    let is_plain = |name: &str| {
+        name.is_ascii()
+            && !name.contains('~')
+            && ![".git", ".jj"]
+                .iter()
+                .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            && !stav::packages::RESERVED_NAMES
+                .iter()
+                .any(|reserved| name.eq_ignore_ascii_case(reserved))
+    };
+    if !rel.as_str().split('/').all(is_plain)
+        || requested
+            .components()
+            .any(|part| part == Component::ParentDir)
+        || !requested.symlink_metadata().ok()?.is_file()
+    {
+        return None;
+    }
+    let file = openat2(
+        CWD,
+        requested,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    );
+    let file = File::from(file.ok()?);
+    let metadata = file.metadata().ok()?;
+    metadata.is_file().then_some((file, metadata.len()))
+}
+
+/// Reads the source text of a `file` of `len` bytes.
+fn read_file(file: File, len: u64, max_len: usize) -> Result<String, LoadError> {
+    if len > max_len as u64 {
         return Err(LoadError::TooLarge);
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
-    File::open(&real)
-        .and_then(|file| {
-            file.take((max_len as u64).saturating_add(1))
-                .read_to_end(&mut bytes)
-        })
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    file.take((max_len as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(load_error)?;
     if bytes.len() > max_len {
         return Err(LoadError::TooLarge);

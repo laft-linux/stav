@@ -59,6 +59,39 @@ fn reads_a_file_inside_the_root() {
 }
 
 #[test]
+fn an_open_buffer_is_looked_up_by_the_real_path_of_its_file() {
+    let tree = Tree::new("buffer-path");
+    tree.write("root/lib.stav", "on disk");
+    let real = tree.base.canonicalize().unwrap().join("root/lib.stav");
+    let rel = RelPath::new("lib.stav").unwrap();
+    for root in [
+        tree.root(),
+        ImportRoot::new(real.parent().unwrap()),
+        ImportRoot::new(tree.base.join("root/.")),
+    ] {
+        let text = DiskLoader::read_with_buffer(&root, &rel, |path| {
+            assert_eq!(path, real);
+            Some("in the editor")
+        });
+        assert_eq!(text.unwrap(), "in the editor");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_no_source_and_does_not_block_the_reader() {
+    let tree = Tree::new("fifo");
+    let path = tree.base.join("root/pipe.stav");
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    let loader = DiskLoader::default();
+    assert_eq!(
+        read(&loader, &tree.root(), "pipe.stav"),
+        Err(LoadError::NotAFile)
+    );
+}
+
+#[test]
 fn a_file_is_read_up_to_the_limit_of_the_host() {
     let tree = Tree::new("limit");
     let large = format!("let n = 1\n#{}\n", "x".repeat(MAX_SOURCE_LEN));

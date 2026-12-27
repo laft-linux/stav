@@ -119,8 +119,10 @@ pub(crate) fn evaluable(
         Entry::read(&args.entry, max_len)?
     };
     entry.asked = asked.clone();
-    for path in interface::searched(&entry.path) {
-        asked.add(&path);
+    if asked.is_recording() {
+        for path in interface::searched(&entry.path) {
+            asked.add(&path);
+        }
     }
     Ok(match named(&entry, emitter)? {
         None => Ok(entry),

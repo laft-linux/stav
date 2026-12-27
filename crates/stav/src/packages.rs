@@ -16,7 +16,9 @@ use crate::manifest::{self, Dep};
 use crate::{LoadError, MAX_SOURCE_LEN, RelPath, tree_hash};
 
 const MANIFEST_NAMES: &[&str] = &[manifest::FILE_NAME, "stav.pkg"];
-const RESERVED_NAMES: &[&str] = &[
+/// The file names of a package manifest and of a lock, the current and the old
+/// ones. A file of such a name is no program source.
+pub const RESERVED_NAMES: &[&str] = &[
     manifest::FILE_NAME,
     "stav.pkg",
     lock::FILE_NAME,
