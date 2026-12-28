@@ -219,6 +219,11 @@ impl SyntaxTree {
         (0..self.tokens.len()).map(|index| SyntaxToken { tree: self, index })
     }
 
+    /// Returns the token at `index`, if there is one.
+    pub(crate) fn token(&self, index: usize) -> Option<SyntaxToken<'_>> {
+        (index < self.tokens.len()).then_some(SyntaxToken { tree: self, index })
+    }
+
     /// Returns the edition of the source: the edition of its directive, or
     /// the first edition when it has none. Returns `None` when the directive
     /// cannot be read, and the source was then parsed under the first
@@ -346,6 +351,22 @@ impl<'a> SyntaxNode<'a> {
         };
         std::iter::successors(child(self.data().first_child), move |node| {
             child(node.data().next)
+        })
+    }
+
+    /// Returns each child node with the kinds of the direct tokens before it,
+    /// and the index of the first of these tokens.
+    pub(crate) fn children_after_tokens(
+        self,
+    ) -> impl Iterator<Item = (usize, &'a [TokenKind], SyntaxNode<'a>)> {
+        let kinds = self.tree.tokens.kinds();
+        let mut token = self.data().start;
+        self.children().map(move |child| {
+            let from = token as usize;
+            let node = child.data();
+            token = node.end;
+            let before = kinds.get(from..node.start as usize);
+            (from, before.unwrap_or_default(), child)
         })
     }
 

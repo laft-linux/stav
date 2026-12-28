@@ -364,16 +364,19 @@ fn child_after<'a, N: AstNode<'a>>(
     before: &[TokenKind],
 ) -> Option<N> {
     let mut seen = false;
-    for element in node.children_with_tokens() {
-        match element {
-            SyntaxElement::Token(token) if !seen => seen = token.kind() == after,
-            SyntaxElement::Token(token) if before.contains(&token.kind()) => return None,
-            SyntaxElement::Node(node) if seen => {
-                if let Some(found) = N::cast(node) {
-                    return Some(found);
-                }
-            }
-            _ => {}
+    for (_, mut kinds, child) in node.children_after_tokens() {
+        if !seen {
+            let Some(found) = kinds.iter().position(|&kind| kind == after) else {
+                continue;
+            };
+            seen = true;
+            kinds = &kinds[found + 1..];
+        }
+        if kinds.iter().any(|kind| before.contains(kind)) {
+            return None;
+        }
+        if let Some(found) = N::cast(child) {
+            return Some(found);
         }
     }
     None
@@ -1647,21 +1650,18 @@ impl<'a> BinaryExpr<'a> {
     pub(crate) fn parts(self) -> Option<(BinaryOp, SyntaxToken<'a>, Expr<'a>, Expr<'a>)> {
         let mut operator = None;
         let mut lhs = None;
-        for element in self.0.children_with_tokens() {
-            match element {
-                SyntaxElement::Token(token) => {
-                    operator =
-                        operator.or_else(|| Some((BinaryOp::from_token(token.kind())?, token)));
-                }
-                SyntaxElement::Node(node) => {
-                    let Some(operand) = Expr::cast(node) else {
-                        continue;
-                    };
-                    let first = *lhs.get_or_insert(operand);
-                    if let Some((op, token)) = operator {
-                        return Some((op, token, first, operand));
-                    }
-                }
+        for (from, kinds, child) in self.0.children_after_tokens() {
+            if operator.is_none() {
+                let mut kinds = kinds.iter().enumerate();
+                operator =
+                    kinds.find_map(|(i, &kind)| Some((BinaryOp::from_token(kind)?, from + i)));
+            }
+            let Some(operand) = Expr::cast(child) else {
+                continue;
+            };
+            let first = *lhs.get_or_insert(operand);
+            if let Some((op, index)) = operator {
+                return Some((op, self.0.tree().token(index)?, first, operand));
             }
         }
         None

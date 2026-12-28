@@ -408,6 +408,8 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 
 `CallOptions` sets the limits of a call, a deadline, and a cancellation token that the host trips from another thread. A deadline and a token stop a call with `E0616`. `call_recorded` returns the record of what a call depended on outside its inputs and arguments: the non-deterministic host calls it made, the reads its host functions reported, and the records of the frozen values it read. An empty record means that the result can be cached under the inputs and the arguments.
 
+An evaluation also keeps where every attribute came from, which `Evaluated::spans`, `Evaluated::contributions` and `Evaluated::priority` read. A host that only reads the value sets `without_origins` in the options, and the evaluation then takes less time and memory.
+
 ## Source from somebody else
 
 A plugin or a file from the network may be written to cost as much as it can. Stav has no recursion that runs forever, no ambient access and no panics, but each step takes time and memory. These bound it:

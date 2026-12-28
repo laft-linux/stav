@@ -701,6 +701,32 @@ fn spans_and_symbols_point_at_the_source() {
 }
 
 #[test]
+fn a_value_evaluated_without_origins_is_the_same_and_names_no_place() {
+    let source = "struct Root { port: Int = 80, names: List<Option<Str>> = [] }\n\
+                  port = default(8080)\nnames = [\"a\", none]\n";
+    let host = stav::Host::new(stav::MemoryLoader::new().with_file("app/main.stav", source));
+    let roots = vec![stav::ImportRoot::new("app")];
+    let root = stav::RootSpec::new("Root", vec!["app/main.stav".into()], roots);
+    let checked = stav::check(&host, &root).expect("the program checks");
+    let whole = checked.eval(&stav::Limits::default());
+    let whole = whole.expect("the program evaluates");
+    let mut options = stav::CallOptions::default();
+    options.without_origins = true;
+    let bare = checked.eval(options).expect("the program evaluates");
+    assert_eq!(bare.value(), whole.value());
+    let port = stav::AttrPath::new(["port"]);
+    assert_eq!(whole.contributions(&port).len(), 2);
+    assert!(bare.spans(&port).is_empty());
+    assert!(bare.contributions(&port).is_empty());
+    assert_eq!(bare.priority(&port), None);
+    let error = bare
+        .render(stav::Format::Toml)
+        .expect_err("TOML has no `none`");
+    let placed: Vec<bool> = error.iter().map(|item| item.file.is_some()).collect();
+    assert_eq!(placed, [false]);
+}
+
+#[test]
 fn contributions_carry_their_priority_and_include_chain() {
     let text = "#! entries a.stav b.stav\n#- file a.stav\n\
                 struct Root { port: Int = 80, host: Str = \"h\" }\n\

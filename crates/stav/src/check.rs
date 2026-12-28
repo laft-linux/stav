@@ -40,7 +40,7 @@ mod totality;
 pub(crate) mod types;
 mod unread;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1048,41 +1048,73 @@ struct Frame {
     path: Vec<String>,
 }
 
+/// How many bindings a scope compares one by one. An index of so few takes
+/// longer to maintain than the comparisons take.
+const SCANNED: usize = 32;
+
 /// The lexical bindings in scope, innermost last.
 #[derive(Debug, Clone, Default)]
 struct Scope {
-    bindings: BTreeMap<String, Vec<Binding>>,
-    order: Vec<String>,
+    bindings: Vec<(String, Binding)>,
+    /// The places of the bindings of each name, once there are more than
+    /// [`SCANNED`].
+    index: HashMap<String, Vec<usize>>,
 }
 
 impl Scope {
     /// Returns a mark that [`Scope::truncate`] returns to.
     fn len(&self) -> usize {
-        self.order.len()
+        self.bindings.len()
     }
 
-    fn push(&mut self, (name, binding): (String, Binding)) {
-        self.bindings.entry(name.clone()).or_default().push(binding);
-        self.order.push(name);
+    fn push(&mut self, binding: (String, Binding)) {
+        self.bindings.push(binding);
+        if self.bindings.len() <= SCANNED {
+            return;
+        }
+        let known = match self.index.is_empty() {
+            true => 0,
+            false => self.bindings.len() - 1,
+        };
+        for (place, (name, _)) in self.bindings.iter().enumerate().skip(known) {
+            self.index.entry(name.clone()).or_default().push(place);
+        }
     }
 
     /// Removes the bindings pushed since `mark`.
     fn truncate(&mut self, mark: usize) {
-        while self.order.len() > mark {
-            let Some(name) = self.order.pop() else { break };
-            if let Some(stack) = self.bindings.get_mut(&name) {
-                stack.pop();
-                if stack.is_empty() {
-                    self.bindings.remove(&name);
+        if mark <= SCANNED {
+            self.index.clear();
+            self.bindings.truncate(mark);
+            return;
+        }
+        for (name, _) in self.bindings.drain(mark..).rev() {
+            if let Some(places) = self.index.get_mut(&name) {
+                places.pop();
+                if places.is_empty() {
+                    self.index.remove(&name);
                 }
             }
         }
     }
 
+    /// Returns the bindings of `name`, innermost first.
+    fn all(&self, name: &str) -> impl Iterator<Item = Binding> {
+        let scanned = match self.index.is_empty() {
+            true => &self.bindings[..],
+            false => &[],
+        };
+        let scanned = scanned.iter().rev();
+        let scanned = scanned.filter(move |(found, _)| found == name);
+        let places = self.index.get(name).into_iter().flatten().rev();
+        let found = places.filter_map(|&place| self.bindings.get(place));
+        found.chain(scanned).map(|(_, binding)| *binding)
+    }
+
     /// Returns the innermost visible binding of `name`.
     fn lookup(&self, name: &str) -> Option<LocalId> {
-        self.bindings.get(name)?.iter().rev().find_map(|b| match b {
-            Binding::Local(id) => Some(*id),
+        self.all(name).find_map(|binding| match binding {
+            Binding::Local(id) => Some(id),
             Binding::Pending => None,
         })
     }
@@ -1090,13 +1122,14 @@ impl Scope {
     /// Returns whether `name` is a binding of an enclosing `let ... in`
     /// expression that is not visible yet.
     fn is_pending(&self, name: &str) -> bool {
-        self.bindings
-            .get(name)
-            .is_some_and(|stack| stack.iter().any(|b| matches!(b, Binding::Pending)))
+        self.all(name)
+            .any(|binding| matches!(binding, Binding::Pending))
     }
 
+    /// Returns the names in scope, each once and in order.
     fn names(&self) -> impl Iterator<Item = &str> {
-        self.bindings.keys().map(String::as_str)
+        let names = self.bindings.iter().map(|(name, _)| name.as_str());
+        names.collect::<BTreeSet<&str>>().into_iter()
     }
 }
 

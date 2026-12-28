@@ -3943,6 +3943,9 @@ impl<'c> Eval<'c> {
     /// Returns where each attribute of the final value came from, for the
     /// attributes `roots` and everything inside them, none holding another.
     pub(crate) fn walk_spans(&self, roots: &[NodeId]) -> SpanTree {
+        if self.without_origins {
+            return SpanTree::default();
+        }
         let mut builder = SpanBuilder::default();
         builder.tree.nodes.reserve(self.tables.merge.nodes.len());
         builder

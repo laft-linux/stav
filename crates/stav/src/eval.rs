@@ -1336,6 +1336,8 @@ pub(crate) struct Eval<'c> {
     /// The depth limit in force, clamped where a stack cannot grow.
     depth: u32,
     require_determinism: bool,
+    /// Whether the result leaves out where the attributes came from.
+    without_origins: bool,
     steps: u64,
     bytes: u64,
     /// The part of `steps` and `bytes` that was charged for results that the
@@ -1413,6 +1415,7 @@ impl<'c> Eval<'c> {
             limits,
             deadline,
             cancel,
+            without_origins,
         } = opts;
         let (root, root_ty) = match rooted {
             Some((root, root_ty)) => (Some(root), Some(root_ty)),
@@ -1428,6 +1431,7 @@ impl<'c> Eval<'c> {
             deadline,
             cancel: cancel.map(CancelToken::flag),
             require_determinism: false,
+            without_origins,
             steps: 0,
             bytes: 0,
             kept: Spent::default(),

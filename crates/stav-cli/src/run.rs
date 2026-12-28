@@ -445,12 +445,15 @@ pub(crate) fn eval_once(
     emitter.diagnostics(checked.warnings())?;
     let mut limits = Limits::default();
     limits.steps = args.fuel;
-    let rendered = checked.eval(&limits).and_then(|evaluated| {
+    let mut opts = CallOptions::from(&limits);
+    opts.without_origins = true;
+    let rendered = checked.eval(opts).and_then(|evaluated| {
         let text = render(&evaluated, args);
         if last {
             std::mem::forget(evaluated);
         }
-        text
+        // Only this error names the place that an attribute came from.
+        text.or_else(|_| render(&checked.eval(&limits)?, args))
     });
     if last {
         std::mem::forget(checked);

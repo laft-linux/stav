@@ -68,6 +68,16 @@ pub struct CallOptions<'a> {
     /// `E0616`. A host function that blocks polls it through
     /// [`CallCx`](crate::CallCx).
     pub cancel: Option<&'a CancelToken>,
+    /// Whether an evaluation leaves out where its attributes came from, for a
+    /// host that only reads the value. [`Evaluated::spans`],
+    /// [`Evaluated::contributions`] and [`Evaluated::priority`] then find
+    /// nothing, and an error about the value, such as one of rendering it,
+    /// names no place.
+    ///
+    /// [`Evaluated::spans`]: crate::Evaluated::spans
+    /// [`Evaluated::contributions`]: crate::Evaluated::contributions
+    /// [`Evaluated::priority`]: crate::Evaluated::priority
+    pub without_origins: bool,
 }
 
 impl From<&Limits> for CallOptions<'_> {
@@ -77,6 +87,7 @@ impl From<&Limits> for CallOptions<'_> {
             limits: *limits,
             deadline: None,
             cancel: None,
+            without_origins: false,
         }
     }
 }

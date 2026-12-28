@@ -98,9 +98,15 @@ pub(crate) fn directive(text: &str, comment: Span) -> Option<&str> {
 /// The bytes that the lexer reads between two looks whether to stop.
 const PIECE: usize = 4096;
 
-/// The bytes that a token of ordinary source has at least, on average, which
-/// decides how many tokens a list has room for at first.
-const BYTES_PER_TOKEN: usize = 4;
+/// Returns how many tokens a list has room for at first. Memory that is never
+/// written costs nothing, while a list that grows is copied, so there is room for
+/// dense source, unless it is large.
+fn expected_tokens(source: &str) -> usize {
+    match source.len() {
+        len @ ..=1_048_576 => len * 3 / 4 + 1,
+        len => len / 4,
+    }
+}
 
 /// Splits `source` into tokens.
 ///
@@ -204,7 +210,7 @@ fn finished<'a>(source: &'a str, edition: Edition, watch: &'a Watch<'a>) -> Lexe
         edition,
         bytes: source.as_bytes(),
         pos: 0,
-        tokens: Tokens::with_capacity(source.len() / BYTES_PER_TOKEN),
+        tokens: Tokens::with_capacity(expected_tokens(source)),
         diagnostics: Vec::new(),
         modes: Vec::new(),
         single_line_from: None,
