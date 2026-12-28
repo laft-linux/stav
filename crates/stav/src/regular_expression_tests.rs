@@ -2,7 +2,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
 
-use super::{Invalid, Measure, Parsed, Pattern, Scratch, Stopped};
+use super::{Automaton, Invalid, Measure, Parsed, Pattern, Scratch, Stopped};
 
 fn measured(text: &str) -> (u64, u64) {
     let Measure { size, width, .. } = Parsed::new(text).expect("the syntax is right").measure;
@@ -172,10 +172,15 @@ proptest! {
         let pattern = Pattern::new(&pattern).expect("the generated pattern is valid");
         let mut scratch = Scratch::default();
         for text in &texts {
+            let automaton = Automaton::default();
+            automaton.build(&pattern.nfa);
+            let found = automaton.is_match(&pattern.nfa, text.as_bytes(), &mut scratch.steps, &mut || false);
+            let alone = scratch.is_match(&pattern, text);
+            prop_assert!(matches!(found, Ok(answer) if answer.is_none_or(|answer| answer == alone)));
             let expected: Option<Vec<&str>> = reference
                 .captures(text)
                 .map(|all| all.iter().skip(1).map(|one| one.map_or("", |one| one.as_str())).collect());
-            prop_assert_eq!(scratch.is_match(&pattern, text), expected.is_some());
+            prop_assert_eq!(alone, expected.is_some());
             let found = pattern.captures(text, &mut scratch, &mut || false);
             prop_assert_eq!(found, Ok(expected), "{:?} on {:?}", pattern.text(), text);
         }
@@ -194,6 +199,23 @@ fn a_match_ends_when_it_is_stopped() {
     });
     assert_eq!((answer, questions), (Err(Stopped), 4));
     assert!(scratch.is_match(&pattern, "aab"));
+}
+
+#[test]
+fn a_pattern_answers_the_same_after_it_read_much_text() {
+    let mut scratch = Scratch::default();
+    for (pattern, yes, no) in [
+        ("[a-z-]+[0-9]*5", "alpha-beta-15", "alpha-beta-16"),
+        (r"(?:\w+\b ?)+", "one två three", "one, two"),
+        ("(?:a|aa){1,400}b", "aaaaaaab", "aaaaaaaba"),
+        ("", "", "a"),
+    ] {
+        let pattern = Pattern::new(pattern).expect("a pattern");
+        for _ in 0..1_000 {
+            assert!(scratch.is_match(&pattern, yes), "{}", pattern.text());
+            assert!(!scratch.is_match(&pattern, no), "{}", pattern.text());
+        }
+    }
 }
 
 #[test]

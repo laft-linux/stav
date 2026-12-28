@@ -10,11 +10,12 @@ use std::ops::Range;
 use regex_automata::nfa::thompson::{NFA, State};
 use regex_automata::util::primitives::StateID;
 
+use super::automaton::Steps;
 use crate::watch::Stopped;
 
 /// The states that are visited before the next question whether to stop. It
 /// comes after everything that the last state led to.
-const VISITS: usize = 4096;
+pub(super) const VISITS: usize = 4096;
 
 /// The position of a group that took no part.
 const NOWHERE: usize = usize::MAX;
@@ -35,6 +36,8 @@ pub(crate) struct Scratch {
     /// The positions of the groups on the way that is being followed.
     slots: Vec<usize>,
     visits: usize,
+    /// The steps of the patterns that have an automaton.
+    pub(super) steps: Steps,
 }
 
 /// The live states at a position in order of priority, with the positions of

@@ -16,9 +16,11 @@ use regex_syntax::ast::{
 };
 use regex_syntax::hir::{Hir, Look, translate::Translator};
 
+use self::automaton::Automaton;
 pub(crate) use self::matcher::Scratch;
 use crate::watch::Stopped;
 
+mod automaton;
 mod matcher;
 
 /// The most bytes the text of a pattern may have.
@@ -142,6 +144,7 @@ impl<'t> Parsed<'t> {
             width: self.measure.width,
             groups: self.measure.groups,
             nfa,
+            automaton: Automaton::default(),
         })
     }
 }
@@ -168,6 +171,7 @@ pub(crate) struct Pattern {
     width: u64,
     groups: u64,
     nfa: NFA,
+    automaton: Automaton,
 }
 
 impl Pattern {
@@ -227,7 +231,11 @@ impl Pattern {
         scratch: &mut Scratch,
         stop: &mut dyn FnMut() -> bool,
     ) -> Result<bool, Stopped> {
-        let found = matcher::run(&self.nfa, text.as_bytes(), 0, scratch, stop)?;
+        let (text, steps) = (text.as_bytes(), &mut scratch.steps);
+        if let Some(answer) = self.automaton.is_match(&self.nfa, text, steps, stop)? {
+            return Ok(answer);
+        }
+        let found = matcher::run(&self.nfa, text, 0, scratch, stop)?;
         Ok(found.is_some())
     }
 
