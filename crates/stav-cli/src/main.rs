@@ -56,6 +56,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(defer = true)]
 enum Command {
     /// Writes a first program as `app.stav` and prints the command that
     /// evaluates it.

@@ -147,6 +147,10 @@ impl Loader for DiskLoader {
         rel: &RelPath,
         max_len: usize,
     ) -> Result<String, LoadError> {
+        #[cfg(target_os = "linux")]
+        if let Some((file, len)) = open_plain(&root.path().join(rel.to_path()), rel) {
+            return read_file(file, len, max_len);
+        }
         Self::read_with_buffer_within(root, rel, max_len, |_| None)
     }
 

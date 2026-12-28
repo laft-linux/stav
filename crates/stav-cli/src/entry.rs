@@ -149,7 +149,11 @@ impl Loader for EntryLoader {
     ) -> Result<String, LoadError> {
         let path = root.path().join(rel.to_path());
         self.entry.asked.add(&path);
-        if normalize(&path) != self.path {
+        // The last name of a relative path is no `.` or `..`, so another name
+        // is another file.
+        let name = rel.as_str().rsplit('/').next();
+        let named = self.path.file_name().and_then(|own| own.to_str());
+        if named.is_some() && named != name || normalize(&path) != self.path {
             return self.disk.read_within(root, rel, max_len);
         }
         if self.entry.stdin {
