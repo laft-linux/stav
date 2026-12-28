@@ -1,4 +1,68 @@
 
+## [0.7.0](https://github.com/laft-linux/stav/compare/v0.6.0...v0.7.0) - 2026-12-28
+
+### ⛰️  Features
+
+- Stop a check at a deadline or by a token - ([bf54f70](https://github.com/laft-linux/stav/commit/bf54f70a433d61c1cb5243cdc05f44ae2cd29200))
+- [**breaking**] Stop an evaluation at a deadline or by a token - ([9a2ca31](https://github.com/laft-linux/stav/commit/9a2ca3137cdbed5405856e03468ef72079e6c119))
+
+  `Checked::{eval, eval_with, eval_selected, validate,
+  prepare}` take `CallOptions` or a reference to `Limits`. A call that
+  passes `&limits` stays as it is. One that passes `&Default::default()`
+  has to name the type, and a path to a method, such as `Checked::eval`,
+  needs a closure where a function is expected.
+
+- End a match of a regular expression at the deadline - ([e23564a](https://github.com/laft-linux/stav/commit/e23564af38ae309d772a2a5cf7556ee500d91fb6))
+- [**breaking**] Charge regular expressions by their size and width - ([277e62a](https://github.com/laft-linux/stav/commit/277e62adf40354847125b50d14f786de45b2dbf4))
+
+  A pattern costs more steps and bytes than its text, so
+  a program can cross a limit it stayed under before. A pattern over
+  128 KiB of text or a written size of 500000 is refused.
+
+- Read data as a type with `fromData` - ([3d6ceac](https://github.com/laft-linux/stav/commit/3d6ceaca8130511e8fa96e15ac6650db0e28c10a))
+
+### 🐛 Bug Fixes
+
+- Name the evaluation when it is stopped, not a call - ([c18eec9](https://github.com/laft-linux/stav/commit/c18eec96af3285893a07528267f5a394ba00c6df))
+- Validate a part whose definition reads an opaque field - ([16f428c](https://github.com/laft-linux/stav/commit/16f428c85c7cab3aa94469aab7f67e0e00576b8b))
+
+### ⚡ Performance
+
+- *(cli)* Lex a file once, and free nothing before the end - ([4bbfe8a](https://github.com/laft-linux/stav/commit/4bbfe8a15f71ea14b16262e4958555fb5db2a92e))
+- *(cli)* Copy the text of a file less often - ([1562b40](https://github.com/laft-linux/stav/commit/1562b40a9b6aa5e86c2420a778167a40e7944bbc))
+- Check the arguments of a call only when one does not convert - ([815108c](https://github.com/laft-linux/stav/commit/815108c9939e1a56f584b7ac5c276553cedeb218))
+- Keep the code of small functions in less memory - ([02d0644](https://github.com/laft-linux/stav/commit/02d0644c12110dbab947cb8b089496dc75690059))
+- Declare the names of a file in one table - ([d153d0d](https://github.com/laft-linux/stav/commit/d153d0d448bf3023d838ec3c6772403ed060090a))
+- Reuse the list of arguments between calls - ([e918ae3](https://github.com/laft-linux/stav/commit/e918ae35974f910e1ed1925823fb6ef3414703ee))
+- Leave out the origins when only the value is read - ([6ccbf00](https://github.com/laft-linux/stav/commit/6ccbf00333bb94b7d35a8e58873ce5a662834633))
+- Set up less for each call of a function - ([f9633c0](https://github.com/laft-linux/stav/commit/f9633c038ca9bff646edf30ee9df3201042f3b89))
+- [**breaking**] Read and check a file with less memory - ([23abecc](https://github.com/laft-linux/stav/commit/23abecc819e972962f83b8f09dd29d8e57116837))
+
+  `MAX_SOURCE_LIMIT` is 1 GiB, 4 GiB before, so that every
+  index into the syntax tree of a file fits 32 bits.
+
+- Match patterns that read much text with an automaton - ([6fe7711](https://github.com/laft-linux/stav/commit/6fe7711d5b3412d62ffc64e69fe60bc033710b12))
+- Keep literals whole in the merge - ([26edbed](https://github.com/laft-linux/stav/commit/26edbed39b99bea979cd2b678717497d348abc44))
+- Open an imported file in one step - ([2743d26](https://github.com/laft-linux/stav/commit/2743d2624b730e6dfbba8113427a621b661012e2))
+- Give the large lists their size at once - ([1fef8f2](https://github.com/laft-linux/stav/commit/1fef8f23552d71dc13d4e0425c4beddf65c1b4b5))
+- Skip the passes of a merge that have nothing to do - ([fdde323](https://github.com/laft-linux/stav/commit/fdde32360a57b947d4aa7b115a8b16807d0e4ebe))
+- [**breaking**] Resolve an imported file and its root in one step - ([ab6cabf](https://github.com/laft-linux/stav/commit/ab6cabfe85b32d929ab73c02c59ed98a8a5eab29))
+
+  `packages::resolve_module_source` takes the resolved
+  path, so that its caller can use it too.
+
+- Copy no names to check the argument of a call - ([b9d5a53](https://github.com/laft-linux/stav/commit/b9d5a53865927a86992fbe633ba931eefefdbcbb))
+- Allocate less for an attribute and for a call - ([bc1fb33](https://github.com/laft-linux/stav/commit/bc1fb331d9c477a7dcc19533a4a7232ab6dfbb6a))
+- Do no work for the whole program in a call - ([11473a1](https://github.com/laft-linux/stav/commit/11473a1745b3709d7cf43ce5818f3631b4b25f0b))
+- Look up a source file without listing directories - ([131d8ba](https://github.com/laft-linux/stav/commit/131d8babc35557375d570ae4878f82ca6310b05d))
+- Copy fewer names and diagnostics in a check - ([b045afc](https://github.com/laft-linux/stav/commit/b045afc275910677f849a58cca74549c298cce7e))
+- Hold the facts of a program in less memory - ([b0eb967](https://github.com/laft-linux/stav/commit/b0eb9677252b2c6e58d79601763a2fc9e7c2d03b))
+- Do less for each file and each start of the command - ([54d52c9](https://github.com/laft-linux/stav/commit/54d52c94ec74abafff48018b6fdbdca66ff454f3))
+
+### 🧪 Testing
+
+- Keep a chain of links away from the limit of the system - ([8dc5061](https://github.com/laft-linux/stav/commit/8dc5061b631e33a426b6eb335eee0eaec97e2bd4))
+
 ## [0.6.0](https://github.com/laft-linux/stav/compare/v0.5.0...v0.6.0) - 2026-12-24
 
 ### ⛰️  Features
