@@ -446,10 +446,12 @@ mod sealed {
         #[inline]
         pub(super) fn accept(&mut self, value: HostValue) -> Result<(), CallError> {
             // A number needs neither storage nor a look at what it holds.
-            if let HostValue::Data(Value::Int(number)) = value {
+            if let &HostValue::Data(Value::Int(number)) = &value {
                 let ty = self.function.params[self.values.len()];
                 if matches!(self.eval.c.types.get(ty), Type::Int) {
                     self.values.push(Val::Int(number));
+                    // Dropping the value would look for storage in it.
+                    std::mem::forget(value);
                     return Ok(());
                 }
             }
@@ -1038,12 +1040,6 @@ pub struct FunctionDyn<'p> {
     params: Vec<(String, TypeId)>,
 }
 
-/// A checked argument of a dynamic call, before it is converted.
-enum Given<'a> {
-    Value(&'a Value),
-    Capability(&'a Capability<dyn std::any::Any + Send + Sync>),
-}
-
 /// One argument of a dynamic call: a value, or a capability.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -1137,50 +1133,29 @@ impl FunctionDyn<'_> {
             });
         }
         let mut eval = Eval::of_call(self.program, *opts);
-        let given = self
-            .validate_arguments(&eval, &args, at)
-            .map_err(|diagnostics| CallError {
-                diagnostics,
-                record: eval.take_record(),
-            })?;
-        let mut values = std::mem::take(&mut eval.tables.args);
-        for ((_, ty), given) in self.params.iter().zip(given) {
-            let value = match given {
-                Given::Capability(capability) => Val::Capability(capability.clone()),
-                Given::Value(value) => match eval.host_argument(*ty, value, at) {
-                    Ok(value) => value,
-                    Err(Failure::Mismatch(reason)) => {
-                        return Err(CallError {
-                            diagnostics: self.argument_error(&files(), &reason, at),
-                            record: eval.take_record(),
-                        });
-                    }
-                    Err(Failure::Stopped(stop)) => {
-                        let items = match stop {
-                            Stop::Stop(stop) => vec![*stop],
-                            Stop::Return(_) => Vec::new(),
-                        };
-                        return Err(CallError {
-                            diagnostics: Diagnostics {
-                                files: files(),
-                                items,
-                            },
-                            record: eval.take_record(),
-                        });
-                    }
-                },
-            };
-            if let Err(Stop::Stop(stop)) = eval.refine(*ty, &value, at) {
-                return Err(CallError {
-                    diagnostics: Diagnostics {
-                        files: files(),
-                        items: vec![*stop],
-                    },
+        // The check of a whole argument finds the best error, and bounds the
+        // cost of bytes. All other arguments that convert pass it too.
+        let first = self
+            .params
+            .iter()
+            .any(|(_, ty)| eval.may_hold_bytes(*ty, false));
+        let validated = |eval: &mut Eval<'_>| {
+            self.validate_arguments(eval, &args, at)
+                .map_err(|diagnostics| CallError {
+                    diagnostics,
                     record: eval.take_record(),
-                });
-            }
-            values.push(value);
+                })
+        };
+        if first {
+            validated(&mut eval)?;
         }
+        let values = match self.convert_arguments(&mut eval, &args, at) {
+            Err(error) if !first => {
+                validated(&mut Eval::of_call(self.program, *opts))?;
+                return Err(error);
+            }
+            result => result?,
+        };
         let raw = self.program.invoke(&mut eval, self.global, values, at)?;
         // The result is the value the language produces: each struct field
         // under its key, and no hidden field.
@@ -1192,18 +1167,75 @@ impl FunctionDyn<'_> {
         Ok((value, record))
     }
 
-    fn validate_arguments<'a>(
+    /// Converts the arguments and checks their refinements, one after the
+    /// other.
+    fn convert_arguments(
+        &self,
+        eval: &mut Eval<'_>,
+        args: &[Arg],
+        at: SourceSpan,
+    ) -> Result<Vec<Val>, CallError> {
+        let checked = &self.program.checked;
+        let files = || checked.named_sources();
+        let stopped = |eval: &mut Eval<'_>, stop: Stop| CallError {
+            diagnostics: Diagnostics {
+                files: files(),
+                items: match stop {
+                    Stop::Stop(stop) => vec![*stop],
+                    Stop::Return(_) => Vec::new(),
+                },
+            },
+            record: eval.take_record(),
+        };
+        let mut values = std::mem::take(&mut eval.tables.args);
+        for ((_, ty), arg) in self.params.iter().zip(args) {
+            let converted = match arg {
+                Arg::Value(value) => eval.host_argument(*ty, value, at),
+                Arg::Capability(capability) if self.takes(*ty, capability) => {
+                    Ok(Val::Capability(capability.clone()))
+                }
+                Arg::Capability(_) => Err(Failure::Mismatch("a capability".to_owned())),
+            };
+            let value = match converted {
+                Ok(value) => value,
+                Err(Failure::Mismatch(reason)) => {
+                    return Err(CallError {
+                        diagnostics: self.argument_error(&files(), &reason, at),
+                        record: eval.take_record(),
+                    });
+                }
+                Err(Failure::Stopped(stop)) => return Err(stopped(eval, stop)),
+            };
+            if let Err(stop) = eval.refine(*ty, &value, at) {
+                return Err(stopped(eval, stop));
+            }
+            values.push(value);
+        }
+        Ok(values)
+    }
+
+    /// Returns whether a parameter of the type `ty` takes this capability.
+    fn takes(&self, ty: TypeId, capability: &Capability<dyn std::any::Any + Send + Sync>) -> bool {
+        let types = &self.program.checked.types;
+        match types.get(types.peel(ty)) {
+            Type::Opaque(opaque) => types.opaque(*opaque).rust == Some(capability.type_id()),
+            _ => false,
+        }
+    }
+
+    /// Checks whether every argument fits its parameter, before any is
+    /// converted.
+    fn validate_arguments(
         &self,
         eval: &Eval<'_>,
-        args: &'a [Arg],
+        args: &[Arg],
         at: SourceSpan,
-    ) -> Result<Vec<Given<'a>>, Diagnostics> {
+    ) -> Result<(), Diagnostics> {
         let checked = &self.program.checked;
         let files = || checked.named_sources();
         // Byte-bearing parameters share a noncharging storage check. Other
         // parameters retain mismatch precedence even with an exhausted budget.
         let mut storage = eval.argument_storage_check(at);
-        let mut given = Vec::with_capacity(args.len());
         for ((name, ty), arg) in self.params.iter().zip(args) {
             match arg {
                 Arg::Value(value) => {
@@ -1213,7 +1245,6 @@ impl FunctionDyn<'_> {
                         eval.fits(*ty, value, at, Input::Host)
                     };
                     fits.map_err(|failure| self.fits_error(&files(), name, *ty, failure, at))?;
-                    given.push(Given::Value(value));
                 }
                 Arg::Capability(capability) => {
                     let Type::Opaque(opaque) = checked.types.get(checked.types.peel(*ty)).clone()
@@ -1240,11 +1271,10 @@ impl FunctionDyn<'_> {
                             at,
                         ));
                     }
-                    given.push(Given::Capability(capability));
                 }
             }
         }
-        Ok(given)
+        Ok(())
     }
 
     /// Returns the `E0824` a call stops with when an argument does not fit.

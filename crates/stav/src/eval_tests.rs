@@ -701,3 +701,68 @@ let m = filterMap({ for i in range(0, 1000) -> \"#{i}\" = i }, fn(k: Str, v: Int
     assert_eq!(map.entries.len(), 1);
     assert!(map.entries.capacity() < 10, "{}", map.entries.capacity());
 }
+
+mod arguments {
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+
+    use super::super::input::Input;
+    use crate::Value;
+    use crate::call::CallOptions;
+    use crate::span::SourceSpan;
+
+    const NAMES: [&str; 6] = ["a", "b", "extra", "hidden", "left", "pair"];
+
+    fn value() -> impl Strategy<Value = Value> {
+        let name = || select(&NAMES[..]).prop_map(str::to_owned);
+        let leaf = prop_oneof![
+            Just(Value::None),
+            any::<bool>().prop_map(Value::Bool),
+            (-3i64..3).prop_map(Value::Int),
+            select(&[0.5, f64::NAN][..]).prop_map(Value::Float),
+            name().prop_map(Value::Str),
+        ];
+        leaf.prop_recursive(3, 24, 4, move |inner| {
+            let fields = || vec((name(), inner.clone()), 0..4);
+            prop_oneof![
+                vec(inner.clone(), 0..4).prop_map(Value::List),
+                vec(inner.clone(), 0..4).prop_map(Value::Set),
+                fields().prop_map(Value::Map),
+                fields().prop_map(|fields| Value::Struct {
+                    name: "Pair".into(),
+                    fields,
+                }),
+                (name(), proptest::option::of(fields())).prop_map(|(name, fields)| {
+                    Value::Variant {
+                        ty: "Side".into(),
+                        name,
+                        fields,
+                    }
+                }),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 2048, ..ProptestConfig::default() })]
+        #[test]
+        fn an_argument_that_does_not_fit_is_not_converted(value in value()) {
+            let source = "struct Pair { a: Int, b: Option<List<Int>>, hidden secret: Int = 1 }
+                type Side = left | pair(a: Int, b: Pair)
+                type Hand = left | b
+                struct Root { int: Int, float: Float, text: Str, list: List<Pair>, set: Set<Int>,
+                    map: Map<Str, Int>, hands: Map<Hand, Int>, pair: Pair, side: Side,
+                    maybe: Option<Side>, data: Data, small: Int where 0..=1, names: List<Str> }";
+            let checked = super::bytes_program(source).unwrap();
+            let root = checked.types.structure(checked.root.unwrap());
+            for field in &root.fields {
+                let at = SourceSpan { file: root.file, span: field.span };
+                let mut eval = super::super::Eval::new(&checked, CallOptions::default(), None);
+                let fits = eval.fits(field.ty, &value, at, Input::Host).is_ok();
+                let converts = eval.host_argument(field.ty, &value, at).is_ok();
+                prop_assert!(fits || !converts, "{} takes {value:?}", field.name);
+            }
+        }
+    }
+}
