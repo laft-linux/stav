@@ -4404,9 +4404,17 @@ fn legacy_guidance_uses_the_entire_selected_link_path() {
     dir.file("sub/src", "");
     let old = dir.0.join("sub/stav.pkg");
     symlink("src", &old).unwrap();
-    symlink(&old, dir.0.join("selected.stav")).unwrap();
+    // Each lookup on the way stays far below the 40 links that a system
+    // follows, because a lookup that it starts again counts its links twice.
+    let mut target = old.clone();
+    for name in (0..20).map(|n| format!("link{n}.stav")) {
+        let link = dir.0.join(name);
+        symlink(&target, &link).unwrap();
+        target = link;
+    }
+    symlink(&target, dir.0.join("selected.stav")).unwrap();
     symlink(".", dir.0.join("hop")).unwrap();
-    let path = dir.0.join("hop/".repeat(39)).join("selected.stav");
+    let path = dir.0.join("hop/".repeat(20)).join("selected.stav");
     let cause = path.metadata().unwrap_err().to_string();
     assert!(old.is_file());
 
