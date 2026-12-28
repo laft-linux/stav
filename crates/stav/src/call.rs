@@ -401,7 +401,7 @@ pub trait Arguments: sealed::Arguments {}
 mod sealed {
     use super::{
         Arguments as TypedArguments, CallError, Eval, Function, HostValue, SourceSpan, StavTy,
-        StavType, Val,
+        StavType, Val, Value,
     };
     use crate::check::types::Type;
     use crate::eval::input::Failure;
@@ -443,7 +443,16 @@ mod sealed {
             self.accept(value)
         }
 
+        #[inline]
         pub(super) fn accept(&mut self, value: HostValue) -> Result<(), CallError> {
+            // A number needs neither storage nor a look at what it holds.
+            if let HostValue::Data(Value::Int(number)) = value {
+                let ty = self.function.params[self.values.len()];
+                if matches!(self.eval.c.types.get(ty), Type::Int) {
+                    self.values.push(Val::Int(number));
+                    return Ok(());
+                }
+            }
             self.convert(value).map_err(|error| self.error(error))
         }
 
@@ -480,12 +489,15 @@ mod sealed {
         /// The Stav types of the elements, in order.
         fn types() -> Vec<StavTy>;
 
+        /// The arguments as host values, in order.
+        type Hosted: IntoIterator<Item = HostValue>;
+
         /// Converts all arguments before checking their values.
         ///
         /// # Errors
         ///
         /// Returns the first host conversion failure.
-        fn to_host(self) -> Result<Vec<HostValue>, String>;
+        fn to_host(self) -> Result<Self::Hosted, String>;
 
         /// Converts each argument using the remaining budget of the call.
         ///
@@ -508,8 +520,10 @@ macro_rules! arguments {
                 vec![$($t::ty()),*]
             }
 
-            fn to_host(self) -> Result<Vec<HostValue>, String> {
-                Ok(vec![$(self.$i.to_stav()?,)*])
+            type Hosted = [HostValue; <[usize]>::len(&[$($i),*])];
+
+            fn to_host(self) -> Result<Self::Hosted, String> {
+                Ok([$(self.$i.to_stav()?,)*])
             }
 
             fn write_checked<R: StavType>(self, _inputs: &mut sealed::Inputs<'_, '_, Self, R>) -> Result<(), CallError> {
@@ -822,16 +836,16 @@ impl Program {
         &self,
         eval: &mut Eval<'_>,
         global: GlobalId,
-        values: Vec<Val>,
+        mut values: Vec<Val>,
         at: SourceSpan,
     ) -> Result<Val, CallError> {
         if let Err(stop) = eval.globals_in_order(false) {
             return Err(self.stopped(eval, stop));
         }
-        match eval.call_global(global, values, at) {
-            Ok(value) => Ok(value),
-            Err(stop) => Err(self.stopped(eval, stop)),
-        }
+        let result = eval.call_global(global, &values, at);
+        values.clear();
+        eval.tables.args = values;
+        result.map_err(|stop| self.stopped(eval, stop))
     }
 
     /// Checks the cancellation token once more before a call reports success,
@@ -912,9 +926,9 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
         let files = || checked.named_sources();
         let mut eval = Eval::of_call(self.program, *opts);
         let mut inputs = sealed::Inputs {
+            values: std::mem::take(&mut eval.tables.args),
             eval: &mut eval,
             function: self,
-            values: Vec::with_capacity(self.params.len()),
             at,
         };
         if self
@@ -1129,7 +1143,7 @@ impl FunctionDyn<'_> {
                 diagnostics,
                 record: eval.take_record(),
             })?;
-        let mut values = Vec::with_capacity(self.params.len());
+        let mut values = std::mem::take(&mut eval.tables.args);
         for ((_, ty), given) in self.params.iter().zip(given) {
             let value = match given {
                 Given::Capability(capability) => Val::Capability(capability.clone()),

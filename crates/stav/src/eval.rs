@@ -1244,6 +1244,8 @@ pub(crate) struct Tables {
     /// The calls being evaluated, innermost last, with the function and the
     /// place of the call.
     pub(crate) calls: Vec<(Called, SourceSpan)>,
+    /// The empty list for the arguments of the next call by the host.
+    pub(crate) args: Vec<Val>,
     machine: machine::Machine,
     pub(crate) merge: merge::Merge,
     pub(crate) caches: merge::Caches,
@@ -1289,6 +1291,7 @@ impl Tables {
         // nothing of the call.
         let Self {
             calls: _,
+            args: _,
             machine: _,
             merge,
             caches,

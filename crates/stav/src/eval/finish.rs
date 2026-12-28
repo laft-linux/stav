@@ -858,7 +858,7 @@ impl<'c> Eval<'c> {
                     values.push(value);
                 }
                 let name = self.c.globals[function.index()].name.clone();
-                match self.call_global(*function, values, at)? {
+                match self.call_global(*function, &values, at)? {
                     Val::Bool(false) => Ok(Some(format!(
                         "`{name}` is false for {}",
                         self.describe_value(value, at)?

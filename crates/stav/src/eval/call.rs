@@ -551,12 +551,12 @@ impl<'c> Eval<'c> {
 
     /// Calls a top-level function with its arguments in parameter order,
     /// each checked against its parameter.
-    pub(crate) fn call_global(&mut self, g: GlobalId, args: Vec<Val>, at: SourceSpan) -> R<Val> {
+    pub(crate) fn call_global(&mut self, g: GlobalId, args: &[Val], at: SourceSpan) -> R<Val> {
         let GlobalKind::Fn(sig) = &self.c.globals[g.index()].kind else {
             return Err(self.bug(at.file, at.span, "a called declaration is not a function"));
         };
         self.tables.calls.push((Called::Function(g), at));
-        let (result, body_at) = self.function_unit(g, sig, &args);
+        let (result, body_at) = self.function_unit(g, sig, args);
         self.tables.calls.pop();
         let value = match result {
             Ok(value) => value,
@@ -698,11 +698,11 @@ impl<'c> Eval<'c> {
                     for (i, (param, value)) in sig.params.iter().zip(&args).enumerate() {
                         self.refine_argument(through, i, param.ty, value, at)?;
                     }
-                    let value = self.call_global(*g, args, at)?;
+                    let value = self.call_global(*g, &args, at)?;
                     self.refine_through(through, None, sig.ret, &value, at)?;
                     return Ok(value);
                 }
-                self.call_global(*g, args, at)
+                self.call_global(*g, &args, at)
             }
             FnVal::Host(_) if self.validation.is_some() => Ok(Val::Unknown),
             FnVal::Host(h) => {

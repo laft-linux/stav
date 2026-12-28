@@ -722,7 +722,12 @@ impl Eval<'_> {
         value: &Val,
         at: SourceSpan,
     ) -> Result<HostValue, Failure> {
-        if matches!(self.c.types.get(self.c.types.peel(ty)), Type::Opaque(_)) {
+        let ty = self.c.types.peel(ty);
+        if let (Type::Int, &Val::Int(number)) = (self.c.types.get(ty), value) {
+            self.charge_copy(value, at).map_err(Stopped)?;
+            return Ok(HostValue::Data(Value::Int(number)));
+        }
+        if matches!(self.c.types.get(ty), Type::Opaque(_)) {
             return match value {
                 Val::Capability(capability) => Ok(HostValue::Capability(capability.clone())),
                 _ => Err(Failure::Mismatch(

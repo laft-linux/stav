@@ -380,9 +380,9 @@ impl<'c> Eval<'c> {
                     };
                     Some(read(machine, reg?, kind, true))
                 });
-                let args = args.collect();
+                let args: Vec<Val> = args.collect();
                 let value = self.outside(machine, at, |eval, place| {
-                    eval.call_global(call.function, args, place)
+                    eval.call_global(call.function, &args, place)
                 })?;
                 (dst, call.result, value)
             }

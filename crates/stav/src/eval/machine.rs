@@ -133,6 +133,7 @@ pub(crate) fn keep(mut tables: Box<Tables>) {
         *tables = Tables {
             machine: std::mem::take(&mut tables.machine),
             calls: std::mem::take(&mut tables.calls),
+            args: std::mem::take(&mut tables.args),
             ..Tables::default()
         };
     }
@@ -507,9 +508,8 @@ impl<'c> Eval<'c> {
         inputs: impl Iterator<Item = Option<&'v Val>>,
         around: &Cx<'_>,
     ) -> R<Val> {
-        let mut machine = Machine::default();
-        self.tables.machine.swap(&mut machine);
-        let base = self.tables.machine.top;
+        let mut machine = std::mem::take(&mut self.tables.machine);
+        let base = machine.top;
         if machine.cells.len() < base + code.cells {
             machine.cells.resize(base + code.cells, 0);
         }

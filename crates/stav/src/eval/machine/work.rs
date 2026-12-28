@@ -186,7 +186,7 @@ impl<'c> Eval<'c> {
                 Some(Val::Str(text)) => self.symbol(id, &text, at),
                 _ => Err(self.wrong(at)),
             },
-            Work::Call(g) => self.call_global(g, args, at),
+            Work::Call(g) => self.call_global(g, &args, at),
             Work::Member { index, optional } => {
                 let part = match args.first() {
                     Some(Val::Struct(s)) => s.fields.get(index).cloned(),
