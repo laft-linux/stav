@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "stav"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "criterion",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "stav-caps"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "rustix",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "stav-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "clap",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "stav-doctests"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "stav",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "stav-lsp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "rustix",
