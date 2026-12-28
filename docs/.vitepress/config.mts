@@ -133,7 +133,10 @@ export default defineConfig({
         },
         {
           text: 'Examples',
-          items: [{ text: 'Application configuration', link: '/examples/application' }],
+          items: [
+            { text: 'Application configuration', link: '/examples/application' },
+            { text: 'Compared with TOML', link: '/examples/compared-with-toml' },
+          ],
         },
       ],
     },

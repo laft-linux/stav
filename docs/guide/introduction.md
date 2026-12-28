@@ -54,7 +54,7 @@ The other half of Stav is about how configuration is organized.
 
 Stav has two kinds of users.
 
-The `stav` command offers JSON, TOML and YAML output. All three formats report the field path if the selected value contains `Bytes`. Any application that reads one of these formats gets a typed, checked configuration source without linking anything.
+The `stav` command offers JSON, TOML and YAML output. All three formats report the field path if the selected value contains `Bytes`. Any application that reads one of these formats gets a typed, checked configuration source without linking anything. [Compared with TOML](/examples/compared-with-toml) shows what that is worth, and when a plain file is enough.
 
 A Rust program can embed the `stav` crate instead. The host program supplies the source files, and it can add a prelude of schemas, standard modules, domain types of its own and validation after evaluation. It then reads the evaluated value straight into its own types through serde.
 
