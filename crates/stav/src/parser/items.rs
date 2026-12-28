@@ -21,7 +21,7 @@ pub(super) enum Keyed {
 
 impl Parser<'_> {
     pub(super) fn file(&mut self) {
-        self.builder.start_node(NodeKind::File);
+        self.builder.start_node(NodeKind::File, 0);
         let mut after_item = false;
         loop {
             self.separators(after_item, "a declaration or a statement");
@@ -123,7 +123,7 @@ impl Parser<'_> {
         let colon = self.next;
         let first = self.nth_index(1);
         let last = self.tokens.len() - 1;
-        let end = self.layout.ends.get(first).max(first + 1).min(last);
+        let end = (self.layout.ends[first] as usize).max(first + 1).min(last);
         let next = self.next_index(end);
         let whole_key = &self.source[self.tokens.start(key)..self.tokens.start(colon)];
         let value = &self.source[self.tokens.span(colon).end..self.tokens.span(end - 1).end];
@@ -712,7 +712,7 @@ impl Parser<'_> {
     fn brace_after_label(&self) -> bool {
         let label = self.next;
         let after = if is_string_start(self.tokens.kind(label)) {
-            self.layout.ends.get(label)
+            self.layout.ends[label] as usize
         } else {
             label + 1
         };

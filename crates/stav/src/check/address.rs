@@ -109,7 +109,7 @@ pub(crate) fn fn_sig_matches(types: &Types, sig: &FnSig, f: TypeId) -> bool {
             params.len() == sig.params.len()
                 && params
                     .iter()
-                    .zip(&sig.params)
+                    .zip(sig.params.iter())
                     .all(|(param, def)| types.same(*param, def.ty))
                 && types.same(*ret, sig.ret)
         }

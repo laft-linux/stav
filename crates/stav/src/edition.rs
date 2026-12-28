@@ -202,17 +202,15 @@ pub(crate) fn misplaced<'t>(
     tokens: &'t Tokens,
     end: usize,
 ) -> impl Iterator<Item = Diagnostic> + 't {
-    tokens
-        .iter()
-        .filter(move |token| {
-            token.kind == TokenKind::Comment
-                && token.span.start >= end
-                && arguments(text, token.span).is_some()
-        })
-        .map(|token| {
+    let comments = tokens.kinds().iter().enumerate();
+    comments
+        .filter(|(_, kind)| **kind == TokenKind::Comment)
+        .map(|(index, _)| tokens.span(index))
+        .filter(move |span| span.start >= end && arguments(text, *span).is_some())
+        .map(|span| {
             Diagnostic::error(
                 "E0730",
-                token.span,
+                span,
                 "`#! edition` stands after the leading lines of the file",
             )
             .with_help(

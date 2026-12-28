@@ -38,10 +38,9 @@ mod items;
 
 use crate::ast::SourceFile;
 use crate::diagnostic::{Diagnostic, Proposal};
-use crate::lexer::{lex_file, needs_double_quotes};
-use crate::numbers::Numbers;
+use crate::lexer::{lex_file, needs_double_quotes, readable};
 use crate::span::Span;
-use crate::syntax::{Builder, NodeKind, SyntaxTree};
+use crate::syntax::{Builder, Checkpoint, NodeKind, SyntaxTree};
 use crate::token::{TokenKind, Tokens};
 use crate::watch::{Stopped, Watch};
 
@@ -111,7 +110,9 @@ pub(crate) fn parse_watched(
     source: &str,
     watch: &Watch<'_>,
 ) -> Result<(Parsed, Vec<Proposal>), Stopped> {
+    let (source, too_large) = readable(source);
     let (tokens, mut diagnostics, edition) = lex_file(source, watch);
+    diagnostics.extend(too_large);
     watch.finished()?;
     let mut parser = Parser::new(source, tokens, watch);
     parser.file();
@@ -408,16 +409,11 @@ impl<'s> Parser<'s> {
         };
     }
 
-    fn is_skipped(&self, index: usize) -> bool {
-        let kind = self.tokens.kind(index);
-        kind.is_trivia() || (kind == TokenKind::Newline && self.layout.ignored[index])
-    }
-
     /// Returns the index of the first token at or after `from` that the
     /// grammar sees. An index at or past the limit stands for the end.
     fn next_index(&self, from: usize) -> usize {
         let mut index = from;
-        while index < self.limit && self.is_skipped(index) {
+        while index < self.limit && self.layout.skipped[index] {
             index += 1;
         }
         index
@@ -428,7 +424,9 @@ impl<'s> Parser<'s> {
     /// its last token. For `#{`, it is the index of its `}`, or of the token
     /// that cut it off at the end of the line or file.
     fn end_of_string(&self, start: usize) -> usize {
-        self.layout.ends.get(start).max(start + 1).min(self.limit)
+        (self.layout.ends[start] as usize)
+            .max(start + 1)
+            .min(self.limit)
     }
 
     fn nth_index(&self, n: usize) -> usize {
@@ -476,7 +474,6 @@ impl<'s> Parser<'s> {
 
     /// Adds the skipped tokens before the next visible token to the tree.
     fn flush(&mut self) {
-        self.builder.tokens(self.pos..self.next);
         self.pos = self.next;
     }
 
@@ -490,14 +487,12 @@ impl<'s> Parser<'s> {
         } else {
             self.next + 1
         };
-        self.builder.tokens(self.pos..end);
         self.seek(end);
     }
 
     /// Adds the token at `pos` to the tree, whatever its kind.
     fn bump_raw(&mut self) {
         if self.pos < self.limit {
-            self.builder.tokens(self.pos..self.pos + 1);
             self.seek(self.pos + 1);
         }
     }
@@ -512,15 +507,15 @@ impl<'s> Parser<'s> {
 
     fn start_node(&mut self, kind: NodeKind) {
         self.flush();
-        self.builder.start_node(kind);
+        self.builder.start_node(kind, self.pos);
     }
 
-    fn checkpoint(&mut self) -> usize {
+    fn checkpoint(&mut self) -> Checkpoint {
         self.flush();
-        self.builder.checkpoint()
+        self.builder.checkpoint(self.pos)
     }
 
-    fn start_node_at(&mut self, checkpoint: usize, kind: NodeKind) {
+    fn start_node_at(&mut self, checkpoint: Checkpoint, kind: NodeKind) {
         self.builder.start_node_at(checkpoint, kind);
     }
 
@@ -535,7 +530,7 @@ impl<'s> Parser<'s> {
     }
 
     fn finish_node(&mut self) {
-        self.builder.finish_node(&self.tokens, self.pos);
+        self.builder.finish_node(self.pos);
         self.stop();
     }
 
@@ -995,7 +990,7 @@ impl<'s> Parser<'s> {
     fn real_next(&self) -> usize {
         let last = self.tokens.len() - 1;
         let mut index = self.next;
-        while index < last && self.is_skipped(index) {
+        while index < last && self.layout.skipped[index] {
             index += 1;
         }
         index.min(last)
@@ -1017,11 +1012,13 @@ impl<'s> Parser<'s> {
 /// line feeds the grammar ignores, and where strings and interpolations
 /// end.
 struct Layout {
-    ignored: Vec<bool>,
+    /// Whether the grammar does not see each token: whitespace, comments and
+    /// the line feeds that it ignores.
+    skipped: Vec<bool>,
     /// For the start of a string, the index one past its last token. For
     /// `#{`, the index of its `}`, or of the token before which it was cut
     /// off by the end of the line or file.
-    ends: Numbers,
+    ends: Vec<u32>,
     /// The number of strings that are open at the end of the text.
     open_strings: usize,
     /// Whether the end of the text is a part of the innermost of them, and
@@ -1056,8 +1053,8 @@ impl Layout {
     fn new(kinds: &[TokenKind], watch: &Watch<'_>) -> Self {
         use TokenKind as T;
         let mut layout = Self {
-            ignored: vec![false; kinds.len()],
-            ends: Numbers::zeros(kinds.len()),
+            skipped: vec![false; kinds.len()],
+            ends: vec![0; kinds.len()],
             open_strings: 0,
             in_string: false,
             outermost: None,
@@ -1076,6 +1073,11 @@ impl Layout {
                 break;
             }
             if kind.is_trivia() {
+                layout.skipped[index] = true;
+                continue;
+            }
+            if pending.is_empty() && !shapes(kind) {
+                previous = Some(kind);
                 continue;
             }
             if kind == T::Newline {
@@ -1084,20 +1086,22 @@ impl Layout {
                 }
                 let in_parens = matches!(stack.last(), Some((Open::Paren | Open::Interp(_), _)));
                 if in_parens || previous.is_some_and(continues_after) {
-                    layout.ignored[index] = true;
+                    layout.skipped[index] = true;
                 } else {
                     pending.push(index);
                 }
                 continue;
             }
-            let continues = continues_before(kind);
-            for newline in pending.drain(..) {
-                layout.ignored[newline] = continues;
+            if continues_before(kind) {
+                for &newline in &pending {
+                    layout.skipped[newline] = true;
+                }
             }
-            if stack.is_empty() {
-                outermost = index;
-            }
-            let push = |stack: &mut Vec<(Open, [usize; 3])>, open: Open| {
+            pending.clear();
+            let mut push = |stack: &mut Vec<(Open, [usize; 3])>, open: Open| {
+                if stack.is_empty() {
+                    outermost = index;
+                }
                 let mut counts = match (open, stack.last()) {
                     (Open::Interp(_) | Open::Str { .. }, _) | (_, None) => [0; 3],
                     (_, Some(&(_, counts))) => counts,
@@ -1198,9 +1202,9 @@ impl Layout {
     ) -> Option<Open> {
         let (open, _) = stack.pop()?;
         match open {
-            Open::Interp(start) => self.ends.set(start, end),
+            Open::Interp(start) => self.ends[start] = end as u32,
             Open::Str { start, single_line } => {
-                self.ends.set(start, end);
+                self.ends[start] = end as u32;
                 if single_line {
                     *single_line_strings -= 1;
                 }
@@ -1268,6 +1272,31 @@ pub(crate) fn continues_before(kind: TokenKind) -> bool {
             | T::ElseKw
             | T::Pipe
             | T::FatArrow
+    )
+}
+
+/// Returns whether `kind` is a line feed, starts or ends a bracket, a string or
+/// an interpolation, or ends the file.
+fn shapes(kind: TokenKind) -> bool {
+    use TokenKind as T;
+    matches!(
+        kind,
+        T::Newline
+            | T::LParen
+            | T::LBrace
+            | T::LBracket
+            | T::RParen
+            | T::RBrace
+            | T::RBracket
+            | T::InterpStart
+            | T::InterpEnd
+            | T::StrStart
+            | T::RawStrStart
+            | T::MStrStart
+            | T::RawMStrStart
+            | T::StrEnd
+            | T::MStrEnd
+            | T::Eof
     )
 }
 

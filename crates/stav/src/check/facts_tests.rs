@@ -11,12 +11,12 @@ fn fact() -> impl Strategy<Value = Fact> {
         4 => ty.clone().prop_map(|ty| Fact::Expr(ExprFact {
             ty,
             meaning: Meaning::Plain,
-            reads: Vec::new(),
+            reads: Box::default(),
         })),
         2 => (ty, 0..4u32).prop_map(|(ty, id)| Fact::Expr(ExprFact {
             ty,
             meaning: Meaning::Local(LocalId(id)),
-            reads: Vec::new(),
+            reads: Box::default(),
         })),
         1 => (0..4u32).prop_map(|id| Fact::Let(LetFact::Local(LocalId(id)))),
         1 => (0..4u32).prop_map(|id| Fact::Include(IncludeFact::File(UnitId(id)))),

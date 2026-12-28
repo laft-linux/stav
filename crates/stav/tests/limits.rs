@@ -338,7 +338,7 @@ fn no_host_raises_the_limit_beyond_what_the_checker_can_number() {
     host.max_source_len = usize::MAX;
     let (_, root) = document_of(1, 0);
     let errors = check(&host, &root).unwrap_err().to_string();
-    let limit = "`app/main.stav` is larger than 4294967295 bytes";
+    let limit = "`app/main.stav` is larger than 1 GiB";
     assert!(errors.contains(limit), "{errors}");
 }
 

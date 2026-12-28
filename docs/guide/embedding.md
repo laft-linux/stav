@@ -652,7 +652,7 @@ assert!(copy.len() > stav::MAX_SOURCE_LEN);
 
 The limit covers the sources that the host passes in, every file that the loader reads, and the documents that the program writes with `render_stav` and its siblings. `Limits` bounds the evaluation on its own, so a host with large files may have to raise its limits on strings and values too. The files of packages, the manifest and the lock may have at most 4 MiB whatever the host sets.
 
-A higher limit costs time as well as memory. A check of a large file takes longer, and for some programs the time grows faster than the size. No value raises the limit above 4 GiB, or above 128 MiB on a 32-bit target.
+A higher limit costs time as well as memory. A check of a large file takes longer, and for some programs the time grows faster than the size. No value raises the limit above 1 GiB, or above 128 MiB on a 32-bit target.
 
 A host that is read from an [interface](#host-interfaces) accepts sections of 4 MiB even when its own limit is lower. `Host::from_interface_within` takes the limit of the new host, and reads the files that supply labels under it.
 

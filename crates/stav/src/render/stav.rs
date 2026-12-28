@@ -311,7 +311,7 @@ impl Checked {
                 || PRIORITY_MARKERS.contains(&name)
                 || (attribute && name == Builtin::Remove.name() && params.len() == 1)
         });
-        reserved_call || self.prelude.values.contains_key(name)
+        reserved_call || self.prelude.values.contains(name)
     }
 
     fn render_error(&self, at: Option<SourceSpan>, message: String, help: &str) -> Diagnostics {
@@ -1043,7 +1043,7 @@ impl Writer<'_> {
                 && depth == 0
                 && takes_exact(self.types, self.types.get(ty));
             if exact {
-                if self.checked.prelude.values.contains_key("exact") {
+                if self.checked.prelude.values.contains("exact") {
                     return Err(Refusal::new(
                         format!(
                             "field `{}.{}` cannot be written because the priority marker `exact` is shadowed",
@@ -1546,7 +1546,7 @@ impl Writer<'_> {
                     };
                     if self.checked.qualifies_variant(variant, attribute) {
                         let qualifier = &self.types.sum(sum.decl.unwrap_or(*id)).name;
-                        if self.checked.prelude.values.contains_key(&**qualifier) {
+                        if self.checked.prelude.values.contains(qualifier) {
                             return Err(Refusal::new(
                                 format!(
                                     "the variant qualifier `{qualifier}` is shadowed",

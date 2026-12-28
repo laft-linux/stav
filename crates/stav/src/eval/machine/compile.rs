@@ -118,10 +118,10 @@ enum Called<'c> {
 /// Returns the work that gives the value of a name.
 fn meant(meaning: &Meaning) -> C<Work> {
     Ok(match *meaning {
+        Meaning::SelfField(ref read) => Work::SelfField(**read),
         Meaning::Variant { sum, variant } => Work::Variant(sum, variant, None),
         Meaning::FnName(g) => Work::FnName(g),
         Meaning::Host(id) => Work::HostFn(id),
-        Meaning::SelfField(read) => Work::SelfField(read),
         Meaning::Local(id) => Work::Late(id),
         Meaning::Path { .. } => Work::Path(meaning.clone()),
         _ => return Err(Refusal::NoFacts),
@@ -279,7 +279,7 @@ impl<'c> Compiler<'_, 'c> {
     fn inputs(&mut self, root: SyntaxNode<'c>, inputs: &Inputs<'_>, env: &Env) -> C<()> {
         match inputs {
             Inputs::Function(sig) => {
-                for (&id, param) in sig.binds.iter().zip(&sig.params) {
+                for (&id, param) in sig.binds.iter().zip(sig.params.iter()) {
                     self.input(id, param.ty)?;
                 }
             }
@@ -862,7 +862,7 @@ impl<'c> Compiler<'_, 'c> {
             },
             Expr::MapComp(comp) => {
                 let binds = match meaning {
-                    Meaning::Binds(ids) => (ids.as_slice(), None),
+                    Meaning::Binds(ids) => (&**ids, None),
                     Meaning::MapCompKey { binds, key } => (binds.as_slice(), Some(key.as_ref())),
                     _ => return Err(Refusal::NoFacts),
                 };
@@ -3020,11 +3020,8 @@ impl<'c> Compiler<'_, 'c> {
 
 /// Returns the operator with its place, and the operands.
 fn parts(binary: ast::BinaryExpr<'_>) -> C<(BinaryOp, Span, Expr<'_>, Expr<'_>)> {
-    let token = binary.op_token().ok_or(Refusal::Incomplete)?;
-    match (binary.op(), binary.lhs(), binary.rhs()) {
-        (Some(op), Some(lhs), Some(rhs)) => Ok((op, token.span(), lhs, rhs)),
-        _ => Err(Refusal::Incomplete),
-    }
+    let (op, token, lhs, rhs) = binary.parts().ok_or(Refusal::Incomplete)?;
+    Ok((op, token.span(), lhs, rhs))
 }
 
 fn index(at: usize) -> C<u32> {

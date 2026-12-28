@@ -131,7 +131,7 @@ fn written(key: Key<'_>) -> Option<(String, Span)> {
             }
         }
     };
-    Some((text, span))
+    Some((text.into_owned(), span))
 }
 
 impl<'a> Names<'a> {

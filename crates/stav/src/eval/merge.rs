@@ -3789,7 +3789,7 @@ impl<'c> Eval<'c> {
             self.file_unit(def.file),
         ) && let crate::check::model::Fact::Expr(fact) = self.fact(unit, node)
         {
-            reads = fact.reads.clone();
+            reads = fact.reads.to_vec();
         }
         let reads = Rc::new(reads);
         self.caches.reads.insert((s, field), reads.clone());

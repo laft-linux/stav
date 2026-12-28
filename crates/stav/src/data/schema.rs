@@ -645,7 +645,7 @@ impl Builder<'_> {
                 _ => None,
             };
         let same = found.is_some_and(|found| declaration(found) == declaration(id));
-        (same && !checked.prelude.values.contains_key(name)).then_some(name)
+        (same && !checked.prelude.values.contains(name)).then_some(name)
     }
 
     /// Prepares what stands for the field `name` when a document omits it.

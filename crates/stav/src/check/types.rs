@@ -966,6 +966,9 @@ impl Types {
     /// asked only of parts that can hold a type parameter or an inference
     /// variable. The fields of a declaration add nothing to its arguments.
     fn contains(&self, id: TypeId, found: impl Fn(&Type) -> bool) -> bool {
+        if !self.is_open(self.peel(self.resolve(id))) {
+            return false;
+        }
         let mut work = vec![id];
         let mut seen = BTreeSet::new();
         while let Some(id) = work.pop() {
@@ -996,7 +999,10 @@ impl Types {
     /// is, without coercions. A type that contains an error is compatible
     /// with everything.
     pub(crate) fn fits(&self, found: TypeId, expected: TypeId) -> bool {
-        self.has_error(found) || self.has_error(expected) || self.same(found, expected)
+        found == expected
+            || self.has_error(found)
+            || self.has_error(expected)
+            || self.same(found, expected)
     }
 
     /// Returns whether values of the type can be set elements: `Bool`,

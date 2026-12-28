@@ -153,14 +153,16 @@ pub(crate) struct OpaqueFact {
     pub(crate) read: Arc<Read>,
 }
 
-/// The type, meaning and `self` reads of an expression.
+/// The type, meaning and `self` reads of an expression. There is one for almost
+/// every name and call of a program, so what few of them have is behind a
+/// pointer.
 #[derive(Debug, Clone)]
 pub(crate) struct ExprFact {
     /// The type of the value the expression produces, before coercion.
     pub(crate) ty: TypeId,
     pub(crate) meaning: Meaning,
     /// The `self` fields this expression reads, including through bindings.
-    pub(crate) reads: Vec<SelfRead>,
+    pub(crate) reads: Box<[SelfRead]>,
 }
 
 /// What an expression node stands for, where the syntax alone does not
@@ -193,16 +195,19 @@ pub(crate) enum Meaning {
     },
     /// The field `field` of the merged value of the enclosing block that
     /// [`SelfRead::depth`] names.
-    SelfField(SelfRead),
+    SelfField(Box<SelfRead>),
     /// A path literal, resolved inside its import root. An empty `rel`
     /// names the import root itself.
-    Path { root: usize, rel: Option<RelPath> },
+    Path {
+        root: usize,
+        rel: Option<Box<RelPath>>,
+    },
     /// A call.
-    Call(CallFact),
+    Call(Box<CallFact>),
     /// A map or struct literal checked as a value of a struct.
     Struct(StructId),
     /// A list or map comprehension, or a lambda, with the locals it binds.
-    Binds(Vec<LocalId>),
+    Binds(Box<[LocalId]>),
     /// `try e`, with the return type of the enclosing function that an
     /// error or `none` returns from, and whether the operand is a `Result`.
     Try { ret: TypeId, result: bool },

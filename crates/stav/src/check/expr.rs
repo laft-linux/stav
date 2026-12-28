@@ -6,10 +6,10 @@
 //! synthesizes its own type, which is then coerced to the expected one.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
+use super::first::FirstSpans;
 use super::load::FileId;
 use super::load::{Origin, join_relative};
 use super::model::{ExprFact, Fact, LetFact, LocalId, Meaning, Read, ReadKind, SelfRead, Target};
@@ -96,8 +96,16 @@ impl<'p> Checker<'p> {
         }
         let start = cx.reads.len();
         let (ty, meaning) = grow(|| self.expr_kind(cx, e, context));
-        let reads = cx.reads[start..].to_vec();
-        self.coerce(cx, e, ty, meaning, context.required(), reads)
+        let expected = context.required();
+        if matches!(meaning, Meaning::Plain)
+            && cx.reads.len() == start
+            && expected.is_none_or(|expected| expected == ty)
+        {
+            self.plain_fact(cx, e, ty);
+            return ty;
+        }
+        let reads = cx.reads[start..].into();
+        self.coerce(cx, e, ty, meaning, expected, reads)
     }
 
     fn coerce(
@@ -107,7 +115,7 @@ impl<'p> Checker<'p> {
         ty: TypeId,
         meaning: Meaning,
         expected: Option<TypeId>,
-        reads: Vec<SelfRead>,
+        reads: Box<[SelfRead]>,
     ) -> TypeId {
         let result = match expected {
             None => ty,
@@ -146,8 +154,21 @@ impl<'p> Checker<'p> {
                 exp
             }
         };
-        self.fact(cx, e.syntax(), Fact::Expr(ExprFact { ty, meaning, reads }));
+        match (meaning, reads) {
+            (Meaning::Plain, reads) if reads.is_empty() => self.plain_fact(cx, e, ty),
+            (meaning, reads) => {
+                self.fact(cx, e.syntax(), Fact::Expr(ExprFact { ty, meaning, reads }));
+            }
+        }
         result
+    }
+
+    /// Records that `e` has the type `ty`, means what its syntax says and
+    /// reads nothing.
+    fn plain_fact(&mut self, cx: &Cx, e: Expr<'p>, ty: TypeId) {
+        if let Some(unit) = self.units.get_mut(cx.unit.index()) {
+            unit.facts.set_plain(e.syntax().index(), ty);
+        }
     }
 
     /// Unifies `found` with `expected` when either contains an inference
@@ -511,7 +532,7 @@ impl<'p> Checker<'p> {
         match join_relative(rel, text) {
             Some(parts) => Meaning::Path {
                 root: *root,
-                rel: super::RelPath::from_parts(parts.iter().map(String::as_str)),
+                rel: super::RelPath::from_parts(parts.iter().map(String::as_str)).map(Box::new),
             },
             None => {
                 self.error(
@@ -640,7 +661,10 @@ impl<'p> Checker<'p> {
     pub(super) fn interpolations(&mut self, cx: &mut Cx, string: ast::Str<'p>) {
         let escapes = string.kind() == Some(StrKind::Plain);
         for part in string.parts() {
-            if escapes && let StrPart::Text(text) = part {
+            if escapes
+                && let StrPart::Text(text) = part
+                && text.text().as_bytes().contains(&b'$')
+            {
                 self.dollar_names(cx, text);
             }
             let StrPart::Interp(interp) = part else {
@@ -1096,11 +1120,7 @@ impl<'p> Checker<'p> {
         };
         let global = &self.globals[g.index()];
         let ty = match &global.kind {
-            GlobalKind::Fn(sig) => {
-                let params = sig.params.iter().map(|p| p.ty).collect();
-                let ret = sig.ret;
-                self.types.intern(Type::Fn(params, ret))
-            }
+            GlobalKind::Fn(_) => self.fn_type(g),
             GlobalKind::Let(l) => {
                 let too_early =
                     global.file == cx.file && cx.limit.is_some_and(|limit| l.start >= limit);
@@ -1238,6 +1258,17 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Returns the type that the function `g` has as a value.
+    pub(super) fn fn_type(&mut self, g: GlobalId) -> TypeId {
+        let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind else {
+            return TypeId::ERROR;
+        };
+        *sig.ty.get_or_insert_with(|| {
+            let params = sig.params.iter().map(|p| p.ty).collect();
+            self.types.intern(Type::Fn(params, sig.ret))
+        })
+    }
+
     /// Returns the type of a top-level function or `let` used as a value,
     /// and records the dependency.
     pub(super) fn global_value(
@@ -1266,11 +1297,7 @@ impl<'p> Checker<'p> {
         }
         let global = &self.globals[g.index()];
         let ty = match &global.kind {
-            GlobalKind::Fn(sig) => {
-                let params = sig.params.iter().map(|p| p.ty).collect();
-                let ret = sig.ret;
-                self.types.intern(Type::Fn(params, ret))
-            }
+            GlobalKind::Fn(_) => self.fn_type(g),
             GlobalKind::Let(l) => {
                 let name = global.name.clone();
                 self.lets.read((global.file, global.span.start));
@@ -1582,7 +1609,7 @@ impl<'p> Checker<'p> {
             (None, _) => TypeId::ERROR,
         };
         cx.scope.truncate(mark);
-        (ty, Meaning::Binds(binds))
+        (ty, Meaning::Binds(binds.into()))
     }
 
     fn map_comp(
@@ -1645,7 +1672,7 @@ impl<'p> Checker<'p> {
                 binds,
                 key: Box::new(key),
             },
-            None => Meaning::Binds(binds),
+            None => Meaning::Binds(binds.into()),
         };
         (ty, meaning)
     }
@@ -1771,7 +1798,7 @@ impl<'p> Checker<'p> {
     /// reports duplicates.
     fn check_map_keys(&mut self, cx: &mut Cx, key: TypeId, entries: &[ast::MapEntry<'p>]) {
         let sum = self.types.as_sum(key);
-        let mut seen: BTreeMap<Cow<'_, str>, Span> = BTreeMap::new();
+        let mut seen = FirstSpans::default();
         for entry in self.watch.each(entries) {
             let Some(k) = entry.key() else { continue };
             let text = match k {
@@ -1783,7 +1810,7 @@ impl<'p> Checker<'p> {
                     );
                     self.interpolations(cx, string);
                     cx.self_mode = saved;
-                    string.value().map(Cow::Owned)
+                    string.content()
                 }
             };
             let Some(text) = text else { continue };
@@ -1804,7 +1831,7 @@ impl<'p> Checker<'p> {
                     help,
                 );
             }
-            if let Some(&first) = seen.get(&text) {
+            if let Some(first) = seen.note(text.clone(), k.span()) {
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -1814,8 +1841,6 @@ impl<'p> Checker<'p> {
                     )
                     .with_label(None, first, "first given here"),
                 );
-            } else {
-                seen.insert(text, k.span());
             }
         }
     }
@@ -1831,13 +1856,10 @@ impl<'p> Checker<'p> {
         partial: bool,
         complete: bool,
     ) {
-        let mut set: BTreeMap<String, Span> = BTreeMap::new();
+        let mut set = FirstSpans::default();
         for entry in entries {
             let Some(key) = entry.key() else { continue };
-            let name = match key {
-                Key::Name(token) => Some(token.text().to_owned()),
-                Key::Str(string) => string.value(),
-            };
+            let name = ast::static_key(key);
             let value = entry.value();
             let Some(name) = name else {
                 self.error(
@@ -1849,7 +1871,7 @@ impl<'p> Checker<'p> {
                 }
                 continue;
             };
-            if let Some(&first) = set.get(&name) {
+            if let Some(first) = set.note(name.clone(), key.span()) {
                 self.error(
                     cx.file,
                     Diagnostic::error(
@@ -1860,10 +1882,10 @@ impl<'p> Checker<'p> {
                     .with_label(None, first, "first given here"),
                 );
             }
-            set.entry(name.clone()).or_insert(key.span());
             let def = self.types.structure(s);
+            let found = def.field(&name);
             if partial
-                && let (Some((index, field)), Some(v)) = (def.field(&name), value)
+                && let (Some((index, field)), Some(v)) = (found, value)
                 && field.opaque
             {
                 let read = Read {
@@ -1875,7 +1897,7 @@ impl<'p> Checker<'p> {
                 self.fact(cx, v.syntax(), Fact::Unchecked(Arc::new(read)));
                 continue;
             }
-            let field_ty = match def.field(&name) {
+            let field_ty = match found {
                 Some((_, field)) => Some(field.ty),
                 None => {
                     let help = self.did_you_mean(&name, def.fields.iter().map(|f| f.name.as_str()));
@@ -1917,7 +1939,7 @@ impl<'p> Checker<'p> {
         let missing: Vec<String> = def
             .fields
             .iter()
-            .filter(|f| f.is_required(&self.types) && !set.contains_key(&f.name))
+            .filter(|f| f.is_required(&self.types) && !set.contains(&f.name))
             .map(|f| format!("`{}`", f.name))
             .collect();
         if !missing.is_empty() {
@@ -2243,12 +2265,14 @@ impl<'p> Checker<'p> {
                         if let Some(host) = self.host_function(m, text) {
                             return Some(PathItem::Host(host));
                         }
-                        let candidates: Vec<String> = scope
-                            .values
-                            .iter()
-                            .take_while(|_| self.may_suggest())
+                        let values = match self.may_suggest() {
+                            true => scope.values.sorted(),
+                            false => Vec::new(),
+                        };
+                        let candidates: Vec<String> = values
+                            .into_iter()
                             .filter(|(_, v)| matches!(v, ValueItem::Global(_)))
-                            .map(|(n, _)| n.clone())
+                            .map(|(n, _)| n.to_owned())
                             .chain(scope.types.keys().cloned())
                             .chain(
                                 self.host_module(m)
@@ -2608,7 +2632,7 @@ impl<'p> Checker<'p> {
             field: index,
         };
         cx.reads.push(read);
-        (ty, Meaning::SelfField(read))
+        (ty, Meaning::SelfField(Box::new(read)))
     }
 
     fn index(&mut self, cx: &mut Cx, index: ast::IndexExpr<'p>) -> (TypeId, Meaning) {
@@ -2678,12 +2702,10 @@ impl<'p> Checker<'p> {
         binary: ast::BinaryExpr<'p>,
         expected: Option<TypeId>,
     ) -> (TypeId, Meaning) {
-        let span = binary
-            .op_token()
-            .map_or(binary.syntax().span(), |t| t.span());
-        let (Some(op), Some(lhs), Some(rhs)) = (binary.op(), binary.lhs(), binary.rhs()) else {
+        let Some((op, token, lhs, rhs)) = binary.parts() else {
             return (TypeId::ERROR, Meaning::Plain);
         };
+        let span = token.span();
         let ty = match op {
             BinaryOp::And | BinaryOp::Or => {
                 self.expr(cx, lhs, Some(TypeId::BOOL));
@@ -3049,9 +3071,9 @@ impl<'p> Checker<'p> {
                     ),
                 ),
             );
-            return (TypeId::ERROR, Meaning::Binds(binds));
+            return (TypeId::ERROR, Meaning::Binds(binds.into()));
         }
-        (ty, Meaning::Binds(binds))
+        (ty, Meaning::Binds(binds.into()))
     }
 
     /// Returns the type `ty` written inside a body or an expression

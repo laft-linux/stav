@@ -1035,7 +1035,7 @@ impl<'c> Eval<'c> {
                             env: body.env.clone(),
                             frames: body.frames.clone(),
                             ty,
-                            reads: reads.clone(),
+                            reads: reads.to_vec(),
                         };
                         out.push(Pending {
                             path,

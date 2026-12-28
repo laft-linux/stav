@@ -1431,9 +1431,49 @@ fn deeply_nested_interpolations_do_not_overflow() {
 }
 
 const FRAGMENTS: &[&str] = &[
-    " ", "\t", "\n", "\r", "#", "## ", "\"", "\"\"\"", "r\"", "\\", "\\u{", "#{", "}", "{", "a",
-    "Z", "-", ".", "@", ":", "0", "9", "x", "e", "_", "./", "../", "\u{a0}", "\u{feff}",
-    "\u{20ac}", "?", "&", "=", ">", "1.5",
+    " ",
+    "\t",
+    "\n",
+    "\r",
+    "#",
+    "## ",
+    "\"",
+    "\"\"\"",
+    "r\"",
+    "\\",
+    "\\u{",
+    "#{",
+    "}",
+    "{",
+    "a",
+    "Z",
+    "-",
+    ".",
+    "@",
+    ":",
+    "0",
+    "9",
+    "x",
+    "e",
+    "_",
+    "./",
+    "../",
+    "\u{a0}",
+    "\u{feff}",
+    "\u{20ac}",
+    "?",
+    "&",
+    "=",
+    ">",
+    "1.5",
+    "b",
+    "let",
+    "|",
+    "+",
+    "/",
+    "*",
+    ",",
+    "123456789",
 ];
 
 proptest! {
@@ -1452,11 +1492,52 @@ proptest! {
     }
 
     #[test]
+    fn code_has_the_same_tokens_inside_an_interpolation(
+        parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..64),
+    ) {
+        let source = parts.concat();
+        let before = "\"\"\"\n#{";
+        let wrapped = format!("{before}{source}\n}}\n\"\"\"");
+        let inside = lex(&wrapped).tokens.into_iter().skip(3);
+        let alone = lex(&source);
+        let unterminated: Vec<usize> =
+            alone.diagnostics.iter().filter(|d| d.code == "E0108").map(|d| d.span.start).collect();
+        let mut open = 0usize;
+        for (token, other) in alone.tokens.iter().zip(inside) {
+            match token.kind {
+                TokenKind::LBrace => open += 1,
+                TokenKind::RBrace if open == 0 => break,
+                TokenKind::RBrace => open -= 1,
+                _ => {}
+            }
+            // Only a statement has block labels, and what does not end in the text
+            // goes on in the one around it.
+            let label = matches!(token.text(&source), "b" | "b64") || token.kind == TokenKind::Bytes;
+            let ends = token.span.end < source.len() && !unterminated.contains(&token.span.start);
+            if label || !ends {
+                break;
+            }
+            let start = other.span.start - before.len();
+            prop_assert_eq!((token.kind, token.span.start), (other.kind, start), "{}", source);
+        }
+    }
+
+    #[test]
     fn stav_like_text_lexes_losslessly(
         parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..64),
     ) {
         assert_lossless(&parts.concat());
     }
+}
+
+#[test]
+fn a_text_past_the_limit_is_an_error_and_not_read() {
+    let (text, error) = super::readable_within("a = 1", 5);
+    assert_eq!((text, error), ("a = 1", None));
+    let (text, error) = super::readable_within("a = 10", 5);
+    let error = error.unwrap();
+    assert_eq!((text, error.code), ("", "E0706"));
+    assert_eq!(error.message, "the text is larger than 5 bytes");
 }
 
 #[test]

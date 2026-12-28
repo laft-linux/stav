@@ -8,6 +8,8 @@
 //! Start from [`Parsed::file`](crate::Parsed::file), or wrap any node with
 //! the `cast` function of the type that matches its kind.
 
+use std::borrow::Cow;
+
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken};
@@ -139,9 +141,11 @@ macro_rules! node {
         pub struct $name<'a>(SyntaxNode<'a>);
 
         impl<'a> $name<'a> {
+            const KIND: NodeKind = NodeKind::$kind;
+
             /// Returns the node as this type when it has the matching kind.
             pub fn cast(node: SyntaxNode<'a>) -> Option<Self> {
-                (node.kind() == NodeKind::$kind).then_some(Self(node))
+                (node.kind() == Self::KIND).then_some(Self(node))
             }
 
             /// Returns the underlying syntax node.
@@ -173,12 +177,10 @@ macro_rules! choice {
             /// Returns the node as this type when it has one of the matching
             /// kinds.
             pub fn cast(node: SyntaxNode<'a>) -> Option<Self> {
-                $(
-                    if let Some(inner) = $ty::cast(node) {
-                        return Some(Self::$variant(inner));
-                    }
-                )*
-                None
+                match node.kind() {
+                    $($ty::KIND => Some(Self::$variant($ty(node))),)*
+                    _ => None,
+                }
             }
 
             /// Returns the underlying syntax node.
@@ -263,7 +265,7 @@ fn writes(statement: Stmt<'_>, prefix: &[Step], out: &mut Vec<(Vec<Step>, Span)>
             let Some(path) = attr.path() else { return };
             let keys: Option<Vec<Step>> = path
                 .keys()
-                .map(|key| static_key(key).map(Step::Key))
+                .map(|key| static_key(key).map(|text| Step::Key(text.into_owned())))
                 .collect();
             if let Some(keys) = keys {
                 out.push(([prefix, &keys].concat(), path.syntax().span()));
@@ -275,7 +277,7 @@ fn writes(statement: Stmt<'_>, prefix: &[Step], out: &mut Vec<(Vec<Step>, Span)>
                 None => (Step::Key(kind.text().to_owned()), kind.span().end),
                 Some(label) => match static_key(label) {
                     Some(text) => (
-                        Step::Labeled(kind.text().to_owned(), text),
+                        Step::Labeled(kind.text().to_owned(), text.into_owned()),
                         label.span().end,
                     ),
                     None => return,
@@ -296,10 +298,10 @@ fn writes(statement: Stmt<'_>, prefix: &[Step], out: &mut Vec<(Vec<Step>, Span)>
 }
 
 /// Returns the text of a key, or `None` when it interpolates.
-pub(crate) fn static_key(key: Key<'_>) -> Option<String> {
+pub(crate) fn static_key(key: Key<'_>) -> Option<Cow<'_, str>> {
     match key {
-        Key::Name(token) => Some(token.text().to_owned()),
-        Key::Str(string) => string.value(),
+        Key::Name(token) => Some(Cow::Borrowed(token.text())),
+        Key::Str(string) => string.content(),
     }
 }
 
@@ -482,22 +484,54 @@ impl<'a> SourceFile<'a> {
     }
 }
 
-choice! {
-    /// An item at the top level of a file.
-    Item {
-        /// `import "path" as alias`.
-        Import(Import),
-        /// A struct declaration.
-        Struct(StructDecl),
-        /// A sum type declaration.
-        Type(TypeDecl),
-        /// A function declaration.
-        Fn(FnDecl),
-        /// An opaque type declaration of an interface.
-        Opaque(OpaqueDecl),
-        /// A statement. A top-level `let` is also a declaration that
-        /// importing files can reach.
-        Stmt(Stmt),
+/// An item at the top level of a file.
+#[derive(Debug, Clone, Copy)]
+pub enum Item<'a> {
+    /// `import "path" as alias`.
+    Import(Import<'a>),
+    /// A struct declaration.
+    Struct(StructDecl<'a>),
+    /// A sum type declaration.
+    Type(TypeDecl<'a>),
+    /// A function declaration.
+    Fn(FnDecl<'a>),
+    /// An opaque type declaration of an interface.
+    Opaque(OpaqueDecl<'a>),
+    /// A statement. A top-level `let` is also a declaration that
+    /// importing files can reach.
+    Stmt(Stmt<'a>),
+}
+
+impl<'a> Item<'a> {
+    /// Returns the node as this type when it has one of the matching
+    /// kinds.
+    pub fn cast(node: SyntaxNode<'a>) -> Option<Self> {
+        Some(match node.kind() {
+            Import::KIND => Self::Import(Import(node)),
+            StructDecl::KIND => Self::Struct(StructDecl(node)),
+            TypeDecl::KIND => Self::Type(TypeDecl(node)),
+            FnDecl::KIND => Self::Fn(FnDecl(node)),
+            OpaqueDecl::KIND => Self::Opaque(OpaqueDecl(node)),
+            _ => Self::Stmt(Stmt::cast(node)?),
+        })
+    }
+
+    /// Returns the underlying syntax node.
+    pub fn syntax(self) -> SyntaxNode<'a> {
+        match self {
+            Self::Import(inner) => inner.0,
+            Self::Struct(inner) => inner.0,
+            Self::Type(inner) => inner.0,
+            Self::Fn(inner) => inner.0,
+            Self::Opaque(inner) => inner.0,
+            Self::Stmt(inner) => inner.syntax(),
+        }
+    }
+}
+
+impl<'a> AstNode<'a> for Item<'a> {
+    fn cast(node: SyntaxNode<'a>) -> Option<Self> {
+        Self::cast(node)
     }
 }
 
@@ -663,12 +697,17 @@ impl<'a> FnDecl<'a> {
     /// Returns the name of the function, which follows the dot of a method
     /// name such as `Buffer.line`.
     pub fn name(self) -> Option<SyntaxToken<'a>> {
-        let mut names = names(self.0);
-        let first = names.next();
-        match self.receiver() {
-            Some(_) => names.next(),
-            None => first,
+        let mut first = None;
+        let mut method = false;
+        for token in tokens(self.0) {
+            match token.kind() {
+                TokenKind::Dot => method = true,
+                _ if !is_name(&token) => {}
+                _ if first.is_some() => return if method { Some(token) } else { first },
+                _ => first = Some(token),
+            }
         }
+        if method { None } else { first }
     }
 
     /// Returns the opaque type that a host function's dotted name, such as
@@ -1137,11 +1176,18 @@ impl<'a> Str<'a> {
     /// Returns the value of a string without interpolation. Returns `None`
     /// when the string interpolates or contains an invalid escape.
     pub fn value(self) -> Option<String> {
-        let mut value = String::new();
+        self.content().map(Cow::into_owned)
+    }
+
+    /// Returns what [`Str::value`] does, without a copy when the value is
+    /// written as it is.
+    pub(crate) fn content(self) -> Option<Cow<'a, str>> {
+        let mut value = Cow::Borrowed("");
         for part in self.parts() {
             match part {
-                StrPart::Text(token) => value.push_str(token.text()),
-                StrPart::Escape(token) => value.push(unescape(token.text())?),
+                StrPart::Text(token) if value.is_empty() => value = Cow::Borrowed(token.text()),
+                StrPart::Text(token) => value.to_mut().push_str(token.text()),
+                StrPart::Escape(token) => value.to_mut().push(unescape(token.text())?),
                 StrPart::Interp(_) => return None,
             }
         }
@@ -1594,6 +1640,31 @@ impl<'a> BinaryExpr<'a> {
     pub fn rhs(self) -> Option<Expr<'a>> {
         let op = self.op_token()?.kind();
         child_after(self.0, op, &[])
+    }
+
+    /// Returns the operator with its token and both operands, in one pass over
+    /// the children.
+    pub(crate) fn parts(self) -> Option<(BinaryOp, SyntaxToken<'a>, Expr<'a>, Expr<'a>)> {
+        let mut operator = None;
+        let mut lhs = None;
+        for element in self.0.children_with_tokens() {
+            match element {
+                SyntaxElement::Token(token) => {
+                    operator =
+                        operator.or_else(|| Some((BinaryOp::from_token(token.kind())?, token)));
+                }
+                SyntaxElement::Node(node) => {
+                    let Some(operand) = Expr::cast(node) else {
+                        continue;
+                    };
+                    let first = *lhs.get_or_insert(operand);
+                    if let Some((op, token)) = operator {
+                        return Some((op, token, first, operand));
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

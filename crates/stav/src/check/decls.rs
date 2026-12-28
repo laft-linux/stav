@@ -2,10 +2,11 @@
 //! fields, variants and signatures, and the checks on the shape of types.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::builtins::{PATH_CONSTRUCTOR, PRIORITY_MARKERS};
+use super::first::FirstSpans;
 use super::host::Profile;
 use super::load::{FileId, Origin, Role};
 use super::model::{LocalDef, LocalId, Read, SelfRead, TargetMaps};
@@ -139,9 +140,37 @@ pub(crate) enum AliasState {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FileScope {
     /// The functions, `let` declarations and import aliases, by name.
-    pub(crate) values: BTreeMap<String, ValueItem>,
+    pub(crate) values: Values,
     /// The structs, sum types and symbol types, by name.
     pub(crate) types: BTreeMap<String, TypeItem>,
+}
+
+/// The functions, `let` declarations and import aliases of a file by name.
+/// They are looked up far more often than they are listed, so they are kept in
+/// no order, and [`Values::sorted`] is the only way to list them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Values(HashMap<String, ValueItem>);
+
+impl Values {
+    pub(crate) fn get(&self, name: &str) -> Option<&ValueItem> {
+        self.0.get(name)
+    }
+
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    /// Adds an item in place of one that has the same name.
+    fn insert(&mut self, name: String, item: ValueItem) {
+        self.0.insert(name, item);
+    }
+
+    /// Returns every item in the order of the names.
+    pub(crate) fn sorted(&self) -> Vec<(&str, &ValueItem)> {
+        let mut items: Vec<_> = self.0.iter().map(|(name, item)| (&**name, item)).collect();
+        items.sort_unstable_by_key(|(name, _)| *name);
+        items
+    }
 }
 
 /// A top-level function or `let`.
@@ -174,7 +203,9 @@ pub(crate) struct FnSig {
     /// The type parameters of the declaration.
     pub(crate) type_params: Vec<ParamId>,
     /// The parameters in declaration order.
-    pub(crate) params: Vec<ParamDef>,
+    pub(crate) params: Arc<[ParamDef]>,
+    /// The type of the function as a value, once it was asked for.
+    pub(crate) ty: Option<TypeId>,
     /// The declared return type.
     pub(crate) ret: TypeId,
     /// The type of the body expression before it is coerced to `ret`.
@@ -333,8 +364,10 @@ impl<'p> Checker<'p> {
         }
         for &file in &program.prelude {
             let scope = self.scopes[file.index()].clone();
-            for (name, item) in &scope.values {
-                self.prelude.values.entry(name.clone()).or_insert(*item);
+            for (name, item) in scope.values.sorted() {
+                if !self.prelude.values.contains(name) {
+                    self.prelude.values.insert(name.to_owned(), *item);
+                }
             }
             for (name, item) in &scope.types {
                 self.prelude.types.entry(name.clone()).or_insert(*item);
@@ -351,7 +384,7 @@ impl<'p> Checker<'p> {
     fn declare_file(&mut self, id: FileId) {
         let file = self.program.file(id);
         let mut scope = FileScope::default();
-        let mut spans: BTreeMap<&str, Span> = BTreeMap::new();
+        let mut spans: HashMap<&str, Span> = HashMap::new();
         for link in &file.imports {
             if let Some(&first) = spans.get(link.alias.as_str()) {
                 self.duplicate(id, &link.alias, link.alias_span, first);
@@ -362,7 +395,7 @@ impl<'p> Checker<'p> {
                 .values
                 .insert(link.alias.clone(), ValueItem::Module(link.target));
         }
-        let mut type_spans: BTreeMap<&str, Span> = BTreeMap::new();
+        let mut type_spans: HashMap<&str, Span> = HashMap::new();
         let items = file
             .parsed
             .file()
@@ -470,7 +503,8 @@ impl<'p> Checker<'p> {
                         node: decl.syntax().index(),
                         kind: GlobalKind::Fn(FnSig {
                             type_params,
-                            params: Vec::new(),
+                            params: Arc::new([]),
+                            ty: None,
                             ret: TypeId::ERROR,
                             body_ret: TypeId::ERROR,
                             binds: Vec::new(),
@@ -514,7 +548,7 @@ impl<'p> Checker<'p> {
         file: FileId,
         name: &str,
         span: Span,
-        seen: &BTreeMap<&str, Span>,
+        seen: &HashMap<&str, Span>,
     ) -> bool {
         if BUILTIN_TYPE_NAMES.contains(&name) {
             self.error(
@@ -592,7 +626,7 @@ impl<'p> Checker<'p> {
             };
             self.shadows_prelude(file, name, span);
         }
-        for (name, item) in &scope.values {
+        for (name, item) in scope.values.sorted() {
             let ValueItem::Global(g) = item else {
                 continue;
             };
@@ -1037,16 +1071,15 @@ impl<'p> Checker<'p> {
         inferred: Option<&[TypeId]>,
     ) -> Vec<ParamDef> {
         let mut out: Vec<ParamDef> = Vec::new();
-        let mut seen: BTreeMap<&str, Span> = BTreeMap::new();
+        let mut seen = FirstSpans::default();
         for (index, param) in params.params().enumerate() {
             let Some((name, span)) = token_name(param.name()) else {
                 continue;
             };
-            if let Some(&first) = seen.get(name) {
+            if let Some(first) = seen.note(Cow::Borrowed(name), span) {
                 self.duplicate(file, name, span, first);
                 continue;
             }
-            seen.insert(name, span);
             let ty = match param.ty() {
                 Some(ty) => self.resolve_type(file, ty, owner),
                 None => {
@@ -1098,7 +1131,8 @@ impl<'p> Checker<'p> {
             None => TypeId::ERROR,
         };
         if let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind {
-            sig.params = params;
+            sig.params = params.into();
+            sig.ty = None;
             sig.ret = ret;
         }
         self.pop_params(saved);
@@ -1938,11 +1972,11 @@ impl<'p> Checker<'p> {
         if !self.may_suggest() {
             return None;
         }
-        let candidates = self.scopes[file.index()]
-            .values
-            .iter()
+        let values = self.scopes[file.index()].values.sorted();
+        let candidates = values
+            .into_iter()
             .filter(|(_, item)| matches!(item, ValueItem::Module(_)))
-            .map(|(name, _)| name.as_str());
+            .map(|(name, _)| name);
         self.did_you_mean(name, candidates)
     }
 
@@ -2451,11 +2485,10 @@ impl<'p> Checker<'p> {
         if !self.may_suggest() {
             return Vec::new();
         }
-        self.scopes[file.index()]
-            .values
-            .keys()
-            .chain(self.prelude.values.keys())
-            .cloned()
+        [&*self.scopes[file.index()], &self.prelude]
+            .into_iter()
+            .flat_map(|scope| scope.values.sorted())
+            .map(|(name, _)| name.to_owned())
             .collect()
     }
 

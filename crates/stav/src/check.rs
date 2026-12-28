@@ -17,6 +17,7 @@ pub(crate) mod contents;
 pub(crate) mod decls;
 mod expr;
 mod facts;
+mod first;
 mod fixes;
 pub(crate) mod graph;
 mod highlight;
@@ -113,7 +114,9 @@ pub struct Checked {
     withheld: Vec<FileDiagnostic>,
     /// The edits proposed for the diagnostics of the checker.
     proposals: Vec<(FileId, Proposal)>,
-    inputs: Vec<(PathBuf, InputText)>,
+    inputs: std::sync::OnceLock<Vec<(PathBuf, InputText)>>,
+    /// The text that each file of a host module has as an input.
+    host_inputs: BTreeMap<FileId, String>,
     /// The type aliases, by alias identifier.
     pub(crate) aliases: Vec<AliasDef>,
     /// The names each file declares or imports, by file.
@@ -422,10 +425,56 @@ impl Checked {
     /// no such key: the evaluation depends on something else too, and only
     /// the record of the evaluation says what.
     pub fn inputs(&self) -> impl Iterator<Item = (&Path, &str)> {
-        self.inputs.iter().filter_map(|(path, input)| match input {
-            InputText::File(file) => self.source(*file).map(|text| (path.as_path(), text)),
-            InputText::Host(text) => Some((path.as_path(), text.as_str())),
+        let inputs = self.inputs.get_or_init(|| self.sorted_inputs());
+        inputs.iter().filter_map(|(path, input)| match input {
+            InputText::File(file) => {
+                let text = self.host_inputs.get(file).map(String::as_str);
+                let text = text.or_else(|| self.source(*file));
+                text.map(|text| (path.as_path(), text))
+            }
+            InputText::Package(text) => Some((path.as_path(), text.as_str())),
         })
+    }
+
+    /// Returns the path of every distinct input of the program in order. The
+    /// first file loaded from a path stands for it. With packages, the
+    /// manifest and the lock are inputs too, since they decide what is checked.
+    fn sorted_inputs(&self) -> Vec<(PathBuf, InputText)> {
+        let mut out = BTreeMap::new();
+        for (i, file) in self.program.files.iter().enumerate() {
+            let path = match &file.origin {
+                Origin::Path { root, rel } => self
+                    .spec
+                    .import_roots
+                    .get(*root)
+                    .map_or_else(|| rel.to_path(), |r| r.path().join(rel.to_path())),
+                Origin::Package { name, rel } => self
+                    .spec
+                    .packages
+                    .as_ref()
+                    .map_or_else(|| PathBuf::from(&file.name), |p| p.file_path(name, rel)),
+                _ => PathBuf::from(&file.name),
+            };
+            out.entry(path)
+                .or_insert_with(|| InputText::File(FileId::new(i)));
+        }
+        let Some(packages) = &self.spec.packages else {
+            return out.into_iter().collect();
+        };
+        let mut package_inputs = BTreeSet::new();
+        for (path, text) in packages.texts() {
+            out.remove(&path);
+            // A manifest callback can distinguish spellings that compare equal as paths.
+            package_inputs.insert((path.into_os_string(), text));
+        }
+        let mut inputs: Vec<_> = out.into_iter().collect();
+        inputs.extend(
+            package_inputs
+                .into_iter()
+                .map(|(name, text)| (PathBuf::from(name), InputText::Package(text))),
+        );
+        inputs.sort_by(|a, b| a.0.cmp(&b.0));
+        inputs
     }
 
     /// Returns the names and texts of the files, for diagnostics.
@@ -509,56 +558,27 @@ impl Checked {
     }
 }
 
-/// The text an input of the program has: a loaded file, or a host module
-/// whose signature the host may change without touching its source.
+/// The text an input of the program has: that of a loaded file, or that of a
+/// file of the packages.
 #[derive(Debug)]
 enum InputText {
     File(FileId),
-    Host(String),
+    Package(String),
 }
 
-/// Returns the path of every distinct input of the program. The first file
-/// loaded from a path stands for it. With packages, the manifest and the
-/// lock are inputs too, since they decide what is checked.
-fn inputs(program: &Program, spec: &RootSpec, host: &Host) -> Vec<(PathBuf, InputText)> {
-    let mut out = BTreeMap::new();
-    for (i, file) in program.files.iter().enumerate() {
-        let path = match &file.origin {
-            Origin::Path { root, rel } => spec
-                .import_roots
-                .get(*root)
-                .map_or_else(|| rel.to_path(), |r| r.path().join(rel.to_path())),
-            Origin::Package { name, rel } => spec
-                .packages
-                .as_ref()
-                .map_or_else(|| PathBuf::from(&file.name), |p| p.file_path(name, rel)),
-            _ => PathBuf::from(&file.name),
-        };
-        let input = match &file.origin {
+/// Returns the text that each file of a host module has as an input of the
+/// program.
+fn host_inputs(program: &Program, host: &Host) -> BTreeMap<FileId, String> {
+    let files = program.files.iter().enumerate();
+    files
+        .filter_map(|(i, file)| match &file.origin {
             Origin::HostModule(module) => {
-                InputText::Host(host_input(host, module, file.parsed.tree.root().text()))
+                let text = host_input(host, module, file.parsed.tree.root().text());
+                Some((FileId::new(i), text))
             }
-            _ => InputText::File(FileId::new(i)),
-        };
-        out.entry(path).or_insert(input);
-    }
-    let Some(packages) = &spec.packages else {
-        return out.into_iter().collect();
-    };
-    let mut package_inputs = BTreeSet::new();
-    for (path, text) in packages.texts() {
-        out.remove(&path);
-        // A manifest callback can distinguish spellings that compare equal as paths.
-        package_inputs.insert((path.into_os_string(), text));
-    }
-    let mut inputs: Vec<_> = out.into_iter().collect();
-    inputs.extend(
-        package_inputs
-            .into_iter()
-            .map(|(name, text)| (PathBuf::from(name), InputText::Host(text))),
-    );
-    inputs.sort_by(|a, b| a.0.cmp(&b.0));
-    inputs
+            _ => None,
+        })
+        .collect()
 }
 
 /// Returns the text a type of a signature has in the inputs of a program: a
@@ -863,7 +883,7 @@ fn check_loaded(
             .collect(),
     };
     let errors = diagnostics.has_errors().then_some(diagnostics);
-    let inputs = inputs(&program, root, host);
+    let host_inputs = host_inputs(&program, host);
     let mut file_units = vec![None; program.files.len()];
     for (index, unit) in parts.units.iter().enumerate().rev() {
         if unit.target.is_none() {
@@ -896,7 +916,8 @@ fn check_loaded(
         errors,
         withheld,
         proposals: parts.proposals,
-        inputs,
+        inputs: std::sync::OnceLock::new(),
+        host_inputs,
         registry: host.registry.clone(),
         max_source_len: host::source_limit(host.max_source_len),
         symbols: host.symbols.clone(),

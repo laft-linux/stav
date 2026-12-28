@@ -1632,6 +1632,7 @@ fn labels(
         })
         .filter(|block| block.kind().is_some_and(|k| k.text() == kind))
         .filter_map(|block| crate::ast::static_key(block.label()?))
+        .map(Cow::into_owned)
         .filter(|label| seen.insert(label.clone()))
         .collect())
 }

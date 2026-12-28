@@ -98,7 +98,7 @@ impl<'p> Checker<'p> {
                         ret,
                         body_ret,
                     };
-                    return (ret, Meaning::Call(fact));
+                    return (ret, Meaning::Call(Box::new(fact)));
                 }
                 let vars: Vec<TypeId> =
                     type_params.iter().map(|_| self.types.fresh_var()).collect();
@@ -171,7 +171,7 @@ impl<'p> Checker<'p> {
                     ret,
                     body_ret,
                 };
-                (ret, Meaning::Call(fact))
+                (ret, Meaning::Call(Box::new(fact)))
             }
             CallTarget::Variant(s, index) => {
                 let variant = self.types.sum(s).variants[index].clone();
@@ -211,7 +211,10 @@ impl<'p> Checker<'p> {
                     ret: variant_ty,
                     body_ret: variant_ty,
                 };
-                (self.types.intern(Type::Sum(s)), Meaning::Call(fact))
+                (
+                    self.types.intern(Type::Sum(s)),
+                    Meaning::Call(Box::new(fact)),
+                )
             }
             CallTarget::Host(h) => {
                 let (params, ret) = {
@@ -264,7 +267,7 @@ impl<'p> Checker<'p> {
                     ret,
                     body_ret: ret,
                 };
-                (ret, Meaning::Call(fact))
+                (ret, Meaning::Call(Box::new(fact)))
             }
             CallTarget::Builtin(b) => {
                 let ty = self.builtin(cx, b, &args, context, span, receiver);
@@ -274,7 +277,7 @@ impl<'p> Checker<'p> {
                     ret: ty,
                     body_ret: ty,
                 };
-                (ty, Meaning::Call(fact))
+                (ty, Meaning::Call(Box::new(fact)))
             }
             CallTarget::Constructor(s) => {
                 let name = self.types.symbols[s.index()].constructor.clone();
@@ -290,7 +293,10 @@ impl<'p> Checker<'p> {
                     ret: symbol_ty,
                     body_ret: symbol_ty,
                 };
-                (self.types.intern(Type::Symbol(s)), Meaning::Call(fact))
+                (
+                    self.types.intern(Type::Symbol(s)),
+                    Meaning::Call(Box::new(fact)),
+                )
             }
             CallTarget::Path => (TypeId::PATH, self.path_constructor(cx, &args, span)),
             CallTarget::Value(ty) => {
@@ -327,7 +333,7 @@ impl<'p> Checker<'p> {
                     ret,
                     body_ret: ret,
                 };
-                (ret, Meaning::Call(fact))
+                (ret, Meaning::Call(Box::new(fact)))
             }
             CallTarget::Error => {
                 self.synth_args(cx, &args, None);
@@ -476,13 +482,8 @@ impl<'p> Checker<'p> {
                         self.calls
                             .depend(owner, Node::Global(g), cx.file, token.span());
                     }
-                    let sig = match &self.globals[g.index()].kind {
-                        GlobalKind::Fn(sig) => sig,
-                        GlobalKind::Let(_) => unreachable!("checked above"),
-                    };
-                    let params: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
-                    let ty = self.types.intern(Type::Fn(params, sig.ret));
-                    let reads = cx.reads[start..].to_vec();
+                    let ty = self.fn_type(g);
+                    let reads = cx.reads[start..].into();
                     self.fact(
                         cx,
                         callee.syntax(),
@@ -506,7 +507,7 @@ impl<'p> Checker<'p> {
                         }
                         _ => CallTarget::Value(ty),
                     };
-                    let reads = cx.reads[start..].to_vec();
+                    let reads = cx.reads[start..].into();
                     self.fact(
                         cx,
                         callee.syntax(),
@@ -579,13 +580,8 @@ impl<'p> Checker<'p> {
                 if let Some(owner) = cx.owner {
                     self.calls.depend(owner, Node::Global(g), cx.file, span);
                 }
-                let sig = match &self.globals[g.index()].kind {
-                    GlobalKind::Fn(sig) => sig,
-                    GlobalKind::Let(_) => unreachable!("checked above"),
-                };
-                let params: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
-                let ty = self.types.intern(Type::Fn(params, sig.ret));
-                let reads = cx.reads[start..].to_vec();
+                let ty = self.fn_type(g);
+                let reads = cx.reads[start..].into();
                 self.fact(
                     cx,
                     callee.syntax(),
@@ -599,7 +595,7 @@ impl<'p> Checker<'p> {
             }
             Some(PathItem::Value(g)) => {
                 let (ty, meaning) = self.global_value(cx, g, span);
-                let reads = cx.reads[start..].to_vec();
+                let reads = cx.reads[start..].into();
                 self.fact(
                     cx,
                     callee.syntax(),
@@ -609,7 +605,7 @@ impl<'p> Checker<'p> {
             }
             Some(PathItem::Host(h)) => {
                 let (ty, meaning) = self.host_value(h);
-                let reads = cx.reads[start..].to_vec();
+                let reads = cx.reads[start..].into();
                 self.fact(
                     cx,
                     callee.syntax(),

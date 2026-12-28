@@ -179,7 +179,11 @@ impl<'c> Eval<'c> {
         before
     }
 
+    #[inline]
     fn show_callbacks(&mut self, code: &Code, mut label: Label) {
+        if label == 0 {
+            return;
+        }
         let first = self.calls.len();
         while let Some(callback) = (label as usize)
             .checked_sub(1)

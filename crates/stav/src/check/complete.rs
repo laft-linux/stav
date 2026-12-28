@@ -747,7 +747,8 @@ impl Checked {
     fn values(&self, scope: &FileScope) -> Vec<Completion> {
         scope
             .values
-            .iter()
+            .sorted()
+            .into_iter()
             .filter_map(|(name, item)| match item {
                 ValueItem::Global(global) => {
                     let found = self.describe_global(*global)?;

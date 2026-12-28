@@ -180,19 +180,15 @@ fn within<T: AsRef<str>>(read: Result<T, LoadError>, max_len: usize) -> Result<T
 }
 
 /// The largest limit in bytes that a host can have, whatever it sets in
-/// [`Host::max_source_len`]. It is `u32::MAX` at most, so that every index
-/// into one file fits 32 bits.
+/// [`Host::max_source_len`]. It is 1 GiB at most, so that every index into
+/// the text, the tokens and the syntax tree of one file fits 32 bits.
 ///
 /// It is also at most a sixteenth of the largest allocation. A written byte
 /// takes up to six when it is escaped, and a growing string doubles its
 /// capacity, so no text that is written reaches that bound.
 pub const MAX_SOURCE_LIMIT: usize = {
     let space = isize::MAX as usize / 16;
-    if space as u64 > u32::MAX as u64 {
-        u32::MAX as usize
-    } else {
-        space
-    }
+    if space > 1 << 30 { 1 << 30 } else { space }
 };
 
 /// Returns the limit in force for the `max_source_len` of a host.

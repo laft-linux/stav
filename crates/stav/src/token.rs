@@ -1,7 +1,6 @@
 //! Tokens produced by the lexer.
 
 use crate::edition::Edition;
-use crate::numbers::Numbers;
 use crate::span::Span;
 
 /// One token of source text: its kind and the exact bytes it covers.
@@ -26,33 +25,35 @@ impl Token {
 }
 
 /// The tokens of one text in source order. Each one ends where the next one
-/// starts, so only the starts are kept.
+/// starts, so only the starts are kept. They fit 32 bits, because no text is
+/// longer than [`MAX_SOURCE_LIMIT`](crate::MAX_SOURCE_LIMIT).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tokens {
     kinds: Vec<TokenKind>,
     /// The start of every token and, once the list is ended, the end of the
     /// last one.
-    starts: Numbers,
+    starts: Vec<u32>,
 }
 
 impl Tokens {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             kinds: Vec::with_capacity(capacity),
-            starts: Numbers::with_capacity(capacity),
+            starts: Vec::with_capacity(capacity),
         }
     }
 
+    #[inline]
     pub(crate) fn push(&mut self, kind: TokenKind, start: usize) {
         self.kinds.push(kind);
-        self.starts.push(start);
+        self.starts.push(start as u32);
     }
 
     /// Adds the [`TokenKind::Eof`] of a text of `len` bytes, after which the
     /// spans can be read.
     pub(crate) fn end(&mut self, len: usize) {
         self.push(TokenKind::Eof, len);
-        self.starts.push(len);
+        self.starts.push(len as u32);
     }
 
     /// Removes the [`TokenKind::Eof`] that [`Tokens::end`] added.
@@ -69,18 +70,20 @@ impl Tokens {
         &self.kinds
     }
 
+    #[inline]
     pub(crate) fn kind(&self, index: usize) -> TokenKind {
         self.kinds[index]
     }
 
+    #[inline]
     pub(crate) fn start(&self, index: usize) -> usize {
-        self.starts.get(index)
+        self.starts[index] as usize
     }
 
     pub(crate) fn span(&self, index: usize) -> Span {
         Span {
-            start: self.starts.get(index),
-            end: self.starts.get(index + 1),
+            start: self.start(index),
+            end: self.start(index + 1),
         }
     }
 
@@ -88,7 +91,7 @@ impl Tokens {
         let mut end = 0;
         self.kinds.iter().enumerate().map(move |(index, &kind)| {
             let start = end;
-            end = self.starts.get(index + 1);
+            end = self.start(index + 1);
             Token {
                 kind,
                 span: Span { start, end },

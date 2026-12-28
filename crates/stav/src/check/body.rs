@@ -1,6 +1,7 @@
 //! Bodies: attribute, block, `let`, `include`, `if` and `for` statements,
 //! priority markers, and the `self` dependencies of each body.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -67,6 +68,17 @@ struct BodyField {
 impl<'p> Checker<'p> {
     /// Returns the field `name` of a body of `target`.
     fn body_field(&self, target: Target, name: &str) -> Option<BodyField> {
+        let (index, name, ty) = self.field_of(target, name)?;
+        Some(BodyField {
+            index,
+            name: name.to_owned(),
+            ty,
+        })
+    }
+
+    /// Returns the index, the name and the type of the field that `name` is
+    /// in a body of `target`.
+    fn field_of(&self, target: Target, name: &str) -> Option<(usize, &str, TypeId)> {
         let (index, name, ty) = match target {
             Target::Struct(s) => {
                 let (index, field) = self.types.structure(s).field(name)?;
@@ -79,11 +91,7 @@ impl<'p> Checker<'p> {
             }
             Target::Map { .. } => return None,
         };
-        Some(BodyField {
-            index,
-            name: name.clone(),
-            ty,
-        })
+        Some((index, name, ty))
     }
 
     /// Returns the names of the fields of a body of `target`, each with the
@@ -293,8 +301,7 @@ impl<'p> Checker<'p> {
         let keys: Vec<Key<'p>> = path.keys().collect();
         let mut place = Place::Target(target);
         let mut steps = Vec::new();
-        let mut names = Vec::new();
-        let mut owner = self.target_name(target);
+        let mut owner = target;
         let mut set = None;
         let mut i = 0;
         let ty = loop {
@@ -304,7 +311,7 @@ impl<'p> Checker<'p> {
                     Place::Target(_) => None,
                 };
             };
-            let Some(text) = key_text(*key) else {
+            let Some(text) = ast::static_key(*key) else {
                 break None;
             };
             match place {
@@ -331,14 +338,13 @@ impl<'p> Checker<'p> {
                         );
                         break None;
                     }
-                    steps.push(Step::Key(text.clone()));
-                    names.push(text);
+                    steps.push(Step::Key(text.into_owned()));
                     set = None;
                     place = Place::Type(value);
                     i += 1;
                 }
                 Place::Target(t) => {
-                    let Some(field) = self.body_field(t, &text) else {
+                    let Some((index, _, field_ty)) = self.field_of(t, &text) else {
                         let help =
                             self.did_you_mean(&text, self.body_names(t).map(|(name, _)| name));
                         let name = self.target_name(t);
@@ -354,25 +360,24 @@ impl<'p> Checker<'p> {
                         );
                         break None;
                     };
-                    owner = self.target_name(t);
-                    steps.push(Step::Field(field.index));
+                    owner = t;
+                    steps.push(Step::Field(index));
                     set = match t {
-                        Target::Struct(s) => Some(FieldRef::Struct(s, field.index)),
+                        Target::Struct(s) => Some(FieldRef::Struct(s, index)),
                         Target::Variant { sum, variant } => Some(FieldRef::Payload {
                             sum,
                             variant,
-                            index: field.index,
+                            index,
                         }),
                         Target::Map { .. } => None,
                     };
-                    names.push(text);
                     if let Target::Struct(s) = t
-                        && self.is_opaque(s, field.index)
+                        && self.is_opaque(s, index)
                     {
                         let read = Read {
                             file: cx.file,
                             span: attr.syntax().span(),
-                            field: (s, field.index),
+                            field: (s, index),
                             kind: ReadKind::Contribution,
                         };
                         self.field_ref(cx.file, &path, set);
@@ -384,7 +389,7 @@ impl<'p> Checker<'p> {
                         self.fact(cx, attr.syntax(), Fact::Opaque(fact));
                         return;
                     }
-                    place = Place::Type(field.ty);
+                    place = Place::Type(field_ty);
                     i += 1;
                 }
                 Place::Type(ty) => {
@@ -397,7 +402,10 @@ impl<'p> Checker<'p> {
                         Type::Map(k, v) => place = Place::Target(Target::Map { key: k, value: v }),
                         Type::Error => break None,
                         _ => {
-                            let prefix: Vec<String> = names.clone();
+                            let prefix: Vec<_> = keys[..i]
+                                .iter()
+                                .filter_map(|key| ast::static_key(*key))
+                                .collect();
                             let rendered = self.types.show_plain(ty);
                             self.error(
                                 cx.file,
@@ -448,6 +456,8 @@ impl<'p> Checker<'p> {
         let Some(ty) = ty else { return };
         self.field_ref(cx.file, &path, set);
         if !reads.is_empty() {
+            let names: Vec<String> = keys.iter().filter_map(|key| key_text(*key)).collect();
+            let owner = self.target_name(owner);
             self.late_contribution(cx, &names, owner, &reads, value.syntax().span());
         }
         self.fact(
@@ -555,7 +565,7 @@ impl<'p> Checker<'p> {
                 Fact::Expr(ExprFact {
                     ty,
                     meaning: Meaning::Plain,
-                    reads: Vec::new(),
+                    reads: Box::default(),
                 }),
             );
             return false;
@@ -1374,7 +1384,7 @@ impl<'p> Checker<'p> {
         );
         let definition = self.begin_definition(&mut defaults);
         let mut default_nodes = Vec::new();
-        for param in &params {
+        for param in params.iter() {
             if let Some(e) = param
                 .default
                 .and_then(|n| tree.node(n))
@@ -1388,7 +1398,7 @@ impl<'p> Checker<'p> {
         cx.unchecked = defaults.unchecked.take();
         cx.return_ty = Some(ret);
         let mut binds = Vec::new();
-        for param in &params {
+        for param in params.iter() {
             let id = self.local(&cx, param.span, &param.name, param.ty, Vec::new());
             cx.scope.push((param.name.clone(), Binding::Local(id)));
             binds.push(id);
@@ -1428,10 +1438,7 @@ impl<'p> Checker<'p> {
 /// Returns the text of a key: the identifier, or the value of a string
 /// without interpolation.
 fn key_text(key: Key<'_>) -> Option<String> {
-    match key {
-        Key::Name(token) => Some(token.text().to_owned()),
-        Key::Str(string) => string.value(),
-    }
+    ast::static_key(key).map(Cow::into_owned)
 }
 
 /// Returns the expression without its parentheses.

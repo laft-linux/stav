@@ -100,9 +100,18 @@ fn assert_valid_tree(source: &str) -> usize {
     max_depth
 }
 
+/// Returns what tells an element of a tree from the others.
+fn identity(element: SyntaxElement<'_>) -> (Option<usize>, usize, usize) {
+    let node = match element {
+        SyntaxElement::Node(node) => Some(node.index()),
+        SyntaxElement::Token(_) => None,
+    };
+    (node, element.span().start, element.span().end)
+}
+
 /// Checks that `node` spans exactly the tokens under it, from the start of
 /// the first to the end of the last, or is empty when it has none, and that
-/// its children follow each other without overlapping. Appends the text of
+/// its children follow each other without overlapping and know each other. Appends the text of
 /// its tokens to `text` and returns their extent.
 fn check_node(
     node: SyntaxNode<'_>,
@@ -113,7 +122,16 @@ fn check_node(
     *max_depth = (*max_depth).max(depth);
     let mut extent: Option<(usize, usize)> = None;
     let mut previous_end = 0;
+    let mut before = Vec::new();
+    let mut nodes = node.children();
     for element in node.children_with_tokens() {
+        if let SyntaxElement::Node(child) = element {
+            let found: Vec<_> = child.preceding().take(8).map(identity).collect();
+            let nearest: Vec<_> = before.iter().rev().take(8).copied().collect();
+            assert_eq!(found, nearest, "{child:?} in {node:?}");
+            assert_eq!(nodes.next().map(SyntaxNode::index), Some(child.index()));
+        }
+        before.push(identity(element));
         let span = element.span();
         assert!(span.start <= span.end, "{element:?}");
         assert!(
@@ -138,6 +156,7 @@ fn check_node(
             extent = Some((extent.map_or(start, |(first, _)| first), end));
         }
     }
+    assert!(nodes.next().is_none(), "{node:?}");
     let span = node.span();
     match extent {
         Some(extent) => assert_eq!((span.start, span.end), extent, "{node:?}"),

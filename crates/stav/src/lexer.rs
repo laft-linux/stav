@@ -35,6 +35,8 @@
 
 use std::borrow::Cow;
 
+use crate::check::MAX_SOURCE_LIMIT;
+use crate::check::load::size;
 use crate::diagnostic::Diagnostic;
 use crate::edition::{self, Edition};
 use crate::span::Span;
@@ -138,11 +140,32 @@ const BYTES_PER_TOKEN: usize = 4;
 /// assert_eq!(text, source);
 /// ```
 pub fn lex(source: &str) -> Lexed {
-    let (tokens, diagnostics, _) = lex_file(source, &Watch::never());
+    let (source, too_large) = readable(source);
+    let (tokens, mut diagnostics, _) = lex_file(source, &Watch::never());
+    diagnostics.extend(too_large);
     Lexed {
         tokens: tokens.iter().collect(),
         diagnostics,
     }
+}
+
+/// Returns the text to read for `source`. An index into a text that is longer
+/// than [`MAX_SOURCE_LIMIT`] may not fit 32 bits, so such a text is read as an
+/// empty one, with an error.
+pub(crate) fn readable(source: &str) -> (&str, Option<Diagnostic>) {
+    readable_within(source, MAX_SOURCE_LIMIT)
+}
+
+fn readable_within(source: &str, limit: usize) -> (&str, Option<Diagnostic>) {
+    if source.len() <= limit {
+        return (source, None);
+    }
+    let error = Diagnostic::error(
+        "E0706",
+        Span { start: 0, end: 0 },
+        format!("the text is larger than {}", size(limit)),
+    );
+    ("", Some(error))
 }
 
 /// Lexes `source` under the edition that its `#! edition` directive
@@ -465,11 +488,10 @@ impl<'a> Lexer<'a> {
         while self.pos < self.bytes.len() && !self.watch.stopped_now() {
             let piece = self.bytes.len().min(self.pos + PIECE);
             while self.pos < piece {
-                if self.single_line_from.is_some() && self.peek(0) == Some(b'\n') {
-                    self.end_single_line_strings();
-                    continue;
-                }
                 match self.modes.last() {
+                    _ if self.single_line_from.is_some() && self.peek(0) == Some(b'\n') => {
+                        self.end_single_line_strings();
+                    }
                     Some(Mode::Str(frame)) => {
                         let (form, hashes) = (frame.form, frame.hashes);
                         match form {
@@ -477,7 +499,13 @@ impl<'a> Lexer<'a> {
                             StrForm::Multi | StrForm::RawMulti => self.lex_multi_line(form, hashes),
                         }
                     }
-                    _ => self.lex_code(),
+                    Some(Mode::Interp { .. }) => self.lex_code(),
+                    None => {
+                        self.lex_plain(piece);
+                        if self.pos < piece {
+                            self.lex_code();
+                        }
+                    }
                 }
             }
         }
@@ -488,6 +516,82 @@ impl<'a> Lexer<'a> {
         }
         self.apply_layout_splits();
         self.tokens.end(self.bytes.len());
+    }
+
+    /// Lexes tokens outside strings up to `piece`, or up to the first one that
+    /// takes more than a look at its bytes and at the one or two after it.
+    /// Most of a text goes through this loop, which is there for speed only,
+    /// because [`Lexer::lex_code`] lexes the same tokens.
+    fn lex_plain(&mut self, piece: usize) {
+        let bytes = self.bytes;
+        let byte = |at: usize| bytes.get(at).copied().unwrap_or(0);
+        let mut pos = self.pos;
+        while pos < piece {
+            let start = pos;
+            let first = bytes[pos];
+            pos += 1;
+            let kind = match PLAIN[usize::from(first)] {
+                Plain::Space => {
+                    while matches!(byte(pos), b' ' | b'\t') {
+                        pos += 1;
+                    }
+                    TokenKind::Whitespace
+                }
+                Plain::Word => {
+                    while is_ident_char(byte(pos)) {
+                        pos += 1;
+                    }
+                    let more = match byte(pos) {
+                        b'-' => is_ident_char(byte(pos + 1)),
+                        b'.' => byte(pos + 1).is_ascii_digit(),
+                        b':' => is_lower(byte(pos + 1)),
+                        b'@' | b'{' | b'"' | b'#' => true,
+                        _ => pos - start > MAX_IDENT_LEN,
+                    };
+                    if more {
+                        break;
+                    }
+                    match TokenKind::keyword(self.slice(start, pos), self.edition) {
+                        Some(keyword) => keyword,
+                        None if first.is_ascii_uppercase() => TokenKind::TypeIdent,
+                        None => TokenKind::Ident,
+                    }
+                }
+                Plain::Digit => {
+                    while byte(pos).is_ascii_digit() {
+                        pos += 1;
+                    }
+                    let len = pos - start;
+                    let padded = first == b'0' && len > 1;
+                    if padded || len > SHORT_INT || byte(pos) == b'.' || is_ident_char(byte(pos)) {
+                        break;
+                    }
+                    TokenKind::Int
+                }
+                Plain::Quote => {
+                    while BYTES[usize::from(byte(pos))] & TEXT != 0 && pos < bytes.len() {
+                        pos += 1;
+                    }
+                    let empty = pos == start + 1;
+                    if byte(pos) != b'"' || (empty && byte(pos + 1) == b'"') {
+                        break;
+                    }
+                    self.tokens.push(TokenKind::StrStart, start);
+                    if !empty {
+                        self.tokens.push(TokenKind::StrText, start + 1);
+                    }
+                    self.tokens.push(TokenKind::StrEnd, pos);
+                    pos += 1;
+                    self.pos = pos;
+                    continue;
+                }
+                Plain::Sign(kind) => kind,
+                Plain::Short(kind) if !is_sign_rest(byte(pos)) => kind,
+                Plain::Short(_) | Plain::Other => break,
+            };
+            self.tokens.push(kind, start);
+            self.pos = pos;
+        }
     }
 
     fn lex_code(&mut self) {
@@ -779,8 +883,8 @@ impl<'a> Lexer<'a> {
 
     fn eat_word_rest(&mut self) {
         loop {
+            self.eat_while(is_ident_char);
             match (self.peek(0), self.peek(1)) {
-                (Some(b), _) if is_ident_char(b) => self.pos += 1,
                 (Some(b'-'), Some(b)) if is_ident_char(b) => self.pos += 2,
                 (Some(b'.'), Some(b)) if b.is_ascii_digit() => {
                     self.pos += 2;
@@ -1132,7 +1236,7 @@ impl<'a> Lexer<'a> {
             Some(b'#') if plain && interp_follows(self) => self.open_interp(),
             Some(_) => {
                 loop {
-                    self.eat_while(|b| !matches!(b, b'"' | b'\\' | b'#' | b'\n'));
+                    self.eat_text();
                     let ends = match self.peek(0) {
                         None | Some(b'\n') => true,
                         Some(b'"') => closer_follows(self),
@@ -1216,7 +1320,7 @@ impl<'a> Lexer<'a> {
         }
         let mut line_ended = false;
         loop {
-            self.eat_while(|b| !matches!(b, b'"' | b'\\' | b'#' | b'\n'));
+            self.eat_text();
             let Some(b) = self.peek(0) else {
                 break;
             };
@@ -1406,6 +1510,11 @@ impl<'a> Lexer<'a> {
             .unwrap_or(rest.len());
     }
 
+    /// Eats the bytes of a string that mean nothing but themselves.
+    fn eat_text(&mut self) {
+        self.eat_while(|b| BYTES[usize::from(b)] & TEXT != 0);
+    }
+
     fn slice(&self, start: usize, end: usize) -> &'a str {
         self.src.get(start..end).unwrap_or_default()
     }
@@ -1432,9 +1541,92 @@ pub(crate) fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
+#[inline]
 pub(crate) fn is_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    BYTES[usize::from(b)] & WORD != 0
 }
+
+/// The most digits of a decimal number that always fits 64 bits.
+const SHORT_INT: usize = 18;
+
+/// What a token outside strings can be by its first byte alone.
+#[derive(Clone, Copy)]
+enum Plain {
+    Space,
+    Word,
+    Digit,
+    Quote,
+    /// A token of this byte, whatever follows it.
+    Sign(TokenKind),
+    /// A token of this byte unless it is the start of a longer one.
+    Short(TokenKind),
+    Other,
+}
+
+const PLAIN: [Plain; 256] = {
+    use TokenKind as T;
+    let mut plain = [Plain::Other; 256];
+    let mut i = 0;
+    while i < plain.len() {
+        plain[i] = match i as u8 {
+            b' ' | b'\t' => Plain::Space,
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => Plain::Word,
+            b'0'..=b'9' => Plain::Digit,
+            b'"' => Plain::Quote,
+            b'\n' => Plain::Sign(T::Newline),
+            b'{' => Plain::Sign(T::LBrace),
+            b'}' => Plain::Sign(T::RBrace),
+            b'[' => Plain::Sign(T::LBracket),
+            b']' => Plain::Sign(T::RBracket),
+            b'(' => Plain::Sign(T::LParen),
+            b')' => Plain::Sign(T::RParen),
+            b',' => Plain::Sign(T::Comma),
+            b':' => Plain::Sign(T::Colon),
+            b'*' => Plain::Sign(T::Star),
+            b'/' => Plain::Sign(T::Slash),
+            b'%' => Plain::Sign(T::Percent),
+            b'.' => Plain::Short(T::Dot),
+            b'=' => Plain::Short(T::Eq),
+            b'-' => Plain::Short(T::Minus),
+            b'+' => Plain::Short(T::Plus),
+            b'<' => Plain::Short(T::Lt),
+            b'>' => Plain::Short(T::Gt),
+            b'!' => Plain::Short(T::Bang),
+            b'|' => Plain::Short(T::Pipe),
+            _ => Plain::Other,
+        };
+        i += 1;
+    }
+    plain
+};
+
+/// Returns whether a sign can go on with `b`.
+fn is_sign_rest(b: u8) -> bool {
+    matches!(b, b'=' | b'>' | b'+' | b'|' | b'.' | b'/')
+}
+
+/// The bit of the bytes that a name consists of.
+const WORD: u8 = 1;
+
+/// The bit of the bytes that end no run of plain text in a string.
+const TEXT: u8 = 2;
+
+/// What each byte can be a part of.
+const BYTES: [u8; 256] = {
+    let mut bytes = [0; 256];
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = i as u8;
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            bytes[i] |= WORD;
+        }
+        if !matches!(b, b'"' | b'\\' | b'#' | b'\n') {
+            bytes[i] |= TEXT;
+        }
+        i += 1;
+    }
+    bytes
+};
 
 fn is_lower(b: u8) -> bool {
     b.is_ascii_lowercase()
