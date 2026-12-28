@@ -3,8 +3,9 @@
 //! selected attributes. Evaluation must never panic and always terminate,
 //! every diagnostic must point into its file, no invariant of the evaluator may
 //! break, only supported values may render, and evaluating twice must give the
-//! same result. Lower limits then strike at places that the input chooses.
-//! The module `program` says how the input is read.
+//! same result and cost, also when no literal stays in one piece. Lower limits
+//! then strike at places that the input chooses. The module `program` says how
+//! the input is read.
 
 #![no_main]
 #![forbid(unsafe_code)]
@@ -112,6 +113,8 @@ fuzz_target!(|input: &str| {
     if let Ok(checked) = stav::check(&host, &root) {
         let (first, (steps, bytes)) = stav::charged(|| run(&checked, &limits, &whole));
         assert_eq!(first, run(&checked, &limits, &whole));
+        let split = stav::splitting(|| stav::charged(|| run(&checked, &limits, &whole)));
+        assert_eq!((first, (steps, bytes)), split);
         let share = input
             .bytes()
             .fold(7u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));

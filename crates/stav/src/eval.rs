@@ -34,6 +34,7 @@ mod possible;
 mod recorder;
 pub(crate) mod val;
 mod validate;
+mod whole;
 
 pub use self::body::Prio as Priority;
 pub use self::input::HostValues;
@@ -51,6 +52,7 @@ use self::merge::{NodeId, Seg, SpanTree};
 use self::opaque::{Phase, Selection};
 use self::val::{FnVal, Holds, MapVal, Seq, Size, StructVal, Val, VariantVal};
 use self::validate::Validation;
+use self::whole::Wholes;
 use crate::call::{CallOptions, CancelToken, Program};
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
@@ -581,7 +583,8 @@ impl Evaluated {
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn spans(&self, path: &AttrPath) -> Vec<SourceSpan> {
-        self.spans.spans(path, self.at(path).is_some())
+        self.spans
+            .spans(path, self.at(path).is_some(), &|path| self.at(path))
     }
 
     /// Returns every contribution to the attribute at `path`, the winning
@@ -613,7 +616,7 @@ impl Evaluated {
     /// ```
     pub fn contributions(&self, path: &AttrPath) -> Vec<Contribution> {
         self.spans
-            .contributions(path, self.at(path).is_some())
+            .contributions(path, self.at(path).is_some(), &|path| self.at(path))
             .into_iter()
             .map(|c| Contribution {
                 at: c.at,
@@ -657,7 +660,8 @@ impl Evaluated {
     /// # Ok::<(), stav::Diagnostics>(())
     /// ```
     pub fn priority(&self, path: &AttrPath) -> Option<Priority> {
-        self.spans.priority(path, self.at(path).is_some())
+        self.spans
+            .priority(path, self.at(path).is_some(), &|path| self.at(path))
     }
 
     /// Returns every value of the symbol type named `ty` in the final
@@ -773,7 +777,7 @@ impl Evaluated {
         let span = self
             .keys
             .source_path(prefix, &self.value, &error.path)
-            .and_then(|source| self.spans.spans(&source, true).first().copied());
+            .and_then(|source| self.spans(&source).first().copied());
         self.diagnostics([FileDiagnostic {
             file: span.map(|s| s.file),
             diagnostic: Diagnostic::error(
@@ -1046,13 +1050,26 @@ impl Checked {
         chosen.sort_by_key(|(path, _)| path.keys().len());
         let paths: Vec<AttrPath> = chosen.iter().map(|(path, _)| (*path).clone()).collect();
         let fields: Vec<Vec<Seg>> = chosen.into_iter().map(|(_, segs)| segs).collect();
-        let mut eval = Eval::new(self, opts, Some((root, root_ty)));
-        eval.require_determinism = require_determinism;
-        eval.selection.paths = paths;
-        eval.selection.listed = listed;
-        let inputs = eval.host_inputs(values);
-        eval.inputs = inputs;
-        let result = eval.run(&fields);
+        let run = |opts: CallOptions<'_>, split: bool| {
+            let mut eval = Eval::new(self, opts, Some((root, root_ty)));
+            eval.require_determinism = require_determinism;
+            eval.selection.paths.clone_from(&paths);
+            eval.selection.listed.clone_from(&listed);
+            eval.wholes.disabled = split;
+            #[cfg(any(test, fuzzing))]
+            if crate::work::is_splitting() {
+                eval.wholes.disabled = true;
+            }
+            let inputs = eval.host_inputs(values);
+            eval.inputs = inputs;
+            let result = eval.run(&fields);
+            (eval, result)
+        };
+        let (mut eval, mut result) = run(opts, false);
+        let failed = result.is_err() || !eval.errors.is_empty();
+        if failed && eval.wholes.used && !eval.is_cancelled() {
+            (eval, result) = run(opts, true);
+        }
         let record = eval.take_record();
         match result {
             Ok((value, spans, symbols)) if eval.errors.is_empty() => {
@@ -1294,6 +1311,8 @@ pub(crate) struct Eval<'c> {
     looped: Vec<((UnitId, usize), Rc<machine::Code>)>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
+    /// The literals that stay in one piece in the merge.
+    pub(crate) wholes: Wholes<'c>,
 }
 
 impl<'c> Eval<'c> {
@@ -1383,6 +1402,7 @@ impl<'c> Eval<'c> {
             spare: None,
             looped: Vec::new(),
             loops: 0,
+            wholes: Wholes::default(),
         }
     }
 

@@ -246,6 +246,11 @@ impl<'c> Eval<'c> {
     pub(super) fn final_refinements(&mut self, root: NodeId) -> R<()> {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
+            if let Some(whole) = self.whole_literal(n) {
+                let errors = self.refine_whole(&whole, self.node_at(n))?;
+                self.errors.extend(errors);
+                continue;
+            }
             let Some(value) = self.final_value(n) else {
                 continue;
             };
@@ -294,6 +299,59 @@ impl<'c> Eval<'c> {
                 self.errors.extend(found);
             }
             stack.extend(inside.into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// Checks the refinements that the type `ty` of an attribute has for
+    /// `value` and for every attribute inside it, as
+    /// [`Eval::final_refinements`] does, and returns the violations. It
+    /// charges nothing for `none`.
+    pub(super) fn refine_attributes(
+        &mut self,
+        ty: TypeId,
+        value: &Val,
+        at: SourceSpan,
+    ) -> R<Vec<FileDiagnostic>> {
+        let mut walk = Walk::default();
+        self.refine_attribute(ty, value, at, &mut walk)?;
+        Ok(walk.found)
+    }
+
+    fn refine_attribute(
+        &mut self,
+        ty: TypeId,
+        value: &Val,
+        at: SourceSpan,
+        walk: &mut Walk,
+    ) -> R<()> {
+        if value.is_none() || !self.is_refined(ty) {
+            return Ok(());
+        }
+        let c = self.c;
+        let types = &c.types;
+        let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
+        let known = &mut Known::default();
+        match (types.get(inner), value) {
+            (Type::Struct(s), Val::Struct(v)) => {
+                self.refinements(ty, known, value, at, Depth::Top, walk)?;
+                for (field, value) in types.structure(*s).fields.iter().zip(&v.fields) {
+                    self.refine_attribute(field.ty, value, at, walk)?;
+                }
+            }
+            (Type::Map(key_ty, value_ty), Val::Map(map)) if !map.entries.is_empty() => {
+                self.refinements(ty, known, value, at, Depth::Top, walk)?;
+                if matches!(types.get(*key_ty), Type::Refined(..)) {
+                    for (key, _) in &map.entries {
+                        let known = &mut Known::default();
+                        self.refinements(*key_ty, known, key, at, Depth::Top, walk)?;
+                    }
+                }
+                for (_, value) in &map.entries {
+                    self.refine_attribute(*value_ty, value, at, walk)?;
+                }
+            }
+            _ => self.refinements(ty, known, value, at, Depth::Fields, walk)?,
         }
         Ok(())
     }

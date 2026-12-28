@@ -1393,9 +1393,14 @@ impl<'a> StructLit<'a> {
         child(self.0)
     }
 
+    /// Returns the fields between the braces.
+    pub(crate) fn fields(self) -> Option<Map<'a>> {
+        child(self.0)
+    }
+
     /// Returns the field values in order.
     pub fn entries(self) -> impl Iterator<Item = MapEntry<'a>> {
-        child::<Map<'a>>(self.0).into_iter().flat_map(Map::entries)
+        self.fields().into_iter().flat_map(Map::entries)
     }
 }
 

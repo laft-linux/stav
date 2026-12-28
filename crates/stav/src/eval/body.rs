@@ -19,6 +19,7 @@ use super::expr::Cx;
 use super::merge::{Frame, NodeId, Seg};
 use super::possible::Possible;
 use super::val::{Holds, Nested, PartId, PartVal, Val};
+use super::whole::Whole;
 use super::{Eval, R, Stop, grow};
 use crate::ast::{self, Expr, Key, Stmt};
 use crate::check::FileId;
@@ -95,6 +96,9 @@ pub(crate) enum Kind {
     /// The attribute is present: a block, or a struct or map value, sets
     /// it, even when it sets nothing inside it.
     Present,
+    /// A struct or map literal that sets the attribute and everything inside
+    /// it, until something else contributes there.
+    Whole(Rc<Whole>),
     /// A tagged block selects the variant with this index.
     Select(u32),
     /// A deferred contribution whose value has been evaluated and merged
@@ -437,7 +441,7 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    fn cx(&self) -> Cx<'static> {
+    pub(super) fn cx(&self) -> Cx<'static> {
         Cx {
             unit: self.unit,
             file: self.file,
@@ -904,6 +908,15 @@ impl<'c> Eval<'c> {
                 }
                 return Ok(());
             }
+            if matches!(e, Expr::Map(_) | Expr::StructLit(_))
+                && let Some(kind) = self.whole(body, path.len(), ty, e, template)
+            {
+                out.push(Pending {
+                    path,
+                    contrib: template.with(kind),
+                });
+                return Ok(());
+            }
             match (e, types.get(inner).clone()) {
                 (Expr::Paren(paren), _) => {
                     if let Some(e) = paren.expr() {
@@ -1234,11 +1247,7 @@ impl<'c> Eval<'c> {
         complete: bool,
         seen: &mut HashMap<(usize, TypeId), SplitSize>,
     ) -> SplitSize {
-        let mut size = SplitSize {
-            parts: 1,
-            contribs: 1,
-            paths: 0,
-        };
+        let mut size = SplitSize::ONE;
         if !matches!(value, Val::Struct(_) | Val::Map(_)) {
             return size;
         }
@@ -1965,7 +1974,7 @@ impl<'c> Eval<'c> {
 
 /// How large the contributions are that a value splits into.
 #[derive(Clone, Copy)]
-struct SplitSize {
+pub(super) struct SplitSize {
     /// The number of parts that the split visits.
     parts: u64,
     /// The number of contributions it makes.
@@ -1978,6 +1987,13 @@ impl SplitSize {
     /// The bytes that a contribution takes with its place in the merge,
     /// beside its path. It took 450 to 900.
     const CONTRIB: u64 = 768;
+
+    /// The size of a value without attributes inside it.
+    pub(super) const ONE: Self = Self {
+        parts: 1,
+        contribs: 1,
+        paths: 0,
+    };
 
     /// The bytes that a step of a path takes in each contribution.
     const STEP: u64 = 24;
@@ -1995,7 +2011,7 @@ impl SplitSize {
 
     /// Returns the bytes that `value_bytes` counts for the split of a value
     /// whose path has `depth` steps.
-    fn bytes(self, depth: usize) -> u64 {
+    pub(super) fn bytes(self, depth: usize) -> u64 {
         let outside = Self::STEP.saturating_mul(depth as u64);
         self.contribs
             .saturating_mul(Self::CONTRIB.saturating_add(outside))

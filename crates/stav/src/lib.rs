@@ -100,7 +100,7 @@ mod work;
 pub use watch::check_stopping_at;
 #[cfg(fuzzing)]
 #[doc(hidden)]
-pub use work::charged;
+pub use work::{charged, splitting};
 
 pub use call::{
     Arg, Arguments, CallError, CallOptions, CancelToken, Function, FunctionDyn, LookupError, Param,

@@ -25,6 +25,7 @@ use super::ids::Ids;
 use super::opaque::{Need, Phase};
 use super::possible::{Possibles, Reach};
 use super::val::{Key, Val};
+use super::whole::{Places, Whole};
 use super::{Eval, R, Stop, grow};
 use crate::check::FileId;
 use crate::check::graph;
@@ -34,7 +35,7 @@ use crate::diagnostic::{Diagnostic, FileDiagnostic};
 use crate::edition::Edition;
 use crate::numbers::Numbers;
 use crate::span::{SourceSpan, Span};
-use crate::value::AttrPath;
+use crate::value::{AttrPath, Value};
 
 /// A node of the contribution trie: one attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -149,6 +150,8 @@ struct Node {
     /// ones, so that the map is unknown and only its certain entries are
     /// merged.
     open: bool,
+    /// Whether a literal that stayed whole sets the attribute.
+    whole: bool,
     /// The strongest whole value that replaced lower parts at this boundary.
     replacement: Option<Prio>,
     state: State,
@@ -172,6 +175,7 @@ impl Node {
             checked_defaults: false,
             late_whole: false,
             open: false,
+            whole: false,
             replacement: None,
             state: State::Open,
             coverage: Cell::new([None; PRIORITIES]),
@@ -201,6 +205,11 @@ pub(crate) struct Merge {
     dropped: BTreeMap<u32, Kind>,
     /// The contributions that an evaluation may or may not make.
     possible: Possibles,
+    /// How many literals are whole.
+    wholes: usize,
+    /// Whether a contribution reached a part of a literal that is whole. The
+    /// result is wrong then.
+    misses_whole: bool,
     /// Whether a whole value of unknown parts was ever contributed.
     unknown_wholes: bool,
     /// Whether a contribution that can be a late whole value was ever added.
@@ -309,6 +318,7 @@ impl Merge {
         if let Some(found) = self.child(n, &seg) {
             return found;
         }
+        self.misses_whole |= self.node(n).whole;
         let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
         let depth = self.node(n).depth + 1;
         self.nodes
@@ -336,19 +346,76 @@ impl Merge {
     /// steps of the path inserted before it, each with its attribute. The
     /// contributions of one block share most steps, so only the others are
     /// looked up.
-    fn insert_near(&mut self, trail: &mut Vec<(Seg, NodeId)>, path: Vec<Seg>, contrib: Contrib) {
+    ///
+    /// # Errors
+    ///
+    /// Returns the contribution when a literal has to be split before it can
+    /// be inserted.
+    fn insert_near(
+        &mut self,
+        trail: &mut Vec<(Seg, NodeId)>,
+        path: Vec<Seg>,
+        contrib: Contrib,
+    ) -> Result<(), Box<Blocked>> {
         if matches!(contrib.kind, Kind::Possible(_)) {
-            return self.insert(NodeId::ROOT, &path, contrib);
+            self.insert(NodeId::ROOT, &path, contrib);
+            return Ok(());
         }
         let steps = trail.iter().zip(&path);
         let shared = steps.take_while(|((seg, _), step)| seg == *step).count();
         trail.truncate(shared);
         let mut n = trail.last().map_or(NodeId::ROOT, |&(_, n)| n);
-        for seg in path.into_iter().skip(shared) {
+        for seg in &path[shared..] {
+            if self.node(n).whole {
+                break;
+            }
             n = self.child_or_new(n, seg.clone());
-            trail.push((seg, n));
+            trail.push((seg.clone(), n));
         }
-        self.attach(n, contrib);
+        let node = self.node(n);
+        let whole = match (node.whole, &contrib.kind) {
+            (true, _) => Some(n),
+            (false, Kind::Whole(_)) if !node.contribs.is_empty() || !node.children.is_empty() => {
+                None
+            }
+            _ => {
+                self.attach(n, contrib);
+                return Ok(());
+            }
+        };
+        Err(Box::new(Blocked {
+            whole,
+            path,
+            contrib,
+        }))
+    }
+
+    /// Returns the contribution at `n` that is a whole literal.
+    pub(crate) fn whole_at(&self, n: NodeId) -> Option<u32> {
+        let node = self.node(n);
+        let mut contribs = node.contribs.iter().copied().filter(|_| node.whole);
+        contribs.find(|&id| matches!(self.contrib(id).kind, Kind::Whole(_)))
+    }
+
+    /// Returns whether any literal is whole.
+    pub(crate) fn has_wholes(&self) -> bool {
+        self.wholes > 0
+    }
+
+    /// Returns the attributes directly inside `n`.
+    pub(crate) fn children(&self, n: NodeId) -> impl Iterator<Item = NodeId> {
+        self.node(n).children.values().copied()
+    }
+
+    /// Replaces the whole literal `id` at `n` by the contributions of its
+    /// parts, of which the first is the one at `n` itself.
+    pub(crate) fn replace_whole(&mut self, n: NodeId, id: u32, parts: Vec<Pending>) {
+        self.set_kind(id, Kind::Present);
+        self.node_mut(n).whole = false;
+        self.wholes -= 1;
+        for part in parts.into_iter().skip(1) {
+            self.insert(n, &part.path, part.contrib);
+        }
     }
 
     /// Adds a contribution to the attribute `n`.
@@ -356,10 +423,14 @@ impl Merge {
         self.note(&contrib.kind);
         let id = u32::try_from(self.contribs.len()).unwrap_or(u32::MAX);
         let priority = contrib.prio;
+        let whole = matches!(contrib.kind, Kind::Whole(_));
         self.contribs.push(contrib);
         self.locations.push(n);
         self.invalidate_coverage(n, Some(priority));
-        self.node_mut(n).contribs.push(id);
+        self.wholes += usize::from(whole);
+        let node = self.node_mut(n);
+        node.contribs.push(id);
+        node.whole |= whole;
     }
 
     /// Returns what may change the attribute `n` beside its certain
@@ -625,6 +696,15 @@ impl Positions {
     }
 }
 
+/// A contribution that cannot be inserted beside a literal that is whole.
+struct Blocked {
+    /// The attribute of the literal, or none when the contribution is the
+    /// literal.
+    whole: Option<NodeId>,
+    path: Vec<Seg>,
+    contrib: Contrib,
+}
+
 /// Whether an optional attribute is present.
 enum Presence {
     Absent,
@@ -671,7 +751,7 @@ impl<'c> Eval<'c> {
                     format!("an attribute path is longer than {} steps", self.depth),
                 ));
             }
-            self.merge.insert_near(&mut trail, p.path, p.contrib);
+            self.place(&mut trail, p)?;
         }
         let Some(root_ty) = self.root_ty else {
             let at = SourceSpan {
@@ -736,6 +816,13 @@ impl<'c> Eval<'c> {
         if !self.errors.is_empty() {
             return Ok(Vec::new());
         }
+        if self.merge.misses_whole {
+            return Err(self.bug(
+                self.root_span().file,
+                self.root_span().span,
+                "a contribution lies inside a whole literal",
+            ));
+        }
         for n in order {
             let node = self.merge.node(n);
             let deferred = !node.pending.is_empty()
@@ -792,6 +879,37 @@ impl<'c> Eval<'c> {
             found.push((s, value));
         }
         Ok(found)
+    }
+
+    /// Inserts a contribution, and splits the literals that share a part of
+    /// its path first.
+    fn place(&mut self, trail: &mut Vec<(Seg, NodeId)>, pending: Pending) -> R<()> {
+        let mut waiting = vec![pending];
+        while let Some(Pending { path, contrib }) = waiting.pop() {
+            let Err(blocked) = self.merge.insert_near(trail, path, contrib) else {
+                continue;
+            };
+            let Blocked {
+                whole,
+                path,
+                contrib,
+            } = *blocked;
+            if let Some(n) = whole {
+                self.open_whole(n)?;
+                waiting.push(Pending { path, contrib });
+                continue;
+            }
+            let parts = self.split_whole(&contrib)?;
+            waiting.extend(parts.into_iter().rev().map(|part| {
+                let mut path = path.clone();
+                path.extend(part.path);
+                Pending {
+                    path,
+                    contrib: part.contrib,
+                }
+            }));
+        }
+        Ok(())
     }
 
     /// Returns the outermost `Option` above `n` that is `none`. Its
@@ -1022,6 +1140,9 @@ impl<'c> Eval<'c> {
             node.winners = Ids::default();
             node.pending = Ids::default();
         }
+        if self.open_replaced(n)? {
+            self.type_paths(n, ty);
+        }
         if self.node_field(n).is_some() {
             let shape = match self.validation {
                 Some(_) => Shape::Unknown,
@@ -1103,6 +1224,15 @@ impl<'c> Eval<'c> {
                 )
             })
             .collect();
+        if self.merge.node(n).whole {
+            let shape = match self.c.types.get(inner) {
+                Type::Struct(s) => Shape::Struct(*s),
+                Type::Map(key, _) => Shape::Map(*key),
+                _ => Shape::Leaf,
+            };
+            self.merge.set_shape(n, shape);
+            return Ok(());
+        }
         match self.c.types.get(inner).clone() {
             Type::Struct(s) => {
                 if n != NodeId::ROOT && self.merge.is_unknown_throughout(n, reach.above) {
@@ -2087,6 +2217,14 @@ impl<'c> Eval<'c> {
             let e = self.expr_at(unit, default)?;
             let mut out = Vec::new();
             self.contribute(&body, Vec::new(), ty, e, &template, &mut out)?;
+            let adds_nothing = matches!(
+                out.as_slice(),
+                [Pending { path, contrib }] if path.is_empty()
+                    && matches!(contrib.kind, Kind::Present | Kind::Value(Val::None))
+            );
+            if (validation_only || !adds_nothing) && self.open_inside(child)? {
+                self.type_paths(child, ty);
+            }
             for p in out {
                 if validation_only {
                     self.merge.insert_check(child, &p.path, p.contrib);
@@ -2290,6 +2428,9 @@ impl<'c> Eval<'c> {
         if self.under_unknown(n) {
             return Ok(Some(Val::Unknown));
         }
+        if let Some(whole) = self.whole_literal(n) {
+            return self.finish_whole(&whole, self.node_at(n)).map(Some);
+        }
         match self.merge.node(n).shape.clone() {
             Shape::Unknown => Ok(Some(Val::Unknown)),
             Shape::Open | Shape::Unset | Shape::Deleted => Ok(None),
@@ -2364,6 +2505,14 @@ impl<'c> Eval<'c> {
             Shape::Undecided(none, unchecked) => {
                 Err(self.opaque_need(n, Need::Presence { none, unchecked }))
             }
+        }
+    }
+
+    /// Returns the literal that sets the attribute `n` and stayed whole.
+    pub(crate) fn whole_literal(&self, n: NodeId) -> Option<Rc<Whole>> {
+        match &self.merge.contrib(self.merge.whole_at(n)?).kind {
+            Kind::Whole(whole) => Some(whole.clone()),
+            _ => None,
         }
     }
 
@@ -3059,7 +3208,7 @@ impl<'c> Eval<'c> {
                     let name = self.variant_name(n, *v);
                     format!("`{name}`")
                 }
-                (None, Kind::Present | Kind::Spent) => "present".to_owned(),
+                (None, Kind::Present | Kind::Whole(_) | Kind::Spent) => "present".to_owned(),
                 (None, Kind::Deferred(_)) => "a value that reads `self`".to_owned(),
                 (None, Kind::Unchecked(_)) => "an unchecked value".to_owned(),
                 (None, Kind::Absent) => "`absent`".to_owned(),
@@ -3133,7 +3282,7 @@ impl<'c> Eval<'c> {
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let sum = types.as_sum(inner).map(|s| types.sum(s));
         match self.merge.static_kind(id) {
-            Kind::Present => true,
+            Kind::Present | Kind::Whole(_) => true,
             Kind::Value(value) => {
                 matches!(value, Val::Map(_) | Val::Struct(_) | Val::Variant(_))
             }
@@ -3773,9 +3922,19 @@ impl<'c> Eval<'c> {
             if let Shape::Leaf = node.shape {
                 children.extend(self.leaf_spans(&mut builder, n, prio));
             }
+            let mut inside = SpanNode::PLAIN;
+            if let Some(id) = self.merge.whole_at(n)
+                && let contrib = self.merge.contrib(id)
+                && let Kind::Whole(whole) = &contrib.kind
+            {
+                inside = u32::try_from(builder.tree.wholes.len()).unwrap_or(SpanNode::PLAIN);
+                let places = self.whole_places(whole, self.attr_path(n), contrib);
+                builder.tree.wholes.push(places);
+            }
             builder.tree.nodes[slot] = SpanNode {
                 spans,
                 prio,
+                whole: inside,
                 transparent: matches!(node.shape, Shape::Tagged(Some(_))),
                 ..SpanNode::default()
             };
@@ -4089,21 +4248,42 @@ pub(crate) struct SpanTree {
     places: Vec<Place>,
     /// The distinct lists of `include` statements of the places.
     through: Vec<Vec<SourceSpan>>,
+    /// The places inside the attributes that whole literals set.
+    wholes: Vec<Places>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct SpanNode {
+#[derive(Debug, Clone)]
+pub(super) struct SpanNode {
     children: Run,
-    spans: Run,
+    pub(super) spans: Run,
     /// The highest priority of the contributions to the attribute.
-    prio: Option<Prio>,
+    pub(super) prio: Option<Prio>,
+    /// The position in `wholes` of the places inside the attribute, or
+    /// [`SpanNode::PLAIN`] when its children have them.
+    whole: u32,
     /// A tagged sum, whose one child is named by its variant.
     transparent: bool,
 }
 
+impl SpanNode {
+    const PLAIN: u32 = u32::MAX;
+}
+
+impl Default for SpanNode {
+    fn default() -> Self {
+        Self {
+            children: Run::default(),
+            spans: Run::default(),
+            prio: None,
+            whole: Self::PLAIN,
+            transparent: false,
+        }
+    }
+}
+
 /// The positions of the items of one node in a list of a [`SpanTree`].
 #[derive(Debug, Clone, Copy, Default)]
-struct Run {
+pub(super) struct Run {
     start: u32,
     end: u32,
 }
@@ -4124,22 +4304,22 @@ impl Run {
 
 /// A [`SpanTree`] that is being built.
 #[derive(Debug, Default)]
-struct SpanBuilder {
-    tree: SpanTree,
+pub(super) struct SpanBuilder {
+    pub(super) tree: SpanTree,
     /// The position of each list in `through` of the tree.
     through: BTreeMap<Vec<SourceSpan>, u32>,
 }
 
 impl SpanBuilder {
     /// Adds a node and returns its index.
-    fn add_node(&mut self, node: SpanNode) -> usize {
+    pub(super) fn add_node(&mut self, node: SpanNode) -> usize {
         self.tree.nodes.push(node);
         self.tree.nodes.len() - 1
     }
 
     /// Sets the nodes inside a node, which come with their keys in any
     /// order, and leaves `children` empty.
-    fn add_children(&mut self, node: usize, children: &mut Vec<(Cow<'_, str>, usize)>) {
+    pub(super) fn add_children(&mut self, node: usize, children: &mut Vec<(Cow<'_, str>, usize)>) {
         children.sort();
         let tree = &mut self.tree;
         let start = tree.children.len();
@@ -4149,6 +4329,25 @@ impl SpanBuilder {
             tree.key_ends.push(tree.keys.len());
         }
         tree.nodes[node].children = Run::new(start, tree.children.len());
+    }
+
+    /// Adds a node with the places `places`, each with its priority and
+    /// whether it won, and returns its index.
+    pub(super) fn add_placed<'p>(
+        &mut self,
+        places: impl IntoIterator<Item = (SourceSpan, Prio, bool, Option<&'p Vec<SourceSpan>>)>,
+        prio: Option<Prio>,
+    ) -> usize {
+        let start = self.tree.places.len();
+        for (at, prio, won, through) in places {
+            let place = self.place(at, prio, won, through);
+            self.tree.places.push(place);
+        }
+        self.add_node(SpanNode {
+            spans: Run::new(start, self.tree.places.len()),
+            prio,
+            ..SpanNode::default()
+        })
     }
 
     /// Returns the record of a contribution that came through the `include`
@@ -4208,15 +4407,36 @@ impl SpanTree {
         })
     }
 
-    /// Returns the node of the attribute at `path`. When the tree ends
-    /// before the path does, `inside` says whether the path still names a
-    /// part of the value, which then gets the deepest attribute on the
+    /// Returns the node that holds the parts of `node`, with its tree. The
+    /// parts of a whole literal have a tree of their own.
+    fn inside<'t>(
+        &'t self,
+        node: &'t SpanNode,
+        value: ValueAt<'_, 't>,
+    ) -> (&'t SpanTree, &'t SpanNode) {
+        let whole = self.wholes.get(node.whole as usize);
+        let tree = whole.map_or(self, |places| places.tree(value(&places.path)));
+        match (whole, tree.nodes.first()) {
+            (Some(_), Some(top)) => (tree, top),
+            _ => (self, node),
+        }
+    }
+
+    /// Returns the node of the attribute at `path`, with its tree. When the
+    /// tree ends before the path does, `inside` says whether the path still
+    /// names a part of the value, which then gets the deepest attribute on the
     /// path.
-    fn find(&self, path: &AttrPath, inside: bool) -> Option<&SpanNode> {
-        let mut current = self.nodes.first()?;
+    fn find<'t>(
+        &'t self,
+        path: &AttrPath,
+        inside: bool,
+        value: ValueAt<'_, 't>,
+    ) -> Option<(&'t SpanTree, &'t SpanNode)> {
+        let mut current = (self, self.nodes.first()?);
         for key in path.keys() {
-            match self.child(current, key) {
-                Some(child) => current = child,
+            let (tree, node) = current.0.inside(current.1, value);
+            match tree.child(node, key) {
+                Some(child) => current = (tree, child),
                 None if inside => break,
                 None => return None,
             }
@@ -4224,22 +4444,36 @@ impl SpanTree {
         Some(current)
     }
 
-    /// Returns the nodes inside `node`, in the order of their keys.
-    fn below<'t>(&'t self, node: &'t SpanNode) -> impl Iterator<Item = &'t SpanNode> {
-        let children = |node: &SpanNode| self.children[node.children.range()].iter().rev();
-        let mut stack: Vec<u32> = children(node).copied().collect();
+    /// Returns the nodes inside `node`, in the order of their keys, each with
+    /// its tree.
+    fn below<'t>(
+        &'t self,
+        node: &'t SpanNode,
+        value: ValueAt<'_, 't>,
+    ) -> impl Iterator<Item = (&'t SpanTree, &'t SpanNode)> {
+        let children = move |(tree, node): (&'t SpanTree, &'t SpanNode)| {
+            let (tree, node) = tree.inside(node, value);
+            let children = tree.children[node.children.range()].iter().rev();
+            children.map(move |&child| (tree, &tree.nodes[child as usize]))
+        };
+        let mut stack: Vec<(&SpanTree, &SpanNode)> = children((self, node)).collect();
         std::iter::from_fn(move || {
-            let node = &self.nodes[stack.pop()? as usize];
-            stack.extend(children(node));
-            Some(node)
+            let found = stack.pop()?;
+            stack.extend(children(found));
+            Some(found)
         })
     }
 
     /// Returns the spans of the attribute at `path`, as
     /// [`Evaluated::spans`](crate::Evaluated::spans) describes.
-    pub(crate) fn spans(&self, path: &AttrPath, inside: bool) -> Vec<SourceSpan> {
+    pub(crate) fn spans<'t>(
+        &'t self,
+        path: &AttrPath,
+        inside: bool,
+        value: ValueAt<'_, 't>,
+    ) -> Vec<SourceSpan> {
         let mut places: Vec<SourceSpan> = Vec::new();
-        for placed in self.contributions(path, inside) {
+        for placed in self.contributions(path, inside, value) {
             if !places.contains(&placed.at) {
                 places.push(placed.at);
             }
@@ -4250,16 +4484,21 @@ impl SpanTree {
     /// Returns the contributions to the attribute at `path`, as
     /// [`Evaluated::contributions`](crate::Evaluated::contributions)
     /// describes.
-    pub(crate) fn contributions(&self, path: &AttrPath, inside: bool) -> Vec<Placed> {
-        let Some(node) = self.find(path, inside) else {
+    pub(crate) fn contributions<'t>(
+        &'t self,
+        path: &AttrPath,
+        inside: bool,
+        value: ValueAt<'_, 't>,
+    ) -> Vec<Placed> {
+        let Some((tree, node)) = self.find(path, inside, value) else {
             return Vec::new();
         };
-        let mut out: Vec<Placed> = self.placed(node).collect();
+        let mut out: Vec<Placed> = tree.placed(node).collect();
         if !out.is_empty() && !node.transparent {
             return out;
         }
-        for inner in self.below(node) {
-            for placed in self.placed(inner) {
+        for (tree, inner) in tree.below(node, value) {
+            for placed in tree.placed(inner) {
                 if !out.contains(&placed) {
                     out.push(placed);
                 }
@@ -4270,17 +4509,25 @@ impl SpanTree {
 
     /// Returns the winning priority of the attribute at `path`, as
     /// [`Evaluated::priority`](crate::Evaluated::priority) describes.
-    pub(crate) fn priority(&self, path: &AttrPath, inside: bool) -> Option<Prio> {
-        let node = self.find(path, inside)?;
+    pub(crate) fn priority<'t>(
+        &'t self,
+        path: &AttrPath,
+        inside: bool,
+        value: ValueAt<'_, 't>,
+    ) -> Option<Prio> {
+        let (tree, node) = self.find(path, inside, value)?;
         if node.prio > Some(Prio::Declared) && !node.transparent {
             return node.prio;
         }
-        self.below(node)
-            .filter_map(|n| n.prio)
+        tree.below(node, value)
+            .filter_map(|(_, n)| n.prio)
             .chain(node.prio)
             .max()
     }
 }
+
+/// Finds the part of the evaluated value at a path.
+pub(crate) type ValueAt<'f, 't> = &'f dyn Fn(&AttrPath) -> Option<&'t Value>;
 
 #[cfg(test)]
 #[path = "merge_tests.rs"]
