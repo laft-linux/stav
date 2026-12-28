@@ -13,8 +13,8 @@ use super::super::env::{Env, Slot, lookup};
 use super::super::expr::Cx;
 use super::code::{
     BLOCK, Block, Call, Callback, Code, DefaultOf, Entry, GivesUp, Info, Kind, Label, Like, Made,
-    NO_BLOCK, Op, Open, Operand, PASSAGE, Refined, Reg, Register, Role, Site, Slice, Test, Tested,
-    Then, Unfinished, WINDOW, Way, Work, float_cell,
+    NO_BLOCK, Near, Op, Open, Operand, PASSAGE, Refined, Reg, Register, Role, Site, Slice, Test,
+    Tested, Then, Unfinished, WINDOW, Way, Work, float_cell,
 };
 use super::far::Far;
 use crate::ast::{self, BinaryOp, Expr, Key, LiteralKind, Pattern, StrPart, UnaryOp};
@@ -475,7 +475,10 @@ impl<'c> Compiler<'_, 'c> {
         if let Some(block) = self.code.blocks.last_mut() {
             block.len += 1;
         }
-        self.code.entries.push(Entry { at, depth });
+        self.code.entries.push(Entry {
+            at: Near::new(at),
+            depth,
+        });
         Ok(())
     }
 
@@ -628,7 +631,7 @@ impl<'c> Compiler<'_, 'c> {
         };
         self.code.ops.push(op);
         self.code.infos.push(Info {
-            at,
+            at: Near::new(at),
             block,
             before,
             depth: self.depth,
@@ -793,12 +796,12 @@ impl<'c> Compiler<'_, 'c> {
     /// Emits work that [`Eval::work`] does, and ends the block, because it
     /// charges on its own.
     fn run(&mut self, work: Work, args: &[Operand], dst: (Register, Kind), at: Span) -> C<()> {
-        let start = index(self.code.operands.len())?;
-        self.code.operands.extend_from_slice(args);
-        let end = index(self.code.operands.len())?;
+        let start = index(self.code.rare.operands.len())?;
+        self.code.rare.operands.extend_from_slice(args);
+        let end = index(self.code.rare.operands.len())?;
         let args = Slice { start, end };
-        self.code.sites.push(Site { work, args });
-        let site = index(self.code.sites.len())? - 1;
+        self.code.rare.sites.push(Site { work, args });
+        let site = index(self.code.rare.sites.len())? - 1;
         match Reg::try_from(dst.0) {
             Ok(reg) => self.add(Op::Run(reg, dst.1, site), at),
             Err(_) => self.emit(Op::Run(dst.0, dst.1, site), at)?,
@@ -1023,8 +1026,8 @@ impl<'c> Compiler<'_, 'c> {
         let op = match i32::try_from(cell) {
             Ok(small) => Op::Load(dst, small),
             Err(_) => {
-                self.code.consts.push(cell);
-                Op::Const(dst, index(self.code.consts.len())? - 1)
+                self.code.rare.consts.push(cell);
+                Op::Const(dst, index(self.code.rare.consts.len())? - 1)
             }
         };
         self.emit(op, at)
@@ -1134,8 +1137,8 @@ impl<'c> Compiler<'_, 'c> {
         };
         let name = string.value().ok_or(Refusal::Incomplete)?;
         let (at, before) = (string.syntax().span(), self.unfinished);
-        let start = self.code.chars.len();
-        self.code.chars.push_str(&name);
+        let start = self.code.rare.chars.len();
+        self.code.rare.chars.push_str(&name);
         self.open_text(at)?;
         self.text(start, at)?;
         self.forget(before, at)?;
@@ -1267,8 +1270,8 @@ impl<'c> Compiler<'_, 'c> {
     }
 
     fn check(&mut self, reg: Register, refined: Refined, at: Span) -> C<()> {
-        self.code.refined.push(refined);
-        let index = index(self.code.refined.len())? - 1;
+        self.code.rare.refined.push(refined);
+        let index = index(self.code.rare.refined.len())? - 1;
         self.emit(Op::Refine(reg, refined.kind, index), at)?;
         self.close();
         Ok(())
@@ -1820,15 +1823,15 @@ impl<'c> Compiler<'_, 'c> {
     /// Compiles a string, whose text becomes what `made` says.
     fn string(&mut self, string: ast::Str<'c>, made: Made, dst: Register) -> C<()> {
         let at = string.syntax().span();
-        let mut start = self.code.chars.len();
+        let mut start = self.code.rare.chars.len();
         let mut open = false;
         let mut flag = None;
         for part in string.parts() {
             match part {
-                StrPart::Text(token) => self.code.chars.push_str(token.text()),
+                StrPart::Text(token) => self.code.rare.chars.push_str(token.text()),
                 StrPart::Escape(token) => {
                     let c = ast::unescape(token.text());
-                    self.code.chars.push(c.ok_or(Refusal::Incomplete)?);
+                    self.code.rare.chars.push(c.ok_or(Refusal::Incomplete)?);
                 }
                 StrPart::Interp(part) => {
                     if !open {
@@ -1847,7 +1850,7 @@ impl<'c> Compiler<'_, 'c> {
                         self.emit(Op::Nothing(reg), at)?;
                     }
                     self.next = next;
-                    start = self.code.chars.len();
+                    start = self.code.rare.chars.len();
                 }
             }
         }
@@ -1888,25 +1891,25 @@ impl<'c> Compiler<'_, 'c> {
     fn since(&self, start: usize) -> C<Slice> {
         Ok(Slice {
             start: index(start)?,
-            end: index(self.code.chars.len())?,
+            end: index(self.code.rare.chars.len())?,
         })
     }
 
     /// Returns the work that makes a value of `text`.
     fn word_of(&mut self, text: &str, made: Made) -> C<Work> {
-        let start = self.code.chars.len();
-        self.code.chars.push_str(text);
+        let start = self.code.rare.chars.len();
+        self.code.rare.chars.push_str(text);
         Ok(Work::Literal(self.since(start)?, made))
     }
 
     /// Adds the constant text that was written after `start` to the open text.
     fn text(&mut self, start: usize, at: Span) -> C<()> {
-        if start == self.code.chars.len() {
+        if start == self.code.rare.chars.len() {
             return Ok(());
         }
         let text = self.since(start)?;
-        self.code.texts.push(text);
-        let text = index(self.code.texts.len())? - 1;
+        self.code.rare.texts.push(text);
+        let text = index(self.code.rare.texts.len())? - 1;
         self.add(Op::Text(text), at);
         Ok(())
     }
@@ -2092,8 +2095,8 @@ impl<'c> Compiler<'_, 'c> {
         }
         if let Some((ids, body)) = body {
             let around = self.label;
-            self.code.callbacks.push(Callback { at, around });
-            self.label = index(self.code.callbacks.len())?;
+            self.code.rare.callbacks.push(Callback { at, around });
+            self.label = index(self.code.rare.callbacks.len())?;
             let scope = self.locals.len();
             for (&id, &(reg, kind)) in ids.iter().zip(given) {
                 self.name(id, reg, kind);
@@ -2238,13 +2241,13 @@ impl<'c> Compiler<'_, 'c> {
             }
             (None, Some(node)) => {
                 let unit = self.eval.file_unit(file).ok_or(Refusal::NoFacts)?;
-                self.code.defaults.push(DefaultOf {
+                self.code.rare.defaults.push(DefaultOf {
                     unit,
                     node,
                     kind,
                     once,
                 });
-                let default = index(self.code.defaults.len())? - 1;
+                let default = index(self.code.rare.defaults.len())? - 1;
                 self.emit(Op::Default(reg, kind, default), at)?;
                 self.close();
                 at
@@ -2629,10 +2632,10 @@ impl<'c> Compiler<'_, 'c> {
         let to = 0;
         let cell = match (kind, &like) {
             (Kind::Val, _) => {
-                let Ok(literal) = u16::try_from(self.code.likes.len()) else {
+                let Ok(literal) = u16::try_from(self.code.rare.likes.len()) else {
                     return self.fails(Work::Like(like), a, at);
                 };
-                self.code.likes.push(like);
+                self.code.rare.likes.push(like);
                 return self.jump(Op::JumpUnlike { a, literal, to }, at);
             }
             (Kind::Int, &Like::Int(value)) => value,

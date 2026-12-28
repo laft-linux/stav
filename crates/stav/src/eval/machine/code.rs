@@ -1,7 +1,7 @@
 //! The code of the machine: its instructions, the tables that only an error
 //! or a limit reads, and the cells that share a unit between evaluations.
 
-use std::ops::Range;
+use std::ops::{Deref, DerefMut, Range};
 use std::sync::OnceLock;
 
 use super::super::expr::Cx;
@@ -423,11 +423,35 @@ pub(super) enum Test {
     Ne,
 }
 
+/// A place in a file, in half the storage of a [`Span`]. The size of a source
+/// is limited, so its offsets fit.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Near {
+    start: u32,
+    end: u32,
+}
+
+impl Near {
+    pub(super) fn new(span: Span) -> Self {
+        Self {
+            start: span.start as u32,
+            end: span.end as u32,
+        }
+    }
+
+    pub(super) fn span(self) -> Span {
+        Span {
+            start: self.start as usize,
+            end: self.end as usize,
+        }
+    }
+}
+
 /// What an instruction needs only when it stops.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Info {
     /// The place of an error of the instruction.
-    pub(super) at: Span,
+    pub(super) at: Near,
     /// The block that the instruction runs in, or [`NO_BLOCK`] after a join,
     /// where every entry before it is counted.
     pub(super) block: u32,
@@ -551,7 +575,7 @@ pub(super) enum Made {
     Key(Option<SumId>),
 }
 
-/// A part of [`Code::operands`] or of [`Code::chars`].
+/// A part of [`RareLists::operands`] or of [`RareLists::chars`].
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Slice {
     pub(super) start: u32,
@@ -568,7 +592,7 @@ impl Slice {
 #[derive(Debug, Clone)]
 pub(super) struct Site {
     pub(super) work: Work,
-    /// The operands, a part of [`Code::operands`].
+    /// The operands, a part of [`RareLists::operands`].
     pub(super) args: Slice,
 }
 
@@ -593,7 +617,7 @@ pub(super) enum Work {
     /// fields at these indices.
     With(StructId, Vec<usize>),
     /// Makes a value of a text that the source gives, a part of
-    /// [`Code::chars`].
+    /// [`RareLists::chars`].
     Literal(Slice, Made),
     /// Makes a value of the innermost open text, and closes it.
     Made(Made),
@@ -714,10 +738,90 @@ pub(super) struct Block {
 /// One step of a block.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Entry {
-    pub(super) at: Span,
+    pub(super) at: Near,
     /// The nesting of the expression inside the frame, or zero for a step
     /// that enters no expression, such as that of `==`.
     pub(super) depth: u16,
+}
+
+/// The lists that the code of most small functions has no use for. They are
+/// empty when there are none.
+#[derive(Debug, Default)]
+pub(super) struct Rare(Option<Box<RareLists>>);
+
+/// What [`Rare`] holds.
+#[derive(Debug, Clone, Default)]
+pub(super) struct RareLists {
+    pub(super) consts: Vec<i64>,
+    pub(super) defaults: Vec<DefaultOf>,
+    pub(super) refined: Vec<Refined>,
+    pub(super) callbacks: Vec<Callback>,
+    pub(super) sites: Vec<Site>,
+    /// The operands of all sites.
+    pub(super) operands: Vec<Operand>,
+    /// All constant texts, one after the other.
+    pub(super) chars: String,
+    /// The parts of [`RareLists::chars`] that [`Op::Text`] adds.
+    pub(super) texts: Vec<Slice>,
+    pub(super) likes: Vec<Like>,
+}
+
+impl RareLists {
+    const EMPTY: &Self = &Self {
+        consts: Vec::new(),
+        defaults: Vec::new(),
+        refined: Vec::new(),
+        callbacks: Vec::new(),
+        sites: Vec::new(),
+        operands: Vec::new(),
+        chars: String::new(),
+        texts: Vec::new(),
+        likes: Vec::new(),
+    };
+
+    fn clear(&mut self) {
+        self.consts.clear();
+        self.defaults.clear();
+        self.refined.clear();
+        self.callbacks.clear();
+        self.sites.clear();
+        self.operands.clear();
+        self.chars.clear();
+        self.texts.clear();
+        self.likes.clear();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.consts.is_empty()
+            && self.defaults.is_empty()
+            && self.refined.is_empty()
+            && self.callbacks.is_empty()
+            && self.sites.is_empty()
+            && self.operands.is_empty()
+            && self.chars.is_empty()
+            && self.texts.is_empty()
+            && self.likes.is_empty()
+    }
+}
+
+impl Clone for Rare {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().filter(|lists| !lists.is_empty()).cloned())
+    }
+}
+
+impl Deref for Rare {
+    type Target = RareLists;
+
+    fn deref(&self) -> &RareLists {
+        self.0.as_deref().unwrap_or(RareLists::EMPTY)
+    }
+}
+
+impl DerefMut for Rare {
+    fn deref_mut(&mut self) -> &mut RareLists {
+        self.0.get_or_insert_default()
+    }
 }
 
 /// A compiled unit: one expression in one checked role.
@@ -731,19 +835,8 @@ pub(crate) struct Code {
     pub(super) infos: Vec<Info>,
     pub(super) blocks: Vec<Block>,
     pub(super) entries: Vec<Entry>,
-    pub(super) consts: Vec<i64>,
     pub(super) calls: Vec<Call>,
-    pub(super) defaults: Vec<DefaultOf>,
-    pub(super) refined: Vec<Refined>,
-    pub(super) callbacks: Vec<Callback>,
-    pub(super) sites: Vec<Site>,
-    /// The operands of all sites.
-    pub(super) operands: Vec<Operand>,
-    /// All constant texts, one after the other.
-    pub(super) chars: String,
-    /// The parts of [`Code::chars`] that [`Op::Text`] adds.
-    pub(super) texts: Vec<Slice>,
-    pub(super) likes: Vec<Like>,
+    pub(super) rare: Rare,
     /// What only the code of a validation has.
     pub(super) unsure: Option<Box<Unsure>>,
     /// Whether the code keeps an environment beside its registers, because it
@@ -771,16 +864,8 @@ impl Default for Code {
             infos: Vec::with_capacity(16),
             blocks: Vec::with_capacity(4),
             entries: Vec::with_capacity(16),
-            consts: Vec::new(),
             calls: Vec::new(),
-            defaults: Vec::new(),
-            refined: Vec::new(),
-            callbacks: Vec::new(),
-            sites: Vec::new(),
-            operands: Vec::new(),
-            chars: String::new(),
-            texts: Vec::new(),
-            likes: Vec::new(),
+            rare: Rare::default(),
             unsure: None,
             keeps: false,
             cells: WINDOW,
@@ -803,16 +888,10 @@ impl Code {
         self.infos.clear();
         self.blocks.clear();
         self.entries.clear();
-        self.consts.clear();
         self.calls.clear();
-        self.defaults.clear();
-        self.refined.clear();
-        self.callbacks.clear();
-        self.sites.clear();
-        self.operands.clear();
-        self.chars.clear();
-        self.texts.clear();
-        self.likes.clear();
+        if let Some(lists) = &mut self.rare.0 {
+            lists.clear();
+        }
         if let Some(unsure) = &mut self.unsure {
             unsure.places.clear();
             unsure.ways.clear();
@@ -829,17 +908,20 @@ impl Code {
     /// Returns whether the storage is worth keeping for the next unit. A large
     /// literal needs far more than any other one.
     pub(super) fn is_small(&self) -> bool {
-        self.infos.capacity() <= 4096 && self.chars.capacity() <= 65536
+        self.infos.capacity() <= 4096 && self.rare.chars.capacity() <= 65536
     }
 
     /// Returns the operands of a site.
     pub(super) fn args(&self, site: &Site) -> &[Operand] {
-        self.operands.get(site.args.range()).unwrap_or_default()
+        self.rare
+            .operands
+            .get(site.args.range())
+            .unwrap_or_default()
     }
 
     /// Returns a constant text.
     pub(super) fn text(&self, text: Slice) -> &str {
-        self.chars.get(text.range()).unwrap_or_default()
+        self.rare.chars.get(text.range()).unwrap_or_default()
     }
 
     /// Returns the entries of a block.

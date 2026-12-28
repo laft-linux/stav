@@ -169,7 +169,7 @@ impl<'c> Eval<'c> {
                 let called = Called::Function(call.function);
                 self.tables
                     .calls
-                    .push((called, source(frame.code, info.at)));
+                    .push((called, source(frame.code, info.at.span())));
             }
         }
         // The entry that a limit stops at can come before the instruction.
@@ -190,7 +190,7 @@ impl<'c> Eval<'c> {
         let first = self.tables.calls.len();
         while let Some(callback) = (label as usize)
             .checked_sub(1)
-            .and_then(|index| code.callbacks.get(index))
+            .and_then(|index| code.rare.callbacks.get(index))
         {
             self.tables
                 .calls
@@ -213,7 +213,7 @@ impl<'c> Eval<'c> {
         };
         let nesting = self.nesting;
         let inside = at.nest.saturating_add(u32::from(info.depth));
-        let place = source(at.code, info.at);
+        let place = source(at.code, info.at.span());
         let calls = self.show_calls(&at.frames, at);
         self.steps = at.steps;
         self.nesting = inside;
@@ -255,7 +255,7 @@ impl<'c> Eval<'c> {
                 (dst, kind, value)
             }
             Op::Refine(reg, _, refined) => {
-                let Some(&refined) = code.refined.get(refined as usize) else {
+                let Some(&refined) = code.rare.refined.get(refined as usize) else {
                     return Err(self.no_end(at));
                 };
                 let value = read(machine, usize::from(reg), refined.kind, false);
@@ -282,7 +282,7 @@ impl<'c> Eval<'c> {
                     node,
                     kind,
                     once,
-                }) = code.defaults.get(default as usize)
+                }) = code.rare.defaults.get(default as usize)
                 else {
                     return Err(self.no_end(at));
                 };
@@ -387,7 +387,7 @@ impl<'c> Eval<'c> {
                 (dst, call.result, value)
             }
             Op::Run(dst, kind, site) => {
-                let Some(site) = code.sites.get(site as usize) else {
+                let Some(site) = code.rare.sites.get(site as usize) else {
                     return Err(self.no_end(at));
                 };
                 if let Work::Whole(id) = site.work
@@ -491,7 +491,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the error for code that the compiler does not write.
     pub(super) fn no_end(&self, at: &Place<'_, '_>) -> Stop {
-        let span = at.info().map_or(at.code.span, |info| info.at);
+        let span = at.info().map_or(at.code.span, |info| info.at.span());
         self.bug(at.code.file, span, "an instruction cannot run")
     }
 
@@ -623,7 +623,9 @@ impl<'c> Eval<'c> {
                         _ => break Exit::Block,
                     },
                     Op::Load(dst, k) => r!(dst) = i64::from(k),
-                    Op::Const(dst, index) => set!(dst, code.consts.get(index as usize).copied()),
+                    Op::Const(dst, index) => {
+                        set!(dst, code.rare.consts.get(index as usize).copied())
+                    }
                     Op::Move(dst, a) => r!(dst) = r!(a),
                     Op::Add(dst, a, b) => set!(dst, r!(a).checked_add(r!(b))),
                     Op::Sub(dst, a, b) => set!(dst, r!(a).checked_sub(r!(b))),
@@ -924,7 +926,7 @@ impl<'c> Eval<'c> {
         };
         let before = text.len();
         match op {
-            Op::Text(piece) => match code.texts.get(piece as usize) {
+            Op::Text(piece) => match code.rare.texts.get(piece as usize) {
                 Some(&piece) => text.push_str(code.text(piece)),
                 None => return false,
             },
@@ -985,7 +987,7 @@ impl<'c> Eval<'c> {
             return Err(self.no_end(at));
         };
         self.steps = at.steps;
-        let place = source(at.code, info.at);
+        let place = source(at.code, info.at.span());
         if self
             .cancel
             .as_ref()
@@ -1026,7 +1028,7 @@ impl<'c> Eval<'c> {
                 "a limit has no place",
             );
         };
-        let place = source(at.code, entry.at);
+        let place = source(at.code, entry.at.span());
         let nesting = self.nesting;
         self.nesting = at
             .nest
@@ -1041,7 +1043,7 @@ impl<'c> Eval<'c> {
         };
         match failed {
             Err(stop) => stop,
-            Ok(()) => self.bug(at.code.file, entry.at, "a limit does not strike"),
+            Ok(()) => self.bug(at.code.file, entry.at.span(), "a limit does not strike"),
         }
     }
 
@@ -1058,7 +1060,7 @@ impl<'c> Eval<'c> {
             let after = at.code.block(info.block).len() - usize::from(info.before);
             self.steps = self.steps.saturating_sub(after as u64);
         }
-        let place = source(at.code, info.at);
+        let place = source(at.code, info.at.span());
         let int = |reg: u8| {
             let cell = cells.get(at.base + usize::from(reg));
             Val::Int(cell.copied().unwrap_or_default())
@@ -1083,20 +1085,20 @@ impl<'c> Eval<'c> {
             Op::Neg(_, a) => {
                 return match self.negate(int(a), place) {
                     Err(stop) => stop,
-                    Ok(_) => self.bug(at.code.file, info.at, "a negation does not fail"),
+                    Ok(_) => self.bug(at.code.file, info.at.span(), "a negation does not fail"),
                 };
             }
             Op::Text(_) | Op::Piece(..) => {
                 return match self.reserve_str(usize::MAX, place) {
                     Err(stop) => stop,
-                    Ok(()) => self.bug(at.code.file, info.at, "a text is not written"),
+                    Ok(()) => self.bug(at.code.file, info.at.span(), "a text is not written"),
                 };
             }
             _ => return self.no_end(at),
         };
         match self.arithmetic(operator, &a, &b, place, at.code.edition) {
             Err(stop) => stop,
-            Ok(_) => self.bug(at.code.file, info.at, "an operation does not fail"),
+            Ok(_) => self.bug(at.code.file, info.at.span(), "an operation does not fail"),
         }
     }
 }
@@ -1117,7 +1119,7 @@ fn jumps(op: Op, code: &Code, vals: &[Val]) -> bool {
         Op::JumpNone { a, .. } => value(a).is_none(),
         Op::JumpNotVariant { a, variant, .. } => variant_fields(value(a), variant.into()).is_none(),
         Op::JumpUnlike { a, literal, .. } => {
-            let like = code.likes.get(usize::from(literal));
+            let like = code.rare.likes.get(usize::from(literal));
             !like.is_some_and(|like| like.holds(value(a)))
         }
         _ => false,
