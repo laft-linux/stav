@@ -47,7 +47,7 @@ pub(crate) enum Frozen {
     Struct {
         id: StructId,
         fields: Vec<Frozen>,
-        set: Vec<bool>,
+        set: Option<Vec<bool>>,
     },
     Tag(SumId, u32),
     Variant {
@@ -160,7 +160,7 @@ impl Frozen {
                 Val::Struct(s) => Frozen::Struct {
                     id: s.id,
                     fields: values(&s.fields)?,
-                    set: s.set.to_vec(),
+                    set: s.set.as_ref().map(|set| set.to_vec()),
                 },
                 Val::Tag(sum, _, index) => Frozen::Tag(*sum, *index),
                 Val::Variant(v) => Frozen::Variant {

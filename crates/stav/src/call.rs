@@ -582,7 +582,7 @@ impl Checked {
                 Ok(())
             });
             let (frozen, records) = if result.is_ok() {
-                let mut records = std::mem::take(&mut eval.records);
+                let mut records = std::mem::take(&mut eval.tables.records);
                 records.retain(|g, _| frozen.contains_key(g));
                 (frozen, records)
             } else {
@@ -590,7 +590,7 @@ impl Checked {
             };
             #[cfg(any(test, fuzzing))]
             eval.note_spent();
-            (result, eval.errors, frozen, records)
+            (result, eval.tables.errors, frozen, records)
         };
         match result {
             Ok(()) if errors.is_empty() => {
@@ -829,16 +829,14 @@ impl Program {
         if let Err(stop) = eval.check_cancelled(at) {
             return Err(self.stopped(eval, stop));
         }
-        let record = eval.take_record();
-        eval.retire();
-        Ok(record)
+        Ok(eval.take_record())
     }
 
     /// Returns the failure of a call that stopped, with the errors that did
     /// not stop it and the record of what it read.
     fn stopped(&self, eval: &mut Eval<'_>, stop: Stop) -> CallError {
         let record = eval.take_record();
-        let mut items = std::mem::take(&mut eval.errors);
+        let mut items = std::mem::take(&mut eval.tables.errors);
         if let Stop::Stop(stop) = stop {
             items.push(*stop);
         }
@@ -953,6 +951,7 @@ impl<A: Arguments, R: StavType> Function<'_, A, R> {
             }
         };
         let record = self.program.finish(&mut eval, at)?;
+        eval.retire();
         match R::from_stav(HostValue::Data(value)) {
             Ok(value) => Ok((value, record)),
             Err(reason) => Err(CallError {
@@ -1164,6 +1163,7 @@ impl FunctionDyn<'_> {
             .map_err(|stop| self.program.stopped(&mut eval, stop))?;
         let value = raw.to_value(&checked.types, &checked.spec.import_roots);
         let record = self.program.finish(&mut eval, at)?;
+        eval.retire();
         Ok((value, record))
     }
 

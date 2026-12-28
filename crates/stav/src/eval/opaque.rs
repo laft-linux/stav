@@ -37,6 +37,12 @@ pub(crate) struct Selection {
     pub(crate) reasons: BTreeMap<NodeId, (usize, Option<SourceSpan>)>,
 }
 
+impl Selection {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.listed.is_empty() && self.reasons.is_empty()
+    }
+}
+
 /// How a needed attribute meets an opaque field.
 pub(crate) enum Need {
     /// An unchecked contribution that wins at the attribute or may supply
@@ -56,7 +62,12 @@ impl Eval<'_> {
         let field = self.field_name(read.field);
         let diagnostic = match self.phase {
             Phase::Needs => {
-                let n = self.finalizing.last().copied().unwrap_or(NodeId::ROOT);
+                let n = self
+                    .tables
+                    .finalizing
+                    .last()
+                    .copied()
+                    .unwrap_or(NodeId::ROOT);
                 self.needs(n, &field, at.span, false)
             }
             Phase::Shapes => Diagnostic::error(
@@ -89,7 +100,7 @@ impl Eval<'_> {
         let path = self.display_path(n);
         let (read, field) = match need {
             Need::Contribution(id) | Need::Presence { unchecked: id, .. } => {
-                let read = match &self.merge.contrib(id).kind {
+                let read = match &self.tables.merge.contrib(id).kind {
                     Kind::Unchecked(u) => Some(u.read.as_ref()),
                     _ => None,
                 };
@@ -99,7 +110,7 @@ impl Eval<'_> {
         };
         let field = field.map(|f| self.field_name(f)).unwrap_or_default();
         if let Need::Presence { none, unchecked } = need {
-            let contrib = self.merge.contrib(unchecked).at();
+            let contrib = self.tables.merge.contrib(unchecked).at();
             let Some(none) = none else {
                 let at = read.map_or(contrib, read_span);
                 let diagnostic = self
@@ -111,7 +122,7 @@ impl Eval<'_> {
                 };
                 return self.stop(at, diagnostic);
             };
-            let at = self.merge.contrib(none).at();
+            let at = self.tables.merge.contrib(none).at();
             let diagnostic = self
                 .needs(n, &field, at.span, true)
                 .with_label(
@@ -159,6 +170,7 @@ impl Eval<'_> {
     fn needs(&self, n: NodeId, field: &str, span: Span, presence: bool) -> Diagnostic {
         let (selected, _) = self.reason(n);
         let selected = self
+            .tables
             .selection
             .paths
             .get(selected)
@@ -203,13 +215,14 @@ impl Eval<'_> {
     /// says, whichever attributes it selects.
     fn every_evaluation(&self, what: &str) -> String {
         let paths: Vec<String> = self
+            .tables
             .selection
             .listed
             .iter()
             .filter(|p| !p.keys().is_empty())
             .map(|p| format!("`{p}`"))
             .collect();
-        if paths.is_empty() || paths.len() < self.selection.listed.len() {
+        if paths.is_empty() || paths.len() < self.tables.selection.listed.len() {
             return format!("every evaluation {what}");
         }
         format!(
@@ -252,16 +265,17 @@ impl Eval<'_> {
     fn reason(&self, n: NodeId) -> (usize, Option<SourceSpan>) {
         let path = self.attr_path(n);
         let holding = self
+            .tables
             .selection
             .paths
             .iter()
             .position(|selected| path.keys().starts_with(selected.keys()));
         let mut current = Some(n);
         while let Some(c) = current {
-            if let Some(&(index, read_by)) = self.selection.reasons.get(&c) {
+            if let Some(&(index, read_by)) = self.tables.selection.reasons.get(&c) {
                 return (holding.map_or(index, |holding| holding.min(index)), read_by);
             }
-            current = self.merge.parent(c);
+            current = self.tables.merge.parent(c);
         }
         (holding.unwrap_or(0), None)
     }
@@ -276,10 +290,11 @@ impl Eval<'_> {
     /// Returns what the first contribution to an opaque field other than
     /// its declared default writes.
     fn first_opaque_contribution(&self, n: NodeId) -> Option<&Read> {
-        self.merge
+        self.tables
+            .merge
             .contribs_at(n)
             .iter()
-            .map(|&id| self.merge.contrib(id))
+            .map(|&id| self.tables.merge.contrib(id))
             .filter_map(|c| match &c.kind {
                 Kind::Unchecked(u) if c.prio != Prio::Declared => Some((c.seq, u.read.as_ref())),
                 _ => None,

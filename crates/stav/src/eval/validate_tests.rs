@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Eval, Validation};
+use super::Eval;
 use crate::call::CallOptions;
 use crate::value::AttrPath;
 use crate::{
@@ -928,8 +928,8 @@ fn a_reference_is_not_checked_against_an_interface_of_an_older_stav() {
     fn start(checked: &Checked) -> Eval<'_> {
         let root = checked.root.zip(checked.root_ty);
         let mut eval = Eval::new(checked, CallOptions::default(), root);
-        eval.validation = Some(Validation::default());
-        eval.selection.paths = vec![AttrPath::root()];
+        eval.validation = Some(Box::default());
+        eval.tables.selection.paths = vec![AttrPath::root()];
         eval
     }
     let mut eval = start(&current);
@@ -943,7 +943,7 @@ fn a_reference_is_not_checked_against_an_interface_of_an_older_stav() {
     for (checked, expected) in [(&current, 1), (&older, 0)] {
         let mut eval = start(checked);
         assert!(eval.check_refs(root, None).is_ok());
-        assert_eq!(eval.errors.len(), expected);
+        assert_eq!(eval.tables.errors.len(), expected);
     }
 }
 

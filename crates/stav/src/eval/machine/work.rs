@@ -20,14 +20,14 @@ impl<'c> Eval<'c> {
     /// Builds a struct as [`Eval::new_struct`] does when nothing can stop it.
     /// Returns `None` before any change when something can.
     ///
-    /// It needs no place, no labels and no list of operands. Together with
-    /// the shared marks of [`Eval::all_set`] it takes a loop that replaces a
-    /// struct from 290 to 180 ms for 3,000,000 rounds.
+    /// It needs no place, no labels and no list of operands. Without them, and
+    /// without marks for a struct whose fields are all set, a loop that
+    /// replaces a struct takes 180 instead of 290 ms for 3,000,000 rounds.
     pub(super) fn quick_struct(
         &mut self,
         id: StructId,
         args: &[Operand],
-        machine: &mut Machine<'_>,
+        machine: &mut Machine,
         at: &mut Place<'_, '_>,
     ) -> Option<Val> {
         let cells = machine.cells.get(at.base..)?;
@@ -73,12 +73,77 @@ impl<'c> Eval<'c> {
         Some(Val::Struct(Rc::new(StructVal {
             id,
             decl: self.c.types.structs[id.index()].decl.unwrap_or(id),
-            set: self.all_set(fields.len()),
+            set: None,
             fields,
             depth,
             size,
             holds: Holds::Known,
         })))
+    }
+
+    /// Does what [`Eval::work`] does for a short text of the source, a part of a
+    /// value or a comparison of two short texts, when nothing can stop it.
+    /// Returns `None` before any change for other work, and when something can.
+    ///
+    /// Like [`Eval::quick_struct`] it needs neither a place nor a list of
+    /// operands, which take several times as long as the work itself.
+    pub(super) fn quick_work(
+        &mut self,
+        (code, work): (&Code, &Work),
+        args: &[Operand],
+        machine: &mut Machine,
+        at: &mut Place<'_, '_>,
+    ) -> Option<Val> {
+        let vals = machine.vals.get_mut(at.vals..)?;
+        match *work {
+            Work::Literal(text, Made::Str) => {
+                let text = code.text(text);
+                let len = text.len() as u64;
+                let bytes = self.bytes.saturating_add(len);
+                let limits = &self.limits;
+                if len >= 64 || len > limits.string_bytes || bytes > limits.value_bytes {
+                    return None;
+                }
+                self.bytes = bytes;
+                Some(Val::Str(text.into()))
+            }
+            Work::Member {
+                index,
+                optional: false,
+            } => {
+                let [arg] = args else { return None };
+                match vals.get(arg.reg as usize)? {
+                    Val::Struct(s) if !arg.last => s.fields.get(index).cloned(),
+                    _ => None,
+                }
+            }
+            Work::Equal => {
+                let [a, b] = args else { return None };
+                if a.kind != Kind::Val || b.kind != Kind::Val {
+                    return None;
+                }
+                let (first, second) = (vals.get(a.reg as usize)?, vals.get(b.reg as usize)?);
+                let (Val::Str(x), Val::Str(y)) = (first, second) else {
+                    return None;
+                };
+                // Longer texts take more than the one step of the pair.
+                let steps = at.steps.saturating_add(1);
+                let stops = steps > self.limits.steps
+                    || x.len() >= 64
+                    || self.deadline.is_some()
+                    || self.is_cancelled();
+                if stops {
+                    return None;
+                }
+                let equal = x == y;
+                at.steps = steps;
+                for arg in args.iter().filter(|arg| arg.last) {
+                    vals[arg.reg as usize] = Val::None;
+                }
+                Some(Val::Bool(equal))
+            }
+            _ => None,
+        }
     }
 
     /// Does `work` with the values of its operands. Only the outermost code of
@@ -111,7 +176,7 @@ impl<'c> Eval<'c> {
             }
             Work::Literal(text, made) => self.made(code.text(text), made, at),
             Work::Made(made) => {
-                let text = self.machine.texts.pop();
+                let text = self.tables.machine.side().texts.pop();
                 let text = text.ok_or_else(|| self.wrong(at))?;
                 self.made(text, made, at)
             }
@@ -182,14 +247,14 @@ impl<'c> Eval<'c> {
             Work::Hosted(ty) => {
                 let value = args.first().ok_or_else(|| self.wrong(at))?;
                 let value = self.host_value(ty, value, at)?;
-                self.machine.hosted.push(value);
+                self.tables.machine.side().hosted.push(value);
                 Ok(Val::None)
             }
             Work::HostCall(id, ref spans) => {
                 let count = self.c.host_fns.function(id).params.len();
-                let first = self.machine.hosted.len().checked_sub(count);
+                let first = self.tables.machine.side().hosted.len().checked_sub(count);
                 let first = first.ok_or_else(|| self.wrong(at))?;
-                let given = self.machine.hosted.split_off(first);
+                let given = self.tables.machine.side().hosted.split_off(first);
                 let spans = spans.iter().map(|&span| SourceSpan { span, ..at });
                 self.host_call(id, given, args.into_iter().zip(spans), at)
             }
@@ -202,15 +267,15 @@ impl<'c> Eval<'c> {
                 let [Some(name), Some(value)] = two(args) else {
                     return Err(self.wrong(at));
                 };
-                let mut maps = std::mem::take(&mut self.machine.maps);
+                let mut maps = std::mem::take(&mut self.tables.machine.side().maps);
                 let entries = maps.last_mut().ok_or_else(|| self.wrong(at))?;
                 let key = SourceSpan { span: key, ..at };
                 let result = self.insert(entries, (name, value), computed, key);
-                self.machine.maps = maps;
+                self.tables.machine.side().maps = maps;
                 result.map(|()| Val::None)
             }
             Work::Entries => {
-                let entries = self.machine.maps.pop().unwrap_or_default();
+                let entries = self.tables.machine.side().maps.pop().unwrap_or_default();
                 self.new_map(entries.into_iter().map(|(k, v)| (k.0, v)).collect(), at)
             }
             Work::List => match args.into_iter().next() {
@@ -285,7 +350,8 @@ impl<'c> Eval<'c> {
 
     /// Returns the environment that a value made here captures.
     fn captured(&self, at: SourceSpan) -> R<Env> {
-        let env = self.machine.envs.last().cloned();
+        let side = self.tables.machine.side.as_ref();
+        let env = side.and_then(|side| side.envs.last().cloned());
         env.ok_or_else(|| self.wrong(at))
     }
 

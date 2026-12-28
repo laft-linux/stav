@@ -232,11 +232,7 @@ impl<'c> Eval<'c> {
     /// code that is left out may return from it.
     #[cold]
     #[inline(never)]
-    pub(super) fn give_up<'k>(
-        &mut self,
-        machine: &mut Machine<'k>,
-        at: &mut Place<'k, '_>,
-    ) -> R<()> {
+    pub(super) fn give_up<'k>(&mut self, machine: &mut Machine, at: &mut Place<'k, '_>) -> R<()> {
         let code = at.code;
         let found = code.unsure.as_deref().and_then(|unsure| {
             let place = unsure.places.binary_search_by_key(&at.pc, |place| place.pc);
@@ -291,7 +287,7 @@ impl<'c> Eval<'c> {
     /// registers of the names when the pattern matches.
     pub(super) fn test<'k>(
         &mut self,
-        machine: &mut Machine<'k>,
+        machine: &mut Machine,
         at: &mut Place<'k, '_>,
         tested: &Tested,
         value: &Val,
@@ -342,11 +338,11 @@ impl<'c> Eval<'c> {
             | Work::Is(_)
             | Work::Like(_) => first,
             Work::Made(_) if first => {
-                self.machine.texts.pop();
+                self.tables.machine.side().texts.pop();
                 true
             }
             Work::Entries if first => {
-                self.machine.maps.pop();
+                self.tables.machine.side().maps.pop();
                 true
             }
             // The map gets no entry, and is unknown at its end.

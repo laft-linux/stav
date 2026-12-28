@@ -488,6 +488,10 @@ pub(crate) struct Bodies {
 }
 
 impl Bodies {
+    pub(crate) fn are_empty(&self) -> bool {
+        self.parts.is_empty() && self.includes.is_empty() && self.reach.is_empty()
+    }
+
     /// Returns a new body that no other body includes: an entry file or an
     /// implicit part.
     pub(crate) fn root(&mut self) -> u32 {
@@ -569,7 +573,7 @@ impl<'c> Eval<'c> {
                 self.unknown_part(SourceSpan { file, span }, &mut out);
                 continue;
             }
-            let body = self.bodies.root();
+            let body = self.tables.bodies.root();
             self.part_file(unit, Vec::new(), None, Some(body), &mut out)?;
         }
         for &unit in &self.c.entries {
@@ -581,7 +585,7 @@ impl<'c> Eval<'c> {
                 frames: Blocks::from([Rc::default()]),
                 env: Env::default(),
                 via: None,
-                body: Some(self.bodies.root()),
+                body: Some(self.tables.bodies.root()),
                 defer_values: false,
             };
             let statements = self
@@ -622,7 +626,7 @@ impl<'c> Eval<'c> {
                 parts: None,
                 complete: false,
                 default_owner: None,
-                body: Some(self.bodies.root()),
+                body: Some(self.tables.bodies.root()),
                 raisable: false,
             },
         });
@@ -738,7 +742,7 @@ impl<'c> Eval<'c> {
                 }
                 self.loops -= 1;
                 if self.loops == 0 {
-                    self.looped.clear();
+                    self.tables.looped.clear();
                 }
                 body.env = env;
                 Ok(())
@@ -885,7 +889,7 @@ impl<'c> Eval<'c> {
                 }
                 _ => None,
             };
-            if self.merge.graph_only
+            if self.tables.merge.graph_only
                 && let (Expr::Call(_), Some(Meaning::Call(call))) = (e, meaning)
                 && let Callee::Variant { sum, variant } = call.callee
             {
@@ -1099,7 +1103,7 @@ impl<'c> Eval<'c> {
                 && let Key::Str(string) = key
             {
                 let cache_key = (body.unit, string.syntax().index());
-                if let Some(found) = self.caches.defaults.get(&cache_key) {
+                if let Some(found) = self.tables.caches.defaults.get(&cache_key) {
                     self.record.reuse_fragment(cache_key, &found.record);
                     match &found.value {
                         Val::Str(text) => Some(text.to_string()),
@@ -1118,7 +1122,7 @@ impl<'c> Eval<'c> {
                     let record = self.record.pop_scope();
                     let text = evaluated?;
                     self.record.first_fragment(cache_key);
-                    self.caches.defaults.insert(
+                    self.tables.caches.defaults.insert(
                         cache_key,
                         DefaultFragment {
                             value: text
@@ -1262,8 +1266,8 @@ impl<'c> Eval<'c> {
         grow(|| match (value, types.get(inner)) {
             (Val::Struct(v), Type::Struct(s)) if types.same_struct_decl(v.id, *s) => {
                 let fields = types.structure(*s).fields.iter().zip(&v.fields);
-                for ((field, value), &set) in fields.zip(v.set.iter()) {
-                    if complete || set {
+                for (i, (field, value)) in fields.enumerate() {
+                    if complete || v.sets(i) {
                         size.add(0, self.split_size(field.ty, value, complete, seen));
                     } else {
                         size.parts = size.parts.saturating_add(1);
@@ -1308,7 +1312,7 @@ impl<'c> Eval<'c> {
                     let template = &template.inside();
                     let def = types.structure(*s);
                     for (i, (field, val)) in def.fields.iter().zip(&v.fields).enumerate() {
-                        if !template.complete && !v.set.get(i).copied().unwrap_or(true) {
+                        if !template.complete && !v.sets(i) {
                             continue;
                         }
                         let sub = inside(&path, Seg::Field(u32::try_from(i).unwrap_or(u32::MAX)));
@@ -1421,14 +1425,14 @@ impl<'c> Eval<'c> {
         bodies: impl FnOnce(&mut Self, &mut Body, &mut Vec<Pending>) -> R<()>,
     ) -> R<()> {
         let env = body.env.clone();
-        let errors = self.errors.len();
+        let errors = self.tables.errors.len();
         let start = out.len();
         let outer = self.set_possible(true);
         let result = bodies(self, body, out);
         self.set_possible(outer);
         body.env = env;
         if let Err(stop) = result {
-            self.errors.truncate(errors);
+            self.tables.errors.truncate(errors);
             if matches!(&stop, Stop::Stop(stop) if stop.diagnostic.is_limit()) {
                 return Err(stop);
             }
@@ -1580,10 +1584,10 @@ impl<'c> Eval<'c> {
                     }
                     chain.insert(0, site);
                     let via = Some(Rc::new(chain));
-                    let Some(frame) = self.parts.last_mut() else {
-                        let part = self.bodies.part(&body.base, id);
+                    let Some(frame) = self.tables.parts.last_mut() else {
+                        let part = self.tables.bodies.part(&body.base, id);
                         if let Some(from) = body.body {
-                            self.bodies.include(from, part);
+                            self.tables.bodies.include(from, part);
                         }
                         if !self.first_include(&body.base, id) {
                             return Ok(());
@@ -1599,7 +1603,7 @@ impl<'c> Eval<'c> {
                     });
                     frame.open.push(index);
                     self.part_file(unit, body.base.clone(), via, None, out)?;
-                    if let Some(frame) = self.parts.last_mut() {
+                    if let Some(frame) = self.tables.parts.last_mut() {
                         frame.open.pop();
                         if let Some(nested) = frame.nested.get_mut(index) {
                             nested.range.end = out.len();
@@ -1636,7 +1640,7 @@ impl<'c> Eval<'c> {
                         }
                         return Ok(());
                     }
-                    let (keep, owners) = match self.parts.last_mut() {
+                    let (keep, owners) = match self.tables.parts.last_mut() {
                         Some(frame) => {
                             let own = frame.nested.len();
                             let start = out.len();
@@ -1659,9 +1663,9 @@ impl<'c> Eval<'c> {
                             (vec![true; part.contributions.len()], Vec::new())
                         }
                         None => {
-                            let own = self.bodies.part(&body.base, PartId::Value(part.id));
+                            let own = self.tables.bodies.part(&body.base, PartId::Value(part.id));
                             if let Some(from) = body.body {
-                                self.bodies.include(from, own);
+                                self.tables.bodies.include(from, own);
                             }
                             if self.repeats_unknown(&body.base, PartId::Value(part.id)) {
                                 self.possible_part(body, &part, out);
@@ -1707,15 +1711,15 @@ impl<'c> Eval<'c> {
     /// at `base` of the root before the current statement, so that including
     /// it again adds nothing.
     fn is_included(&self, base: &[Seg], id: PartId) -> bool {
-        self.parts.is_empty()
+        self.tables.parts.is_empty()
             && !self.captured_unknown(id)
-            && self.included.contains(&(base.to_vec(), id))
+            && self.tables.included.contains(&(base.to_vec(), id))
     }
 
     /// Records that the part `id` is included into the block at `base` of
     /// the root, and returns whether it was not included there before.
     fn first_include(&mut self, base: &[Seg], id: PartId) -> bool {
-        self.included.insert((base.to_vec(), id))
+        self.tables.included.insert((base.to_vec(), id))
     }
 
     /// Records the parts included into `part`, which is included into the
@@ -1731,9 +1735,9 @@ impl<'c> Eval<'c> {
         for (i, nested) in part.nested.iter().enumerate() {
             let mut full = base.to_vec();
             full.extend(nested.base.iter().cloned());
-            let id = self.bodies.part(&full, nested.part);
+            let id = self.tables.bodies.part(&full, nested.part);
             let parent = nested.parent.and_then(|p| bodies.get(p).copied());
-            self.bodies.include(parent.unwrap_or(own), id);
+            self.tables.bodies.include(parent.unwrap_or(own), id);
             bodies.push(id);
             if let Some(range) = owners.get_mut(nested.range.clone()) {
                 range.fill(id);
@@ -1855,25 +1859,25 @@ impl<'c> Eval<'c> {
             defer_values: false,
         };
         let mut out = Vec::new();
-        self.parts.push(PartFrame::default());
+        self.tables.parts.push(PartFrame::default());
         let result = match part.body() {
             Some(inner) => self.statements(&mut body, inner.statements(), &mut out),
             None => Ok(()),
         };
-        let frame = self.parts.pop().unwrap_or_default();
+        let frame = self.tables.parts.pop().unwrap_or_default();
         result?;
-        let left = Rc::clone(self.key_steps.get_or_insert_default());
+        let left = Rc::clone(self.tables.key_steps.get_or_insert_default());
         let key = PartKey {
             unit: cx.unit,
             node: part.syntax().index(),
             env: cx.env.clone(),
             left: left.clone(),
         };
-        let next = u32::try_from(self.part_ids.len()).unwrap_or(u32::MAX);
+        let next = u32::try_from(self.tables.part_ids.len()).unwrap_or(u32::MAX);
         // One step past the limit, so that a walk that ends early is an error.
         let steps = (self.limits.steps.saturating_sub(self.steps)).saturating_add(1);
         left.set(steps);
-        let id = *self.part_ids.entry(key).or_insert(next);
+        let id = *self.tables.part_ids.entry(key).or_insert(next);
         self.charge(steps - left.get(), cx.at(part.syntax().span()))?;
         let holds = cx.env.holds().min(Holds::Captured);
         if let Some(validation) = &mut self.validation {
@@ -1890,7 +1894,7 @@ impl<'c> Eval<'c> {
     /// Evaluates a read-free default fragment once, retaining its written parts.
     pub(crate) fn default_fragment(&mut self, unit: UnitId, node: usize) -> R<DefaultFragment> {
         let key = (unit, node);
-        if let Some(found) = self.caches.defaults.get(&key) {
+        if let Some(found) = self.tables.caches.defaults.get(&key) {
             self.record.reuse_fragment(key, &found.record);
             return Ok(found.clone());
         }
@@ -1913,7 +1917,7 @@ impl<'c> Eval<'c> {
             parts,
             record,
         };
-        self.caches.defaults.insert(key, fragment.clone());
+        self.tables.caches.defaults.insert(key, fragment.clone());
         Ok(fragment)
     }
 

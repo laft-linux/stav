@@ -260,9 +260,9 @@ impl<'c> Eval<'c> {
                 let pattern = self.computed_pattern(pattern, span(1))?;
                 let charge = pattern.captures_charge(s);
                 self.charge(charge.steps, at)?;
-                if let Some(more) = charge.bytes.checked_sub(self.group_bytes) {
+                if let Some(more) = charge.bytes.checked_sub(self.tables.group_bytes) {
                     self.keep(|eval| eval.hold(more, at))?;
-                    self.group_bytes = charge.bytes;
+                    self.tables.group_bytes = charge.bytes;
                 }
                 let found =
                     self.with_scratch(at, |scratch, stop| pattern.captures(s, scratch, stop))?;
@@ -534,7 +534,7 @@ impl<'c> Eval<'c> {
         text: &str,
         at: SourceSpan,
     ) -> R<Result<Rc<Pattern>, Invalid>> {
-        if let Some(found) = self.regexes.get(text) {
+        if let Some(found) = self.tables.regexes.get(text) {
             return Ok(found.clone());
         }
         let read = regular_expression::read_charge(text);
@@ -552,7 +552,9 @@ impl<'c> Eval<'c> {
             }
             Err(invalid) => Err(invalid),
         };
-        self.regexes.insert(text.to_owned(), compiled.clone());
+        self.tables
+            .regexes
+            .insert(text.to_owned(), compiled.clone());
         Ok(compiled)
     }
 

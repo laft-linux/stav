@@ -150,18 +150,18 @@ impl Checked {
             return Err(errors.clone());
         }
         let mut eval = Eval::new(self, opts.into(), self.root.zip(self.root_ty));
-        eval.validation = Some(Validation {
+        eval.validation = Some(Box::new(Validation {
             interface: self.is_from_interface(),
             ..Validation::default()
-        });
-        eval.selection.paths = vec![AttrPath::root()];
+        }));
+        eval.tables.selection.paths = vec![AttrPath::root()];
         let stopped = match eval.run_validation() {
             Ok(()) => None,
             Err(stop) => Some(eval.stop_diagnostic(stop)),
         };
         #[cfg(any(test, fuzzing))]
         eval.note_spent();
-        let mut items = eval.errors;
+        let mut items = eval.tables.errors;
         items.extend(stopped);
         if items.is_empty() {
             return Ok(());
@@ -181,7 +181,7 @@ impl Eval<'_> {
         }
         let pending = self.bodies()?;
         let found = self.merge_all(pending, &[Vec::new()])?;
-        if !self.errors.is_empty() {
+        if !self.tables.errors.is_empty() {
             return Ok(());
         }
         self.final_refinements(NodeId::ROOT)?;
@@ -239,7 +239,7 @@ impl Eval<'_> {
             && let Stop::Stop(limit) = &stop
             && limit.diagnostic.is_limit()
         {
-            self.errors.extend(found);
+            self.tables.errors.extend(found);
         }
         stop
     }
@@ -323,7 +323,7 @@ impl Eval<'_> {
         let bodies = || -> BTreeSet<Option<u32>> {
             winners
                 .iter()
-                .map(|&id| self.merge.contrib(id).body)
+                .map(|&id| self.tables.merge.contrib(id).body)
                 .collect()
         };
         winners.len() > 1

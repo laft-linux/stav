@@ -2124,3 +2124,68 @@ fn a_hidden_field_is_accepted_as_an_argument() {
         Value::Str("x/hidden".to_owned())
     );
 }
+
+#[test]
+fn a_struct_of_many_fields_is_filled_by_name() {
+    let count = 40;
+    let declared: Vec<String> = (0..count).map(|i| format!("f{i}: Int")).collect();
+    let source = format!(
+        "struct Wide {{ {} }}\n\nfn ends(wide: Wide) -> Int = wide.f0 * 100 + wide.f39\n",
+        declared.join(", ")
+    );
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&Host::new(loader), &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let expect = Signature::new()
+        .param(Param::Dynamic)
+        .returns(Param::of::<i64>());
+    let ends = program
+        .function_dyn("ends", &expect)
+        .expect("`ends` takes a `Wide`");
+    let call = |fields: Vec<(String, Value)>| {
+        let wide = Value::Struct {
+            name: "Wide".to_owned(),
+            fields,
+        };
+        ends.call(&CallOptions::default(), vec![Arg::Value(wide)])
+            .map_err(|error| error.to_string())
+    };
+    let given = || (0..count).rev().map(|i| (format!("f{i}"), Value::Int(i)));
+    assert_eq!(call(given().collect()), Ok(Value::Int(39)));
+    let unknown = given().chain([("f40".to_owned(), Value::Int(40))]);
+    let error = call(unknown.collect()).expect_err("no field is named `f40`");
+    assert!(error.contains("has no field `f40`"), "{error}");
+    let error = call(given().skip(1).collect()).expect_err("`f39` is not given");
+    assert!(error.contains("the field `f39` is missing"), "{error}");
+}
+
+#[test]
+fn a_call_is_not_affected_by_one_that_failed_on_the_same_thread() {
+    let source = "fn shares(n: Int) -> Str = \"<#{join([for i in [6, 9] -> \"#{i}: #{i / n}\"], \", \")}>\"\n";
+    let loader = MemoryLoader::new().with_file("app/lib.stav", source);
+    let root = RootSpec::library(vec!["app/lib.stav".into()], vec![ImportRoot::new("app")]);
+    let program = check(&Host::new(loader), &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("the bindings evaluate");
+    let shares = program
+        .function::<(i64,), String>("shares")
+        .expect("`shares` takes an `Int`");
+    let within = |steps: u64| {
+        let mut options = CallOptions::default();
+        options.limits.steps = steps;
+        shares.call(&options, (3,)).ok()
+    };
+    let fewest = || (0..1_000).find(|&steps| within(steps).is_some());
+    let alone = std::thread::scope(|scope| {
+        let first = scope.spawn(|| (fewest(), within(1_000)));
+        first.join().expect("the calls end")
+    });
+    assert!(alone.1.is_some());
+    let failed = shares.call(&CallOptions::default(), (0,));
+    assert!(failed.is_err(), "a division by zero stops the call");
+    assert_eq!((fewest(), within(1_000)), alone);
+}

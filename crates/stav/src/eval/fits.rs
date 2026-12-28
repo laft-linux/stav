@@ -47,6 +47,31 @@ impl Storage<'_, '_> {
     }
 }
 
+/// How many names are compared one by one. An index of so few takes longer to
+/// build than all comparisons take.
+const FEW: usize = 16;
+
+/// The supplied values of a struct or a variant, by name.
+pub(super) enum Supplied<'a, 'b> {
+    /// The values as they were supplied.
+    Few(&'b [(String, Value)]),
+    /// An index with all declared names.
+    Many(BTreeMap<&'a str, Option<&'b Value>>),
+}
+
+impl<'b> Supplied<'_, 'b> {
+    /// Returns the first value supplied for `name`.
+    pub(super) fn get(&self, name: &str) -> Option<&'b Value> {
+        match self {
+            Self::Few(given) => {
+                let found = given.iter().find(|(key, _)| key == name);
+                found.map(|(_, value)| value)
+            }
+            Self::Many(by_name) => by_name.get(name).copied().flatten(),
+        }
+    }
+}
+
 impl Eval<'_> {
     /// Returns whether `value` fits `ty`, reporting the first place it does
     /// not.
@@ -259,7 +284,7 @@ impl Eval<'_> {
                             ));
                         };
                         path.push(Step::Name(key));
-                        let result = match by_name.get(key).copied().flatten() {
+                        let result = match by_name.get(key) {
                             Some(item) => {
                                 self.fits_at(field.ty, item, path, at, depth + 1, storage)
                             }
@@ -310,11 +335,7 @@ impl Eval<'_> {
                             for (i, param) in params.iter().enumerate() {
                                 self.loop_check(i, at).map_err(Failure::Stopped)?;
                                 path.push(Step::Name(&param.name));
-                                let result = match by_name
-                                    .get(param.name.as_str())
-                                    .copied()
-                                    .flatten()
-                                {
+                                let result = match by_name.get(&param.name) {
                                     Some(item) => {
                                         self.fits_at(param.ty, item, path, at, depth + 1, storage)
                                     }
@@ -349,13 +370,20 @@ impl Eval<'_> {
     /// that cannot be supplied.
     pub(super) fn index_input_fields<'a, 'b>(
         &self,
-        names: impl Iterator<Item = &'a str>,
+        names: impl Iterator<Item = &'a str> + Clone,
         given: &'b [(String, Value)],
         owner: &str,
         path: &[Step<'_>],
         at: SourceSpan,
         hidden: impl Fn(&str) -> bool,
-    ) -> Result<BTreeMap<&'a str, Option<&'b Value>>, Failure> {
+    ) -> Result<Supplied<'a, 'b>, Failure> {
+        if given.len() <= FEW && names.clone().nth(FEW).is_none() {
+            self.loop_check(0, at).map_err(Failure::Stopped)?;
+            let known = |key: &str| names.clone().any(|name| name == key);
+            if given.iter().all(|(key, _)| known(key)) {
+                return Ok(Supplied::Few(given));
+            }
+        }
         let mut by_name = BTreeMap::new();
         for (i, name) in names.enumerate() {
             self.loop_check(i, at).map_err(Failure::Stopped)?;
@@ -374,7 +402,7 @@ impl Eval<'_> {
             };
             slot.get_or_insert(item);
         }
-        Ok(by_name)
+        Ok(Supplied::Many(by_name))
     }
 
     fn fits_items<'v>(

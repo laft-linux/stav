@@ -45,7 +45,7 @@ use self::compile::{Inputs, Refusal, compile};
 use super::env::{Env, Slot, lookup};
 use super::expr::Cx;
 use super::val::{Key, Val};
-use super::{Called, Eval, R, Stop, grow};
+use super::{Eval, R, Stop, Tables, grow};
 use crate::ast::Expr;
 use crate::check::decls::FnSig;
 use crate::check::model::Fact;
@@ -55,7 +55,7 @@ use crate::span::SourceSpan;
 
 /// The storage of the machine in one evaluation.
 #[derive(Debug, Default)]
-pub(crate) struct Machine<'k> {
+pub(crate) struct Machine {
     /// The windows of the frames, which overlap where a caller keeps nothing.
     cells: Vec<i64>,
     /// Which of the cells are unknown. Only a validation writes it.
@@ -65,6 +65,18 @@ pub(crate) struct Machine<'k> {
     vals: Vec<Val>,
     /// The first value of each caller whose callee has values.
     callers: Vec<usize>,
+    /// What is open, once a run opened something.
+    side: Option<Box<Side>>,
+    /// The first cell that no frame uses.
+    top: usize,
+    /// The step at which the clock is read next, for a call with a deadline.
+    clock: u64,
+}
+
+/// The parts of values that are being built. Few runs need them, so each
+/// evaluation of a call moves one pointer in place of their lists.
+#[derive(Debug, Default)]
+struct Side {
     /// The texts that are being written, innermost last.
     texts: Vec<String>,
     /// The maps that are being built, innermost last.
@@ -73,13 +85,16 @@ pub(crate) struct Machine<'k> {
     hosted: Vec<HostValue>,
     /// The environments of the code that keeps one, innermost last.
     envs: Vec<Env>,
-    /// The first cell that no frame uses.
-    top: usize,
-    /// The calls that wait for the frame that runs, innermost last. They belong
-    /// to one run, so [`Machine::swap`] leaves them.
-    frames: Vec<Frame<'k>>,
-    /// The step at which the clock is read next, for a call with a deadline.
-    clock: u64,
+}
+
+impl Side {
+    /// Drops what was opened after the first `kept` of each kind.
+    fn truncate(&mut self, [texts, maps, hosted, envs]: [usize; 4]) {
+        self.texts.truncate(texts);
+        self.maps.truncate(maps);
+        self.hosted.truncate(hosted);
+        self.envs.truncate(envs);
+    }
 }
 
 /// A frame that waits for the result of its call.
@@ -96,88 +111,99 @@ struct Frame<'k> {
 }
 
 thread_local! {
-    /// The empty storage of the last call that ended on this thread.
-    static SPARE: std::cell::Cell<Option<Spare>> = const { std::cell::Cell::new(None) };
+    /// The empty tables of the last call that ended on this thread.
+    static SPARE: std::cell::Cell<Option<Box<Tables>>> = const { std::cell::Cell::new(None) };
 }
-
-/// A machine and the list of the calls that an evaluation is inside of.
-type Spare = (Machine<'static>, Vec<(Called, SourceSpan)>);
 
 /// The most entries of a list that a thread keeps for its next call.
 const KEPT: usize = 1024;
 
-/// Returns an empty machine and list for a call, with the storage of the last
-/// one, so that a short call does not spend its time on allocating it.
-pub(crate) fn spare() -> Spare {
+/// Returns empty tables for a call, with the storage of the last one, so that a
+/// short call does not spend its time on allocating it.
+pub(crate) fn spare() -> Box<Tables> {
     let spare = SPARE.try_with(std::cell::Cell::take);
     spare.ok().flatten().unwrap_or_default()
 }
 
-/// Empties a machine and a list, and keeps their storage for the next call of
-/// this thread, unless it grew large. The cells keep their numbers, because the
-/// code of a frame writes each of its cells before it reads it.
-pub(crate) fn keep((mut machine, mut calls): Spare) {
+/// Empties the tables and keeps them for the next call of this thread, unless
+/// their storage grew large. The cells keep their numbers, because the code of
+/// a frame writes each of its cells before it reads it.
+pub(crate) fn keep(mut tables: Box<Tables>) {
+    if !tables.are_empty() {
+        *tables = Tables {
+            machine: std::mem::take(&mut tables.machine),
+            calls: std::mem::take(&mut tables.calls),
+            ..Tables::default()
+        };
+    }
+    tables.calls.clear();
     let Machine {
         cells,
         unknown,
         vals,
         callers,
-        texts,
-        maps,
-        hosted,
-        envs,
+        side,
         top,
-        frames,
         clock,
-    } = &mut machine;
-    calls.clear();
+    } = &mut tables.machine;
     unknown.clear();
     vals.clear();
     callers.clear();
-    texts.clear();
-    maps.clear();
-    hosted.clear();
-    envs.clear();
-    frames.clear();
+    if let Some(side) = side {
+        side.truncate([0; 4]);
+    }
     (*top, *clock) = (0, 0);
-    if cells
-        .capacity()
-        .max(vals.capacity())
-        .max(callers.capacity())
-        <= KEPT
-    {
+    let largest = cells.capacity().max(vals.capacity());
+    if largest.max(callers.capacity()) <= KEPT {
         // A thread that ends has no next call.
-        let _ = SPARE.try_with(|spare| spare.set(Some((machine, calls))));
+        let _ = SPARE.try_with(|spare| spare.set(Some(tables)));
     }
 }
 
 // None of these is part of the loop of the machine, which gets slower for
 // numbers when it copies and drops values itself.
-impl Machine<'_> {
+impl Machine {
     /// Exchanges the storage with the one of `other`. While a run has it, the
     /// evaluation has the empty one, and lending it to a run inside puts it
     /// back.
-    fn swap(&mut self, other: &mut Machine<'_>) {
+    fn swap(&mut self, other: &mut Machine) {
         std::mem::swap(&mut self.cells, &mut other.cells);
         std::mem::swap(&mut self.unknown, &mut other.unknown);
         std::mem::swap(&mut self.vals, &mut other.vals);
         std::mem::swap(&mut self.callers, &mut other.callers);
-        std::mem::swap(&mut self.texts, &mut other.texts);
-        std::mem::swap(&mut self.maps, &mut other.maps);
-        std::mem::swap(&mut self.hosted, &mut other.hosted);
-        std::mem::swap(&mut self.envs, &mut other.envs);
+        std::mem::swap(&mut self.side, &mut other.side);
         std::mem::swap(&mut self.clock, &mut other.clock);
     }
 
     /// Drops this many of the innermost that are open.
     fn forget(&mut self, open: Open, count: u32) {
         let kept = |len: usize| len.saturating_sub(count as usize);
+        let Some(side) = &mut self.side else {
+            return;
+        };
         match open {
-            Open::Texts => self.texts.truncate(kept(self.texts.len())),
-            Open::Maps => self.maps.truncate(kept(self.maps.len())),
-            Open::Hosted => self.hosted.truncate(kept(self.hosted.len())),
-            Open::Envs => self.envs.truncate(kept(self.envs.len())),
+            Open::Texts => side.texts.truncate(kept(side.texts.len())),
+            Open::Maps => side.maps.truncate(kept(side.maps.len())),
+            Open::Hosted => side.hosted.truncate(kept(side.hosted.len())),
+            Open::Envs => side.envs.truncate(kept(side.envs.len())),
         }
+    }
+
+    /// Returns what is open.
+    fn side(&mut self) -> &mut Side {
+        self.side.get_or_insert_default()
+    }
+
+    /// Returns how much of each kind is open.
+    fn opened(&self) -> [usize; 4] {
+        self.side.as_ref().map_or([0; 4], |side| {
+            [
+                side.texts.len(),
+                side.maps.len(),
+                side.hosted.len(),
+                side.envs.len(),
+            ]
+        })
     }
 
     /// Writes a value to the register `dst` of the frame whose windows start
@@ -317,15 +343,18 @@ impl<'c> Eval<'c> {
             return self.statement_unit(cx, e);
         }
         let key = (cx.unit, e.syntax().index());
-        let found = self.looped.binary_search_by_key(&key, |looped| looped.0);
+        let found = self
+            .tables
+            .looped
+            .binary_search_by_key(&key, |looped| looped.0);
         let code = match found {
-            Ok(index) => Rc::clone(&self.looped[index].1),
+            Ok(index) => Rc::clone(&self.tables.looped[index].1),
             Err(index) => {
                 let compile =
                     |eval: &mut Self, code: &mut Code| compile(eval, cx, e, &Inputs::Free, code);
                 match self.spared(compile, |code| Rc::new(code.clone())) {
                     Ok(code) => {
-                        self.looped.insert(index, (key, Rc::clone(&code)));
+                        self.tables.looped.insert(index, (key, Rc::clone(&code)));
                         code
                     }
                     Err(why) => return self.refused(cx, e, why),
@@ -479,8 +508,8 @@ impl<'c> Eval<'c> {
         around: &Cx<'_>,
     ) -> R<Val> {
         let mut machine = Machine::default();
-        self.machine.swap(&mut machine);
-        let base = self.machine.top;
+        self.tables.machine.swap(&mut machine);
+        let base = self.tables.machine.top;
         if machine.cells.len() < base + code.cells {
             machine.cells.resize(base + code.cells, 0);
         }
@@ -519,8 +548,8 @@ impl<'c> Eval<'c> {
             }
         };
         machine.vals.truncate(vals);
-        self.machine.swap(&mut machine);
-        self.machine.top = base;
+        self.tables.machine.swap(&mut machine);
+        self.tables.machine.top = base;
         result
     }
 }

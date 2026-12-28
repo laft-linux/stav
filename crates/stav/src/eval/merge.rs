@@ -78,12 +78,16 @@ pub(crate) enum Frame {
 #[derive(Debug, Default)]
 pub(crate) struct Caches {
     pub(crate) building: Vec<Building>,
-    /// The marks of a struct with all fields set, by the number of fields.
-    pub(crate) all_set: BTreeMap<usize, Rc<[bool]>>,
     /// The `self` reads of each field default.
     pub(crate) reads: BTreeMap<(StructId, usize), Rc<Vec<SelfRead>>>,
     /// Read-free default fragments, independent of instance frames and paths.
     pub(crate) defaults: BTreeMap<(UnitId, usize), DefaultFragment>,
+}
+
+impl Caches {
+    pub(crate) fn are_empty(&self) -> bool {
+        self.building.is_empty() && self.reads.is_empty() && self.defaults.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +223,11 @@ pub(crate) struct Merge {
 }
 
 impl Merge {
+    /// Returns whether no root was merged.
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.contribs.is_empty() && self.possible.is_empty()
+    }
+
     /// Makes room for `count` contributions, the attributes that they set and
     /// some defaults. A list that grows step by step uses far more memory.
     fn reserve(&mut self, count: usize) {
@@ -739,8 +748,8 @@ impl<'c> Eval<'c> {
         pending: Vec<Pending>,
         paths: &[Vec<Seg>],
     ) -> R<Vec<(Selected, Val)>> {
-        self.merge.reserve(pending.len());
-        self.merge.nodes.push(Node::new(None, None, 0));
+        self.tables.merge.reserve(pending.len());
+        self.tables.merge.nodes.push(Node::new(None, None, 0));
         let mut trail = Vec::new();
         for p in pending {
             if p.path.len() > self.depth as usize {
@@ -761,18 +770,18 @@ impl<'c> Eval<'c> {
             return Err(self.bug(at.file, at.span, "a root evaluation has no root"));
         };
         self.type_paths(NodeId::ROOT, root_ty);
-        self.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
+        self.tables.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
         self.structure(NodeId::ROOT, root_ty)?;
         self.static_paths(NodeId::ROOT, root_ty)?;
-        if !self.errors.is_empty() {
+        if !self.tables.errors.is_empty() {
             return Ok(Vec::new());
         }
         self.phase = Phase::Shapes;
         if self.prepare_default_shapes()? {
             self.static_paths(NodeId::ROOT, root_ty)?;
         }
-        self.merge.static_checked = true;
-        if !self.errors.is_empty() {
+        self.tables.merge.static_checked = true;
+        if !self.tables.errors.is_empty() {
             return Ok(Vec::new());
         }
         self.withdraw_uncertain()?;
@@ -796,6 +805,7 @@ impl<'c> Eval<'c> {
             })
             .collect();
         let mut fallback_owners: BTreeSet<NodeId> = self
+            .tables
             .merge
             .nodes
             .iter()
@@ -812,11 +822,11 @@ impl<'c> Eval<'c> {
         });
         let mut order = self.check_cycles(NodeId::ROOT, &fallback_owners, &targets, &stops)?;
         order.retain(|n| !stops.contains(n));
-        self.merge.fallback_creators = None;
-        if !self.errors.is_empty() {
+        self.tables.merge.fallback_creators = None;
+        if !self.tables.errors.is_empty() {
             return Ok(Vec::new());
         }
-        if self.merge.misses_whole {
+        if self.tables.merge.misses_whole {
             return Err(self.bug(
                 self.root_span().file,
                 self.root_span().span,
@@ -824,15 +834,15 @@ impl<'c> Eval<'c> {
             ));
         }
         for n in order {
-            let node = self.merge.node(n);
+            let node = self.tables.merge.node(n);
             let deferred = !node.pending.is_empty()
                 || node
                     .winners
                     .iter()
-                    .any(|&id| matches!(self.merge.contrib(id).kind, Kind::Deferred(_)))
+                    .any(|&id| matches!(self.tables.merge.contrib(id).kind, Kind::Deferred(_)))
                 || node.contribs.iter().any(|&id| {
                     matches!(
-                        self.merge.contrib(id).kind,
+                        self.tables.merge.contrib(id).kind,
                         Kind::Remove(Removal::Deferred(_))
                     )
                 })
@@ -841,7 +851,7 @@ impl<'c> Eval<'c> {
                         .parent
                         .is_some_and(|owner| fallback_owners.contains(&owner))
                     && !self.covered(n, Prio::Declared)
-                    && !self.merge.may_be_replaced(n, Prio::Declared);
+                    && !self.tables.merge.may_be_replaced(n, Prio::Declared);
             if deferred {
                 self.finalize(n)?;
             }
@@ -861,7 +871,9 @@ impl<'c> Eval<'c> {
             };
             let s = match s {
                 Selected::Node(n) => match self.none_above(n) {
-                    Some(none) => Selected::Absent(self.merge.node(none).depth as usize, none),
+                    Some(none) => {
+                        Selected::Absent(self.tables.merge.node(none).depth as usize, none)
+                    }
                     None => s,
                 },
                 _ => s,
@@ -870,9 +882,10 @@ impl<'c> Eval<'c> {
             // no value, unless it is an `Option`, which is `none`.
             let s = match s {
                 Selected::Node(n)
-                    if self.is_missing(n) && !matches!(self.merge.node(n).shape, Shape::Absent) =>
+                    if self.is_missing(n)
+                        && !matches!(self.tables.merge.node(n).shape, Shape::Absent) =>
                 {
-                    Selected::Missing(self.merge.node(n).depth as usize, n)
+                    Selected::Missing(self.tables.merge.node(n).depth as usize, n)
                 }
                 _ => s,
             };
@@ -886,7 +899,7 @@ impl<'c> Eval<'c> {
     fn place(&mut self, trail: &mut Vec<(Seg, NodeId)>, pending: Pending) -> R<()> {
         let mut waiting = vec![pending];
         while let Some(Pending { path, contrib }) = waiting.pop() {
-            let Err(blocked) = self.merge.insert_near(trail, path, contrib) else {
+            let Err(blocked) = self.tables.merge.insert_near(trail, path, contrib) else {
                 continue;
             };
             let Blocked {
@@ -917,12 +930,12 @@ impl<'c> Eval<'c> {
     /// are settled, so `select` could not see it.
     fn none_above(&self, n: NodeId) -> Option<NodeId> {
         let mut none = None;
-        let mut current = self.merge.node(n).parent;
+        let mut current = self.tables.merge.node(n).parent;
         while let Some(c) = current {
-            if matches!(self.merge.node(c).shape, Shape::Absent) {
+            if matches!(self.tables.merge.node(c).shape, Shape::Absent) {
                 none = Some(c);
             }
-            current = self.merge.node(c).parent;
+            current = self.tables.merge.node(c).parent;
         }
         none
     }
@@ -935,8 +948,12 @@ impl<'c> Eval<'c> {
     fn select(&mut self, index: usize, path: &[Seg]) -> R<Selected> {
         let mut n = NodeId::ROOT;
         for (depth, seg) in path.iter().enumerate() {
-            self.selection.reasons.entry(n).or_insert((index, None));
-            match self.merge.node(n).shape {
+            self.tables
+                .selection
+                .reasons
+                .entry(n)
+                .or_insert((index, None));
+            match self.tables.merge.node(n).shape {
                 Shape::Absent => return Ok(Selected::Absent(depth, n)),
                 Shape::Undecided(none, unchecked) => {
                     return Err(self.opaque_need(n, Need::Presence { none, unchecked }));
@@ -944,12 +961,16 @@ impl<'c> Eval<'c> {
                 Shape::Struct(_) => {}
                 _ => return Ok(Selected::Missing(depth, n)),
             }
-            match self.merge.child(n, seg) {
+            match self.tables.merge.child(n, seg) {
                 Some(child) => n = child,
                 None => return Ok(Selected::Missing(depth + 1, n)),
             }
         }
-        self.selection.reasons.entry(n).or_insert((index, None));
+        self.tables
+            .selection
+            .reasons
+            .entry(n)
+            .or_insert((index, None));
         Ok(Selected::Node(n))
     }
 
@@ -960,16 +981,16 @@ impl<'c> Eval<'c> {
     fn prepare_default_shapes(&mut self) -> R<bool> {
         let mut changed = false;
         let mut index = 0;
-        while index < self.merge.nodes.len() {
+        while index < self.tables.merge.nodes.len() {
             let n = NodeId(u32::try_from(index).unwrap_or(u32::MAX));
             index += 1;
-            if self.merge.node(n).pending.is_empty() {
+            if self.tables.merge.node(n).pending.is_empty() {
                 continue;
             }
             let mut current = Some(n);
             let mut waiting = false;
             while let Some(c) = current {
-                let ancestor = self.merge.node(c);
+                let ancestor = self.tables.merge.node(c);
                 waiting |= ancestor.shape == Shape::Unknown;
                 let shared_map = c == n
                     && matches!(
@@ -978,10 +999,10 @@ impl<'c> Eval<'c> {
                     );
                 waiting |= !shared_map
                     && ancestor.pending.iter().any(|&id| {
-                        let kind = &self.merge.contrib(id).kind;
+                        let kind = &self.tables.merge.contrib(id).kind;
                         (matches!(kind, Kind::Deferred(d) if d.is_late())
                             || matches!(kind, Kind::Unchecked(_)))
-                            && !self.covered(c, self.merge.contrib(id).prio)
+                            && !self.covered(c, self.tables.merge.contrib(id).prio)
                     });
                 current = ancestor.parent;
             }
@@ -989,29 +1010,29 @@ impl<'c> Eval<'c> {
                 continue;
             }
             loop {
-                let candidate = self.merge.node(n).pending.iter().copied().find(|&id| {
-                    let contrib = self.merge.contrib(id);
+                let candidate = self.tables.merge.node(n).pending.iter().copied().find(|&id| {
+                    let contrib = self.tables.merge.contrib(id);
                     contrib.prio == Prio::Declared
                         && matches!(&contrib.kind, Kind::Deferred(d) if d.form == DeferredForm::Value && !d.is_late())
                         && !self.covered(n, contrib.prio)
                 });
                 let Some(id) = candidate else { break };
                 changed = true;
-                let contrib = self.merge.contrib(id).clone();
+                let contrib = self.tables.merge.contrib(id).clone();
                 let Kind::Deferred(deferred) = &contrib.kind else {
                     break;
                 };
-                if self.merge.may_be_replaced(n, contrib.prio) {
-                    self.merge.set_kind(id, Kind::Unknown);
+                if self.tables.merge.may_be_replaced(n, contrib.prio) {
+                    self.tables.merge.set_kind(id, Kind::Unknown);
                 } else {
                     let out = self.run_deferred(deferred, &contrib)?;
-                    self.merge.set_kind(id, Kind::Spent);
+                    self.tables.merge.set_kind(id, Kind::Spent);
                     for p in out {
-                        self.merge.insert(n, &p.path, p.contrib);
+                        self.tables.merge.insert(n, &p.path, p.contrib);
                     }
                 }
                 self.refresh_default_checks(n);
-                let ty = self.merge.node(n).ty;
+                let ty = self.tables.merge.node(n).ty;
                 self.structure(n, ty)?;
             }
         }
@@ -1030,25 +1051,26 @@ impl<'c> Eval<'c> {
         while changed {
             changed = false;
             let mut index = 0;
-            while index < self.merge.nodes.len() {
+            while index < self.tables.merge.nodes.len() {
                 let n = NodeId(u32::try_from(index).unwrap_or(u32::MAX));
                 index += 1;
                 let uncertain: Vec<u32> = self
+                    .tables
                     .merge
                     .node(n)
                     .pending
                     .iter()
                     .copied()
                     .filter(|&id| {
-                        let prio = self.merge.contrib(id).prio;
-                        !self.covered(n, prio) && self.merge.may_be_replaced(n, prio)
+                        let prio = self.tables.merge.contrib(id).prio;
+                        !self.covered(n, prio) && self.tables.merge.may_be_replaced(n, prio)
                     })
                     .collect();
                 if uncertain.is_empty() {
                     continue;
                 }
                 for id in uncertain {
-                    self.merge.set_kind(id, Kind::Unknown);
+                    self.tables.merge.set_kind(id, Kind::Unknown);
                 }
                 self.restructure(n)?;
                 changed = true;
@@ -1059,9 +1081,9 @@ impl<'c> Eval<'c> {
 
     /// Structures `n` again after a contribution at it changed.
     fn restructure(&mut self, n: NodeId) -> R<()> {
-        match self.merge.node(n).shape {
+        match self.tables.merge.node(n).shape {
             Shape::Payload(s, v) => self.payload(n, s, v),
-            _ => self.structure(n, self.merge.node(n).ty),
+            _ => self.structure(n, self.tables.merge.node(n).ty),
         }
     }
 
@@ -1069,9 +1091,9 @@ impl<'c> Eval<'c> {
     fn refresh_default_checks(&mut self, top: NodeId) {
         let mut stack = vec![top];
         while let Some(n) = stack.pop() {
-            let mut checks = std::mem::take(&mut self.merge.node_mut(n).checks);
-            checks.retain(|id| !self.merge.is_default_of(id, top));
-            let node = self.merge.node_mut(n);
+            let mut checks = std::mem::take(&mut self.tables.merge.node_mut(n).checks);
+            checks.retain(|id| !self.tables.merge.is_default_of(id, top));
+            let node = self.tables.merge.node_mut(n);
             node.checks = checks;
             node.checked_defaults = false;
             node.late_whole = false;
@@ -1082,7 +1104,7 @@ impl<'c> Eval<'c> {
     /// Returns a place for diagnostics about `n`: its first contribution,
     /// or the first one inside it, or the first one of an enclosing node.
     pub(crate) fn node_at(&self, n: NodeId) -> SourceSpan {
-        let merge = &self.merge;
+        let merge = &self.tables.merge;
         let first = |ids: &[u32]| {
             ids.iter()
                 .map(|&id| merge.contrib(id))
@@ -1118,12 +1140,12 @@ impl<'c> Eval<'c> {
     /// Returns the place that `node_at` gives for the entry `key` of the map
     /// `n`: its first contribution, which need not be the one that won.
     pub(crate) fn entry_at(&self, n: NodeId, key: &str) -> SourceSpan {
-        let entry = self.merge.child(n, &Seg::Key(key.into()));
+        let entry = self.tables.merge.child(n, &Seg::Key(key.into()));
         self.node_at(entry.unwrap_or(n))
     }
 
     fn structure(&mut self, n: NodeId, ty: TypeId) -> R<()> {
-        if self.merge.node(n).depth > self.depth {
+        if self.tables.merge.node(n).depth > self.depth {
             return Err(self.fail(
                 self.node_at(n),
                 "E0617",
@@ -1134,9 +1156,9 @@ impl<'c> Eval<'c> {
     }
 
     fn structure_inner(&mut self, n: NodeId, ty: TypeId) -> R<()> {
-        self.merge.set_type(n, ty);
+        self.tables.merge.set_type(n, ty);
         {
-            let node = self.merge.node_mut(n);
+            let node = self.tables.merge.node_mut(n);
             node.winners = Ids::default();
             node.pending = Ids::default();
         }
@@ -1148,27 +1170,27 @@ impl<'c> Eval<'c> {
                 Some(_) => Shape::Unknown,
                 None => Shape::Opaque,
             };
-            self.merge.set_shape(n, shape);
+            self.tables.merge.set_shape(n, shape);
             return Ok(());
         }
         if self.replace_or_delete(n) {
             return Ok(());
         }
-        if self.merge.is_uncertain_entry(n) {
-            self.merge.set_shape(n, Shape::Unknown);
+        if self.tables.merge.is_uncertain_entry(n) {
+            self.tables.merge.set_shape(n, Shape::Unknown);
             return Ok(());
         }
-        let reach = self.merge.reach(n);
+        let reach = self.tables.merge.reach(n);
         let types = &self.c.types;
         let option = types.unwrap_option(ty).is_some();
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         if let Type::Sum(s) = types.get(inner)
             && types.sum(*s).is_nullary()
         {
-            let ids = self.merge.node(n).contribs.clone();
+            let ids = self.tables.merge.node(n).contribs.clone();
             for &id in &ids {
-                if let Kind::Select(variant) = self.merge.contrib(id).kind {
-                    self.merge.set_kind(
+                if let Kind::Select(variant) = self.tables.merge.contrib(id).kind {
+                    self.tables.merge.set_kind(
                         id,
                         Kind::Value(Val::Tag(
                             *s,
@@ -1187,31 +1209,34 @@ impl<'c> Eval<'c> {
         if option {
             match self.presence(n, reach)? {
                 Presence::Absent => {
-                    self.merge.set_shape(n, Shape::Absent);
+                    self.tables.merge.set_shape(n, Shape::Absent);
                     return Ok(());
                 }
                 Presence::Conflict(ids) => {
-                    let whole_conflict = !self.merge.static_checked
+                    let whole_conflict = !self.tables.merge.static_checked
                         && structural
                         && self.whole_conflict(n).is_some();
                     if !whole_conflict {
                         self.conflict(n, &ids, "E0501")?;
                     }
-                    self.merge.set_shape(n, Shape::Conflict);
+                    self.tables.merge.set_shape(n, Shape::Conflict);
                     return Ok(());
                 }
                 Presence::Undecided(none, unchecked) => {
-                    self.merge.set_shape(n, Shape::Undecided(none, unchecked));
+                    self.tables
+                        .merge
+                        .set_shape(n, Shape::Undecided(none, unchecked));
                     return Ok(());
                 }
                 Presence::Unknown => {
-                    self.merge.set_shape(n, Shape::Unknown);
+                    self.tables.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
                 Presence::Present => {}
             }
         }
         let deferred: Ids = self
+            .tables
             .merge
             .node(n)
             .contribs
@@ -1219,64 +1244,67 @@ impl<'c> Eval<'c> {
             .copied()
             .filter(|&id| {
                 matches!(
-                    self.merge.contrib(id).kind,
+                    self.tables.merge.contrib(id).kind,
                     Kind::Deferred(_) | Kind::Unchecked(_)
                 )
             })
             .collect();
-        if self.merge.node(n).whole {
+        if self.tables.merge.node(n).whole {
             let shape = match self.c.types.get(inner) {
                 Type::Struct(s) => Shape::Struct(*s),
                 Type::Map(key, _) => Shape::Map(*key),
                 _ => Shape::Leaf,
             };
-            self.merge.set_shape(n, shape);
+            self.tables.merge.set_shape(n, shape);
             return Ok(());
         }
         match self.c.types.get(inner).clone() {
             Type::Struct(s) => {
-                if n != NodeId::ROOT && self.merge.is_unknown_throughout(n, reach.above) {
-                    self.merge.set_shape(n, Shape::Unknown);
+                if n != NodeId::ROOT && self.tables.merge.is_unknown_throughout(n, reach.above) {
+                    self.tables.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
                 if !option
                     && n != NodeId::ROOT
-                    && !self.merge.is_set(n)
+                    && !self.tables.merge.is_set(n)
                     && reach.top().is_none()
-                    && (self.merge.static_checked || self.merge.node(n).checks.is_empty())
+                    && (self.tables.merge.static_checked
+                        || self.tables.merge.node(n).checks.is_empty())
                 {
-                    self.merge.set_shape(n, Shape::Unset);
+                    self.tables.merge.set_shape(n, Shape::Unset);
                     return Ok(());
                 }
-                self.merge.node_mut(n).pending = deferred;
-                self.merge.set_shape(n, Shape::Struct(s));
+                self.tables.merge.node_mut(n).pending = deferred;
+                self.tables.merge.set_shape(n, Shape::Struct(s));
                 let waiting = self.enclosing_whole_pending(n);
-                if !waiting || !self.merge.static_checked {
+                if !waiting || !self.tables.merge.static_checked {
                     self.add_defaults(n, s, waiting)?;
                 }
                 let types = &self.c.types;
                 for (i, field) in types.structure(s).fields.iter().enumerate() {
-                    let child = self.merge.child_or_new(n, field_seg(i));
+                    let child = self.tables.merge.child_or_new(n, field_seg(i));
                     self.structure(child, field.ty)?;
                 }
             }
             Type::Map(k, v) => {
                 let open = !self.keys_are_known(n, reach);
-                if open && (reach.above.is_some() || !self.merge.is_set(n)) {
-                    self.merge.set_shape(n, Shape::Unknown);
+                if open && (reach.above.is_some() || !self.tables.merge.is_set(n)) {
+                    self.tables.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
-                self.merge.node_mut(n).open = open;
+                self.tables.merge.node_mut(n).open = open;
                 if !option
-                    && !self.merge.is_set(n)
-                    && (self.merge.static_checked || self.merge.node(n).checks.is_empty())
+                    && !self.tables.merge.is_set(n)
+                    && (self.tables.merge.static_checked
+                        || self.tables.merge.node(n).checks.is_empty())
                 {
-                    self.merge.set_shape(n, Shape::Unset);
+                    self.tables.merge.set_shape(n, Shape::Unset);
                     return Ok(());
                 }
-                self.merge.node_mut(n).pending = deferred;
-                self.merge.set_shape(n, Shape::Map(k));
+                self.tables.merge.node_mut(n).pending = deferred;
+                self.tables.merge.set_shape(n, Shape::Map(k));
                 let children: Vec<NodeId> = self
+                    .tables
                     .merge
                     .node(n)
                     .children
@@ -1291,12 +1319,13 @@ impl<'c> Eval<'c> {
             Type::Sum(s) if self.has_selection(n) => self.tagged(n, s, deferred, reach)?,
             _ => {
                 let candidates: Ids = self
+                    .tables
                     .merge
                     .node(n)
                     .contribs
                     .iter()
                     .copied()
-                    .filter(|&id| match &self.merge.contrib(id).kind {
+                    .filter(|&id| match &self.tables.merge.contrib(id).kind {
                         Kind::Value(Val::None) => !option,
                         Kind::Value(_) | Kind::Deferred(_) | Kind::Unchecked(_) => true,
                         _ => false,
@@ -1304,19 +1333,19 @@ impl<'c> Eval<'c> {
                     .collect();
                 let top = candidates
                     .iter()
-                    .map(|&id| self.merge.contrib(id).prio)
+                    .map(|&id| self.tables.merge.contrib(id).prio)
                     .max();
                 let selects = matches!(self.c.types.get(inner), Type::Sum(s) if !self.c.types.sum(*s).is_nullary());
                 if reach.above.max(reach.mark) >= top && reach.top().is_some()
                     || selects && reach.mark.max(reach.below).is_some()
                 {
-                    self.merge.set_shape(n, Shape::Unknown);
+                    self.tables.merge.set_shape(n, Shape::Unknown);
                     return Ok(());
                 }
                 let mut winners: Ids = candidates
                     .iter()
                     .copied()
-                    .filter(|&id| Some(self.merge.contrib(id).prio) == top)
+                    .filter(|&id| Some(self.tables.merge.contrib(id).prio) == top)
                     .collect();
                 if top == Some(Prio::Default)
                     && !matches!(
@@ -1325,15 +1354,15 @@ impl<'c> Eval<'c> {
                     )
                 {
                     if self.inclusion_is_unknown(&winners) {
-                        self.merge.set_shape(n, Shape::Unknown);
+                        self.tables.merge.set_shape(n, Shape::Unknown);
                         return Ok(());
                     }
                     self.drop_included(&mut winners)?;
                 }
-                winners.sort_by_key(|id| self.merge.contrib(id).seq);
-                let node = self.merge.node_mut(n);
+                winners.sort_by_key(|id| self.tables.merge.contrib(id).seq);
+                let node = self.tables.merge.node_mut(n);
                 node.winners = winners;
-                self.merge.set_shape(n, Shape::Leaf);
+                self.tables.merge.set_shape(n, Shape::Leaf);
             }
         }
         Ok(())
@@ -1350,16 +1379,18 @@ impl<'c> Eval<'c> {
         if reach.top().is_none() {
             return true;
         }
-        let path = self.merge.path(n);
-        let Some(keys) = self.merge.possible.keys(&path) else {
+        let path = self.tables.merge.path(n);
+        let Some(keys) = self.tables.merge.possible.keys(&path) else {
             return false;
         };
-        let children: Vec<Option<NodeId>> =
-            keys.iter().map(|key| self.merge.child(n, key)).collect();
-        self.merge.is_set(n)
+        let children: Vec<Option<NodeId>> = keys
+            .iter()
+            .map(|key| self.tables.merge.child(n, key))
+            .collect();
+        self.tables.merge.is_set(n)
             && children.into_iter().all(|child| {
                 child.is_some_and(|child| {
-                    !self.replace_or_delete(child) && self.merge.creates_entry(child)
+                    !self.replace_or_delete(child) && self.tables.merge.creates_entry(child)
                 })
             })
     }
@@ -1372,7 +1403,7 @@ impl<'c> Eval<'c> {
         }
         let mut current = Some(n);
         while let Some(c) = current {
-            let node = self.merge.node(c);
+            let node = self.tables.merge.node(c);
             if node.shape == Shape::Unknown {
                 return true;
             }
@@ -1389,37 +1420,41 @@ impl<'c> Eval<'c> {
     /// higher contribution outranks is discarded itself.
     fn replace_or_delete(&mut self, n: NodeId) -> bool {
         let decides = |&id: &u32| {
-            let contrib = self.merge.contrib(id);
+            let contrib = self.tables.merge.contrib(id);
             contrib.prio == Prio::Exact || matches!(contrib.kind, Kind::Absent)
         };
-        if !self.merge.node(n).contribs.iter().any(decides) {
+        if !self.tables.merge.node(n).contribs.iter().any(decides) {
             return false;
         }
         let live = |merge: &Merge, id: u32| !matches!(merge.contrib(id).kind, Kind::Spent);
         let at: Vec<u32> = self
+            .tables
             .merge
             .node(n)
             .contribs
             .iter()
             .copied()
-            .filter(|&id| live(&self.merge, id))
+            .filter(|&id| live(&self.tables.merge, id))
             .collect();
         if at
             .iter()
-            .any(|&id| self.merge.contrib(id).prio == Prio::Exact)
+            .any(|&id| self.tables.merge.contrib(id).prio == Prio::Exact)
         {
             self.replace_lower(n, Prio::Exact);
             let lower: Vec<u32> = self
+                .tables
                 .merge
                 .node(n)
                 .contribs
                 .iter()
                 .copied()
-                .chain(self.merge.below(n))
-                .filter(|&id| live(&self.merge, id) && self.merge.contrib(id).prio < Prio::Exact)
+                .chain(self.tables.merge.below(n))
+                .filter(|&id| {
+                    live(&self.tables.merge, id) && self.tables.merge.contrib(id).prio < Prio::Exact
+                })
                 .collect();
             for id in lower {
-                self.merge.set_kind(id, Kind::Spent);
+                self.tables.merge.set_kind(id, Kind::Spent);
             }
         }
         let absent = |merge: &Merge, id: u32| {
@@ -1428,45 +1463,48 @@ impl<'c> Eval<'c> {
         let absents: Vec<u32> = at
             .iter()
             .copied()
-            .filter(|&id| absent(&self.merge, id))
+            .filter(|&id| absent(&self.tables.merge, id))
             .collect();
         if absents.is_empty() {
             return false;
         }
         let top = absents
             .iter()
-            .map(|&id| self.merge.contrib(id).prio)
+            .map(|&id| self.tables.merge.contrib(id).prio)
             .max()
             .unwrap_or(Prio::Declared);
         let higher = |id: &u32| {
-            let c = self.merge.contrib(*id);
-            live(&self.merge, *id) && c.prio > top
+            let c = self.tables.merge.contrib(*id);
+            live(&self.tables.merge, *id) && c.prio > top
         };
-        let kept = at.iter().any(|id| higher(id) && !absent(&self.merge, *id))
-            || self.merge.below(n).iter().any(higher);
+        let kept = at
+            .iter()
+            .any(|id| higher(id) && !absent(&self.tables.merge, *id))
+            || self.tables.merge.below(n).iter().any(higher);
         if kept {
             for id in absents {
-                self.merge.set_kind(id, Kind::Spent);
+                self.tables.merge.set_kind(id, Kind::Spent);
             }
             self.replace_lower(n, top.successor());
             return false;
         }
         self.replace_lower(n, top);
         let ids: Vec<u32> = self
+            .tables
             .merge
             .node(n)
             .contribs
             .iter()
             .copied()
-            .chain(self.merge.node(n).checks.iter().copied())
-            .chain(self.merge.below(n))
-            .chain(self.merge.checks_below(n))
-            .filter(|&id| live(&self.merge, id) && !absent(&self.merge, id))
+            .chain(self.tables.merge.node(n).checks.iter().copied())
+            .chain(self.tables.merge.below(n))
+            .chain(self.tables.merge.checks_below(n))
+            .filter(|&id| live(&self.tables.merge, id) && !absent(&self.tables.merge, id))
             .collect();
         for id in ids {
-            self.merge.set_kind(id, Kind::Spent);
+            self.tables.merge.set_kind(id, Kind::Spent);
         }
-        self.merge.set_shape(n, Shape::Deleted);
+        self.tables.merge.set_shape(n, Shape::Deleted);
         true
     }
 
@@ -1476,7 +1514,7 @@ impl<'c> Eval<'c> {
     fn type_paths(&mut self, n: NodeId, ty: TypeId) {
         let mut open = vec![(n, ty)];
         while let Some((n, ty)) = open.pop() {
-            self.merge.set_type(n, ty);
+            self.tables.merge.set_type(n, ty);
             self.classify_wholes(n);
             self.typed_children(n, &mut open);
         }
@@ -1485,17 +1523,17 @@ impl<'c> Eval<'c> {
     /// Types the attributes as [`Self::type_paths`] does, and reports the late
     /// whole values that conflict with a part or another value of theirs.
     fn static_paths(&mut self, n: NodeId, ty: TypeId) -> R<()> {
-        if !self.merge.may_be_late {
+        if !self.tables.merge.may_be_late {
             return Ok(());
         }
-        self.merge.set_type(n, ty);
+        self.tables.merge.set_type(n, ty);
         self.classify_wholes(n);
         if self.is_structural(ty)
             && let Some(ids) = self.whole_conflict(n)
         {
             self.conflict(n, &ids, "E0504")?;
         }
-        if self.merge.node(n).shape == Shape::Unknown {
+        if self.tables.merge.node(n).shape == Shape::Unknown {
             return Ok(());
         }
         let mut children = Vec::new();
@@ -1522,7 +1560,7 @@ impl<'c> Eval<'c> {
     /// fields of a variant are inside the sum.
     fn typed_children(&self, n: NodeId, out: &mut Vec<(NodeId, TypeId)>) {
         let types = &self.c.types;
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let inner = types
             .unwrap_option(node.ty)
             .unwrap_or_else(|| types.peel(node.ty));
@@ -1540,7 +1578,9 @@ impl<'c> Eval<'c> {
                     let variant = types.sum(*s).variants.get(*v as usize);
                     let fields = variant.and_then(|variant| variant.fields.as_ref());
                     out.extend(fields.into_iter().flatten().enumerate().filter_map(
-                        |(i, field)| Some((self.merge.child(child, &field_seg(i))?, field.ty)),
+                        |(i, field)| {
+                            Some((self.tables.merge.child(child, &field_seg(i))?, field.ty))
+                        },
                     ));
                 }
                 _ => {}
@@ -1550,16 +1590,16 @@ impl<'c> Eval<'c> {
 
     /// Classifies only expressions that genuinely read `self` as late wholes.
     fn classify_wholes(&mut self, n: NodeId) {
-        if !self.merge.may_be_late {
+        if !self.tables.merge.may_be_late {
             return;
         }
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let late = self.is_structural(node.ty)
             && node.contribs.iter().chain(&node.checks).any(|&id| {
-                matches!(&self.merge.contrib(id).kind, Kind::Deferred(d) if d.is_late())
-                    || matches!(&self.merge.contrib(id).kind, Kind::Unchecked(u) if u.whole)
+                matches!(&self.tables.merge.contrib(id).kind, Kind::Deferred(d) if d.is_late())
+                    || matches!(&self.tables.merge.contrib(id).kind, Kind::Unchecked(u) if u.whole)
             });
-        self.merge.node_mut(n).late_whole |= late;
+        self.tables.merge.node_mut(n).late_whole |= late;
     }
 
     /// Returns a late whole and its forbidden static competitors. A
@@ -1567,11 +1607,15 @@ impl<'c> Eval<'c> {
     /// because two whole values at one path conflict whatever the bodies
     /// that wrote them.
     fn whole_conflict(&self, n: NodeId) -> Option<Vec<u32>> {
-        let at = self.merge.static_at(n);
-        let option = self.c.types.unwrap_option(self.merge.node(n).ty).is_some();
+        let at = self.tables.merge.static_at(n);
+        let option = self
+            .c
+            .types
+            .unwrap_option(self.tables.merge.node(n).ty)
+            .is_some();
         for &id in &at {
-            let contrib = self.merge.contrib(id);
-            if !matches!(self.merge.static_kind(id), Kind::Deferred(d) if d.is_late())
+            let contrib = self.tables.merge.contrib(id);
+            if !matches!(self.tables.merge.static_kind(id), Kind::Deferred(d) if d.is_late())
                 || contrib.prio == Prio::Exact
             {
                 continue;
@@ -1579,10 +1623,10 @@ impl<'c> Eval<'c> {
             let mut competitors: Vec<u32> = at
                 .iter()
                 .copied()
-                .chain(self.merge.below_static(n))
+                .chain(self.tables.merge.below_static(n))
                 .filter(|&other| {
-                    let other_contrib = self.merge.contrib(other);
-                    let kind = self.merge.static_kind(other);
+                    let other_contrib = self.tables.merge.contrib(other);
+                    let kind = self.tables.merge.static_kind(other);
                     other != id
                         && !matches!(kind, Kind::Absent | Kind::Remove(_) | Kind::Spent)
                         && other_contrib.prio != Prio::Declared
@@ -1595,7 +1639,7 @@ impl<'c> Eval<'c> {
                 })
                 .collect();
             if !competitors.is_empty() {
-                competitors.sort_by_key(|&other| self.merge.contrib(other).seq);
+                competitors.sort_by_key(|&other| self.tables.merge.contrib(other).seq);
                 let mut ids = vec![id];
                 ids.extend(competitors);
                 return Some(ids);
@@ -1612,15 +1656,20 @@ impl<'c> Eval<'c> {
         if self.validation.is_none() {
             return false;
         }
-        let at = self.merge.locations[id as usize];
-        let above = self.merge.possible.reach(&self.merge.path(at)).above;
-        if above >= Some(self.merge.contrib(id).prio) {
+        let at = self.tables.merge.locations[id as usize];
+        let above = self
+            .tables
+            .merge
+            .possible
+            .reach(&self.tables.merge.path(at))
+            .above;
+        if above >= Some(self.tables.merge.contrib(id).prio) {
             return true;
         }
         let mut current = Some(at);
         while let Some(c) = current.filter(|&c| c != n) {
-            current = self.merge.node(c).parent;
-            if current.is_some_and(|c| self.merge.node(c).shape == Shape::Unknown) {
+            current = self.tables.merge.node(c).parent;
+            if current.is_some_and(|c| self.tables.merge.node(c).shape == Shape::Unknown) {
                 return true;
             }
         }
@@ -1632,18 +1681,20 @@ impl<'c> Eval<'c> {
     fn enclosing_whole_pending(&self, n: NodeId) -> bool {
         let mut current = Some(n);
         while let Some(c) = current {
-            let node = self.merge.node(c);
+            let node = self.tables.merge.node(c);
             if matches!(
                 node.shape,
                 Shape::Struct(_) | Shape::Map(_) | Shape::Tagged(_)
             ) && node.pending.iter().any(|&id| {
-                let contrib = self.merge.contrib(id);
+                let contrib = self.tables.merge.contrib(id);
                 if matches!(&contrib.kind, Kind::Deferred(d) if !d.is_late())
                     && self.covered(c, contrib.prio)
                 {
                     return false;
                 }
-                !self.merge.static_checked || c == n || !self.covered_path(c, n, contrib.prio)
+                !self.tables.merge.static_checked
+                    || c == n
+                    || !self.covered_path(c, n, contrib.prio)
             }) {
                 return true;
             }
@@ -1661,12 +1712,12 @@ impl<'c> Eval<'c> {
     /// Mutations invalidate only affected nodes and ancestors, never value
     /// memoization or winner selection.
     fn covered(&self, n: NodeId, priority: Prio) -> bool {
-        if let Some(found) = self.merge.node(n).coverage.get()[priority as usize] {
+        if let Some(found) = self.tables.merge.node(n).coverage.get()[priority as usize] {
             return found;
         }
-        self.merge.measured.set(true);
+        self.tables.merge.measured.set(true);
         let result = grow(|| self.covered_inner(n, priority));
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let mut cache = node.coverage.get();
         cache[priority as usize] = Some(result);
         node.coverage.set(cache);
@@ -1674,9 +1725,9 @@ impl<'c> Eval<'c> {
     }
 
     fn covered_inner(&self, n: NodeId, priority: Prio) -> bool {
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         if node.contribs.iter().any(|&id| {
-            let c = self.merge.contrib(id);
+            let c = self.tables.merge.contrib(id);
             c.prio > priority && matches!(c.kind, Kind::Unknown)
         }) {
             return true;
@@ -1689,7 +1740,7 @@ impl<'c> Eval<'c> {
         };
         if option.is_some()
             && node.contribs.iter().any(|&id| {
-                let c = self.merge.contrib(id);
+                let c = self.tables.merge.contrib(id);
                 c.prio > priority
                     && (matches!(c.kind, Kind::Value(Val::None) | Kind::Deferred(_))
                         || whole(&c.kind))
@@ -1701,7 +1752,7 @@ impl<'c> Eval<'c> {
             return false;
         }
         if node.contribs.iter().any(|&id| {
-            let c = self.merge.contrib(id);
+            let c = self.tables.merge.contrib(id);
             c.prio > priority
                 && match &c.kind {
                     Kind::Value(_) | Kind::Deferred(_) => true,
@@ -1710,7 +1761,7 @@ impl<'c> Eval<'c> {
                         c.complete && matches!(node.shape, Shape::Struct(_) | Shape::Payload(..))
                     }
                     Kind::Select(_) => {
-                        self.merge.attributes.contains(&id)
+                        self.tables.merge.attributes.contains(&id)
                             || matches!(
                                 self.c.types.get(inner),
                                 Type::Sum(s) if self.c.types.sum(*s).is_nullary()
@@ -1727,12 +1778,13 @@ impl<'c> Eval<'c> {
         let fields = &self.c.types.structure(*s).fields;
         if fields.is_empty() {
             return node.contribs.iter().any(|&id| {
-                let c = self.merge.contrib(id);
+                let c = self.tables.merge.contrib(id);
                 c.prio > priority && matches!(c.kind, Kind::Present)
             });
         }
         fields.iter().enumerate().all(|(i, _)| {
-            self.merge
+            self.tables
+                .merge
                 .child(n, &field_seg(i))
                 .is_some_and(|child| self.covered(child, priority))
         })
@@ -1740,12 +1792,18 @@ impl<'c> Eval<'c> {
 
     /// Whether a higher contribution replaces lower parts at this path.
     fn replaced(&self, n: NodeId, priority: Prio) -> bool {
-        self.merge.node(n).replacement.is_some_and(|p| p > priority) || self.covered(n, priority)
+        self.tables
+            .merge
+            .node(n)
+            .replacement
+            .is_some_and(|p| p > priority)
+            || self.covered(n, priority)
     }
 
     /// Records a replacement even if its value has no children here.
     fn replace_lower(&mut self, n: NodeId, priority: Prio) {
         if self
+            .tables
             .merge
             .node(n)
             .replacement
@@ -1753,18 +1811,19 @@ impl<'c> Eval<'c> {
         {
             return;
         }
-        self.merge.node_mut(n).replacement = Some(priority);
+        self.tables.merge.node_mut(n).replacement = Some(priority);
         let ids: Vec<u32> = self
+            .tables
             .merge
             .node(n)
             .contribs
             .iter()
             .copied()
-            .chain(self.merge.below(n))
+            .chain(self.tables.merge.below(n))
             .collect();
         for id in ids {
-            if self.merge.contrib(id).prio < priority {
-                self.merge.set_kind(id, Kind::Spent);
+            if self.tables.merge.contrib(id).prio < priority {
+                self.tables.merge.set_kind(id, Kind::Spent);
             }
         }
     }
@@ -1780,7 +1839,7 @@ impl<'c> Eval<'c> {
             if c == base {
                 break;
             }
-            current = self.merge.node(c).parent;
+            current = self.tables.merge.node(c).parent;
         }
         false
     }
@@ -1792,11 +1851,11 @@ impl<'c> Eval<'c> {
             return;
         }
         if matches!(pending.contrib.kind, Kind::Possible(_)) {
-            self.merge.insert(n, &pending.path, pending.contrib);
+            self.tables.merge.insert(n, &pending.path, pending.contrib);
             return;
         }
         for seg in &pending.path {
-            n = self.merge.child_or_new(n, seg.clone());
+            n = self.tables.merge.child_or_new(n, seg.clone());
             if self.replaced(n, pending.contrib.prio) {
                 return;
             }
@@ -1804,7 +1863,7 @@ impl<'c> Eval<'c> {
                 self.replace_lower(n, pending.contrib.prio);
             }
         }
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let inner = self
             .c
             .types
@@ -1816,17 +1875,17 @@ impl<'c> Eval<'c> {
         {
             self.replace_lower(n, pending.contrib.prio);
         }
-        self.merge.insert(n, &[], pending.contrib);
+        self.tables.merge.insert(n, &[], pending.contrib);
     }
 
     /// Whether a whole value has supplied this complete struct instance.
     /// In the graph, an opaque expression constructs its own defaults, so its
     /// result cannot leave omitted fields for the placeholder's defaults.
     fn supplied(&self, n: NodeId) -> bool {
-        self.merge.node(n).contribs.iter().any(|id| {
-            let c = self.merge.contrib(*id);
+        self.tables.merge.node(n).contribs.iter().any(|id| {
+            let c = self.tables.merge.contrib(*id);
             c.complete && matches!(c.kind, Kind::Present)
-                || self.merge.graph_only
+                || self.tables.merge.graph_only
                     && matches!(&c.kind, Kind::Deferred(d) if d.form == DeferredForm::Value)
         })
     }
@@ -1840,13 +1899,13 @@ impl<'c> Eval<'c> {
         let mut current = Some(n);
         let mut boundaries = Vec::new();
         while let Some(c) = current {
-            let node = self.merge.node(c);
+            let node = self.tables.merge.node(c);
             let option = self.c.types.unwrap_option(node.ty).is_some();
             if option {
                 boundaries.push(c);
             }
             let computed_map = node.contribs.iter().chain(&node.checks).any(|&id| {
-                matches!(&self.merge.contrib(id).kind, Kind::Deferred(d) if d.form == DeferredForm::MapLiteral)
+                matches!(&self.tables.merge.contrib(id).kind, Kind::Deferred(d) if d.form == DeferredForm::MapLiteral)
             });
             if node.late_whole || computed_map {
                 return !boundaries.is_empty() && boundaries.into_iter().all(&mut creator);
@@ -1869,9 +1928,9 @@ impl<'c> Eval<'c> {
     /// of an enclosing instance can. A genuine whole supplies complete values.
     fn fallback_creator(&self, boundary: NodeId) -> bool {
         let applicable = |n: NodeId, id: u32| {
-            let contrib = self.merge.contrib(id);
+            let contrib = self.tables.merge.contrib(id);
             !matches!(contrib.kind, Kind::Spent)
-                && !self.merge.is_default_of(id, boundary)
+                && !self.tables.merge.is_default_of(id, boundary)
                 && !self.declared_replaced(n, id)
                 && !(n == boundary
                     && (matches!(contrib.kind, Kind::Value(Val::None))
@@ -1881,14 +1940,14 @@ impl<'c> Eval<'c> {
         // A witness survives additions only while it remains attached and
         // applicable. Rechecking also observes spent or replaced defaults,
         // newly typed boundaries and refreshed suspended checks.
-        if let Some(cache) = &self.merge.fallback_creators {
+        if let Some(cache) = &self.tables.merge.fallback_creators {
             let witness = cache.borrow().get(&boundary).copied();
             if let Some((n, id)) = witness {
-                let node = self.merge.node(n);
+                let node = self.tables.merge.node(n);
                 let attached = node.contribs.contains(&id) || node.checks.contains(&id);
-                let selection = self.merge.node(boundary).parent != Some(n)
+                let selection = self.tables.merge.node(boundary).parent != Some(n)
                     || matches!(
-                        (&self.merge.node(boundary).seg, &self.merge.contrib(id).kind),
+                        (&self.tables.merge.node(boundary).seg, &self.tables.merge.contrib(id).kind),
                         (Some(Seg::Variant(v)), Kind::Select(selected)) if v == selected
                     );
                 if attached && selection && applicable(n, id) {
@@ -1897,22 +1956,23 @@ impl<'c> Eval<'c> {
             }
         }
         let remember = |n, id| {
-            if let Some(cache) = &self.merge.fallback_creators {
+            if let Some(cache) = &self.tables.merge.fallback_creators {
                 cache.borrow_mut().insert(boundary, (n, id));
             }
             true
         };
-        let node = self.merge.node(boundary);
+        let node = self.tables.merge.node(boundary);
         if let (Some(Seg::Variant(variant)), Some(parent)) = (&node.seg, node.parent)
             && let Some(id) = self
+                .tables
                 .merge
                 .node(parent)
                 .contribs
                 .iter()
-                .chain(&self.merge.node(parent).checks)
+                .chain(&self.tables.merge.node(parent).checks)
                 .copied()
                 .find(|&id| {
-                    matches!(self.merge.contrib(id).kind, Kind::Select(v) if v == *variant)
+                    matches!(self.tables.merge.contrib(id).kind, Kind::Select(v) if v == *variant)
                         && applicable(parent, id)
                 })
         {
@@ -1920,7 +1980,7 @@ impl<'c> Eval<'c> {
         }
         let mut stack = vec![boundary];
         while let Some(n) = stack.pop() {
-            let node = self.merge.node(n);
+            let node = self.tables.merge.node(n);
             if let Some(id) = node
                 .contribs
                 .iter()
@@ -1936,11 +1996,12 @@ impl<'c> Eval<'c> {
     }
 
     fn has_selection(&self, n: NodeId) -> bool {
-        self.merge
+        self.tables
+            .merge
             .node(n)
             .contribs
             .iter()
-            .any(|&id| matches!(self.merge.contrib(id).kind, Kind::Select(_)))
+            .any(|&id| matches!(self.tables.merge.contrib(id).kind, Kind::Select(_)))
     }
 
     /// Returns the winners of priority `default` that take no part because
@@ -1950,7 +2011,7 @@ impl<'c> Eval<'c> {
     fn included_winners(&mut self, winners: &[u32]) -> R<Vec<u32>> {
         let bodies: BTreeSet<u32> = winners
             .iter()
-            .filter_map(|&id| self.merge.contrib(id).body)
+            .filter_map(|&id| self.tables.merge.contrib(id).body)
             .collect();
         if bodies.len() < 2 {
             return Ok(Vec::new());
@@ -1960,7 +2021,7 @@ impl<'c> Eval<'c> {
             if included.contains(&body) {
                 continue;
             }
-            let (reached, followed) = self.bodies.reached_by(body);
+            let (reached, followed) = self.tables.bodies.reached_by(body);
             let (tested, other) = if reached.len() < bodies.len() {
                 (reached, &bodies)
             } else {
@@ -1969,14 +2030,15 @@ impl<'c> Eval<'c> {
             included.extend(tested.iter().filter(|b| other.contains(b)));
             let steps = followed + tested.len() as u64;
             if let Some(&first) = winners.first() {
-                self.charge(steps, self.merge.contrib(first).at())?;
+                self.charge(steps, self.tables.merge.contrib(first).at())?;
             }
         }
         Ok(winners
             .iter()
             .copied()
             .filter(|&id| {
-                self.merge
+                self.tables
+                    .merge
                     .contrib(id)
                     .body
                     .is_some_and(|body| included.contains(&body))
@@ -1990,7 +2052,7 @@ impl<'c> Eval<'c> {
     fn drop_included(&mut self, winners: &mut Ids) -> R<()> {
         let dropped = self.included_winners(winners)?;
         for &id in &dropped {
-            self.merge.drop_winner(id);
+            self.tables.merge.drop_winner(id);
         }
         winners.retain(|id| !dropped.contains(&id));
         Ok(())
@@ -2008,7 +2070,7 @@ impl<'c> Eval<'c> {
     /// lie there leaves a decision for `none` uncertain, but not one for a
     /// value.
     fn presence(&mut self, n: NodeId, reach: Reach) -> R<Presence> {
-        let merge = &self.merge;
+        let merge = &self.tables.merge;
         let mut none: Vec<u32> = Vec::new();
         let mut present: Vec<u32> = Vec::new();
         let node = merge.node(n);
@@ -2029,7 +2091,7 @@ impl<'c> Eval<'c> {
         if !merge.static_checked {
             present.extend(merge.checks_below(n));
         }
-        let prio = |id: &u32| self.merge.contrib(*id).prio;
+        let prio = |id: &u32| self.tables.merge.contrib(*id).prio;
         let top = none.iter().chain(&present).map(prio).max();
         if reach.top().is_some() && reach.top() >= top {
             let undecided = none.iter().map(prio).max().max(reach.above);
@@ -2055,11 +2117,11 @@ impl<'c> Eval<'c> {
         present.retain(|id| !dropped.contains(id));
         let decided = self.decide_presence(n, &none, &present);
         for id in dropped {
-            let is_none = matches!(self.merge.contrib(id).kind, Kind::Value(Val::None));
-            if self.merge.locations[id as usize] == n
+            let is_none = matches!(self.tables.merge.contrib(id).kind, Kind::Value(Val::None));
+            if self.tables.merge.locations[id as usize] == n
                 && (is_none || matches!(decided, Presence::Absent))
             {
-                self.merge.drop_winner(id);
+                self.tables.merge.drop_winner(id);
             }
         }
         Ok(decided)
@@ -2068,7 +2130,7 @@ impl<'c> Eval<'c> {
     /// Decides presence from the `none` contributions at an optional
     /// attribute and the contributions at or under it that are present.
     fn decide_presence(&self, n: NodeId, none: &[u32], present: &[u32]) -> Presence {
-        let merge = &self.merge;
+        let merge = &self.tables.merge;
         let node = merge.node(n);
         let unchecked = |id: &&u32| matches!(merge.contrib(**id).kind, Kind::Unchecked(_));
         let earliest = |ids: &mut dyn Iterator<Item = &u32>| {
@@ -2118,13 +2180,13 @@ impl<'c> Eval<'c> {
 
     /// Whether a higher late boundary always removes an enclosing default.
     fn declared_replaced(&self, n: NodeId, id: u32) -> bool {
-        let contrib = self.merge.contrib(id);
+        let contrib = self.tables.merge.contrib(id);
         let Some(owner) = contrib.default_owner else {
             return false;
         };
         let mut current = Some(n);
         while let Some(c) = current {
-            let node = self.merge.node(c);
+            let node = self.tables.merge.node(c);
             if owner == c {
                 break;
             }
@@ -2138,7 +2200,7 @@ impl<'c> Eval<'c> {
                     Type::Struct(_) | Type::Sum(_) | Type::Data
                 ))
                 && node.contribs.iter().chain(&node.checks).any(|&other| {
-                    let candidate = self.merge.contrib(other);
+                    let candidate = self.tables.merge.contrib(other);
                     candidate.prio > contrib.prio
                         && (matches!(&candidate.kind, Kind::Deferred(d) if d.is_late())
                             || matches!(&candidate.kind, Kind::Unchecked(u) if u.whole))
@@ -2161,11 +2223,11 @@ impl<'c> Eval<'c> {
         validation_only: bool,
     ) -> R<()> {
         if validation_only && !self.potential_fallback(n)
-            || (!validation_only || self.merge.graph_only) && self.supplied(n)
+            || (!validation_only || self.tables.merge.graph_only) && self.supplied(n)
         {
             return Ok(());
         }
-        let node = self.merge.node_mut(n);
+        let node = self.tables.merge.node_mut(n);
         let installed = if validation_only {
             &mut node.checked_defaults
         } else {
@@ -2181,7 +2243,7 @@ impl<'c> Eval<'c> {
             unit,
             file,
             base: Vec::new(),
-            frames: Blocks::from([self.merge.path(n).into()]),
+            frames: Blocks::from([self.tables.merge.path(n).into()]),
             env: Env::default(),
             via: None,
             body: None,
@@ -2189,10 +2251,10 @@ impl<'c> Eval<'c> {
         };
         for (i, (ty, default)) in fields.into_iter().enumerate() {
             let Some(default) = default else { continue };
-            let child = self.merge.child_or_new(n, field_seg(i));
-            if validation_only && !self.merge.node(child).checks.is_empty()
-                || self.merge.node(child).contribs.iter().any(|&id| {
-                    let c = self.merge.contrib(id);
+            let child = self.tables.merge.child_or_new(n, field_seg(i));
+            if validation_only && !self.tables.merge.node(child).checks.is_empty()
+                || self.tables.merge.node(child).contribs.iter().any(|&id| {
+                    let c = self.tables.merge.contrib(id);
                     c.prio == Prio::Declared
                         && !matches!(c.kind, Kind::Spent)
                         && !self.declared_replaced(child, id)
@@ -2227,9 +2289,9 @@ impl<'c> Eval<'c> {
             }
             for p in out {
                 if validation_only {
-                    self.merge.insert_check(child, &p.path, p.contrib);
+                    self.tables.merge.insert_check(child, &p.path, p.contrib);
                 } else {
-                    self.merge.insert(child, &p.path, p.contrib);
+                    self.tables.merge.insert(child, &p.path, p.contrib);
                 }
             }
         }
@@ -2244,7 +2306,7 @@ impl<'c> Eval<'c> {
 
     /// Expands an attribute sum value into its selection and payload.
     fn expand_sum_payload(&mut self, n: NodeId, s: SumId, id: u32) -> R<()> {
-        let contrib = self.merge.contrib(id).clone();
+        let contrib = self.tables.merge.contrib(id).clone();
         let Kind::Value(value) = &contrib.kind else {
             return Ok(());
         };
@@ -2253,9 +2315,9 @@ impl<'c> Eval<'c> {
             Val::Variant(v) => (v.index, v.fields.clone(), v.set.clone()),
             _ => return Ok(()),
         };
-        self.merge.set_kind(id, Kind::Select(variant));
-        self.merge.attributes.insert(id);
-        self.merge.invalidate_coverage(n, Some(contrib.prio));
+        self.tables.merge.set_kind(id, Kind::Select(variant));
+        self.tables.merge.attributes.insert(id);
+        self.tables.merge.invalidate_coverage(n, Some(contrib.prio));
         let params: Vec<(String, TypeId)> = self
             .c
             .types
@@ -2265,7 +2327,7 @@ impl<'c> Eval<'c> {
             .and_then(|v| v.fields.as_ref())
             .map(|f| f.iter().map(|p| (p.name.clone(), p.ty)).collect())
             .unwrap_or_default();
-        let payload = self.merge.child_or_new(n, Seg::Variant(variant));
+        let payload = self.tables.merge.child_or_new(n, Seg::Variant(variant));
         let template = contrib.payload();
         let complete = contrib.complete;
         let mut out = Vec::new();
@@ -2287,7 +2349,7 @@ impl<'c> Eval<'c> {
             if complete {
                 self.insert_generated(payload, p);
             } else {
-                self.merge.insert(payload, &p.path, p.contrib);
+                self.tables.merge.insert(payload, &p.path, p.contrib);
             }
         }
         Ok(())
@@ -2296,63 +2358,67 @@ impl<'c> Eval<'c> {
     /// Structures a sum selected by tagged blocks. Whole values become a
     /// selection and payload contributions at their own priority.
     fn tagged(&mut self, n: NodeId, s: SumId, deferred: Ids, reach: Reach) -> R<()> {
-        let ids = self.merge.node(n).contribs.clone();
+        let ids = self.tables.merge.node(n).contribs.clone();
         for &id in &ids {
             self.expand_sum_payload(n, s, id)?;
         }
         let selections: Vec<u32> = self
+            .tables
             .merge
             .node(n)
             .contribs
             .iter()
             .copied()
-            .filter(|&id| matches!(self.merge.contrib(id).kind, Kind::Select(_)))
+            .filter(|&id| matches!(self.tables.merge.contrib(id).kind, Kind::Select(_)))
             .collect();
         let top = selections
             .iter()
-            .map(|&id| self.merge.contrib(id).prio)
+            .map(|&id| self.tables.merge.contrib(id).prio)
             .max();
-        let pending = deferred.iter().map(|&id| self.merge.contrib(id).prio).max();
+        let pending = deferred
+            .iter()
+            .map(|&id| self.tables.merge.contrib(id).prio)
+            .max();
         let undecided = pending.is_some() && pending >= top;
         let reached = reach.above.max(reach.mark);
         if reached.is_some() && reached >= top.max(pending) {
-            self.merge.set_shape(n, Shape::Unknown);
+            self.tables.merge.set_shape(n, Shape::Unknown);
             return Ok(());
         }
-        self.merge.node_mut(n).pending = deferred;
+        self.tables.merge.node_mut(n).pending = deferred;
         if undecided {
-            self.merge.set_shape(n, Shape::Tagged(None));
+            self.tables.merge.set_shape(n, Shape::Tagged(None));
             return Ok(());
         }
         let mut winners: Vec<u32> = selections
             .into_iter()
-            .filter(|&id| Some(self.merge.contrib(id).prio) == top)
+            .filter(|&id| Some(self.tables.merge.contrib(id).prio) == top)
             .collect();
-        winners.sort_by_key(|&id| self.merge.contrib(id).seq);
+        winners.sort_by_key(|&id| self.tables.merge.contrib(id).seq);
         let variants: Vec<u32> = winners
             .iter()
-            .filter_map(|&id| match self.merge.contrib(id).kind {
+            .filter_map(|&id| match self.tables.merge.contrib(id).kind {
                 Kind::Select(v) => Some(v),
                 _ => None,
             })
             .collect();
         let Some(&variant) = variants.first() else {
-            self.merge.set_shape(n, Shape::Tagged(None));
+            self.tables.merge.set_shape(n, Shape::Tagged(None));
             return Ok(());
         };
         if variants.iter().any(|&v| v != variant) {
             self.conflict(n, &winners, "E0502")?;
-            self.merge.set_shape(n, Shape::Conflict);
+            self.tables.merge.set_shape(n, Shape::Conflict);
             return Ok(());
         }
-        self.merge.set_shape(n, Shape::Tagged(Some(variant)));
-        let payload = self.merge.child_or_new(n, Seg::Variant(variant));
+        self.tables.merge.set_shape(n, Shape::Tagged(Some(variant)));
+        let payload = self.tables.merge.child_or_new(n, Seg::Variant(variant));
         self.payload(payload, s, variant)
     }
 
     fn payload(&mut self, n: NodeId, s: SumId, variant: u32) -> R<()> {
-        self.merge.set_type(n, TypeId::ERROR);
-        self.merge.set_shape(n, Shape::Payload(s, variant));
+        self.tables.merge.set_type(n, TypeId::ERROR);
+        self.tables.merge.set_shape(n, Shape::Payload(s, variant));
         let params: Vec<TypeId> = self
             .c
             .types
@@ -2363,7 +2429,7 @@ impl<'c> Eval<'c> {
             .map(|f| f.iter().map(|p| p.ty).collect())
             .unwrap_or_default();
         let waiting = self.enclosing_whole_pending(n);
-        if !waiting || !self.merge.static_checked {
+        if !waiting || !self.tables.merge.static_checked {
             let def = self.c.types.sum(s);
             let fields = def
                 .variants
@@ -2376,7 +2442,7 @@ impl<'c> Eval<'c> {
             self.instance_defaults(n, def.file, def.span, fields, waiting)?;
         }
         for (i, ty) in params.into_iter().enumerate() {
-            let child = self.merge.child_or_new(n, field_seg(i));
+            let child = self.tables.merge.child_or_new(n, field_seg(i));
             self.structure(child, ty)?;
         }
         Ok(())
@@ -2384,7 +2450,7 @@ impl<'c> Eval<'c> {
 
     /// Returns the merged value of an attribute, computing it on first use.
     pub(crate) fn finalize(&mut self, n: NodeId) -> R<Val> {
-        match &self.merge.node(n).state {
+        match &self.tables.merge.node(n).state {
             State::Done(v) => return Ok(v.clone()),
             State::Missing => return Ok(Val::None),
             State::Busy => {
@@ -2398,21 +2464,21 @@ impl<'c> Eval<'c> {
             }
             State::Open => {}
         }
-        self.merge.node_mut(n).state = State::Busy;
-        self.finalizing.push(n);
+        self.tables.merge.node_mut(n).state = State::Busy;
+        self.tables.finalizing.push(n);
         let result = grow(|| self.finalize_inner(n));
-        self.finalizing.pop();
+        self.tables.finalizing.pop();
         match result {
             Ok(Some(value)) => {
-                self.merge.node_mut(n).state = State::Done(value.clone());
+                self.tables.merge.node_mut(n).state = State::Done(value.clone());
                 Ok(value)
             }
             Ok(None) => {
-                self.merge.node_mut(n).state = State::Missing;
+                self.tables.merge.node_mut(n).state = State::Missing;
                 Ok(Val::None)
             }
             Err(e) => {
-                self.merge.node_mut(n).state = State::Open;
+                self.tables.merge.node_mut(n).state = State::Open;
                 Err(e)
             }
         }
@@ -2420,7 +2486,7 @@ impl<'c> Eval<'c> {
 
     /// Returns whether an attribute has no value after finalizing.
     fn is_missing(&self, n: NodeId) -> bool {
-        matches!(self.merge.node(n).state, State::Missing)
+        matches!(self.tables.merge.node(n).state, State::Missing)
     }
 
     fn finalize_inner(&mut self, n: NodeId) -> R<Option<Val>> {
@@ -2431,16 +2497,16 @@ impl<'c> Eval<'c> {
         if let Some(whole) = self.whole_literal(n) {
             return self.finish_whole(&whole, self.node_at(n)).map(Some);
         }
-        match self.merge.node(n).shape.clone() {
+        match self.tables.merge.node(n).shape.clone() {
             Shape::Unknown => Ok(Some(Val::Unknown)),
             Shape::Open | Shape::Unset | Shape::Deleted => Ok(None),
-            Shape::Absent => Ok(self.merge.is_set(n).then_some(Val::None)),
+            Shape::Absent => Ok(self.tables.merge.is_set(n).then_some(Val::None)),
             Shape::Conflict => Ok(Some(Val::None)),
             Shape::Struct(s) => {
                 let count = self.c.types.structure(s).fields.len();
                 let mut values = Vec::with_capacity(count);
                 for i in 0..count {
-                    let child = self.merge.child_or_new(n, field_seg(i));
+                    let child = self.tables.merge.child_or_new(n, field_seg(i));
                     let value = self.finalize(child)?;
                     let field = &self.c.types.structure(s).fields[i];
                     if self.is_missing(child) && field.is_required(&self.c.types) {
@@ -2453,6 +2519,7 @@ impl<'c> Eval<'c> {
             Shape::Map(k) => {
                 let at = self.node_at(n);
                 let children: Vec<(Seg, NodeId)> = self
+                    .tables
                     .merge
                     .node(n)
                     .children
@@ -2468,12 +2535,12 @@ impl<'c> Eval<'c> {
                     }
                     entries.push((self.entry_key(child, k, &text, at)?, value));
                 }
-                if self.merge.node(n).open {
+                if self.tables.merge.node(n).open {
                     return Ok(Some(Val::Unknown));
                 }
                 self.new_map(entries, at).map(Some)
             }
-            Shape::Tagged(Some(v)) => match self.merge.child(n, &Seg::Variant(v)) {
+            Shape::Tagged(Some(v)) => match self.tables.merge.child(n, &Seg::Variant(v)) {
                 Some(child) => self.finalize(child).map(Some),
                 None => Ok(None),
             },
@@ -2487,7 +2554,7 @@ impl<'c> Eval<'c> {
                 };
                 let mut values = Vec::with_capacity(params.len());
                 for (i, param) in params.iter().enumerate() {
-                    let child = self.merge.child_or_new(n, field_seg(i));
+                    let child = self.tables.merge.child_or_new(n, field_seg(i));
                     let value = self.finalize(child)?;
                     if self.is_missing(child)
                         && param.default.is_none()
@@ -2510,7 +2577,12 @@ impl<'c> Eval<'c> {
 
     /// Returns the literal that sets the attribute `n` and stayed whole.
     pub(crate) fn whole_literal(&self, n: NodeId) -> Option<Rc<Whole>> {
-        match &self.merge.contrib(self.merge.whole_at(n)?).kind {
+        match &self
+            .tables
+            .merge
+            .contrib(self.tables.merge.whole_at(n)?)
+            .kind
+        {
             Kind::Whole(whole) => Some(whole.clone()),
             _ => None,
         }
@@ -2521,10 +2593,10 @@ impl<'c> Eval<'c> {
     pub(crate) fn certain_keys(&mut self, n: NodeId, ty: TypeId) -> R<Vec<Val>> {
         let at = self.node_at(n);
         let mut keys = Vec::new();
-        for entry in self.merge.inside(n) {
+        for entry in self.tables.merge.inside(n) {
             if let (Some(Seg::Key(text)), State::Done(_)) = (
-                self.merge.node(entry).seg.clone(),
-                &self.merge.node(entry).state,
+                self.tables.merge.node(entry).seg.clone(),
+                &self.tables.merge.node(entry).state,
             ) {
                 keys.push(self.entry_key(entry, ty, &text, at)?);
             }
@@ -2551,11 +2623,11 @@ impl<'c> Eval<'c> {
 
     /// Returns the opaque field that `n` is an instance of.
     pub(crate) fn node_field(&self, n: NodeId) -> Option<(StructId, usize)> {
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let Some(Seg::Field(i)) = node.seg else {
             return None;
         };
-        let parent = self.merge.node(node.parent?);
+        let parent = self.tables.merge.node(node.parent?);
         let types = &self.c.types;
         let inner = types
             .unwrap_option(parent.ty)
@@ -2601,7 +2673,7 @@ impl<'c> Eval<'c> {
             self.node_at(parent)
         };
         let path = self.display_path(child);
-        self.errors.push(FileDiagnostic {
+        self.tables.errors.push(FileDiagnostic {
             file: Some(at.file),
             diagnostic: Diagnostic::error(
                 "E0801",
@@ -2621,31 +2693,32 @@ impl<'c> Eval<'c> {
             let mut current = Some(n);
             while let Some(c) = current {
                 if self
+                    .tables
                     .merge
                     .node(c)
                     .pending
                     .iter()
-                    .any(|&id| !self.covered_path(c, n, self.merge.contrib(id).prio))
+                    .any(|&id| !self.covered_path(c, n, self.tables.merge.contrib(id).prio))
                 {
                     outermost = Some(c);
                 }
-                current = self.merge.node(c).parent;
+                current = self.tables.merge.node(c).parent;
             }
             let Some(c) = outermost else { return Ok(()) };
-            let mut pending = std::mem::take(&mut self.merge.node_mut(c).pending);
-            pending.sort_by_key(|id| std::cmp::Reverse(self.merge.contrib(id).prio));
+            let mut pending = std::mem::take(&mut self.tables.merge.node_mut(c).pending);
+            pending.sort_by_key(|id| std::cmp::Reverse(self.tables.merge.contrib(id).prio));
             for &id in &pending {
-                let contrib = self.merge.contrib(id).clone();
+                let contrib = self.tables.merge.contrib(id).clone();
                 if self.replaced(c, contrib.prio) {
-                    self.merge.set_kind(id, Kind::Spent);
-                } else if self.merge.may_be_replaced(c, contrib.prio) {
-                    self.merge.set_kind(id, Kind::Unknown);
+                    self.tables.merge.set_kind(id, Kind::Spent);
+                } else if self.tables.merge.may_be_replaced(c, contrib.prio) {
+                    self.tables.merge.set_kind(id, Kind::Unknown);
                 } else if let Kind::Unchecked(_) = &contrib.kind {
                     if !self.covered_path(c, n, contrib.prio) {
                         return Err(self.opaque_need(n, Need::Contribution(id)));
                     }
                 } else if let Kind::Deferred(deferred) = &contrib.kind {
-                    let ty = self.merge.node(c).ty;
+                    let ty = self.tables.merge.node(c).ty;
                     let types = &self.c.types;
                     let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
                     if deferred.is_late()
@@ -2658,23 +2731,28 @@ impl<'c> Eval<'c> {
                         self.replace_lower(c, contrib.prio);
                     }
                     let out = self.run_deferred(deferred, &contrib)?;
-                    self.merge.set_kind(id, Kind::Spent);
+                    self.tables.merge.set_kind(id, Kind::Spent);
                     for p in out {
                         if p.path.is_empty()
                             && matches!(p.contrib.kind, Kind::Value(Val::None))
-                            && self.c.types.unwrap_option(self.merge.node(c).ty).is_some()
+                            && self
+                                .c
+                                .types
+                                .unwrap_option(self.tables.merge.node(c).ty)
+                                .is_some()
                         {
                             let ids = self
+                                .tables
                                 .merge
                                 .node(c)
                                 .contribs
                                 .iter()
                                 .copied()
-                                .chain(self.merge.below(c))
+                                .chain(self.tables.merge.below(c))
                                 .collect::<Vec<_>>();
                             for other in ids {
-                                if self.merge.contrib(other).prio <= contrib.prio {
-                                    self.merge.set_kind(other, Kind::Spent);
+                                if self.tables.merge.contrib(other).prio <= contrib.prio {
+                                    self.tables.merge.set_kind(other, Kind::Spent);
                                 }
                             }
                         }
@@ -2682,7 +2760,7 @@ impl<'c> Eval<'c> {
                     }
                 }
                 self.restructure(c)?;
-                if self.merge.node(c).shape == Shape::Unknown {
+                if self.tables.merge.node(c).shape == Shape::Unknown {
                     return Ok(());
                 }
             }
@@ -2692,7 +2770,7 @@ impl<'c> Eval<'c> {
     fn run_deferred(&mut self, deferred: &Deferred, template: &Contrib) -> R<Vec<Pending>> {
         let mut frames = Vec::with_capacity(deferred.frames.len());
         for path in &*deferred.frames {
-            match self.merge.resolve(path) {
+            match self.tables.merge.resolve(path) {
                 Some(node) => frames.push(Frame::Node(node)),
                 None => {
                     return Err(self.bug(
@@ -2709,12 +2787,12 @@ impl<'c> Eval<'c> {
     /// Merges the winning contributions of an attribute that is neither a
     /// struct, a map nor a tagged sum.
     fn leaf(&mut self, n: NodeId) -> R<Option<Val>> {
-        let winners = self.merge.node(n).winners.clone();
+        let winners = self.tables.merge.node(n).winners.clone();
         if winners.is_empty() {
             return Ok(None);
         }
         for &id in &winners {
-            let contrib = self.merge.contrib(id).clone();
+            let contrib = self.tables.merge.contrib(id).clone();
             if let Kind::Unchecked(_) = &contrib.kind {
                 return Err(self.opaque_need(n, Need::Contribution(id)));
             }
@@ -2731,16 +2809,16 @@ impl<'c> Eval<'c> {
                     _ => None,
                 })
                 .unwrap_or((Val::None, None));
-            self.merge.set_kind(id, Kind::Value(value));
-            self.merge.contribs[id as usize].parts = parts;
+            self.tables.merge.set_kind(id, Kind::Value(value));
+            self.tables.merge.contribs[id as usize].parts = parts;
         }
         let mut values: Vec<(Val, u32)> = Vec::with_capacity(winners.len());
         for id in winners.iter().copied() {
-            if let Kind::Value(v) = &self.merge.contrib(id).kind {
+            if let Kind::Value(v) = &self.tables.merge.contrib(id).kind {
                 values.push((v.clone(), id));
             }
         }
-        let ty = self.merge.node(n).ty;
+        let ty = self.tables.merge.node(n).ty;
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let at = self.node_at(n);
@@ -2760,14 +2838,14 @@ impl<'c> Eval<'c> {
         }
         let mut removed: Vec<Val> = Vec::new();
         for id in self.removals(n) {
-            let removal = match &self.merge.contrib(id).kind {
+            let removal = match &self.tables.merge.contrib(id).kind {
                 Kind::Remove(removal) => removal.clone(),
                 _ => continue,
             };
             let value = match removal {
                 Removal::Value(value) => value,
                 Removal::Deferred(deferred) => {
-                    let contrib = self.merge.contrib(id).clone();
+                    let contrib = self.tables.merge.contrib(id).clone();
                     let out = self.run_deferred(&deferred, &contrib)?;
                     let value = out
                         .into_iter()
@@ -2778,7 +2856,8 @@ impl<'c> Eval<'c> {
                             _ => None,
                         })
                         .unwrap_or(Val::None);
-                    self.merge
+                    self.tables
+                        .merge
                         .set_kind(id, Kind::Remove(Removal::Value(value.clone())));
                     value
                 }
@@ -2843,9 +2922,9 @@ impl<'c> Eval<'c> {
         let types = &self.c.types;
         let mut current = n;
         let declaring = loop {
-            let node = self.merge.node(current);
+            let node = self.tables.merge.node(current);
             match (&node.seg, node.parent) {
-                (Some(Seg::Field(_)), Some(parent)) => break self.merge.node(parent),
+                (Some(Seg::Field(_)), Some(parent)) => break self.tables.merge.node(parent),
                 (_, Some(parent)) => current = parent,
                 (_, None) => break node,
             }
@@ -2877,7 +2956,7 @@ impl<'c> Eval<'c> {
         values: &[(Val, u32)],
         at: SourceSpan,
     ) -> R<Option<Val>> {
-        let merge = &self.merge;
+        let merge = &self.tables.merge;
         let dropped: Vec<(Val, u32)> = merge
             .node(n)
             .contribs
@@ -2918,7 +2997,7 @@ impl<'c> Eval<'c> {
         let ids: Vec<u32> = values.iter().map(|(_, id)| *id).collect();
         if ids
             .first()
-            .is_none_or(|&id| self.merge.contrib(id).prio != Prio::Default)
+            .is_none_or(|&id| self.tables.merge.contrib(id).prio != Prio::Default)
         {
             return Ok(());
         }
@@ -2944,9 +3023,10 @@ impl<'c> Eval<'c> {
             .collect();
         values.retain(|(_, id)| !spent.contains(id));
         for &id in &spent {
-            self.merge.set_kind(id, Kind::Spent);
+            self.tables.merge.set_kind(id, Kind::Spent);
         }
-        self.merge
+        self.tables
+            .merge
             .node_mut(n)
             .winners
             .retain(|id| !spent.contains(&id));
@@ -2961,7 +3041,7 @@ impl<'c> Eval<'c> {
             || values.iter().any(|(v, _)| v.is_none())
                 && winners
                     .first()
-                    .is_some_and(|&id| self.merge.contrib(id).prio == Prio::Default)
+                    .is_some_and(|&id| self.tables.merge.contrib(id).prio == Prio::Default)
                 && self.inclusion_is_unknown(winners)
     }
 
@@ -3144,7 +3224,7 @@ impl<'c> Eval<'c> {
         let Some(&first) = ids.first() else {
             return Ok(());
         };
-        let primary = self.merge.contrib(first).at();
+        let primary = self.tables.merge.contrib(first).at();
         let (message, help) = match code {
             "E0502" => (
                 format!("tagged blocks select different variants of `{path}`"),
@@ -3167,13 +3247,13 @@ impl<'c> Eval<'c> {
         };
         let mut diagnostic = Diagnostic::error(code, primary.span, message).with_help(help);
         for (i, &id) in ids.iter().enumerate() {
-            let contrib = self.merge.contrib(id).clone();
-            let kind = self.merge.static_kind(id).clone();
+            let contrib = self.tables.merge.contrib(id).clone();
+            let kind = self.tables.merge.static_kind(id).clone();
             if code == "E0504"
                 && matches!(kind, Kind::Present)
                 && ids.iter().any(|&other| {
-                    let other_kind = self.merge.static_kind(other);
-                    let other = self.merge.contrib(other);
+                    let other_kind = self.tables.merge.static_kind(other);
+                    let other = self.tables.merge.contrib(other);
                     other.file == contrib.file
                         && other.span.start >= contrib.span.start
                         && other.span.end <= contrib.span.end
@@ -3191,14 +3271,14 @@ impl<'c> Eval<'c> {
                     match self.describe(value, code, contrib.at()) {
                         Ok(text) => text,
                         Err(stop) if self.validation.is_some() => {
-                            self.errors.push(FileDiagnostic {
+                            self.tables.errors.push(FileDiagnostic {
                                 file: Some(primary.file),
                                 diagnostic,
                             });
                             return Err(stop);
                         }
                         Err(Stop::Stop(stop)) => {
-                            self.errors.push(*stop);
+                            self.tables.errors.push(*stop);
                             return Ok(());
                         }
                         Err(Stop::Return(_)) => return Ok(()),
@@ -3223,7 +3303,7 @@ impl<'c> Eval<'c> {
             }
             diagnostic = diagnostic.with_label(Some(contrib.file), contrib.span, label);
         }
-        self.errors.push(FileDiagnostic {
+        self.tables.errors.push(FileDiagnostic {
             file: Some(primary.file),
             diagnostic,
         });
@@ -3237,10 +3317,10 @@ impl<'c> Eval<'c> {
     /// place.
     fn conflict_help(&self, n: NodeId, ids: &[u32], whole: bool) -> &'static str {
         const KEEP: &str = "keep one of them";
-        let contrib = |id: &u32| self.merge.contrib(*id);
+        let contrib = |id: &u32| self.tables.merge.contrib(*id);
         let (own, inner): (Vec<u32>, Vec<u32>) = ids
             .iter()
-            .partition(|&&id| self.merge.locations[id as usize] == n);
+            .partition(|&&id| self.tables.merge.locations[id as usize] == n);
         let Some(prio) = own.first().map(|id| contrib(id).prio) else {
             return KEEP;
         };
@@ -3278,10 +3358,10 @@ impl<'c> Eval<'c> {
     /// variant with a payload, or may turn out to be one.
     fn has_fields(&self, n: NodeId, id: u32) -> bool {
         let types = &self.c.types;
-        let ty = self.merge.node(n).ty;
+        let ty = self.tables.merge.node(n).ty;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         let sum = types.as_sum(inner).map(|s| types.sum(s));
-        match self.merge.static_kind(id) {
+        match self.tables.merge.static_kind(id) {
             Kind::Present | Kind::Whole(_) => true,
             Kind::Value(value) => {
                 matches!(value, Val::Map(_) | Val::Struct(_) | Val::Variant(_))
@@ -3313,7 +3393,7 @@ impl<'c> Eval<'c> {
     }
 
     fn variant_name(&self, n: NodeId, variant: u32) -> Cow<'c, str> {
-        let ty = self.merge.node(n).ty;
+        let ty = self.tables.merge.node(n).ty;
         let types = &self.c.types;
         let inner = types.unwrap_option(ty).unwrap_or_else(|| types.peel(ty));
         types
@@ -3335,12 +3415,12 @@ impl<'c> Eval<'c> {
 
     /// Returns the name of the step from the parent of `n` to `n`.
     pub(crate) fn key_name(&self, n: NodeId) -> Cow<'_, str> {
-        let node = self.merge.node(n);
+        let node = self.tables.merge.node(n);
         let Some(parent) = node.parent else {
             return Cow::Borrowed("");
         };
         let types = &self.c.types;
-        let parent_node = self.merge.node(parent);
+        let parent_node = self.tables.merge.node(parent);
         match &node.seg {
             Some(Seg::Key(k)) => Cow::Borrowed(k),
             Some(Seg::Placeholder(i)) => format!("#{i}").into(),
@@ -3377,24 +3457,24 @@ impl<'c> Eval<'c> {
             if c != NodeId::ROOT {
                 keys.push(self.key_name(c).into_owned());
             }
-            current = self.merge.node(c).parent;
+            current = self.tables.merge.node(c).parent;
         }
         keys.reverse();
         AttrPath::new(keys)
     }
 
     pub(crate) fn display_path(&self, n: NodeId) -> String {
-        if self.merge.graph_only && n != NodeId::ROOT {
+        if self.tables.merge.graph_only && n != NodeId::ROOT {
             let mut keys = Vec::new();
             let mut current = Some(n);
             while let Some(c) = current {
                 if c != NodeId::ROOT {
-                    keys.push(match self.merge.node(c).seg {
+                    keys.push(match self.tables.merge.node(c).seg {
                         Some(Seg::Placeholder(i)) => format!("#{i}"),
                         _ => AttrPath::new(vec![self.key_name(c).into_owned()]).to_string(),
                     });
                 }
-                current = self.merge.node(c).parent;
+                current = self.tables.merge.node(c).parent;
             }
             keys.reverse();
             return keys.join(".");
@@ -3417,24 +3497,24 @@ impl<'c> Eval<'c> {
         stops: &[NodeId],
     ) -> R<Vec<NodeId>> {
         let mut pending = Vec::new();
-        for n in self.merge.reached(top) {
+        for n in self.tables.merge.reached(top) {
             pending.extend(self.computed_literals(n).into_iter().map(|id| (n, id)));
         }
         if pending.is_empty() {
             return self.dependency_order(top, fallback_owners, targets, stops);
         }
-        let graph = self.merge.clone();
-        let original = std::mem::replace(&mut self.merge, graph);
+        let graph = self.tables.merge.clone();
+        let original = std::mem::replace(&mut self.tables.merge, graph);
         let original_len = original.nodes.len();
-        self.merge.graph_only = true;
-        self.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
+        self.tables.merge.graph_only = true;
+        self.tables.merge.fallback_creators = Some(RefCell::new(BTreeMap::new()));
         let result = (|| {
             let mut expanded = BTreeSet::new();
             while let Some((n, id)) = pending.pop() {
                 if !expanded.insert(id) {
                     continue;
                 }
-                let contrib = self.merge.contrib(id).clone();
+                let contrib = self.tables.merge.contrib(id).clone();
                 let Kind::Deferred(deferred) = &contrib.kind else {
                     continue;
                 };
@@ -3449,14 +3529,14 @@ impl<'c> Eval<'c> {
                 let mut instances = BTreeSet::new();
                 for p in out {
                     let Some(seg) = p.path.first() else { continue };
-                    let instance = self.merge.child_or_new(n, seg.clone());
+                    let instance = self.tables.merge.child_or_new(n, seg.clone());
                     instances.insert(instance);
-                    self.merge.insert(n, &p.path, p.contrib);
+                    self.tables.merge.insert(n, &p.path, p.contrib);
                 }
-                self.merge.static_checked = false;
+                self.tables.merge.static_checked = false;
                 for instance in instances {
                     self.structure(instance, value_ty)?;
-                    for child in self.merge.reached(instance) {
+                    for child in self.tables.merge.reached(instance) {
                         pending.extend(
                             self.computed_literals(child)
                                 .into_iter()
@@ -3464,16 +3544,17 @@ impl<'c> Eval<'c> {
                         );
                     }
                 }
-                self.merge.static_checked = true;
+                self.tables.merge.static_checked = true;
             }
             let mut owners: BTreeSet<NodeId> = self
+                .tables
                 .merge
                 .nodes
                 .iter()
                 .filter(|node| !node.checks.is_empty())
                 .filter_map(|node| node.parent)
                 .collect();
-            self.merge.fallback_creators = None;
+            self.tables.merge.fallback_creators = None;
             let mut creators = BTreeMap::new();
             owners.retain(|&owner| {
                 self.potential_fallback_with(owner, |boundary| {
@@ -3484,8 +3565,9 @@ impl<'c> Eval<'c> {
             });
             self.dependency_order(top, &owners, targets, stops)
         })();
-        self.merge = original;
-        self.selection
+        self.tables.merge = original;
+        self.tables
+            .selection
             .reasons
             .retain(|n, _| n.index() < original_len);
         result.map(|order| {
@@ -3498,8 +3580,8 @@ impl<'c> Eval<'c> {
 
     /// Returns participating computed-key literals at one graph node.
     fn computed_literals(&self, n: NodeId) -> Vec<u32> {
-        let node = self.merge.node(n);
-        let literal = |id| match &self.merge.contrib(id).kind {
+        let node = self.tables.merge.node(n);
+        let literal = |id| match &self.tables.merge.contrib(id).kind {
             Kind::Deferred(deferred) => deferred.form == DeferredForm::MapLiteral,
             _ => false,
         };
@@ -3511,8 +3593,11 @@ impl<'c> Eval<'c> {
             .filter(|&id| {
                 literal(id)
                     && !self.declared_replaced(n, id)
-                    && !self.covered_path(n, n, self.merge.contrib(id).prio)
-                    && !self.merge.may_be_replaced(n, self.merge.contrib(id).prio)
+                    && !self.covered_path(n, n, self.tables.merge.contrib(id).prio)
+                    && !self
+                        .tables
+                        .merge
+                        .may_be_replaced(n, self.tables.merge.contrib(id).prio)
                     && (!node.checks.contains(&id)
                         || node
                             .parent
@@ -3540,26 +3625,26 @@ impl<'c> Eval<'c> {
         targets: &[NodeId],
         stops: &[NodeId],
     ) -> R<Vec<NodeId>> {
-        let nodes = self.merge.reached(top);
-        let reads = self.merge.contribs.iter().any(|c| {
+        let nodes = self.tables.merge.reached(top);
+        let reads = self.tables.merge.contribs.iter().any(|c| {
             let deferred = c.kind.deferred();
             deferred.is_some_and(|d| !d.reads.is_empty())
         });
         if !reads && targets == [top] && stops.is_empty() {
-            return Ok(self.merge.innermost_first(&nodes));
+            return Ok(self.tables.merge.innermost_first(&nodes));
         }
-        let mut index = Positions(vec![u32::MAX; self.merge.nodes.len()]);
+        let mut index = Positions(vec![u32::MAX; self.tables.merge.nodes.len()]);
         for (i, &n) in nodes.iter().enumerate() {
             index.0[n.index()] = u32::try_from(i).unwrap_or(u32::MAX);
         }
         let mut edges: Vec<Vec<(usize, Option<u32>)>> = vec![Vec::new(); nodes.len()];
         for (i, &n) in nodes.iter().enumerate() {
-            for c in self.merge.inside(n) {
+            for c in self.tables.merge.inside(n) {
                 if let Some(j) = index.get(c) {
                     edges[i].push((j, None));
                 }
             }
-            let node = self.merge.node(n);
+            let node = self.tables.merge.node(n);
             if node.shape == Shape::Unknown {
                 continue;
             }
@@ -3569,7 +3654,7 @@ impl<'c> Eval<'c> {
                 .parent
                 .is_some_and(|owner| fallback_owners.contains(&owner))
                 && !self.covered(n, Prio::Declared)
-                && !self.merge.may_be_replaced(n, Prio::Declared)
+                && !self.tables.merge.may_be_replaced(n, Prio::Declared)
             {
                 leaf_deferred.extend(node.checks.iter().copied());
             }
@@ -3582,18 +3667,18 @@ impl<'c> Eval<'c> {
                 }
             }
             if !structural.is_empty() {
-                let below = self.merge.reached(n);
+                let below = self.tables.merge.reached(n);
                 for &id in &structural {
                     let targets = self.read_targets(id);
                     let computed_map = matches!(
-                        &self.merge.contrib(id).kind,
+                        &self.tables.merge.contrib(id).kind,
                         Kind::Deferred(d) if d.form == DeferredForm::MapLiteral
                     );
                     for &m in &below {
                         if computed_map && m != n {
                             continue;
                         }
-                        if self.covered_path(n, m, self.merge.contrib(id).prio) {
+                        if self.covered_path(n, m, self.tables.merge.contrib(id).prio) {
                             continue;
                         }
                         let Some(k) = index.get(m) else { continue };
@@ -3632,7 +3717,7 @@ impl<'c> Eval<'c> {
                 else {
                     continue;
                 };
-                let contrib = self.merge.contrib(id).clone();
+                let contrib = self.tables.merge.contrib(id).clone();
                 let message = format!(
                     "`{}` reads `{}`",
                     self.display_path(nodes[from]),
@@ -3678,7 +3763,7 @@ impl<'c> Eval<'c> {
                 .collect());
         }
         let first = found.remove(0);
-        self.errors.extend(found);
+        self.tables.errors.extend(found);
         Err(Stop::Stop(Box::new(first)))
     }
 
@@ -3706,6 +3791,7 @@ impl<'c> Eval<'c> {
                 if !needed[i] {
                     needed[i] = true;
                     reasons[i] = self
+                        .tables
                         .selection
                         .reasons
                         .get(&target)
@@ -3723,7 +3809,7 @@ impl<'c> Eval<'c> {
                     continue;
                 }
                 needed[j] = true;
-                let read_by = via.map(|id| self.merge.contrib(id).at());
+                let read_by = via.map(|id| self.tables.merge.contrib(id).at());
                 reasons[j] = (reasons[i].0, read_by.or(reasons[i].1));
                 queue.push_back((j, true));
             }
@@ -3732,11 +3818,15 @@ impl<'c> Eval<'c> {
             if !needed[i] {
                 continue;
             }
-            let parent = self.merge.parent(n).and_then(|parent| index.get(parent));
+            let parent = self
+                .tables
+                .merge
+                .parent(n)
+                .and_then(|parent| index.get(parent));
             if parent.is_some_and(|p| needed[p] && reasons[p] == reasons[i]) {
-                self.selection.reasons.remove(&n);
+                self.tables.selection.reasons.remove(&n);
             } else {
-                self.selection.reasons.insert(n, reasons[i]);
+                self.tables.selection.reasons.insert(n, reasons[i]);
             }
         }
         needed
@@ -3747,23 +3837,23 @@ impl<'c> Eval<'c> {
     fn removals(&self, n: NodeId) -> Vec<u32> {
         let top = self.winning_prio(n);
         let takes_part = |id: &&u32| {
-            let c = self.merge.contrib(**id);
+            let c = self.tables.merge.contrib(**id);
             matches!(c.kind, Kind::Remove(_)) && Some(c.prio) >= top
         };
-        let contribs = &self.merge.node(n).contribs;
+        let contribs = &self.tables.merge.node(n).contribs;
         contribs.iter().filter(takes_part).copied().collect()
     }
 
     /// Returns the highest priority among the winners of `n`.
     fn winning_prio(&self, n: NodeId) -> Option<Prio> {
-        let winners = self.merge.node(n).winners.iter();
-        winners.map(|&id| self.merge.contrib(id).prio).max()
+        let winners = self.tables.merge.node(n).winners.iter();
+        winners.map(|&id| self.tables.merge.contrib(id).prio).max()
     }
 
     /// Returns the attributes a deferred contribution reads through
     /// `self`.
     fn read_targets(&self, id: u32) -> Vec<NodeId> {
-        let Some(deferred) = self.merge.contrib(id).kind.deferred() else {
+        let Some(deferred) = self.tables.merge.contrib(id).kind.deferred() else {
             return Vec::new();
         };
         deferred
@@ -3771,15 +3861,15 @@ impl<'c> Eval<'c> {
             .iter()
             .filter_map(|read| {
                 let frame = deferred.frames.get(read.depth)?;
-                let block = self.merge.resolve(frame)?;
-                self.merge.child(block, &field_seg(read.field))
+                let block = self.tables.merge.resolve(frame)?;
+                self.tables.merge.child(block, &field_seg(read.field))
             })
             .collect()
     }
 
     /// Returns the `self` reads of a field default.
     pub(crate) fn default_reads(&mut self, s: StructId, field: usize) -> Rc<Vec<SelfRead>> {
-        if let Some(found) = self.caches.reads.get(&(s, field)) {
+        if let Some(found) = self.tables.caches.reads.get(&(s, field)) {
             return found.clone();
         }
         let def = self.c.types.structure(s);
@@ -3792,37 +3882,37 @@ impl<'c> Eval<'c> {
             reads = fact.reads.to_vec();
         }
         let reads = Rc::new(reads);
-        self.caches.reads.insert((s, field), reads.clone());
+        self.tables.caches.reads.insert((s, field), reads.clone());
         reads
     }
 
     /// Returns the merged value of an attribute once it is final.
     pub(crate) fn final_value(&self, n: NodeId) -> Option<Val> {
-        match &self.merge.node(n).state {
+        match &self.tables.merge.node(n).state {
             State::Done(v) => Some(v.clone()),
             _ => None,
         }
     }
 
     pub(crate) fn node_type(&self, n: NodeId) -> TypeId {
-        self.merge.node(n).ty
+        self.tables.merge.node(n).ty
     }
 
     /// Returns the attributes whose values make up the value of `n`.
     pub(crate) fn inside_nodes(&self, n: NodeId) -> Vec<NodeId> {
-        self.merge.inside(n)
+        self.tables.merge.inside(n)
     }
 
     /// Returns the attributes of `nodes` that no other of them holds, in
     /// their order.
     pub(crate) fn outermost(&self, nodes: &[NodeId]) -> Vec<NodeId> {
         let held = |n: NodeId| {
-            let mut current = self.merge.node(n).parent;
+            let mut current = self.tables.merge.node(n).parent;
             while let Some(c) = current {
                 if nodes.contains(&c) {
                     return true;
                 }
-                current = self.merge.node(c).parent;
+                current = self.tables.merge.node(c).parent;
             }
             false
         };
@@ -3841,10 +3931,10 @@ impl<'c> Eval<'c> {
         let mut indexes = Vec::new();
         let mut current = Some(n);
         while let Some(c) = current {
-            if let Some(Seg::Field(i)) = self.merge.node(c).seg {
+            if let Some(Seg::Field(i)) = self.tables.merge.node(c).seg {
                 indexes.push(i);
             }
-            current = self.merge.node(c).parent;
+            current = self.tables.merge.node(c).parent;
         }
         indexes.reverse();
         indexes
@@ -3854,8 +3944,11 @@ impl<'c> Eval<'c> {
     /// attributes `roots` and everything inside them, none holding another.
     pub(crate) fn walk_spans(&self, roots: &[NodeId]) -> SpanTree {
         let mut builder = SpanBuilder::default();
-        builder.tree.nodes.reserve(self.merge.nodes.len());
-        builder.tree.places.reserve(self.merge.contribs.len());
+        builder.tree.nodes.reserve(self.tables.merge.nodes.len());
+        builder
+            .tree
+            .places
+            .reserve(self.tables.merge.contribs.len());
         let mut stack = Vec::new();
         let top = builder.add_node(SpanNode::default());
         let mut above: BTreeMap<usize, BTreeMap<String, usize>> = BTreeMap::new();
@@ -3875,10 +3968,10 @@ impl<'c> Eval<'c> {
         }
         let mut children = Vec::new();
         while let Some((n, slot)) = stack.pop() {
-            let node = self.merge.node(n);
+            let node = self.tables.merge.node(n);
             let mut ids = node.contribs.clone();
             ids.sort_by_key(|id| {
-                let c = self.merge.contrib(id);
+                let c = self.tables.merge.contrib(id);
                 (std::cmp::Reverse(c.prio), c.seq)
             });
             let top = self.winning_prio(n);
@@ -3890,7 +3983,7 @@ impl<'c> Eval<'c> {
             let mut seen: HashSet<Place> = HashSet::new();
             let start = builder.tree.places.len();
             for &id in &ids {
-                let c = self.merge.contrib(id);
+                let c = self.tables.merge.contrib(id);
                 let won = match &c.kind {
                     Kind::Spent => false,
                     Kind::Absent => true,
@@ -3912,9 +4005,9 @@ impl<'c> Eval<'c> {
             let prio = node
                 .contribs
                 .iter()
-                .map(|&id| self.merge.contrib(id).prio)
+                .map(|&id| self.tables.merge.contrib(id).prio)
                 .max();
-            for c in self.merge.inside(n) {
+            for c in self.tables.merge.inside(n) {
                 let index = builder.add_node(SpanNode::default());
                 children.push((self.key_name(c), index));
                 stack.push((c, index));
@@ -3923,8 +4016,8 @@ impl<'c> Eval<'c> {
                 children.extend(self.leaf_spans(&mut builder, n, prio));
             }
             let mut inside = SpanNode::PLAIN;
-            if let Some(id) = self.merge.whole_at(n)
-                && let contrib = self.merge.contrib(id)
+            if let Some(id) = self.tables.merge.whole_at(n)
+                && let contrib = self.tables.merge.contrib(id)
                 && let Kind::Whole(whole) = &contrib.kind
             {
                 inside = u32::try_from(builder.tree.wholes.len()).unwrap_or(SpanNode::PLAIN);
@@ -3996,8 +4089,8 @@ impl<'c> Eval<'c> {
         let Some(value) = self.final_value(n) else {
             return Vec::new();
         };
-        let winners = self.merge.node(n).winners.iter().filter_map(|&id| {
-            let c = self.merge.contrib(id);
+        let winners = self.tables.merge.node(n).winners.iter().filter_map(|&id| {
+            let c = self.tables.merge.contrib(id);
             match &c.kind {
                 Kind::Value(v) => Some((c, v)),
                 _ => None,

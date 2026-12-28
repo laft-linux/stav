@@ -993,7 +993,9 @@ impl Checked {
                 )
             }
             Err(Stop::Return(_)) => Err("the expression returned early".into()),
-            Ok(_) if !eval.errors.is_empty() => Err(eval.errors.remove(0).diagnostic.message),
+            Ok(_) if !eval.tables.errors.is_empty() => {
+                Err(eval.tables.errors.remove(0).diagnostic.message)
+            }
             Ok(value) if &value.to_value(&self.types, &self.spec.import_roots) == expected => {
                 Ok(())
             }
@@ -1053,33 +1055,33 @@ impl Checked {
         let run = |opts: CallOptions<'_>, split: bool| {
             let mut eval = Eval::new(self, opts, Some((root, root_ty)));
             eval.require_determinism = require_determinism;
-            eval.selection.paths.clone_from(&paths);
-            eval.selection.listed.clone_from(&listed);
+            eval.tables.selection.paths.clone_from(&paths);
+            eval.tables.selection.listed.clone_from(&listed);
             eval.wholes.disabled = split;
             #[cfg(any(test, fuzzing))]
             if crate::work::is_splitting() {
                 eval.wholes.disabled = true;
             }
             let inputs = eval.host_inputs(values);
-            eval.inputs = inputs;
+            eval.tables.inputs = inputs;
             let result = eval.run(&fields);
             (eval, result)
         };
         let (mut eval, mut result) = run(opts, false);
-        let failed = result.is_err() || !eval.errors.is_empty();
+        let failed = result.is_err() || !eval.tables.errors.is_empty();
         if failed && eval.wholes.used && !eval.is_cancelled() {
             (eval, result) = run(opts, true);
         }
         let record = eval.take_record();
         match result {
-            Ok((value, spans, symbols)) if eval.errors.is_empty() => {
+            Ok((value, spans, symbols)) if eval.tables.errors.is_empty() => {
                 let def = self.types.structure(root);
                 let at = SourceSpan {
                     file: def.file,
                     span: def.span,
                 };
                 if let Err(Stop::Stop(stop)) = eval.check_cancelled(at) {
-                    let mut items = eval.errors;
+                    let mut items = eval.tables.errors;
                     items.push(*stop);
                     return Err(Diagnostics {
                         files,
@@ -1100,10 +1102,10 @@ impl Checked {
             }
             Ok(_) => Err(Diagnostics {
                 files,
-                items: sorted(eval.errors),
+                items: sorted(eval.tables.errors),
             }),
             Err(Stop::Stop(stop)) => {
-                let mut items = eval.errors;
+                let mut items = eval.tables.errors;
                 items.push(*stop);
                 Err(Diagnostics {
                     files,
@@ -1112,7 +1114,7 @@ impl Checked {
             }
             Err(Stop::Return(_)) => {
                 let def = self.types.structure(root);
-                let mut items = eval.errors;
+                let mut items = eval.tables.errors;
                 items.push(FileDiagnostic {
                     file: Some(def.file),
                     diagnostic: Diagnostic::error(
@@ -1234,6 +1236,95 @@ pub(crate) enum Called {
     Lambda,
 }
 
+/// What an evaluation of a root fills, and a short call of a function mostly
+/// leaves as it is. A thread keeps the empty ones of its last call, because
+/// making and dropping them takes longer than such a call.
+#[derive(Default)]
+pub(crate) struct Tables {
+    /// The calls being evaluated, innermost last, with the function and the
+    /// place of the call.
+    pub(crate) calls: Vec<(Called, SourceSpan)>,
+    machine: machine::Machine,
+    pub(crate) merge: merge::Merge,
+    pub(crate) caches: merge::Caches,
+    pub(crate) regexes: BTreeMap<String, Result<Rc<Pattern>, Invalid>>,
+    /// The most bytes that one `captures` needed so far.
+    pub(crate) group_bytes: u64,
+    /// The memory of a match, which the next one uses again.
+    pub(crate) scratch: Scratch,
+    /// The parts included into the blocks of the root so far, by the path
+    /// of the block.
+    pub(crate) included: BTreeSet<(Vec<merge::Seg>, val::PartId)>,
+    /// The bodies that contribute to the root, and which of them each
+    /// body includes.
+    pub(crate) bodies: body::Bodies,
+    /// The identity of every part value evaluated so far.
+    pub(crate) part_ids: BTreeMap<body::PartKey, u32>,
+    /// The steps that comparing the keys of `part_ids` may still take.
+    pub(crate) key_steps: Option<Rc<std::cell::Cell<u64>>>,
+    /// Errors that do not stop the current phase: host values that name no
+    /// input, found before evaluation starts, and merge conflicts. `run`
+    /// stops after the phase that reported them.
+    pub(crate) errors: Vec<FileDiagnostic>,
+    /// The attributes being finalized, innermost last.
+    pub(crate) finalizing: Vec<NodeId>,
+    pub(crate) selection: Selection,
+    /// The code of units that only the `for` statements that run now need,
+    /// sorted by the unit and the node of the expression.
+    pub(crate) looped: Vec<((UnitId, usize), Rc<machine::Code>)>,
+    /// The `part { }` bodies being evaluated, innermost last.
+    pub(crate) parts: Vec<body::PartFrame>,
+    /// The values the host supplied for top-level `let` declarations of
+    /// host modules.
+    pub(crate) inputs: BTreeMap<GlobalId, std::sync::Arc<Value>>,
+    /// The record of each top-level `let` evaluated at prepare.
+    pub(crate) records: BTreeMap<GlobalId, Record>,
+}
+
+impl Tables {
+    /// Returns whether nothing was added beside the calls and the machine, so
+    /// that another evaluation can take them.
+    fn are_empty(&self) -> bool {
+        // A new field has to be looked at here. The memory of a match holds
+        // nothing of the call.
+        let Self {
+            calls: _,
+            machine: _,
+            merge,
+            caches,
+            regexes,
+            group_bytes,
+            scratch: _,
+            included,
+            bodies,
+            part_ids,
+            key_steps,
+            errors,
+            finalizing,
+            selection,
+            looped,
+            parts,
+            inputs,
+            records,
+        } = self;
+        merge.is_empty()
+            && caches.are_empty()
+            && regexes.is_empty()
+            && *group_bytes == 0
+            && included.is_empty()
+            && bodies.are_empty()
+            && part_ids.is_empty()
+            && key_steps.is_none()
+            && errors.is_empty()
+            && finalizing.is_empty()
+            && selection.is_empty()
+            && looped.is_empty()
+            && parts.is_empty()
+            && inputs.is_empty()
+            && records.is_empty()
+    }
+}
+
 /// The state of one evaluation.
 pub(crate) struct Eval<'c> {
     pub(crate) c: &'c Checked,
@@ -1255,60 +1346,24 @@ pub(crate) struct Eval<'c> {
     pub(crate) deadline: Option<std::time::Instant>,
     /// The cancellation flag of the call, when the host gave a token.
     pub(crate) cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// The calls being evaluated, innermost last, with the function and the
-    /// place of the call.
-    pub(crate) calls: Vec<(Called, SourceSpan)>,
     /// The top-level `let`s that are evaluated before anything else, each
     /// after those that it reads.
     pub(crate) order: &'c [GlobalId],
     pub(crate) globals: Globals,
-    pub(crate) caches: merge::Caches,
-    pub(crate) regexes: BTreeMap<String, Result<Rc<Pattern>, Invalid>>,
-    /// The most bytes that one `captures` needed so far.
-    pub(crate) group_bytes: u64,
-    /// The memory of a match, which the next one uses again.
-    pub(crate) scratch: Scratch,
-    pub(crate) merge: merge::Merge,
     /// The calls and reads this evaluation made.
     pub(crate) record: Recorder,
     /// The records of the frozen values, for a call that thaws one.
     pub(crate) frozen_records: Option<&'c BTreeMap<GlobalId, Record>>,
-    /// The record of each top-level `let` evaluated at prepare.
-    pub(crate) records: BTreeMap<GlobalId, Record>,
     /// The values the prepared program froze, for a call to copy when it
     /// reads one.
     pub(crate) frozen: Option<&'c BTreeMap<GlobalId, Frozen>>,
-    /// The values the host supplied for top-level `let` declarations of
-    /// host modules.
-    pub(crate) inputs: BTreeMap<GlobalId, std::sync::Arc<Value>>,
-    /// The `part { }` bodies being evaluated, innermost last.
-    pub(crate) parts: Vec<body::PartFrame>,
-    /// The parts included into the blocks of the root so far, by the path
-    /// of the block.
-    pub(crate) included: BTreeSet<(Vec<merge::Seg>, val::PartId)>,
-    /// The bodies that contribute to the root, and which of them each
-    /// body includes.
-    pub(crate) bodies: body::Bodies,
-    /// The identity of every part value evaluated so far.
-    pub(crate) part_ids: BTreeMap<body::PartKey, u32>,
-    /// The steps that comparing the keys of `part_ids` may still take.
-    pub(crate) key_steps: Option<Rc<std::cell::Cell<u64>>>,
-    /// Errors that do not stop the current phase: host values that name no
-    /// input, found before evaluation starts, and merge conflicts. `run`
-    /// stops after the phase that reported them.
-    pub(crate) errors: Vec<FileDiagnostic>,
     pub(crate) phase: Phase,
-    /// The attributes being finalized, innermost last.
-    pub(crate) finalizing: Vec<NodeId>,
-    pub(crate) selection: Selection,
     /// The state of a validation, or none in an evaluation.
-    pub(crate) validation: Option<Validation>,
-    machine: machine::Machine<'static>,
+    pub(crate) validation: Option<Box<Validation>>,
+    /// What few calls of a function need.
+    pub(crate) tables: Box<Tables>,
     /// The storage that the compiler of the machine writes to.
     spare: Option<Box<machine::Code>>,
-    /// The code of units that only the `for` statements that run now need,
-    /// sorted by the unit and the node of the expression.
-    looped: Vec<((UnitId, usize), Rc<machine::Code>)>,
     /// How many `for` statements are running, whose expressions run again.
     pub(crate) loops: u32,
     /// The literals that stay in one piece in the merge.
@@ -1321,7 +1376,8 @@ impl<'c> Eval<'c> {
         opts: CallOptions<'_>,
         rooted: Option<(StructId, TypeId)>,
     ) -> Self {
-        Self::with_globals(c, opts, rooted, Globals::all(c.globals.len()))
+        let globals = Globals::all(c.globals.len());
+        Self::with_storage(c, opts, rooted, globals, Box::default())
     }
 
     /// Returns an evaluation of a call of `program`, which reads the values
@@ -1329,28 +1385,29 @@ impl<'c> Eval<'c> {
     pub(crate) fn of_call(program: &'c Program, opts: CallOptions<'_>) -> Self {
         let c = &program.checked;
         let globals = Globals::Read(BTreeMap::new());
-        let mut eval = Self::with_globals(c, opts, c.root.zip(c.root_ty), globals);
-        eval.order = &program.unfrozen;
-        eval.frozen = Some(&program.frozen);
-        eval.frozen_records = Some(&program.records);
-        (eval.machine, eval.calls) = machine::spare();
-        eval
+        let rooted = c.root.zip(c.root_ty);
+        Self {
+            order: &program.unfrozen,
+            frozen: Some(&program.frozen),
+            frozen_records: Some(&program.records),
+            ..Self::with_storage(c, opts, rooted, globals, machine::spare())
+        }
     }
 
-    /// Keeps the storage of the machine for the next call of this thread, at the
-    /// end of the evaluation.
-    pub(crate) fn retire(&mut self) {
-        machine::keep((
-            std::mem::take(&mut self.machine),
-            std::mem::take(&mut self.calls),
-        ));
+    /// Ends the evaluation of a call, and keeps its storage for the next call
+    /// of this thread.
+    #[inline]
+    pub(crate) fn retire(self) {
+        machine::keep(self.tables);
     }
 
-    fn with_globals(
+    #[inline]
+    fn with_storage(
         c: &'c Checked,
         opts: CallOptions<'_>,
         rooted: Option<(StructId, TypeId)>,
         globals: Globals,
+        tables: Box<Tables>,
     ) -> Self {
         let CallOptions {
             limits,
@@ -1375,45 +1432,28 @@ impl<'c> Eval<'c> {
             bytes: 0,
             kept: Spent::default(),
             nesting: 0,
-            calls: Vec::new(),
             order: &c.let_order,
             globals,
-            caches: merge::Caches::default(),
-            regexes: BTreeMap::new(),
-            group_bytes: 0,
-            scratch: Scratch::default(),
-            merge: merge::Merge::default(),
             record: Recorder::default(),
             frozen_records: None,
-            records: BTreeMap::new(),
             frozen: None,
-            inputs: BTreeMap::new(),
-            parts: Vec::new(),
-            included: BTreeSet::new(),
-            bodies: body::Bodies::default(),
-            part_ids: BTreeMap::new(),
-            key_steps: None,
-            errors: Vec::new(),
             phase: Phase::Statements,
-            finalizing: Vec::new(),
-            selection: Selection::default(),
             validation: None,
-            machine: machine::Machine::default(),
+            tables,
             spare: None,
-            looped: Vec::new(),
             loops: 0,
             wholes: Wholes::default(),
         }
     }
 
     fn run(&mut self, paths: &[Vec<Seg>]) -> R<(Value, SpanTree, Vec<finish::Symbol>)> {
-        if !self.errors.is_empty() {
+        if !self.tables.errors.is_empty() {
             return Ok((Value::None, SpanTree::default(), Vec::new()));
         }
         self.globals_in_order(false)?;
         let pending = self.bodies()?;
         let found = self.merge_all(pending, paths)?;
-        if !self.errors.is_empty() {
+        if !self.tables.errors.is_empty() {
             return Ok((Value::None, SpanTree::default(), Vec::new()));
         }
         self.finish(&found, paths)
@@ -1477,7 +1517,7 @@ impl<'c> Eval<'c> {
                 "build the list in linear time with a comprehension, `map` or a `for` statement, or {raise}"
             ));
         }
-        for (called, site) in self.calls.iter().rev().take(SHOWN_CALLS) {
+        for (called, site) in self.tables.calls.iter().rev().take(SHOWN_CALLS) {
             let name = match called {
                 Called::Function(g) => self.c.globals[g.index()].name.as_str(),
                 Called::Lambda => "fn",
@@ -1538,9 +1578,9 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
         work: impl FnOnce(&mut Scratch, &mut dyn FnMut() -> bool) -> Result<T, Stopped>,
     ) -> R<T> {
-        let mut scratch = std::mem::take(&mut self.scratch);
+        let mut scratch = std::mem::take(&mut self.tables.scratch);
         let result = work(&mut scratch, &mut || self.is_cancelled());
-        self.scratch = scratch;
+        self.tables.scratch = scratch;
         result.map_err(|Stopped| self.cancelled(at))
     }
 
@@ -2022,23 +2062,16 @@ impl<'c> Eval<'c> {
     }
 
     pub(crate) fn new_struct(&mut self, id: StructId, fields: Vec<Val>, at: SourceSpan) -> R<Val> {
-        let set = self.all_set(fields.len());
-        self.new_struct_set(id, fields, set, at)
-    }
-
-    /// Returns the marks of a struct with all of its `len` fields set.
-    pub(crate) fn all_set(&mut self, len: usize) -> Rc<[bool]> {
-        let set = self.caches.all_set.entry(len);
-        set.or_insert_with(|| vec![true; len].into()).clone()
+        self.new_struct_set(id, fields, None, at)
     }
 
     /// Builds a struct value, with which fields were set rather than
-    /// defaulted.
+    /// defaulted, or `None` when all were.
     pub(crate) fn new_struct_set(
         &mut self,
         id: StructId,
         fields: Vec<Val>,
-        set: impl Into<Rc<[bool]>>,
+        set: Option<Vec<bool>>,
         at: SourceSpan,
     ) -> R<Val> {
         let (depth, size) = self.extent(&fields, self.c.types.struct_text(id), at)?;
@@ -2048,7 +2081,7 @@ impl<'c> Eval<'c> {
             id,
             decl: self.c.types.structs[id.index()].decl.unwrap_or(id),
             fields,
-            set: set.into(),
+            set: set.map(Rc::from),
             depth,
             size,
             holds,
@@ -2112,13 +2145,13 @@ impl<'c> Eval<'c> {
             if track {
                 self.record.push_scope();
             }
-            let value = match self.inputs.remove(&g) {
+            let value = match self.tables.inputs.remove(&g) {
                 Some(input) => self.host_input(g, &input)?,
                 None => self.global_let(g, &[])?,
             };
             if track {
                 let own = self.record.pop_scope();
-                self.records.insert(g, own);
+                self.tables.records.insert(g, own);
             }
             self.globals.set(g, value);
         }
@@ -2209,7 +2242,7 @@ impl<'c> Eval<'c> {
         frames: &[merge::Frame],
     ) -> R<Val> {
         if let Some(value) = self.globals.get(g).cloned() {
-            if let Some(record) = self.records.get(&g) {
+            if let Some(record) = self.tables.records.get(&g) {
                 self.record.dependency(record);
             }
             return Ok(value);

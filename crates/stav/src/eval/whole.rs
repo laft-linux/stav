@@ -230,9 +230,9 @@ impl<'c> Eval<'c> {
         if self.wholes.disabled
             || self.wholes.split == Some((body.unit, node))
             || self.validation.is_some()
-            || self.merge.graph_only
+            || self.tables.merge.graph_only
             || body.defer_values
-            || !self.parts.is_empty()
+            || !self.tables.parts.is_empty()
             || template.complete
             || matches!(template.prio, Prio::Exact | Prio::Declared)
             || depth + LEVELS + 4 > self.depth as usize
@@ -499,7 +499,7 @@ impl<'c> Eval<'c> {
             id: s,
             decl: self.c.types.structs[s.index()].decl.unwrap_or(s),
             fields: values,
-            set: self.all_set(count),
+            set: None,
             depth: nested,
             size,
             holds: super::val::Holds::Known,
@@ -681,29 +681,29 @@ impl<'c> Eval<'c> {
 
     /// Splits the literal at `n`.
     pub(crate) fn open_whole(&mut self, n: NodeId) -> R<()> {
-        let Some(id) = self.merge.whole_at(n) else {
+        let Some(id) = self.tables.merge.whole_at(n) else {
             return Ok(());
         };
-        let contrib = self.merge.contrib(id).clone();
+        let contrib = self.tables.merge.contrib(id).clone();
         let parts = self.split_whole(&contrib)?;
-        self.merge.replace_whole(n, id, parts);
+        self.tables.merge.replace_whole(n, id, parts);
         Ok(())
     }
 
     /// Splits every literal at or inside `n`, and returns whether there was
     /// one.
     pub(crate) fn open_inside(&mut self, n: NodeId) -> R<bool> {
-        if !self.merge.has_wholes() {
+        if !self.tables.merge.has_wholes() {
             return Ok(false);
         }
         let mut found = false;
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
-            if self.merge.whole_at(n).is_some() {
+            if self.tables.merge.whole_at(n).is_some() {
                 self.open_whole(n)?;
                 found = true;
             }
-            stack.extend(self.merge.children(n));
+            stack.extend(self.tables.merge.children(n));
         }
         Ok(found)
     }
@@ -711,11 +711,11 @@ impl<'c> Eval<'c> {
     /// Splits the literals at and inside `n` when a contribution at `n` can
     /// replace a part of them, and returns whether there was one.
     pub(crate) fn open_replaced(&mut self, n: NodeId) -> R<bool> {
-        if !self.merge.has_wholes() {
+        if !self.tables.merge.has_wholes() {
             return Ok(false);
         }
-        let mut contribs = self.merge.contribs_at(n).iter();
-        if contribs.all(|&id| leaves_whole(self.merge.contrib(id))) {
+        let mut contribs = self.tables.merge.contribs_at(n).iter();
+        if contribs.all(|&id| leaves_whole(self.tables.merge.contrib(id))) {
             return Ok(false);
         }
         self.open_inside(n)

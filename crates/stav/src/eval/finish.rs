@@ -52,7 +52,7 @@ impl<'c> Eval<'c> {
             let spans = self.walk_spans(&[NodeId::ROOT]);
             // Nothing reads the contributions any more, and the value takes
             // the memory that they free.
-            self.merge = Merge::default();
+            self.tables.merge = Merge::default();
             let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
             let types = &self.c.types;
             let named = |found: &Type| matches!(found, Type::Ref(_) | Type::Symbol(_) | Type::Data);
@@ -182,7 +182,11 @@ impl<'c> Eval<'c> {
     /// first violation. A struct or variant inside the value was checked for
     /// the type it was built with, so only the refinements that `ty` adds to
     /// that type are checked in it.
+    #[inline]
     pub(crate) fn refine(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<()> {
+        if !self.is_refined(ty) {
+            return Ok(());
+        }
         self.refine_to(ty, &Known::default(), value, at, Depth::Values)
     }
 
@@ -248,7 +252,7 @@ impl<'c> Eval<'c> {
         while let Some(n) = stack.pop() {
             if let Some(whole) = self.whole_literal(n) {
                 let errors = self.refine_whole(&whole, self.node_at(n))?;
-                self.errors.extend(errors);
+                self.tables.errors.extend(errors);
                 continue;
             }
             let Some(value) = self.final_value(n) else {
@@ -280,15 +284,15 @@ impl<'c> Eval<'c> {
             if let Err(stop) = checked {
                 return Err(self.keep_found(stop, walk.found));
             }
-            self.errors.extend(walk.found);
+            self.tables.errors.extend(walk.found);
             if let Type::Struct(id) = self.c.types.get(inner)
                 && !matches!(value, Val::None | Val::Unknown)
             {
                 let mut found = Vec::new();
-                self.finalizing.push(n);
+                self.tables.finalizing.push(n);
                 let frames = [Frame::Node(n)];
                 let checked = self.struct_checks(*id, &frames, at, &mut found);
-                self.finalizing.pop();
+                self.tables.finalizing.pop();
                 let found = found.into_iter().map(|diagnostic| FileDiagnostic {
                     file: Some(at.file),
                     diagnostic,
@@ -296,7 +300,7 @@ impl<'c> Eval<'c> {
                 if let Err(stop) = checked {
                     return Err(self.keep_found(stop, found));
                 }
-                self.errors.extend(found);
+                self.tables.errors.extend(found);
             }
             stack.extend(inside.into_iter().rev());
         }
@@ -959,7 +963,7 @@ impl<'c> Eval<'c> {
                 "references to `{name}` name the blocks of `{kind}`"
             ));
         }
-        self.errors.push(FileDiagnostic {
+        self.tables.errors.push(FileDiagnostic {
             file: Some(r.file),
             diagnostic,
         });

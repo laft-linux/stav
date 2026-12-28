@@ -471,7 +471,7 @@ impl<'c> Eval<'c> {
         let field = u32::try_from(read.field).unwrap_or(u32::MAX);
         match cx.frames.get(read.depth) {
             Some(Frame::Node(node)) => {
-                let child = self.merge.child(*node, &Seg::Field(field));
+                let child = self.tables.merge.child(*node, &Seg::Field(field));
                 match child {
                     Some(child) => self.finalize(child),
                     None if self.under_unknown(*node) => Ok(Val::Unknown),

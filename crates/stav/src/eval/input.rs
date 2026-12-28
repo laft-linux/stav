@@ -171,7 +171,7 @@ impl Eval<'_> {
     }
 
     fn input_error(&mut self, file: Option<FileId>, span: Span, message: String) {
-        self.errors.push(FileDiagnostic {
+        self.tables.errors.push(FileDiagnostic {
             file,
             diagnostic: Diagnostic::error("E0614", span, message)
                 .with_help("give values only for top-level `let` declarations of host modules that have a type"),
@@ -243,7 +243,7 @@ impl Eval<'_> {
                 (Type::Int, Value::Int(i)) => Val::Int(*i),
                 (Type::Float, Value::Float(f)) if f.is_finite() => Val::Float(*f),
                 (Type::Bytes, Value::Bytes(bytes)) => self.new_bytes(bytes, at).map_err(Stopped)?,
-                (Type::Str, Value::Str(s)) => self.new_str(s.clone(), at).map_err(Stopped)?,
+                (Type::Str, Value::Str(s)) => self.new_str(s.as_str(), at).map_err(Stopped)?,
                 (Type::FnName(f), Value::Str(address)) => {
                     match crate::check::address::find_function(
                         &self.c.program,
@@ -543,7 +543,7 @@ impl Eval<'_> {
             out.push(convert(
                 self,
                 field,
-                name(field).and_then(|key| by_name.get(key).copied().flatten()),
+                name(field).and_then(|key| by_name.get(key)),
             )?);
         }
         Ok(out)
@@ -582,7 +582,12 @@ impl Eval<'_> {
         at: SourceSpan,
     ) -> Result<Value, Failure> {
         self.charge_copy(value, at).map_err(Stopped)?;
-        self.host_form(ty, value, at, 0)
+        match (self.c.types.get(ty), value) {
+            (Type::Int, Val::Int(i)) => Ok(Value::Int(*i)),
+            (Type::Bool, Val::Bool(b)) => Ok(Value::Bool(*b)),
+            (Type::Str, Val::Str(s)) => Ok(Value::Str(s.to_string())),
+            _ => self.host_form(ty, value, at, 0),
+        }
     }
 
     /// Returns the form of `value` that a host function receives, for a value
@@ -701,7 +706,12 @@ impl Eval<'_> {
         value: &Value,
         at: SourceSpan,
     ) -> Result<Val, Failure> {
-        self.convert(ty, value, at, 0, Input::Host)
+        match (self.c.types.get(ty), value) {
+            (Type::Int, Value::Int(i)) => Ok(Val::Int(*i)),
+            (Type::Bool, Value::Bool(b)) => Ok(Val::Bool(*b)),
+            (Type::Str, Value::Str(s)) => self.new_str(s.as_str(), at).map_err(Stopped),
+            _ => self.convert(ty, value, at, 0, Input::Host),
+        }
     }
 
     /// Converts the result of a call the host makes to the form the host

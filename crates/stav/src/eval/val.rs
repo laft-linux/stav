@@ -152,12 +152,20 @@ pub(crate) struct StructVal {
     pub(crate) decl: StructId,
     pub(crate) fields: Vec<Val>,
     /// Which fields were set, as opposed to taken from their declared
-    /// defaults. Contributing the value contributes only the set ones.
-    /// Structs with all fields set share it.
-    pub(crate) set: Rc<[bool]>,
+    /// defaults, or `None` when all were. Contributing the value contributes
+    /// only the set ones.
+    pub(crate) set: Option<Rc<[bool]>>,
     pub(crate) depth: u32,
     pub(crate) size: Size,
     pub(crate) holds: Holds,
+}
+
+impl StructVal {
+    /// Returns whether the field `index` was set.
+    pub(crate) fn sets(&self, index: usize) -> bool {
+        let set = self.set.as_ref().and_then(|set| set.get(index));
+        set.is_none_or(|&set| set)
+    }
 }
 
 #[derive(Debug)]

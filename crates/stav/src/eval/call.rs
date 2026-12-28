@@ -555,9 +555,9 @@ impl<'c> Eval<'c> {
         let GlobalKind::Fn(sig) = &self.c.globals[g.index()].kind else {
             return Err(self.bug(at.file, at.span, "a called declaration is not a function"));
         };
-        self.calls.push((Called::Function(g), at));
+        self.tables.calls.push((Called::Function(g), at));
         let (result, body_at) = self.function_unit(g, sig, &args);
-        self.calls.pop();
+        self.tables.calls.pop();
         let value = match result {
             Ok(value) => value,
             Err(Stop::Return(value)) => value,
@@ -743,7 +743,7 @@ impl<'c> Eval<'c> {
                     self.refine_argument(through, i, ty, &value, at)?;
                     inner = bind(&inner, id, Slot::Ready(value));
                 }
-                self.calls.push((Called::Lambda, at));
+                self.tables.calls.push((Called::Lambda, at));
                 let cx = Cx {
                     unit: *unit,
                     file,
@@ -751,7 +751,7 @@ impl<'c> Eval<'c> {
                     frames: &[],
                 };
                 let result = self.unit(&cx, body);
-                self.calls.pop();
+                self.tables.calls.pop();
                 let value = match result {
                     Ok(value) => value,
                     Err(Stop::Return(value)) => value,
@@ -823,11 +823,13 @@ impl<'c> Eval<'c> {
         at: SourceSpan,
     ) -> R<Val> {
         let mut values = base.fields.clone();
-        let mut set = base.set.to_vec();
+        let mut set = base.set.as_ref().map(|set| set.to_vec());
         let mut replaced = vec![false; values.len()];
         for (index, value) in given {
             values[index] = value;
-            set[index] = true;
+            if let Some(set) = &mut set {
+                set[index] = true;
+            }
             replaced[index] = true;
         }
         let types = &self.c.types;
@@ -840,14 +842,14 @@ impl<'c> Eval<'c> {
             base.id
         } else {
             for (i, (new, old)) in new.iter().zip(old).enumerate() {
-                if !replaced[i] && set[i] {
+                if !replaced[i] && base.sets(i) {
                     self.refine_beyond(new.ty, [old.ty], &values[i], at)?;
                 }
             }
             id
         };
         let fields: Vec<Field> = values.into_iter().map(Field::Ready).collect();
-        let values = self.checked_fields(id, fields, &set, at)?;
+        let values = self.checked_fields(id, fields, set.as_deref(), at)?;
         self.new_struct_set(id, values, set, at)
     }
 
@@ -865,12 +867,13 @@ impl<'c> Eval<'c> {
         id: StructId,
         fields: Vec<Field>,
         at: SourceSpan,
-    ) -> R<(Vec<Val>, Vec<bool>)> {
-        let set: Vec<bool> = fields
-            .iter()
-            .map(|f| matches!(f, Field::Ready(_)))
-            .collect();
-        let values = self.checked_fields(id, fields, &set, at)?;
+    ) -> R<(Vec<Val>, Option<Vec<bool>>)> {
+        let ready = |f: &Field| matches!(f, Field::Ready(_));
+        let set = match fields.iter().all(ready) {
+            true => None,
+            false => Some(fields.iter().map(ready).collect::<Vec<bool>>()),
+        };
+        let values = self.checked_fields(id, fields, set.as_deref(), at)?;
         Ok((values, set))
     }
 
@@ -878,10 +881,11 @@ impl<'c> Eval<'c> {
         &mut self,
         id: StructId,
         fields: Vec<Field>,
-        set: &[bool],
+        set: Option<&[bool]>,
         at: SourceSpan,
     ) -> R<Vec<Val>> {
-        if self.c.types.structure(id).checks.is_empty() && set.iter().all(|&given| given) {
+        let all = |set: &[bool]| set.iter().all(|&given| given);
+        if self.c.types.structure(id).checks.is_empty() && set.is_none_or(all) {
             let ready = fields.into_iter().filter_map(|field| match field {
                 Field::Ready(value) => Some(value),
                 _ => None,
@@ -889,10 +893,11 @@ impl<'c> Eval<'c> {
             return Ok(ready.collect());
         }
         let count = fields.len();
-        let index = self.caches.building.len();
-        self.caches.building.push(Building { id, fields });
+        let index = self.tables.caches.building.len();
+        self.tables.caches.building.push(Building { id, fields });
         let mut values = Vec::with_capacity(count);
-        for (i, &given) in set.iter().enumerate() {
+        for i in 0..count {
+            let given = set.is_none_or(|set| set[i]);
             let value = self.building_field(index, i, at).and_then(|v| {
                 if !given {
                     let ty = self.c.types.structure(id).fields[i].ty;
@@ -903,7 +908,7 @@ impl<'c> Eval<'c> {
             match value {
                 Ok(v) => values.push(v),
                 Err(e) => {
-                    self.caches.building.truncate(index);
+                    self.tables.caches.building.truncate(index);
                     return Err(e);
                 }
             }
@@ -911,7 +916,7 @@ impl<'c> Eval<'c> {
         let mut found = Vec::new();
         let frames = [Frame::Building(index)];
         let checked = self.struct_checks(id, &frames, at, &mut found);
-        self.caches.building.truncate(index);
+        self.tables.caches.building.truncate(index);
         if let Err(stop) = checked {
             let first = found.into_iter().next();
             let first = first.and_then(|first| match self.stop(at, first) {
@@ -929,7 +934,7 @@ impl<'c> Eval<'c> {
     /// Returns a field of a struct value being built, evaluating its
     /// default on first use.
     pub(crate) fn building_field(&mut self, index: usize, field: usize, at: SourceSpan) -> R<Val> {
-        let Some(building) = self.caches.building.get(index) else {
+        let Some(building) = self.tables.caches.building.get(index) else {
             return Err(self.bug(at.file, at.span, "a struct under construction is gone"));
         };
         let id = building.id;
@@ -951,7 +956,7 @@ impl<'c> Eval<'c> {
             }
             _ => {}
         }
-        self.caches.building[index].fields[field] = Field::Busy;
+        self.tables.caches.building[index].fields[field] = Field::Busy;
         let value = match field_def.default {
             Some(node) => {
                 if self.default_is_late(id, field)? {
@@ -989,7 +994,7 @@ impl<'c> Eval<'c> {
                 ));
             }
         };
-        if let Some(building) = self.caches.building.get_mut(index)
+        if let Some(building) = self.tables.caches.building.get_mut(index)
             && let Some(slot) = building.fields.get_mut(field)
         {
             *slot = Field::Ready(value.clone());
