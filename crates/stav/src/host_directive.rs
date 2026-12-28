@@ -99,8 +99,12 @@ impl<'a> HostRef<'a> {
 )]
 pub fn host_directive(text: &str) -> Result<Option<HostDirective<'_>>, Diagnostic> {
     // A directive names its host in one comment, and few files have one.
-    let mut comments = text.match_indices("#!");
-    if !comments.any(|(at, mark)| text[at + mark.len()..].trim_start().starts_with("host")) {
+    let mut marks = text.match_indices('#');
+    let names_host = |(at, _)| {
+        let words = text[at..].strip_prefix("#!");
+        words.is_some_and(|words| words.trim_start().starts_with("host"))
+    };
+    if !marks.any(names_host) {
         return Ok(None);
     }
     let mut leading = true;

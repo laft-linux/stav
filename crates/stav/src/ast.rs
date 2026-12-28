@@ -702,7 +702,12 @@ impl<'a> FnDecl<'a> {
     pub fn name(self) -> Option<SyntaxToken<'a>> {
         let mut first = None;
         let mut method = false;
-        for token in tokens(self.0) {
+        for element in self.0.children_with_tokens() {
+            let token = match element {
+                SyntaxElement::Token(token) => token,
+                SyntaxElement::Node(node) if node.kind() == NodeKind::ParamList => break,
+                SyntaxElement::Node(_) => continue,
+            };
             match token.kind() {
                 TokenKind::Dot => method = true,
                 _ if !is_name(&token) => {}

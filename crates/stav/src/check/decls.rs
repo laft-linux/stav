@@ -384,13 +384,14 @@ impl<'p> Checker<'p> {
     fn declare_file(&mut self, id: FileId) {
         let file = self.program.file(id);
         let mut scope = FileScope::default();
-        let mut spans: HashMap<&str, Span> = HashMap::new();
+        // Most declarations of a file are functions and `let`s.
+        let declared = file.parsed.file().items().count();
+        scope.values.0.reserve(file.imports.len() + declared);
         for link in &file.imports {
-            if let Some(&first) = spans.get(link.alias.as_str()) {
+            if let Some(first) = self.first_place(id, &scope, &link.alias) {
                 self.duplicate(id, &link.alias, link.alias_span, first);
                 continue;
             }
-            spans.insert(&link.alias, link.alias_span);
             scope
                 .values
                 .insert(link.alias.clone(), ValueItem::Module(link.target));
@@ -489,11 +490,10 @@ impl<'p> Checker<'p> {
                                 ),
                         );
                     }
-                    if let Some(&first) = spans.get(name) {
+                    if let Some(first) = self.first_place(id, &scope, name) {
                         self.duplicate(id, name, span, first);
                         continue;
                     }
-                    spans.insert(name, span);
                     let g = GlobalId::new(self.globals.len());
                     let type_params = self.decl_type_params(id, decl.type_params());
                     self.globals.push(Global {
@@ -517,11 +517,10 @@ impl<'p> Checker<'p> {
                     let Some((name, span)) = token_name(decl.name()) else {
                         continue;
                     };
-                    if let Some(&first) = spans.get(name) {
+                    if let Some(first) = self.first_place(id, &scope, name) {
                         self.duplicate(id, name, span, first);
                         continue;
                     }
-                    spans.insert(name, span);
                     let g = GlobalId::new(self.globals.len());
                     self.globals.push(Global {
                         name: name.to_owned(),
@@ -541,6 +540,18 @@ impl<'p> Checker<'p> {
             }
         }
         self.scopes[id.index()] = Arc::new(scope);
+    }
+
+    /// Returns where the function, `let` or import alias `name` of `scope`,
+    /// which is the one of `file`, is declared.
+    fn first_place(&self, file: FileId, scope: &FileScope, name: &str) -> Option<Span> {
+        match scope.values.get(name)? {
+            ValueItem::Global(g) => Some(self.globals[g.index()].span),
+            ValueItem::Module(_) => {
+                let mut links = self.program.file(file).imports.iter();
+                Some(links.find(|link| link.alias == name)?.alias_span)
+            }
+        }
     }
 
     fn type_name_ok(

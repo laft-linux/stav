@@ -344,9 +344,12 @@ fn read_file(file: File, len: u64, max_len: usize) -> Result<String, LoadError> 
         return Err(LoadError::TooLarge);
     }
     let mut bytes = Vec::with_capacity(len as usize + 1);
-    file.take((max_len as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(load_error)?;
+    // Only a file that tells no size has to be read until it ends.
+    let end = match len {
+        0 => (max_len as u64).saturating_add(1),
+        len => len,
+    };
+    file.take(end).read_to_end(&mut bytes).map_err(load_error)?;
     if bytes.len() > max_len {
         return Err(LoadError::TooLarge);
     }
