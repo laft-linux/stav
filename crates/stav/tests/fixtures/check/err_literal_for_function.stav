@@ -1,0 +1,6 @@
+struct Root {}
+
+fn mapped() -> List<Int> = map([1], {})
+fn filtered() -> List<Int> = filter([1], [])
+fn folded() -> Int = fold([1], 0, { "a" = 1 })
+fn tried() -> Option<Int> = try []

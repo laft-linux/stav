@@ -373,7 +373,12 @@ impl<'p> Checker<'p> {
             .facts
             .expr_type(operand.syntax().index())
             .unwrap_or(ty);
-        if self.types.has_error(found) {
+        let wrong = self.types.has_error(found);
+        let list_or_map = matches!(
+            self.types.get(self.types.peel(found)),
+            Type::List(_) | Type::Map(..)
+        );
+        if wrong && !list_or_map {
             return (TypeId::ERROR, Meaning::Plain);
         }
         if let Some(inner) = self.types.unwrap_option(found) {
@@ -425,10 +430,13 @@ impl<'p> Checker<'p> {
             Diagnostic::error(
                 "E0446",
                 t.syntax().span(),
-                format!(
-                    "`try` needs an `Option` or a `Result`, found `{}`",
-                    self.types.show_plain(ty)
-                ),
+                match wrong {
+                    true => "`try` needs an `Option` or a `Result`, found a collection".to_owned(),
+                    false => format!(
+                        "`try` needs an `Option` or a `Result`, found `{}`",
+                        self.types.show_plain(ty)
+                    ),
+                },
             )
             .with_help("wrap the value in an `Option` or return the built-in `Result`"),
         );
@@ -1687,17 +1695,15 @@ impl<'p> Checker<'p> {
     /// first, because an empty literal would then fit any type and the
     /// elements could not use the expected type to resolve names.
     fn literal_mismatch(&mut self, cx: &Cx, span: Span, want: TypeId, found: &str) {
-        if self.types.has_error(want) {
-            return;
-        }
-        let expected = self.types.show_plain(want);
+        let expected = match (self.types.has_error(want), self.types.get(want)) {
+            (false, _) => format!("`{}`", self.types.show_plain(want)),
+            // A built-in function leaves the result of its argument open.
+            (true, Type::Fn(..)) => "a function".to_owned(),
+            (true, _) => return,
+        };
         self.error(
             cx.file,
-            Diagnostic::error(
-                "E0401",
-                span,
-                format!("expected `{expected}`, found {found}"),
-            ),
+            Diagnostic::error("E0401", span, format!("expected {expected}, found {found}")),
         );
     }
 

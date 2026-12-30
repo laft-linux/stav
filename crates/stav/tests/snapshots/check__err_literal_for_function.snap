@@ -1,0 +1,14 @@
+---
+source: crates/stav/tests/check.rs
+expression: output
+---
+--- errors
+error[E0401]: expected a function, found an empty map
+  --> app/main.stav:3:37
+error[E0401]: expected a function, found an empty list
+  --> app/main.stav:4:42
+error[E0401]: expected a function, found a map
+  --> app/main.stav:5:35
+error[E0446]: `try` needs an `Option` or a `Result`, found a collection
+  --> app/main.stav:6:29
+  help: wrap the value in an `Option` or return the built-in `Result`
