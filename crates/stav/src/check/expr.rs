@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use super::builtins::{self, Builtin};
 use super::decls::{GlobalKind, LetState, TypeItem, ValueItem};
 use super::first::FirstSpans;
 use super::load::FileId;
@@ -33,6 +34,9 @@ pub(super) enum Expected {
     Check(Option<TypeId>),
     /// Use this type where inference needs context.
     Hint(TypeId),
+    /// The type that a call which reads a document or data reads into. Any
+    /// other expression synthesizes its type.
+    Read(TypeId),
 }
 
 impl Expected {
@@ -41,6 +45,7 @@ impl Expected {
         match self {
             Self::Check(ty) => ty,
             Self::Hint(ty) => Some(ty),
+            Self::Read(_) => None,
         }
     }
 
@@ -48,7 +53,7 @@ impl Expected {
     pub(super) fn required(self) -> Option<TypeId> {
         match self {
             Self::Check(ty) => ty,
-            Self::Hint(_) => None,
+            Self::Hint(_) | Self::Read(_) => None,
         }
     }
 }
@@ -2779,36 +2784,99 @@ impl<'p> Checker<'p> {
                     }
                 }
             }
-            BinaryOp::Coalesce => {
-                let l = self.expr(cx, lhs, None);
-                match self.types.unwrap_option(l) {
-                    Some(inner) => {
-                        let target = expected
-                            .filter(|e| self.types.fits(inner, *e))
-                            .unwrap_or_else(|| self.unrefined(inner));
-                        self.expr(cx, rhs, Some(target))
-                    }
-                    None => {
-                        self.expr(cx, rhs, None);
-                        if !self.types.has_error(l) {
-                            let ty = self.types.show_plain(l);
-                            self.error(
-                                cx.file,
-                                Diagnostic::error(
-                                    "E0401",
-                                    span,
-                                    format!(
-                                        "the left side of `??` must be an `Option`, found `{ty}`"
-                                    ),
-                                ),
-                            );
-                        }
-                        TypeId::ERROR
-                    }
-                }
-            }
+            BinaryOp::Coalesce => self.coalesce(cx, lhs, rhs, expected, span),
         };
         (ty, Meaning::Plain)
+    }
+
+    /// Types `lhs ?? rhs`, the value inside an `Option` or a `Result`, or the
+    /// right side.
+    fn coalesce(
+        &mut self,
+        cx: &mut Cx,
+        lhs: Expr<'p>,
+        rhs: Expr<'p>,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> TypeId {
+        if self.reads_data(cx, lhs) {
+            let fallback = self.expr(cx, rhs, expected);
+            let read = expected
+                .filter(|e| !self.types.contains_var(*e))
+                .unwrap_or_else(|| self.unrefined(fallback));
+            let l = self.expr_in_context(cx, lhs, Expected::Read(read));
+            if self.types.has_error(l) {
+                return TypeId::ERROR;
+            }
+            // A variant of the program can have the name of a reader.
+            return match self.types.result_parts(l) {
+                Some(_) => read,
+                None => self.no_fallback(cx, l, span),
+            };
+        }
+        let l = self.expr(cx, lhs, None);
+        let l = self.types.resolve(l);
+        let inner = self
+            .types
+            .unwrap_option(l)
+            .or_else(|| self.types.result_parts(l).map(|(value, _)| value));
+        let Some(inner) = inner else {
+            self.expr(cx, rhs, None);
+            return self.no_fallback(cx, l, span);
+        };
+        let target = expected
+            .filter(|e| self.types.fits(inner, *e))
+            .unwrap_or_else(|| self.unrefined(inner));
+        self.expr(cx, rhs, Some(target))
+    }
+
+    /// Reports the type `l` on the left of `??`, which has no fallback.
+    fn no_fallback(&mut self, cx: &Cx, l: TypeId, span: Span) -> TypeId {
+        if !self.types.has_error(l) {
+            let ty = self.types.show_plain(l);
+            let message =
+                format!("the left side of `??` must be an `Option` or a `Result`, found `{ty}`");
+            self.error(cx.file, Diagnostic::error("E0401", span, message));
+        }
+        TypeId::ERROR
+    }
+
+    /// Returns whether `e` calls the built-in `parseJson`, `parseToml` or
+    /// `fromData`, as a function or as a method.
+    fn reads_data(&self, cx: &Cx, e: Expr<'p>) -> bool {
+        let mut e = e;
+        while let Expr::Paren(paren) = e {
+            let Some(inner) = paren.expr() else {
+                return false;
+            };
+            e = inner;
+        }
+        let Expr::Call(call) = e else { return false };
+        let shadow = |name: &str| self.lookup_value(cx.file, name);
+        let name = match call.callee() {
+            Some(Expr::Name(name)) => name.token().filter(|token| {
+                cx.lookup(token.text()).is_none() && shadow(token.text()).is_none()
+            }),
+            Some(Expr::Field(field)) if !field.is_optional() => {
+                let on_value = match field.base() {
+                    Some(Expr::Name(base)) => base.token().is_some_and(|token| {
+                        let text = token.text();
+                        cx.lookup(text).is_some()
+                            || matches!(shadow(text), Some(ValueItem::Global(_)))
+                    }),
+                    Some(Expr::SelfExpr(_)) | None => false,
+                    Some(_) => true,
+                };
+                // Only a function hides a built-in that is called as a method.
+                field.field().filter(|token| {
+                    on_value
+                        && !matches!(shadow(token.text()), Some(ValueItem::Global(g))
+                            if matches!(self.globals[g.index()].kind, GlobalKind::Fn(_)))
+                })
+            }
+            _ => None,
+        };
+        name.is_some_and(|token| builtins::lookup(token.text()).is_some_and(Builtin::reads_data))
     }
 
     fn arithmetic(&mut self, cx: &Cx, op: BinaryOp, l: TypeId, r: TypeId, span: Span) -> TypeId {

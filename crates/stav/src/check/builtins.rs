@@ -171,6 +171,12 @@ impl Builtin {
         }
     }
 
+    /// Returns whether the built-in reads a document or data into the type
+    /// that its call is expected to have.
+    pub(super) fn reads_data(self) -> bool {
+        matches!(self, Self::ParseJson | Self::ParseToml | Self::FromData)
+    }
+
     fn arity(self) -> usize {
         BUILTINS
             .iter()
@@ -443,7 +449,7 @@ impl<'p> Checker<'p> {
                 let elem = self.list_elem(cx, span, &name, t).unwrap_or(TypeId::ERROR);
                 let context = match context {
                     Expected::Check(Some(ty)) => Expected::Check(Some(self.unrefined(ty))),
-                    Expected::Check(None) | Expected::Hint(_) => context,
+                    Expected::Check(None) | Expected::Hint(_) | Expected::Read(_) => context,
                 };
                 let init =
                     values[1].map_or(TypeId::ERROR, |e| self.expr_in_context(cx, e, context));
@@ -617,11 +623,11 @@ impl<'p> Checker<'p> {
             }
             Builtin::ParseJson | Builtin::ParseToml => {
                 arg(self, cx, 0, s);
-                self.parse_result(cx, b, expected, span)
+                self.parse_result(cx, b, context, span)
             }
             Builtin::FromData => {
                 arg(self, cx, 0, Some(TypeId::DATA));
-                self.parse_result(cx, b, expected, span)
+                self.parse_result(cx, b, context, span)
             }
             Builtin::EncodeUtf8 => {
                 arg(self, cx, 0, s);
@@ -647,14 +653,10 @@ impl<'p> Checker<'p> {
 
     /// Types a call of `parseJson`, `parseToml` or `fromData`, whose
     /// expected type fixes the type the document or the data is checked
-    /// against, and returns its `Result`.
-    fn parse_result(
-        &mut self,
-        cx: &mut Cx,
-        b: Builtin,
-        expected: Option<TypeId>,
-        span: Span,
-    ) -> TypeId {
+    /// against, and returns its `Result`. On the left of `??`, `context` is
+    /// that type itself.
+    fn parse_result(&mut self, cx: &mut Cx, b: Builtin, context: Expected, span: Span) -> TypeId {
+        let expected = context.ty();
         let name = format!("`{}`", b.name());
         let (argument, input) = match b {
             Builtin::FromData => ("data", "data"),
@@ -663,10 +665,14 @@ impl<'p> Checker<'p> {
         if expected.is_some_and(|e| self.types.has_error(e)) {
             return TypeId::ERROR;
         }
-        let parts = expected
-            .and_then(|e| self.types.result_parts(self.types.resolve(e)))
-            .filter(|(_, error)| self.types.fits(TypeId::STR, *error));
-        let Some((parsed, _)) = parts else {
+        let parsed = match context {
+            Expected::Read(ty) => Some(ty),
+            _ => expected
+                .and_then(|e| self.types.result_parts(e))
+                .filter(|(_, error)| self.types.fits(TypeId::STR, *error))
+                .map(|(parsed, _)| parsed),
+        };
+        let Some(parsed) = parsed else {
             let found = expected.map_or_else(String::new, |e| {
                 format!(", found `{}`", self.types.show_plain(e))
             });
@@ -684,6 +690,9 @@ impl<'p> Checker<'p> {
             );
             return TypeId::ERROR;
         };
+        if self.types.has_error(parsed) {
+            return TypeId::ERROR;
+        }
         if self.types.has_code(parsed) {
             let ty = self.types.show(parsed);
             self.error(

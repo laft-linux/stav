@@ -1177,7 +1177,7 @@ impl<'c> Compiler<'_, 'c> {
         Ok(Kind::Val)
     }
 
-    /// Compiles `a ?? b`, whose right side runs only for `none`.
+    /// Compiles `a ?? b`, whose right side runs only for `none` or an `err`.
     fn coalesce(&mut self, binary: ast::BinaryExpr<'c>, ty: TypeId, dst: Register) -> C<Kind> {
         let (_, at, lhs, rhs) = parts(binary)?;
         let kind = self.kind(ty)?;
@@ -1185,10 +1185,33 @@ impl<'c> Compiler<'_, 'c> {
         self.fill(lhs, Kind::Val, left)?;
         let skipped = self.skipped([rhs])?;
         let way = self.gives_up(skipped)?;
-        let none = self.jump(Op::JumpNone { a: left, to: 0 }, at)?;
-        self.convert((left, Kind::Val), kind, dst, at)?;
+        let types = &self.eval.c.types;
+        let ok = types
+            .as_sum(types.resolve(self.meaning(lhs)?.0))
+            .and_then(|sum| types.sum(sum).variant("ok"));
+        let (a, to) = (left, 0);
+        let absent = match ok {
+            None => {
+                let absent = self.jump(Op::JumpNone { a, to }, at)?;
+                self.convert((left, Kind::Val), kind, dst, at)?;
+                absent
+            }
+            Some((variant, _)) => {
+                let variant = u16::try_from(variant).map_err(|_| Refusal::NoFacts)?;
+                let absent = self.jump(Op::JumpNotVariant { a, variant, to }, at)?;
+                let read = Op::Payload {
+                    dst,
+                    kind,
+                    from: left,
+                    index: 0,
+                };
+                self.emit(read, at)?;
+                self.emit(Op::Nothing(left), at)?;
+                absent
+            }
+        };
         let end = self.skip(at)?;
-        self.land(&none)?;
+        self.land(&absent)?;
         self.fill(rhs, kind, dst)?;
         self.land(&[end])?;
         self.arrives(way, (dst, kind))?;

@@ -1,8 +1,8 @@
 //! The built-in `Result` and the `try` operator.
 
 use stav::{
-    Arg, CallOptions, Host, ImportRoot, Limits, MemoryLoader, Param, RootSpec, Signature, Value,
-    check,
+    Arg, CallOptions, Host, ImportRoot, Limits, MemoryLoader, Param, RootSpec, Severity, Signature,
+    Value, check,
 };
 
 fn evaluate(source: &str) -> Value {
@@ -396,4 +396,269 @@ fn a_result_in_data_is_a_value() {
             fields: Some(vec![("value".to_owned(), Value::Int(1))]),
         })
     );
+}
+
+fn evaluation_errors(source: &str) -> stav::Diagnostics {
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    check(&host, &root)
+        .expect("the program checks")
+        .eval(&Limits::default())
+        .expect_err("the program fails at evaluation")
+}
+
+/// The value of each field of the root, which has the types of `fields`.
+fn fields(declarations: &str, fields: &[(&str, &str)]) -> Vec<Value> {
+    let mut source = format!("{declarations}\nstruct Root {{\n");
+    for (i, (ty, _)) in fields.iter().enumerate() {
+        source.push_str(&format!("  f{i}: {ty}\n"));
+    }
+    source.push_str("}\n");
+    for (i, (_, value)) in fields.iter().enumerate() {
+        source.push_str(&format!("f{i} = {value}\n"));
+    }
+    let root = evaluate(&source);
+    (0..fields.len())
+        .map(|i| root.get(&format!("f{i}")).expect("the field").clone())
+        .collect()
+}
+
+/// The code, message and marked text of the only error in `source`.
+fn only_error(source: &str) -> (String, String, String) {
+    let errors = errors(source);
+    let mut found = errors
+        .iter()
+        .filter(|item| item.diagnostic.severity == Severity::Error);
+    let error = &found.next().expect("one error").diagnostic;
+    assert!(found.next().is_none(), "{errors}");
+    let marked = &source[error.span.start..error.span.end];
+    (
+        error.code.to_owned(),
+        error.message.clone(),
+        marked.to_owned(),
+    )
+}
+
+#[test]
+fn a_fallback_replaces_an_err() {
+    let declarations = "struct Reason { code: Int }\n\
+         fn good() -> Result<Int, Str> = ok(1)\n\
+         fn bad() -> Result<Int, Str> = err(\"no\")\n\
+         fn odd() -> Result<Int, Reason> = err(Reason { code = 4 })\n\
+         fn inner(found: Bool) -> Result<Option<Int>, Str> = ok(if found { 3 } else { none })\n\
+         let lost: Option<Int> = none\n";
+    let int = Value::Int;
+    assert_eq!(
+        fields(
+            declarations,
+            &[
+                ("Int", "good() ?? 2"),
+                ("Int", "bad() ?? 2"),
+                ("Int", "odd() ?? 2"),
+                ("Int", "bad() ?? bad() ?? 5"),
+                ("Int", "lost ?? good() ?? 5"),
+                ("Option<Int>", "inner(true) ?? 9"),
+                ("Option<Int>", "inner(false) ?? 9"),
+                ("Int", "(inner(false) ?? none) ?? 9"),
+                ("List<Int>", "[for r in [good(), bad()] -> r ?? 0]"),
+            ],
+        ),
+        [
+            int(1),
+            int(2),
+            int(2),
+            int(5),
+            int(1),
+            int(3),
+            Value::None,
+            int(9),
+            Value::List(vec![int(1), int(0)]),
+        ]
+    );
+}
+
+#[test]
+fn a_fallback_runs_only_for_an_err() {
+    let source = |result: &str| {
+        format!("struct Root {{ n: Int }}\nlet r: Result<Int, Str> = {result}\nn = r ?? (1 / 0)\n")
+    };
+    assert_eq!(evaluate(&source("ok(1)")).get("n"), Some(&Value::Int(1)));
+    let errors = evaluation_errors(&source("err(\"no\")"));
+    let error = errors.iter().next().expect("one error");
+    assert_eq!(error.diagnostic.code, "E0603", "{errors}");
+}
+
+#[test]
+fn a_read_takes_its_type_from_the_expression_around_it() {
+    let declarations = "struct Item { name: Str, size: Int = 7 }\n\
+         fn data(x: Data) -> Data = x\n\
+         fn same<T>(x: T) -> T = x\n";
+    let int = Value::Int;
+    let map = |entries: &[(&str, i64)]| {
+        Value::Map(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), int(*value)))
+                .collect(),
+        )
+    };
+    let values = fields(
+        declarations,
+        &[
+            (
+                "Map<Str, Int>",
+                r#"parseJson("{") ?? parseToml("a = 1") ?? {}"#,
+            ),
+            ("Map<Str, Int>", r#"parseJson("{") ?? parseToml("a") ?? {}"#),
+            ("Int", "(fromData(data(4)) ?? 0) + 1"),
+            ("Int", r#"(fromData(data("x")) ?? 0) + 1"#),
+            ("Int", "(data(4).fromData() ?? 0) + 1"),
+            ("Int", "((fromData(data(4))) ?? 0) + 1"),
+            ("Int", "same(fromData(data(4)) ?? 0)"),
+            ("Option<Int>", "fromData(data(4)) ?? none"),
+            ("Data", "fromData(data(4)) ?? {}"),
+            (
+                "Int",
+                r#"(parseJson("{ \"name\": \"a\" }") ?? Item { name = "b" }).size"#,
+            ),
+        ],
+    );
+    assert_eq!(
+        values,
+        [
+            map(&[("a", 1)]),
+            map(&[]),
+            int(5),
+            int(1),
+            int(5),
+            int(5),
+            int(4),
+            int(4),
+            int(4),
+            int(7),
+        ]
+    );
+}
+
+#[test]
+fn a_function_named_like_a_read_keeps_its_types() {
+    let declarations = "fn parseJson(s: Str) -> Result<List<Int>, Str> = ok([len(s)])\n\
+         fn first(xs: List<Int>) -> Int = len(xs)\n";
+    assert_eq!(
+        fields(
+            declarations,
+            &[
+                ("Int", r#"first(parseJson("abc") ?? [])"#),
+                ("Int", r#"len("abc".parseJson() ?? [])"#),
+            ]
+        ),
+        [Value::Int(1), Value::Int(1)]
+    );
+}
+
+#[test]
+fn a_fallback_that_does_not_fit_is_one_error() {
+    let cases = [
+        (
+            "struct Root { n: Int }\nn = 1 ?? 2\n",
+            "E0401",
+            "the left side of `??` must be an `Option` or a `Result`, found `Int`",
+            "??",
+        ),
+        (
+            "struct Root { n: Int }\nlet r: Result<Int, Str> = ok(1)\nn = r ?? \"a\"\n",
+            "E0401",
+            "expected `Int`, found `Str`",
+            "\"a\"",
+        ),
+        (
+            "struct Root { d: Data, n: Int }\nfn f(d: Data) -> Int = let v = fromData(d) ?? {} in 1\n",
+            "E0430",
+            "cannot infer the type of `{}`",
+            "{}",
+        ),
+        (
+            "struct Root { n: Int }\nfn f(d: Data) -> Int = fromData(d) ?? \"a\"\n",
+            "E0401",
+            "expected `Int`, found `Str`",
+            "\"a\"",
+        ),
+        (
+            "struct Root { n: Int }\nfn f<T>(d: Data, x: T) -> T = fromData(d) ?? x\n",
+            "E0430",
+            "`fromData` cannot give a `T` that holds a type parameter",
+            "fromData(d)",
+        ),
+        (
+            "type Result = | ok(value: Int) | err(error: Str)\nstruct Root { n: Int }\nlet r: Result = ok(1)\nn = r ?? 2\n",
+            "E0401",
+            "the left side of `??` must be an `Option` or a `Result`, found `Result`",
+            "??",
+        ),
+    ];
+    for (source, code, message, marked) in cases {
+        let found = only_error(source);
+        assert_eq!(
+            (found.0.as_str(), found.1.as_str(), found.2.as_str()),
+            (code, message, marked),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_fallback_is_held_to_the_refinement_that_is_expected() {
+    let source = "type Port = Int where 1..=65535\nstruct Root { p: Port }\nlet r: Result<Int, Str> = err(\"no\")\np = r ?? 0\n";
+    let errors = evaluation_errors(source);
+    let error = &errors.iter().next().expect("one error").diagnostic;
+    assert_eq!(error.code, "E0803", "{errors}");
+    assert_eq!(&source[error.span.start..error.span.end], "r ?? 0");
+}
+
+#[test]
+fn a_fallback_reads_a_type_that_a_generic_function_infers() {
+    let root = evaluate(
+        "fn apply<A, B>(x: A, f: Fn(A) -> B) -> B = f(x)\n\
+         fn mk(b: Bool) -> Result<Int, Str> = if b { ok(4) } else { err(\"x\") }\n\
+         fn some(b: Bool) -> Option<Int> = if b { 5 } else { none }\n\
+         struct Root { a: List<Int> }\n\
+         a = [\n\
+           apply(mk(true), fn(r) = r ?? 0),\n\
+           apply(mk(false), fn(r) = (r ?? 1) + 1),\n\
+           apply(some(true), fn(r) = r ?? 0),\n\
+           apply(some(false), fn(r) = r ?? 3),\n\
+         ]\n",
+    );
+    let expected = [4, 2, 5, 3].map(Value::Int).to_vec();
+    assert_eq!(root.get("a"), Some(&Value::List(expected)));
+}
+
+#[test]
+fn a_name_of_a_reader_that_the_program_declares_is_no_reader() {
+    let kinds = "type Kind = parseJson(text: Str) | ok(v: Str)\n";
+    let main = "import \"./kinds.stav\" as k\nstruct Root { n: Int }\n\
+                n = k.Kind.parseJson(text = \"x\") ?? 1\n";
+    let files = MemoryLoader::new().with_file("app/main.stav", main);
+    let host = Host::new(files.with_file("app/kinds.stav", kinds));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let errors = check(&host, &root).expect_err("a variant has no fallback");
+    let shown: Vec<_> = errors
+        .iter()
+        .map(|e| (e.diagnostic.code, &*e.diagnostic.message))
+        .collect();
+    let message = "the left side of `??` must be an `Option` or a `Result`, found `Kind`";
+    assert_eq!(shown, [("E0401", message)]);
+
+    let root = evaluate(
+        "let parseJson = 3\nstruct Root { a: Int }\na = (\"4\".parseJson() ?? 1) + parseJson\n",
+    );
+    assert_eq!(root.get("a"), Some(&Value::Int(7)));
 }

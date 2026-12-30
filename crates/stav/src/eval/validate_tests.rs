@@ -440,6 +440,14 @@ fn a_wildcard_tests_nothing() {
 }
 
 #[test]
+fn a_fallback_runs_only_for_a_known_err() {
+    let lets = "let r: Result<Str, Str> = parseJson(ui.host())\nlet good: Result<Str, Str> = ok(ui.host())\nlet bad: Result<Str, Str> = err(ui.host())";
+    assert!(!known(lets, "r ?? fail(\"x\")"));
+    assert!(!known(lets, "good ?? fail(\"x\")"));
+    assert_known(lets, "bad ?? \"x\"", "\"x\"");
+}
+
+#[test]
 fn trying_an_unknown_value_ends_its_function() {
     let lets = "fn first(o: Option<Int>) -> Option<Int> = (try o) / 0\n";
     assert!(!known(lets, "first(ui.find())"));

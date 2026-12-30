@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::builtins::Builtin;
 use super::decls::GlobalKind;
 use super::load::{self, FileId, Origin};
 use super::model::{Callee, Fact, Meaning};
@@ -376,10 +375,7 @@ impl Checked {
                 let Meaning::Call(call) = &expr.meaning else {
                     return false;
                 };
-                matches!(
-                    call.callee,
-                    Callee::Builtin(Builtin::ParseJson | Builtin::ParseToml | Builtin::FromData)
-                )
+                matches!(call.callee, Callee::Builtin(b) if b.reads_data())
             })?;
             self.place_of(unit.file, index)
         })
