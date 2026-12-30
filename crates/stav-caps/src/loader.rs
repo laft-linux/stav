@@ -187,6 +187,165 @@ impl Loader for DiskLoader {
     }
 }
 
+/// A path that a [`ReportingLoader`] is about to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Looked<'a> {
+    /// A file whose text or presence matters.
+    File(&'a Path),
+    /// A directory whose names matter.
+    Directory(&'a Path),
+}
+
+impl<'a> Looked<'a> {
+    /// Returns the path, whatever it names.
+    pub fn path(self) -> &'a Path {
+        match self {
+            Self::File(path) | Self::Directory(path) => path,
+        }
+    }
+}
+
+/// A [`Loader`] that reports each path before another loader looks at it, for
+/// a host that watches the files of a program.
+///
+/// A path is reported whether something is there or not, so the report of a
+/// check that failed has the missing import too. It is reported each time it
+/// is asked for, as the import root and the import name it, without resolving
+/// links. The report comes first, so a host that then takes the state of the
+/// path notices a change that happens during the check.
+///
+/// The files of packages, which the checker reads without a loader, are
+/// reported as well. What the host itself looks for, such as the entry file
+/// or the documents of a package, is not.
+///
+/// # Examples
+///
+/// ```
+/// use std::cell::RefCell;
+/// use std::path::{Path, PathBuf};
+/// use std::rc::Rc;
+///
+/// use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+/// use stav_caps::loader::{Looked, ReportingLoader};
+///
+/// let source = "import \"./missing.stav\" as missing\nstruct Root {}\n";
+/// let paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+/// let seen = Rc::clone(&paths);
+/// let loader = MemoryLoader::new().with_file("app/main.stav", source);
+/// let report = move |looked: Looked<'_>| seen.borrow_mut().push(looked.path().to_owned());
+/// let host = Host::new(ReportingLoader::new(loader, None, report));
+/// let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+/// assert!(stav::check(&host, &root).is_err());
+/// assert!(paths.borrow().iter().any(|path| path == Path::new("app/missing.stav")));
+/// ```
+#[derive(Debug, Clone)]
+pub struct ReportingLoader<L, F> {
+    loader: L,
+    std_dir: Option<PathBuf>,
+    report: F,
+}
+
+impl<L, F: Fn(Looked<'_>)> ReportingLoader<L, F> {
+    /// Returns a loader that reads through `loader` and gives every path to
+    /// `report` before that.
+    ///
+    /// `std_dir` is the directory from which `loader` serves `std/<name>` as
+    /// `<name>.stav`. Without it no standard module is reported.
+    pub fn new(loader: L, std_dir: Option<PathBuf>, report: F) -> Self {
+        Self {
+            loader,
+            std_dir,
+            report,
+        }
+    }
+
+    fn file(&self, root: &ImportRoot, rel: &RelPath) {
+        (self.report)(Looked::File(&root.path().join(rel.to_path())));
+    }
+
+    fn std_file(&self, name: &str) {
+        if let Some(dir) = &self.std_dir {
+            (self.report)(Looked::File(&dir.join(format!("{name}.stav"))));
+        }
+    }
+}
+
+impl<L: Loader, F: Fn(Looked<'_>)> Loader for ReportingLoader<L, F> {
+    fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
+        self.std_file(name);
+        self.loader.std_module(name)
+    }
+
+    fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.std_file(name);
+        self.loader.read_std_module(name)
+    }
+
+    fn read(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.file(root, rel);
+        self.loader.read(root, rel)
+    }
+
+    fn read_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.file(root, rel);
+        self.loader.read_within(root, rel, max_len)
+    }
+
+    fn read_std_module_within(
+        &self,
+        name: &str,
+        max_len: usize,
+    ) -> Result<Cow<'static, str>, LoadError> {
+        self.std_file(name);
+        self.loader.read_std_module_within(name, max_len)
+    }
+
+    fn read_label_source(&self, root: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.file(root, rel);
+        self.loader.read_label_source(root, rel)
+    }
+
+    fn read_label_source_within(
+        &self,
+        root: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.file(root, rel);
+        self.loader.read_label_source_within(root, rel, max_len)
+    }
+
+    fn before_package_file(&self, path: &Path) {
+        (self.report)(Looked::File(path));
+        self.loader.before_package_file(path);
+    }
+
+    fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {
+        self.file(root, rel);
+        self.loader.is_file(root, rel)
+    }
+
+    fn std_names(&self) -> Vec<String> {
+        self.loader.std_names()
+    }
+
+    fn list(&self, root: &ImportRoot, dir: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        let path = match dir {
+            Some(dir) => root.path().join(dir.to_path()),
+            None if root.path().as_os_str().is_empty() => PathBuf::from("."),
+            None => root.path().to_owned(),
+        };
+        (self.report)(Looked::Directory(&path));
+        self.loader.list(root, dir)
+    }
+}
+
 /// Returns the portion of an absolute path below its absolute import root,
 /// using the stored spelling where available. The root itself gives an empty
 /// path. Links keep their own names so callers can check each side of a link.

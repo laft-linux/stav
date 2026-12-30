@@ -1,10 +1,14 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{DiskLoader, relative_to_root};
+use super::{DiskLoader, Looked, ReportingLoader, relative_to_root};
 
-use stav::{Host, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec};
+use stav::{Host, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, MemoryLoader, RelPath, RootSpec};
 
 /// The number that tells the trees of one process apart.
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1007,4 +1011,200 @@ fn ambiguous_lock_spellings_refuse_source_and_keep_legacy_migration_advice() {
             matches!(module, Err(LoadError::Other(message)) if message.contains("ambiguous lock spelling"))
         );
     }
+}
+
+/// A loader that writes down its calls.
+struct Noting(Rc<RefCell<Vec<String>>>);
+
+impl Noting {
+    fn note(&self, call: &str) {
+        self.0.borrow_mut().push(call.to_owned());
+    }
+}
+
+impl Loader for Noting {
+    fn std_module(&self, name: &str) -> Option<Cow<'static, str>> {
+        self.note(&format!("std_module {name}"));
+        None
+    }
+
+    fn read_std_module(&self, name: &str) -> Result<Cow<'static, str>, LoadError> {
+        self.note(&format!("read_std_module {name}"));
+        Err(LoadError::NotFound)
+    }
+
+    fn read(&self, _: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.note(&format!("read {rel}"));
+        Err(LoadError::NotFound)
+    }
+
+    fn read_within(
+        &self,
+        _: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.note(&format!("read_within {rel} {max_len}"));
+        Err(LoadError::TooLarge)
+    }
+
+    fn read_std_module_within(
+        &self,
+        name: &str,
+        max_len: usize,
+    ) -> Result<Cow<'static, str>, LoadError> {
+        self.note(&format!("read_std_module_within {name} {max_len}"));
+        Err(LoadError::TooLarge)
+    }
+
+    fn read_label_source(&self, _: &ImportRoot, rel: &RelPath) -> Result<String, LoadError> {
+        self.note(&format!("read_label_source {rel}"));
+        Err(LoadError::NotFound)
+    }
+
+    fn read_label_source_within(
+        &self,
+        _: &ImportRoot,
+        rel: &RelPath,
+        max_len: usize,
+    ) -> Result<String, LoadError> {
+        self.note(&format!("read_label_source_within {rel} {max_len}"));
+        Err(LoadError::TooLarge)
+    }
+
+    fn before_package_file(&self, path: &Path) {
+        self.note(&format!("before_package_file {}", path.display()));
+    }
+
+    fn is_file(&self, _: &ImportRoot, rel: &RelPath) -> bool {
+        self.note(&format!("is_file {rel}"));
+        true
+    }
+
+    fn std_names(&self) -> Vec<String> {
+        vec!["units".to_owned()]
+    }
+
+    fn list(&self, _: &ImportRoot, _: Option<&RelPath>) -> Result<Vec<String>, LoadError> {
+        self.note("list");
+        Ok(vec!["a".to_owned()])
+    }
+}
+
+#[test]
+fn a_path_is_reported_before_the_same_method_looks_at_it() {
+    let notes = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&notes);
+    let loader = ReportingLoader::new(
+        Noting(Rc::clone(&notes)),
+        Some("std".into()),
+        move |looked: Looked<'_>| {
+            let text = match looked {
+                Looked::File(path) => format!("file {}", path.display()),
+                Looked::Directory(path) => format!("directory {}", path.display()),
+            };
+            reported.borrow_mut().push(text);
+        },
+    );
+    let (root, here) = (ImportRoot::new("app"), ImportRoot::new(""));
+    let rel = RelPath::new("a/b.stav").expect("a relative path");
+    let dir = RelPath::new("a").expect("a relative path");
+    assert_eq!(loader.std_module("m"), None);
+    assert_eq!(loader.read_std_module("m"), Err(LoadError::NotFound));
+    assert_eq!(
+        loader.read_std_module_within("m", 7),
+        Err(LoadError::TooLarge)
+    );
+    assert_eq!(loader.read(&root, &rel), Err(LoadError::NotFound));
+    assert_eq!(loader.read_within(&root, &rel, 7), Err(LoadError::TooLarge));
+    assert_eq!(
+        loader.read_label_source(&root, &rel),
+        Err(LoadError::NotFound)
+    );
+    let label = loader.read_label_source_within(&root, &rel, 7);
+    assert_eq!(label, Err(LoadError::TooLarge));
+    loader.before_package_file(Path::new("cache/p.stav"));
+    assert!(loader.is_file(&root, &rel));
+    assert_eq!(loader.std_names(), ["units"]);
+    for (root, dir) in [(&root, Some(&dir)), (&root, None), (&here, None)] {
+        assert_eq!(loader.list(root, dir), Ok(vec!["a".to_owned()]));
+    }
+    assert_eq!(
+        *notes.borrow(),
+        [
+            "file std/m.stav",
+            "std_module m",
+            "file std/m.stav",
+            "read_std_module m",
+            "file std/m.stav",
+            "read_std_module_within m 7",
+            "file app/a/b.stav",
+            "read a/b.stav",
+            "file app/a/b.stav",
+            "read_within a/b.stav 7",
+            "file app/a/b.stav",
+            "read_label_source a/b.stav",
+            "file app/a/b.stav",
+            "read_label_source_within a/b.stav 7",
+            "file cache/p.stav",
+            "before_package_file cache/p.stav",
+            "file app/a/b.stav",
+            "is_file a/b.stav",
+            "directory app/a",
+            "list",
+            "directory app",
+            "list",
+            "directory .",
+            "list",
+        ]
+    );
+}
+
+#[test]
+fn a_check_that_fails_reports_the_broken_and_the_missing_file() {
+    let main = "import \"./broken.stav\" as broken\nimport \"./missing.stav\" as missing\nstruct Root {}\n";
+    let paths = Rc::new(RefCell::new(BTreeSet::new()));
+    let seen = Rc::clone(&paths);
+    let host = Host::new(ReportingLoader::new(
+        MemoryLoader::new()
+            .with_file("app/main.stav", main)
+            .with_file("app/broken.stav", "let = 1\n"),
+        None,
+        move |looked: Looked<'_>| {
+            if let Looked::File(path) = looked {
+                seen.borrow_mut().insert(path.display().to_string());
+            }
+        },
+    ));
+    let root = RootSpec::new(
+        "Root",
+        vec!["app/main.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    stav::check(&host, &root).expect_err("the program does not check");
+    let expected = ["app/broken.stav", "app/main.stav", "app/missing.stav"];
+    assert!(paths.borrow().iter().eq(expected), "{:?}", paths.borrow());
+}
+
+#[test]
+fn an_interface_reports_the_directory_whose_names_it_reads() {
+    let paths = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&paths);
+    let loader = ReportingLoader::new(
+        MemoryLoader::new().with_file("repo/packages/tar/package.stav", ""),
+        None,
+        move |looked: Looked<'_>| {
+            if let Looked::Directory(path) = looked {
+                seen.borrow_mut().push(path.to_owned());
+            }
+        },
+    );
+    let interface = "#! interface 1 stav 0.1.0\n#! root Config\n#! symbol Key key words\n\
+                     #! values-from Key paths ../packages/*/package.stav\n\nstruct Config {}\n";
+    let path = RelPath::new("interface/config.stav").expect("a relative path");
+    let root = ImportRoot::new("repo");
+    let (host, _) = Host::from_interface_at("config.stav", interface, loader, &root, &path)
+        .expect("the interface is read");
+    assert_eq!(host.symbols[0].values, ["tar"]);
+    assert_eq!(*paths.borrow(), [Path::new("repo/packages")]);
 }

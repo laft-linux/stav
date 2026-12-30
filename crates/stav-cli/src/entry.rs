@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use stav::{ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, RelPath, RootSpec};
-use stav_caps::DiskLoader;
 use stav_caps::loader::relative_to_root;
+use stav_caps::{DiskLoader, Looked, ReportingLoader};
 use stav_lsp::interface::normalize;
 
 use crate::read_error;
@@ -100,18 +100,25 @@ impl Entry {
     }
 
     /// Returns a loader that serves the entry from its text and every other
-    /// file from disk. `path` is the entry as the root names it.
-    pub(crate) fn loader(&self, path: &Path, std_dir: Option<PathBuf>) -> EntryLoader {
-        EntryLoader {
+    /// file from disk, and adds each path to [`Entry::asked`]. `path` is the
+    /// entry as the root names it.
+    pub(crate) fn loader(&self, path: &Path, std_dir: Option<PathBuf>) -> impl Loader + use<> {
+        let asked = self.asked.clone();
+        let loader = EntryLoader {
             path: normalize(&crate::run::stored_entry(path)),
             entry: self.clone(),
-            disk: DiskLoader { std_dir },
-        }
+            disk: DiskLoader {
+                std_dir: std_dir.clone(),
+            },
+        };
+        ReportingLoader::new(loader, std_dir, move |looked: Looked<'_>| {
+            asked.add(looked.path());
+        })
     }
 }
 
-/// The loader of [`Entry::loader`].
-pub(crate) struct EntryLoader {
+/// The loader inside that of [`Entry::loader`].
+struct EntryLoader {
     path: PathBuf,
     entry: Entry,
     disk: DiskLoader,
@@ -131,9 +138,6 @@ impl Loader for EntryLoader {
         name: &str,
         max_len: usize,
     ) -> Result<Cow<'static, str>, LoadError> {
-        if let Some(dir) = &self.disk.std_dir {
-            self.entry.asked.add(&dir.join(format!("{name}.stav")));
-        }
         self.disk.read_std_module_within(name, max_len)
     }
 
@@ -148,7 +152,6 @@ impl Loader for EntryLoader {
         max_len: usize,
     ) -> Result<String, LoadError> {
         let path = root.path().join(rel.to_path());
-        self.entry.asked.add(&path);
         // The last name of a relative path is no `.` or `..`, so another name
         // is another file.
         let name = rel.as_str().rsplit('/').next();
@@ -182,10 +185,6 @@ impl Loader for EntryLoader {
         max_len: usize,
     ) -> Result<String, LoadError> {
         self.disk.read_label_source_within(root, rel, max_len)
-    }
-
-    fn before_package_file(&self, path: &Path) {
-        self.entry.asked.add(path);
     }
 
     fn is_file(&self, root: &ImportRoot, rel: &RelPath) -> bool {

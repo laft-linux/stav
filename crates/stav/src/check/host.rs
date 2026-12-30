@@ -18,6 +18,9 @@ use crate::value::Value;
 /// a loader. A loader that reads from disk is expected to resolve symbolic
 /// links and to refuse files whose real path leaves the import root.
 pub trait Loader {
+    // A loader that wraps another one, such as `ReportingLoader` of
+    // `stav-caps`, has to forward every method, also one with a default.
+
     /// Returns the source of the module `std/<name>`, or `None` if the host
     /// has no such module.
     fn std_module(&self, name: &str) -> Option<Cow<'static, str>>;

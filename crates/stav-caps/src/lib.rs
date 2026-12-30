@@ -135,7 +135,7 @@ pub fn publish_new_file(
 }
 
 #[doc(inline)]
-pub use loader::DiskLoader;
+pub use loader::{DiskLoader, Looked, ReportingLoader};
 
 #[cfg(feature = "http")]
 pub use drive::{DriveError, drive, resume};
