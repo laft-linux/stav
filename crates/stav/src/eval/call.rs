@@ -849,7 +849,7 @@ impl<'c> Eval<'c> {
             id
         };
         let fields: Vec<Field> = values.into_iter().map(Field::Ready).collect();
-        let values = self.checked_fields(id, fields, set.as_deref(), at)?;
+        let values = self.checked_fields(id, fields, set.as_deref(), at, false)?;
         self.new_struct_set(id, values, set, at)
     }
 
@@ -857,23 +857,26 @@ impl<'c> Eval<'c> {
     /// the defaults of the others and checking them against the
     /// refinements of their fields.
     pub(crate) fn build(&mut self, id: StructId, fields: Vec<Field>, at: SourceSpan) -> R<Val> {
-        let (values, set) = self.complete_fields(id, fields, at)?;
+        let (values, set) = self.complete_fields(id, fields, at, false)?;
         self.new_struct_set(id, values, set, at)
     }
 
     /// Resolves pending fields and checks the struct before its slots are charged.
+    /// Of several checks that fail, the first is the error, unless `every` one
+    /// is asked for. All but the last are then added to the errors.
     pub(super) fn complete_fields(
         &mut self,
         id: StructId,
         fields: Vec<Field>,
         at: SourceSpan,
+        every: bool,
     ) -> R<(Vec<Val>, Option<Vec<bool>>)> {
         let ready = |f: &Field| matches!(f, Field::Ready(_));
         let set = match fields.iter().all(ready) {
             true => None,
             false => Some(fields.iter().map(ready).collect::<Vec<bool>>()),
         };
-        let values = self.checked_fields(id, fields, set.as_deref(), at)?;
+        let values = self.checked_fields(id, fields, set.as_deref(), at, every)?;
         Ok((values, set))
     }
 
@@ -883,6 +886,7 @@ impl<'c> Eval<'c> {
         fields: Vec<Field>,
         set: Option<&[bool]>,
         at: SourceSpan,
+        every: bool,
     ) -> R<Vec<Val>> {
         let all = |set: &[bool]| set.iter().all(|&given| given);
         if self.c.types.structure(id).checks.is_empty() && set.is_none_or(all) {
@@ -925,10 +929,19 @@ impl<'c> Eval<'c> {
             });
             return Err(self.keep_found(stop, first));
         }
-        if let Some(first) = found.into_iter().next() {
-            return Err(self.stop(at, first));
+        let failed = match every {
+            true => found.pop(),
+            false => found.drain(..).next(),
+        };
+        let Some(failed) = failed else {
+            return Ok(values);
+        };
+        for other in found {
+            if let Stop::Stop(other) = self.stop(at, other) {
+                self.tables.errors.push(*other);
+            }
         }
-        Ok(values)
+        Err(self.stop(at, failed))
     }
 
     /// Returns a field of a struct value being built, evaluating its

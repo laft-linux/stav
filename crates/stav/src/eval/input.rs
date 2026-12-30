@@ -5,30 +5,90 @@ use std::path::Component;
 use std::rc::Rc;
 
 use super::call::Field;
+use super::fits::Step;
 use super::val::{Key, PathVal, Val};
-use super::{Eval, R, grow};
+use super::{Eval, R, Stop, grow};
 use crate::check::types::{FieldDef, GlobalId, Type, TypeId};
 use crate::check::{FileId, decls};
 use crate::diagnostic::{Diagnostic, FileDiagnostic};
+use crate::document::{Data, Node};
 use crate::host_fn::HostValue;
 use crate::span::{SourceSpan, Span};
 use crate::value::Value;
 
-/// How an external value identifies struct fields.
+/// Where an external value comes from, which decides how it identifies struct
+/// fields.
 #[derive(Clone, Copy)]
-pub(crate) enum Input {
+pub(crate) enum Input<'n> {
     /// Host values use source names, including hidden fields.
     Host,
     /// JSON and TOML objects use visible output keys.
     Document,
+    /// A part of a data document, which keeps its place and reports every
+    /// violation there.
+    Placed(FileId, &'n Node),
 }
 
-impl Input {
+impl<'n> Input<'n> {
     /// Returns the key accepted for this field, if it can be supplied.
     pub(super) fn key(self, field: &FieldDef) -> Option<&str> {
         match self {
             Self::Host => Some(&field.name),
-            Self::Document => field.output_key(),
+            Self::Document | Self::Placed(..) => field.output_key(),
+        }
+    }
+
+    /// Returns the place of the value, or `at` when it has none of its own.
+    pub(super) fn at(self, at: SourceSpan) -> SourceSpan {
+        match self {
+            Self::Placed(file, node) => SourceSpan {
+                file,
+                span: node.span,
+            },
+            _ => at,
+        }
+    }
+
+    /// Returns the item at `index` of a list.
+    pub(super) fn item(self, index: usize) -> Self {
+        self.part(|node| match &node.data {
+            Data::List(items) => items.get(index),
+            _ => None,
+        })
+    }
+
+    /// Returns the entry at `index` of a table.
+    pub(super) fn entry(self, index: usize) -> Self {
+        self.part(|node| match &node.data {
+            Data::Table(entries) => entries.get(index).map(|entry| &entry.node),
+            _ => None,
+        })
+    }
+
+    /// Returns whether this is a date or a time in a data document.
+    pub(super) fn is_time(self) -> bool {
+        matches!(self, Self::Placed(_, node) if matches!(node.data, Data::Time(_)))
+    }
+
+    fn part(self, part: impl FnOnce(&'n Node) -> Option<&'n Node>) -> Self {
+        match self {
+            // A value that stands for a struct has the place of its field.
+            Self::Placed(file, node) => Self::Placed(file, part(node).unwrap_or(node)),
+            other => other,
+        }
+    }
+
+    /// Returns the place of the key at `index`, or `at` when it has none.
+    pub(super) fn key_at(self, index: usize, at: SourceSpan) -> SourceSpan {
+        match self {
+            Self::Placed(file, node) => match &node.data {
+                Data::Table(entries) => SourceSpan {
+                    file,
+                    span: entries.get(index).map_or(node.span, |entry| entry.at),
+                },
+                _ => at,
+            },
+            _ => at,
         }
     }
 }
@@ -225,7 +285,7 @@ impl Eval<'_> {
         value: &Value,
         at: SourceSpan,
         depth: u32,
-        input: Input,
+        input: Input<'_>,
     ) -> Result<Val, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
@@ -285,22 +345,29 @@ impl Eval<'_> {
                     self.reference(t, label.clone(), at)
                 }
                 (Type::List(t), Value::List(items)) => {
-                    let out = self.input_items(items, at, |eval, item| {
-                        eval.convert(t, item, at, depth + 1, input)
+                    let out = self.input_items(items, at, |eval, i, item| {
+                        eval.convert_part(t, item, at, depth + 1, input.item(i), Step::Index(i))
                     })?;
                     self.new_list(out, at).map_err(Stopped)?
                 }
                 (Type::Set(t), Value::Set(items) | Value::List(items)) => {
-                    self.input_set(items, at, |eval, item| {
-                        eval.convert(t, item, at, depth + 1, input)
+                    self.input_set(items, at, |eval, i, item| {
+                        eval.convert_part(t, item, at, depth + 1, input.item(i), Step::Index(i))
                     })?
                 }
                 (Type::Map(k, v), Value::Map(entries)) => {
-                    let mut out = self.input_items(entries, at, |eval, (key, item)| {
-                        Ok((
-                            eval.input_key(k, key)?,
-                            eval.convert(v, item, at, depth + 1, input)?,
-                        ))
+                    let mut out = self.input_items(entries, at, |eval, i, (key, item)| {
+                        let name = eval.input_key(k, key)?;
+                        if !matches!(input, Input::Host) {
+                            let refined = eval.refine_part(k, &name, input.key_at(i, at), input);
+                            if refined.is_err() {
+                                eval.tables.reading.push(key.clone());
+                            }
+                            refined?;
+                        }
+                        let (step, inside) = (Step::Name(key), input.entry(i));
+                        let value = eval.convert_part(v, item, at, depth + 1, inside, step)?;
+                        Ok((name, value))
                     })?;
                     self.sort_by(&mut out, at, |a, b| a.0.order(&b.0))
                         .map_err(Stopped)?;
@@ -311,7 +378,8 @@ impl Eval<'_> {
                 }
                 (Type::Struct(s), Value::Struct { fields, .. } | Value::Map(fields)) => {
                     let def = types.structure(s);
-                    let (values, set) = self.with_input_field_slots(
+                    let broken = self.tables.errors.len();
+                    let completed = self.with_input_field_slots(
                         ty,
                         def.fields.len(),
                         fields.len(),
@@ -324,13 +392,17 @@ impl Eval<'_> {
                                 at,
                                 |field| input.key(field),
                                 |eval, field, given| match given {
-                                    Some(item) => Ok(Field::Ready(eval.convert_field(
-                                        field.ty,
-                                        item,
-                                        at,
-                                        depth + 1,
-                                        input,
-                                    )?)),
+                                    Some((i, item)) => {
+                                        let key = input.key(field).unwrap_or_default();
+                                        Ok(Field::Ready(eval.convert_field(
+                                            field.ty,
+                                            item,
+                                            at,
+                                            depth + 1,
+                                            input.entry(i),
+                                            Step::Name(key),
+                                        )?))
+                                    }
                                     None if field.default.is_some()
                                         || types.unwrap_option(field.ty).is_some() =>
                                     {
@@ -342,10 +414,22 @@ impl Eval<'_> {
                                     ))),
                                 },
                             )?;
-                            eval.complete_fields(s, out, at).map_err(Stopped)
+                            // The defaults and the checks of a struct are for
+                            // fields that satisfy their types.
+                            if eval.tables.errors.len() > broken {
+                                return Ok(None);
+                            }
+                            let every = matches!(input, Input::Placed(..));
+                            let completed = eval.complete_fields(s, out, at, every);
+                            completed.map(Some).map_err(Stopped)
                         },
                     )?;
-                    self.new_struct_set(s, values, set, at).map_err(Stopped)?
+                    match completed {
+                        Some((values, set)) => {
+                            self.new_struct_set(s, values, set, at).map_err(Stopped)?
+                        }
+                        None => Val::Unknown,
+                    }
                 }
                 (Type::Sum(s), Value::Str(name)) => {
                     let sum = self.c.types.sum(s);
@@ -369,6 +453,7 @@ impl Eval<'_> {
                             sum.name.show()
                         )));
                     };
+                    let input = input.entry(0);
                     let payload = match (&variant.fields, fields) {
                         (None, None) => None,
                         (Some(params), Some(given)) => {
@@ -385,13 +470,22 @@ impl Eval<'_> {
                                         at,
                                         |param| Some(&param.name),
                                         |eval, param, item| {
-                                            let item = item.ok_or_else(|| {
+                                            let (i, item) = item.ok_or_else(|| {
                                                 Mismatch(format!(
                                                     "the field `{}` of `{name}` is missing",
                                                     param.name
                                                 ))
                                             })?;
-                                            eval.convert_field(param.ty, item, at, depth + 1, input)
+                                            let step = Step::Name(&param.name);
+                                            let inside = input.entry(i);
+                                            eval.convert_field(
+                                                param.ty,
+                                                item,
+                                                at,
+                                                depth + 1,
+                                                inside,
+                                                step,
+                                            )
                                         },
                                     )
                                 },
@@ -419,11 +513,92 @@ impl Eval<'_> {
         value: &Value,
         at: SourceSpan,
         depth: u32,
-        input: Input,
+        input: Input<'_>,
+        step: Step<'_>,
     ) -> Result<Val, Failure> {
+        if !matches!(input, Input::Host) {
+            return self.convert_part(ty, value, at, depth, input, step);
+        }
         let field = self.convert(ty, value, at, depth, input)?;
         self.refine(ty, &field, at).map_err(Stopped)?;
         Ok(field)
+    }
+
+    /// Converts the part that `step` names of a supplied value. The parts of a
+    /// document are refined one by one, so that a violation is known by its
+    /// path and its place. The host refines a value after its conversion.
+    fn convert_part(
+        &mut self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+        depth: u32,
+        input: Input<'_>,
+        step: Step<'_>,
+    ) -> Result<Val, Failure> {
+        if matches!(input, Input::Host) {
+            return self.convert(ty, value, at, depth, input);
+        }
+        let part = self.document_part(ty, value, at, depth, input);
+        if part.is_err() {
+            self.tables.reading.push(step.text());
+        }
+        part
+    }
+
+    /// Converts a part of a document and checks its refinements. A part of a
+    /// [`Input::Placed`] document that violates one is reported and unknown.
+    pub(super) fn document_part(
+        &mut self,
+        ty: TypeId,
+        value: &Value,
+        at: SourceSpan,
+        depth: u32,
+        input: Input<'_>,
+    ) -> Result<Val, Failure> {
+        let at = input.at(at);
+        let before = self.tables.errors.len();
+        let part = match self.convert(ty, value, at, depth, input) {
+            Ok(part) if self.tables.errors.len() == before => part,
+            Ok(_) => return Ok(Val::Unknown),
+            Err(Stopped(stop)) => return self.violated(stop, at, input).map(|()| Val::Unknown),
+            Err(mismatch) => return Err(mismatch),
+        };
+        self.refine_part(ty, &part, at, input)?;
+        Ok(match self.tables.errors.len() == before {
+            true => part,
+            false => Val::Unknown,
+        })
+    }
+
+    /// Checks the refinements of `ty` that are about `part` itself.
+    fn refine_part(
+        &mut self,
+        ty: TypeId,
+        part: &Val,
+        at: SourceSpan,
+        input: Input<'_>,
+    ) -> Result<(), Failure> {
+        match self.refine_top(ty, part, at) {
+            Ok(()) => Ok(()),
+            Err(stop) => self.violated(stop, at, input),
+        }
+    }
+
+    /// Keeps the error of a part of a document that violates its type, which
+    /// is placed at the part. Any other error stops the evaluation.
+    fn violated(&mut self, stop: Stop, at: SourceSpan, input: Input<'_>) -> Result<(), Failure> {
+        match stop {
+            Stop::Stop(error)
+                if matches!(input, Input::Placed(..))
+                    && matches!(error.diagnostic.code, "E0803" | "E0806")
+                    && (error.file, error.diagnostic.span) == (Some(at.file), at.span) =>
+            {
+                self.tables.errors.push(*error);
+                Ok(())
+            }
+            stop => Err(Stopped(stop)),
+        }
     }
 
     /// Checks the minimum collection cost before reserving storage.
@@ -472,13 +647,13 @@ impl Eval<'_> {
         &mut self,
         items: &[T],
         at: SourceSpan,
-        mut convert: impl FnMut(&mut Self, &T) -> Result<U, Failure>,
+        mut convert: impl FnMut(&mut Self, usize, &T) -> Result<U, Failure>,
     ) -> Result<Vec<U>, Failure> {
         self.with_input_slots(items.len(), at, |eval| {
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 eval.loop_check(i, at).map_err(Stopped)?;
-                out.push(convert(eval, item)?);
+                out.push(convert(eval, i, item)?);
             }
             Ok(out)
         })
@@ -527,16 +702,12 @@ impl Eval<'_> {
         owner: &str,
         at: SourceSpan,
         name: impl Fn(&T) -> Option<&str>,
-        mut convert: impl FnMut(&mut Self, &T, Option<&Value>) -> Result<U, Failure>,
+        mut convert: impl FnMut(&mut Self, &T, Option<(usize, &Value)>) -> Result<U, Failure>,
     ) -> Result<Vec<U>, Failure> {
-        let by_name = self.index_input_fields(
-            declared.iter().filter_map(&name),
-            given,
-            owner,
-            &[],
-            at,
-            |_| false,
-        )?;
+        let names = declared.iter().filter_map(&name);
+        let by_name = self.index_input_fields(names, given, at, |_, key| {
+            Err(Mismatch(format!("`{owner}` has no field `{key}`")))
+        })?;
         let mut out = Vec::with_capacity(declared.len());
         for (i, field) in declared.iter().enumerate() {
             self.loop_check(i, at).map_err(Stopped)?;
@@ -553,13 +724,13 @@ impl Eval<'_> {
         &mut self,
         items: &[Value],
         at: SourceSpan,
-        mut convert: impl FnMut(&mut Self, &Value) -> Result<Val, Failure>,
+        mut convert: impl FnMut(&mut Self, usize, &Value) -> Result<Val, Failure>,
     ) -> Result<Val, Failure> {
         self.reserve(items.len() as u64, at).map_err(Stopped)?;
         let mut unique = BTreeMap::new();
-        for item in items {
+        for (i, item) in items.iter().enumerate() {
             let value =
-                self.with_input_slots(unique.len().max(1), at, |eval| convert(eval, item))?;
+                self.with_input_slots(unique.len().max(1), at, |eval| convert(eval, i, item))?;
             let next = unique.len() + 1;
             if let Entry::Vacant(entry) = unique.entry(Key(value)) {
                 self.input_slot_cost(next, at)?;
@@ -809,14 +980,14 @@ impl Eval<'_> {
         at: SourceSpan,
         depth: u32,
         in_set: bool,
-        input: Input,
+        input: Input<'_>,
     ) -> Result<Val, Failure> {
         if depth > self.depth {
             return Err(self.too_deep(at));
         }
         grow(|| {
             let entries = |this: &mut Self, entries: &[(String, Value)]| -> Result<Val, Failure> {
-                let mut out = this.input_items(entries, at, |eval, (key, item)| {
+                let mut out = this.input_items(entries, at, |eval, _, (key, item)| {
                     Ok((
                         Val::Str(key.as_str().into()),
                         eval.data(item, at, depth + 1, in_set, input)?,
@@ -840,19 +1011,19 @@ impl Eval<'_> {
                 Value::Str(s) | Value::Symbol { text: s, .. } | Value::Ref(s) => {
                     self.new_str(s.clone(), at).map_err(Stopped)?
                 }
-                Value::Path { root, rel } if matches!(input, Input::Document) => {
+                Value::Path { root, rel } if !matches!(input, Input::Host) => {
                     self.known_path(root, rel)?
                 }
                 Value::Path { rel, .. } => self
                     .new_str(crate::render::path_text(rel), at)
                     .map_err(Stopped)?,
                 Value::List(items) => {
-                    let out = self.input_items(items, at, |eval, item| {
+                    let out = self.input_items(items, at, |eval, _, item| {
                         eval.data(item, at, depth + 1, in_set, input)
                     })?;
                     self.new_list(out, at).map_err(Stopped)?
                 }
-                Value::Set(items) => self.input_set(items, at, |eval, item| {
+                Value::Set(items) => self.input_set(items, at, |eval, _, item| {
                     eval.data(item, at, depth + 1, true, input)
                 })?,
                 Value::Map(fields) | Value::Struct { fields, .. } => entries(self, fields)?,
@@ -906,6 +1077,12 @@ impl Eval<'_> {
                     rel: parts.join("/"),
                 })))
             })
+    }
+}
+
+impl From<Stop> for Failure {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
     }
 }
 

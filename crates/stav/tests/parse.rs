@@ -295,6 +295,72 @@ fn the_error_names_the_first_path_that_does_not_fit() {
 }
 
 #[test]
+fn the_reason_names_the_place_in_a_toml_document_and_suggests_a_name() {
+    let schema = "type Mode = read | write\n\
+                  struct Fs { read: List<Str> = [], mode: Mode = read }\n\
+                  struct Bail { filesystem: Fs = Fs {} }\n";
+    let reason = |function: &str, document: &str| {
+        let source = format!(
+            "{schema}struct Root {{ r: Result<Bail, Str> }}\nr = {function}({})\n",
+            lit(document)
+        );
+        err(evaluate(&source).get("r").unwrap())
+    };
+    for (function, document, expected) in [
+        (
+            "parseToml",
+            "[filesystem]\nraed = []",
+            "line 2, column 1: at `filesystem`, `Fs` has no field `raed`, did you mean `read`?",
+        ),
+        (
+            "parseToml",
+            "filesystem.mode = 'wirte'",
+            "line 1, column 19: at `filesystem.mode`, `wirte` is no variant without fields of \
+             `Mode`, did you mean `write`?",
+        ),
+        (
+            "parseJson",
+            r#"{"filesystem": {"raed": []}}"#,
+            "at `filesystem`, `Fs` has no field `raed`, did you mean `read`?",
+        ),
+    ] {
+        assert_eq!(reason(function, document), expected);
+    }
+}
+
+#[test]
+fn a_violation_in_a_document_names_the_path_of_the_value() {
+    let schema = "struct Port { n: Int where 1..=9, low: Int = 0\n check self.low < self.n : \"low\" }\n\
+                  struct All { ports: Map<Str, List<Port>> }\n";
+    let labels = |function: &str, document: &str| {
+        let source = format!(
+            "{schema}struct Root {{ r: Result<All, Str> }}\nr = {function}({})\n",
+            lit(document)
+        );
+        let errors = evaluation_error(&source);
+        let error = &errors.iter().next().unwrap().diagnostic;
+        (error.code, error.labels[0].message.clone())
+    };
+    for (function, wrong, low) in [
+        (
+            "parseToml",
+            "ports.a = [{ n = 1 }, { n = 10 }]",
+            "ports.a = [{ n = 1, low = 1 }]",
+        ),
+        (
+            "parseJson",
+            r#"{"ports":{"a":[{"n":1},{"n":10}]}}"#,
+            r#"{"ports":{"a":[{"n":1,"low":1}]}}"#,
+        ),
+    ] {
+        let refined = "at `ports.a.1.n`, 10 is not in 1..=9".to_owned();
+        assert_eq!(labels(function, wrong), ("E0803", refined));
+        let checked = "at `ports.a.0`, low".to_owned();
+        assert_eq!(labels(function, low), ("E0806", checked));
+    }
+}
+
+#[test]
 fn a_malformed_document_is_an_error() {
     let cases: [(&str, &str, &str); 12] = [
         ("Int", "{", "expected a string at line 1 column 2"),
@@ -516,7 +582,7 @@ fn toml_scalars_and_errors() {
         (
             "Data",
             "a = 1979-05-27",
-            Err("at `a`, a datetime (`1979-05-27`) has no Stav type"),
+            Err("line 1, column 5: a date or a time has no Stav type"),
         ),
     ];
     for (ty, document, expected) in cases {
@@ -565,7 +631,7 @@ fn toml_scalars_and_errors() {
         err(evaluate(&source)
             .get("r")
             .expect("the attribute is in the value")),
-        "expected `List<Int>`, found a map"
+        "line 1, column 1: expected `List<Int>`, found a map"
     );
 }
 
@@ -1118,7 +1184,7 @@ struct Root {
     assert!(err(root.get("byName").unwrap()).contains("`ct`"));
     assert_eq!(
         err(root.get("byHidden").unwrap()),
-        "`base` of `Headers` is hidden and cannot be supplied"
+        "line 1, column 1: `base` of `Headers` is hidden and cannot be supplied"
     );
 }
 
@@ -1144,7 +1210,7 @@ struct Root {
     );
     assert_eq!(
         err(root.get("wrong").unwrap()),
-        "at `name`, expected `Str`, found an `Int`"
+        "line 1, column 8: at `name`, expected `Str`, found an `Int`"
     );
     assert_eq!(
         err(root.get("missing").unwrap()),
@@ -1247,7 +1313,10 @@ struct Root {
     );
     let field = |name: &str| err(root.get(name).expect("the attribute is in the value"));
     assert_eq!(field("kind"), "at `1.n`, expected `Int`, found a `Str`");
-    assert_eq!(field("unknown"), "at `0`, `Item` has no field `m`");
+    assert_eq!(
+        field("unknown"),
+        "at `0`, `Item` has no field `m`, did you mean `n`?"
+    );
     assert_eq!(field("missing"), "at `0.n`, the field `n` is missing");
     assert_eq!(field("float"), "expected `Int`, found a `Float`");
 }

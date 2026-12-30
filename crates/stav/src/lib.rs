@@ -120,7 +120,7 @@ pub use diagnostic::{
     Diagnostic, Diagnostics, FileDiagnostic, InterfaceSection, Label, Marks, Severity,
 };
 pub use edition::{Edition, edition};
-pub use eval::{Contribution, Evaluated, HostValues, Limits, Priority};
+pub use eval::{Contribution, Document, DocumentFormat, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;
 pub use host_builder::HostBuilder;

@@ -1179,8 +1179,8 @@ impl Cx {
 }
 
 /// The state of a checking run.
-/// How many diagnostics of one check may suggest a name.
-const SUGGESTIONS: usize = 100;
+/// How many diagnostics of one check, or of one document, may suggest a name.
+pub(crate) const SUGGESTIONS: usize = 100;
 
 struct Checker<'p> {
     program: &'p Program,

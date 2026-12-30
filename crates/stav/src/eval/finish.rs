@@ -48,18 +48,11 @@ impl<'c> Eval<'c> {
             .find(|(selected, _)| matches!(selected, Selected::Node(NodeId::ROOT)))
         {
             self.charge_copy(root, self.node_at(NodeId::ROOT))?;
-            self.check_capabilities(root)?;
             let spans = self.walk_spans(&[NodeId::ROOT]);
             // Nothing reads the contributions any more, and the value takes
             // the memory that they free.
             self.tables.merge = Merge::default();
-            let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
-            let types = &self.c.types;
-            let named = |found: &Type| matches!(found, Type::Ref(_) | Type::Symbol(_) | Type::Data);
-            if self.root_ty.is_none_or(|ty| contains(types, ty, named)) {
-                self.check_refs(root, Some(&value))?;
-                self.collect_symbols(root, &mut Vec::new(), &mut symbols)?;
-            }
+            let value = self.public(root, &mut symbols)?;
             return Ok((value, spans, symbols));
         }
         let ends: Vec<(&[Seg], End<'_>)> = found
@@ -118,6 +111,20 @@ impl<'c> Eval<'c> {
             }
         }
         Ok((value, self.walk_spans(&roots), symbols))
+    }
+
+    /// Returns the public form of the value of the root, checks its references
+    /// and collects its symbols.
+    pub(super) fn public(&mut self, root: &Val, symbols: &mut Vec<Symbol>) -> R<Value> {
+        self.check_capabilities(root)?;
+        let value = root.to_value(&self.c.types, &self.c.spec.import_roots);
+        let types = &self.c.types;
+        let named = |found: &Type| matches!(found, Type::Ref(_) | Type::Symbol(_) | Type::Data);
+        if self.root_ty.is_none_or(|ty| contains(types, ty, named)) {
+            self.check_refs(root, Some(&value))?;
+            self.collect_symbols(root, &mut Vec::new(), symbols)?;
+        }
+        Ok(value)
     }
 
     /// Returns the struct value of type `s` with only the fields that lead
@@ -188,6 +195,15 @@ impl<'c> Eval<'c> {
             return Ok(());
         }
         self.refine_to(ty, &Known::default(), value, at, Depth::Values)
+    }
+
+    /// Checks the refinements of `ty` that are about `value` itself, and not
+    /// those of its parts.
+    pub(super) fn refine_top(&mut self, ty: TypeId, value: &Val, at: SourceSpan) -> R<()> {
+        if !self.is_refined(ty) {
+            return Ok(());
+        }
+        self.refine_to(ty, &Known::default(), value, at, Depth::Top)
     }
 
     /// Checks, as [`Eval::refine`] does, only the refinements that `ty` adds

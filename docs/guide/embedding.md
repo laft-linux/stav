@@ -349,6 +349,96 @@ A schema can use `Bool`, `Int`, `Float`, `Str`, `Bytes`, `List`, `Set`, `Map`, `
 
 When `read` refuses a document, the `DataError` holds one message and the span of the text it is about. The reader never falls back to an evaluation on its own, so the application decides when to pay for one. An application that wants to accept the document anyway, or to show the diagnostics of the compiler, serves it as an entry file and calls `check` and `eval`. One that can do without the state keeps the refused file under another name and starts from the defaults.
 
+### Read settings in TOML
+
+Some users write their settings in TOML and others in Stav. One schema can serve both. `checked.eval_document(&document, &limits)` evaluates a TOML document as the value of the root struct, with the types, defaults, refinements and `check` clauses of the schema. The entries of the program do not matter, so a host checks its schema once and reads any number of documents against it:
+
+```rust
+use std::error::Error;
+
+use serde::Deserialize;
+use stav::{
+    AttrPath, Document, DocumentFormat, Host, ImportRoot, Limits, MemoryLoader, RootSpec, Source,
+};
+
+const SCHEMA: &str = r#"
+struct Mount {
+  path: Str where nonEmpty
+  writable: Bool = false
+}
+
+struct Settings {
+  jobs: Int where 1..=64 = 4
+  mounts: List<Mount> = []
+}
+"#;
+
+#[derive(Deserialize)]
+struct Settings {
+    jobs: u32,
+    mounts: Vec<Mount>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Mount {
+    path: String,
+    writable: bool,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut host = Host::new(MemoryLoader::new());
+    host.prelude.push(Source::new("schema.stav", SCHEMA));
+    let root = RootSpec::new("Settings", Vec::new(), vec![ImportRoot::new("app")]);
+    let schema = stav::check(&host, &root)?;
+
+    let read = |text: &str| {
+        let document = Document::new(DocumentFormat::Toml, "settings.toml", text)
+            .shorthand("Mount", "path");
+        schema.eval_document(&document, &Limits::default())
+    };
+
+    let text = "mounts = ['/srv', { path = '/tmp', writable = true }]\n";
+    let settings: Settings = read(text)?.get(&AttrPath::root())?;
+    assert_eq!(settings.jobs, 4);
+    assert_eq!(settings.mounts[0].path, "/srv");
+    assert!(settings.mounts[1].writable);
+
+    let errors = read("jbos = 8\n\n[[mounts]]\npath = 1\n").unwrap_err();
+    let found: Vec<_> = errors.iter().map(|error| &error.diagnostic).collect();
+    assert_eq!(found[0].message, "`Settings` has no field `jbos`");
+    assert_eq!(found[0].help.as_deref(), Some("did you mean `jobs`?"));
+    assert_eq!(found[1].message, "expected `Str`, found an `Int`");
+    Ok(())
+}
+```
+
+Every error points at its line and column in the document, and one run reports all wrong names and types. The spans of the result point into the document too, so a check that the host makes itself, such as whether a directory exists, can name the line with `Evaluated::spans` and `Evaluated::diagnostics`.
+
+`shorthand("Mount", "path")` lets a value that is no table stand for a `Mount` with only that field. The language has no such conversion. In a program, a function of the prelude is as short, such as `fn mount(path: Str) -> Mount = Mount { path = path }`. A host reads each of several documents on its own and combines the values by its own rules.
+
+A host that evaluates the Stav files of its users, and wants each of them to be complete in one file, gives a loader that holds only that file. An import then fails with [E0701](/reference/error-codes#e0701), which the host can reword:
+
+```rust
+use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+
+let text = "import \"./more.stav\" as more\n";
+let loader = MemoryLoader::new().with_file("app/settings.stav", text);
+let entries = vec!["app/settings.stav".into()];
+let root = RootSpec::new("Settings", entries, vec![ImportRoot::new("app")]);
+# let mut host = Host::new(loader);
+# host.prelude.push(stav::Source::new("schema.stav", "struct Settings {}"));
+let errors = stav::check(&host, &root).unwrap_err();
+let items = errors.iter().cloned().map(|mut error| {
+    if error.diagnostic.code == "E0701" {
+        error.diagnostic.message = "settings cannot import other files".to_owned();
+        error.diagnostic.help = None;
+    }
+    error
+});
+let errors = errors.with_items(items.collect::<Vec<_>>());
+assert!(errors.to_string().contains("settings cannot import other files"), "{errors}");
+```
+
 ## Call a function
 
 A host that runs the same program many times, such as an editor calling a plugin for every keystroke, evaluates the top-level bindings once and calls functions afterwards. The types in these examples are the host's own:

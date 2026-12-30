@@ -1,20 +1,25 @@
 //! The `parseJson`, `parseToml` and `fromData` builtins.
 
+use std::collections::BTreeMap;
+
 use super::input::{Failure, Input};
 use super::val::Val;
-use super::{Eval, R};
+use super::{Eval, R, Stop};
 use crate::check::builtins::Builtin;
-use crate::check::types::{SumId, Type, TypeId, Types};
+use crate::check::types::{StructId, SumId, Type, TypeId, Types};
 use crate::document::toml::read as read_toml;
-use crate::document::{Data, Node, Unread};
+use crate::document::{Node, Unread};
 use crate::span::{SourceSpan, Span};
 use crate::value::{AttrPath, Value, drop_all};
 
+/// Why a document with a date or a time is refused.
+pub(super) const NO_TIME: &str = "a date or a time has no Stav type";
+
 /// The size of one value of a decoded document.
-const NODE: u64 = size_of::<Value>() as u64;
+pub(super) const NODE: u64 = size_of::<Value>() as u64;
 
 /// The size of one key of a decoded object.
-const KEY: u64 = size_of::<String>() as u64;
+pub(super) const KEY: u64 = size_of::<String>() as u64;
 
 impl Eval<'_> {
     /// Decodes the document in the argument of `b` and converts it to
@@ -35,14 +40,27 @@ impl Eval<'_> {
         };
         let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
         self.charge(len / 64 + 1, at)?;
-        let decoded = match b {
-            Builtin::ParseToml => {
-                super::grow(|| toml_document(text, self.depth, self.value_budget()))
+        let mut kept = Kept::default();
+        if b == Builtin::ParseToml {
+            let (node, bytes) = match read_toml(text, self.value_budget()) {
+                Ok(read) => read,
+                Err(Unread::Refused(refused)) => {
+                    let reason = placed(text, refused.span, &refused.message);
+                    return self.parse_err(result, reason, at);
+                }
+                Err(Unread::TooLarge) => return Err(self.size_limit(at)),
+            };
+            self.allocate(bytes, at)?;
+            let mut times = Vec::new();
+            kept.push(self.plain(&node, at, 1, &mut times)?);
+            if let Some(time) = times.first() {
+                return self.parse_err(result, placed(text, *time, NO_TIME), at);
             }
-            _ => super::grow(|| {
-                json_document(text, self.depth, self.value_budget(), &self.c.types, parsed)
-            }),
-        };
+            return self.read(kept, Some((text, &node)), result, parsed, at);
+        }
+        let decoded = super::grow(|| {
+            json_document(text, self.depth, self.value_budget(), &self.c.types, parsed)
+        });
         let (document, spent) = match decoded {
             Ok(decoded) => decoded,
             Err(DocError::Syntax(reason)) => return self.parse_err(result, reason, at),
@@ -52,11 +70,10 @@ impl Eval<'_> {
             Err(DocError::TooDeep) => return Err(self.depth_stop(at)),
             Err(DocError::TooLarge) => return Err(self.size_limit(at)),
         };
-        let mut kept = Kept::default();
         kept.push(document);
         self.allocate(spent.bytes, at)?;
         self.charge(spent.values, at)?;
-        self.read(kept, result, parsed, at)
+        self.read(kept, None, result, parsed, at)
     }
 
     /// Converts the data in the argument to `parsed`, giving `ok` with the
@@ -77,28 +94,64 @@ impl Eval<'_> {
         self.charge_copy(&value, at)?;
         let mut kept = Kept::default();
         kept.push(value.to_value(&self.c.types, &self.c.spec.import_roots));
-        self.read(kept, result, parsed, at)
+        self.read(kept, None, result, parsed, at)
     }
 
     /// Converts the one value in `kept` to `parsed`, giving `ok` with the
-    /// value or `err` with the reason.
-    fn read(&mut self, mut kept: Kept, result: SumId, parsed: TypeId, at: SourceSpan) -> R<Val> {
+    /// value or `err` with the reason. The reason names the place in `source`,
+    /// the text of the document and its root.
+    fn read(
+        &mut self,
+        mut kept: Kept,
+        source: Option<(&str, &Node)>,
+        result: SumId,
+        parsed: TypeId,
+        at: SourceSpan,
+    ) -> R<Val> {
         let document = &mut kept.0[0];
-        let fits = self
-            .conform(parsed, document, at)
-            .map_err(Failure::Stopped)
-            .and_then(|()| self.fits(parsed, document, at, Input::Document));
-        if self.met_unknown_symbol() && !matches!(fits, Err(Failure::Stopped(_))) {
+        self.conform(parsed, document, at, &Shorthands::new())?;
+        let input = source.map_or(Input::Document, |(_, root)| Input::Placed(at.file, root));
+        let misfits = self.misfits(parsed, document, at, input, false)?;
+        if self.met_unknown_symbol() {
             return Ok(Val::Unknown);
         }
-        let outcome = fits.and_then(|()| self.convert(parsed, document, at, 0, Input::Document));
-        let converted = match outcome {
+        if let Some(misfit) = misfits.first() {
+            let mut reason = misfit.text();
+            if let Some(help) = &misfit.help {
+                reason.push_str(", ");
+                reason.push_str(help);
+            }
+            if let Some((text, _)) = source {
+                reason = placed(text, misfit.span, &reason);
+            }
+            return self.parse_err(result, reason, at);
+        }
+        self.tables.reading.clear();
+        let converted = match self.document_part(parsed, document, at, 0, Input::Document) {
             Ok(converted) => converted,
             Err(Failure::Mismatch(reason)) => return self.parse_err(result, reason, at),
-            Err(Failure::Stopped(stop)) => return Err(stop),
+            Err(Failure::Stopped(stop)) => return Err(self.named_part(stop, at)),
         };
-        self.refine(parsed, &converted, at)?;
         self.new_variant(result, 0, Some(vec![converted]), at)
+    }
+
+    /// Adds to the violation of a refinement or a check in a document that `at`
+    /// reads the path of the part that violates it.
+    fn named_part(&mut self, mut stop: Stop, at: SourceSpan) -> Stop {
+        let mut path = std::mem::take(&mut self.tables.reading);
+        path.reverse();
+        if let Stop::Stop(error) = &mut stop
+            && matches!(error.diagnostic.code, "E0803" | "E0806")
+            && error.file == Some(at.file)
+            && let Some(label) = error
+                .diagnostic
+                .labels
+                .iter_mut()
+                .find(|label| label.file == Some(at.file) && label.span == at.span)
+        {
+            label.message = misfit(&path, std::mem::take(&mut label.message));
+        }
+        stop
     }
 
     /// Gives `err(reason)` for a document that does not fit.
@@ -109,7 +162,16 @@ impl Eval<'_> {
     /// Prepares a decoded document or data for `fits` and `convert`: a
     /// variant with payload is written as an object with one entry, the way
     /// JSON output writes it, and becomes a variant again.
-    fn conform(&mut self, ty: TypeId, value: &mut Value, at: SourceSpan) -> R<()> {
+    ///
+    /// A value that is no object becomes the field that `short` names for its
+    /// struct.
+    pub(super) fn conform(
+        &mut self,
+        ty: TypeId,
+        value: &mut Value,
+        at: SourceSpan,
+        short: &Shorthands,
+    ) -> R<()> {
         super::grow(|| {
             let types = &self.c.types;
             let expected = types.get(types.peel(ty)).clone();
@@ -118,7 +180,7 @@ impl Eval<'_> {
             }
             match (expected, &mut *value) {
                 (Type::Option(_), Value::None) => Ok(()),
-                (Type::Option(inner), _) => self.conform(inner, value, at),
+                (Type::Option(inner), _) => self.conform(inner, value, at, short),
                 #[allow(
                     clippy::cast_precision_loss,
                     reason = "document integers round to the nearest Float"
@@ -143,7 +205,7 @@ impl Eval<'_> {
                     };
                     for (key, item) in entries.iter_mut() {
                         if let Some(field) = fields.iter().find(|f| f.name == *key) {
-                            self.conform(field.ty, item, at)?;
+                            self.conform(field.ty, item, at, short)?;
                         }
                     }
                     let fields = match std::mem::replace(payload, Value::None) {
@@ -164,12 +226,20 @@ impl Eval<'_> {
                 }
                 (Type::Struct(s), _) => {
                     let def = types.structure(s);
+                    if let Some(&field) = short.get(&def.decl.unwrap_or(s))
+                        && entries(value).is_none()
+                    {
+                        let key = def.fields[field].output_key().unwrap_or_default();
+                        self.hold(NODE + KEY + key.len() as u64, at)?;
+                        let field = std::mem::replace(value, Value::None);
+                        *value = Value::Map(vec![(key.to_owned(), field)]);
+                    }
                     if let Some(entries) = entries(value) {
                         for (name, item) in entries.iter_mut() {
                             if let Some(field) =
                                 def.fields.iter().find(|f| f.output_key() == Some(name))
                             {
-                                self.conform(field.ty, item, at)?;
+                                self.conform(field.ty, item, at, short)?;
                             }
                         }
                     }
@@ -177,13 +247,13 @@ impl Eval<'_> {
                 }
                 (Type::List(inner) | Type::Set(inner), Value::List(items) | Value::Set(items)) => {
                     for item in items {
-                        self.conform(inner, item, at)?;
+                        self.conform(inner, item, at, short)?;
                     }
                     Ok(())
                 }
                 (Type::Map(_, inner), Value::Map(entries)) => {
                     for (_, item) in entries.iter_mut() {
-                        self.conform(inner, item, at)?;
+                        self.conform(inner, item, at, short)?;
                     }
                     Ok(())
                 }
@@ -725,67 +795,6 @@ fn last_values(entries: KeptEntries) -> Vec<(String, Value)> {
     out
 }
 
-/// Reads a TOML document into values, or gives the reason why it has none.
-fn toml_document(text: &str, depth: u32, budget: u64) -> Result<(Value, Spent), DocError> {
-    let (root, bytes) = read_toml(text, budget).map_err(|unread| match unread {
-        Unread::Refused(refused) => DocError::Syntax(placed(text, refused.span, &refused.message)),
-        Unread::TooLarge => DocError::TooLarge,
-    })?;
-    let mut spent = Spent { bytes, values: 0 };
-    let value = plain(root, &mut Vec::new(), &mut spent, depth)?;
-    match spent.bytes > budget {
-        true => Err(DocError::TooLarge),
-        false => Ok((value, spent)),
-    }
-}
-
-/// Converts a value of a document, counting what it builds, or names its
-/// first date or time.
-fn plain(
-    node: Node,
-    path: &mut Vec<String>,
-    spent: &mut Spent,
-    depth: u32,
-) -> Result<Value, DocError> {
-    if depth == 0 {
-        return Err(DocError::TooDeep);
-    }
-    spent.values += 1;
-    spent.bytes = spent.bytes.saturating_add(NODE);
-    Ok(match node.data {
-        Data::Bool(value) => Value::Bool(value),
-        Data::Int(value) => Value::Int(value),
-        Data::Float(value) => Value::Float(value),
-        Data::Str(text) => Value::Str(text),
-        Data::Time(text) => {
-            return Err(DocError::NoType(no_type(
-                path,
-                format!("a datetime (`{text}`) has no Stav type"),
-            )));
-        }
-        Data::List(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for (i, item) in items.into_iter().enumerate() {
-                path.push(i.to_string());
-                out.push(plain(item, path, spent, depth - 1)?);
-                path.pop();
-            }
-            Value::List(out)
-        }
-        Data::Table(entries) => {
-            let mut out = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let key = entry.key.to_string();
-                spent.bytes = spent.bytes.saturating_add(KEY + key.len() as u64);
-                path.push(key.clone());
-                out.push((key, plain(entry.node, path, spent, depth - 1)?));
-                path.pop();
-            }
-            Value::Map(out)
-        }
-    })
-}
-
 /// Returns `message` after the line and the column of `span` in `text`. The
 /// column counts the characters of the line.
 fn placed(text: &str, span: Span, message: &str) -> String {
@@ -795,6 +804,9 @@ fn placed(text: &str, span: Span, message: &str) -> String {
     let column = before[start..].chars().count() + 1;
     format!("line {line}, column {column}: {message}")
 }
+
+/// The fields that a value which is no table stands for, by their struct.
+pub(super) type Shorthands = BTreeMap<StructId, usize>;
 
 type Entries = Vec<(String, Value)>;
 

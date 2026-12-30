@@ -16,6 +16,7 @@
 mod body;
 mod builtins;
 mod call;
+mod document;
 mod env;
 mod expr;
 mod finish;
@@ -37,6 +38,7 @@ mod validate;
 mod whole;
 
 pub use self::body::Prio as Priority;
+pub use self::document::{Document, DocumentFormat};
 pub use self::input::HostValues;
 
 use std::collections::btree_map::Entry;
@@ -57,7 +59,7 @@ use crate::call::{CallOptions, CancelToken, Program};
 use crate::check::model::{Fact, UnitId};
 use crate::check::types::{GlobalId, StructId, SumId, TypeId, Types};
 use crate::check::{Checked, FileId};
-use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic};
+use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
 use crate::record::{Record, Recorder};
 use crate::regular_expression::{Invalid, Pattern, Scratch};
 use crate::render::Format;
@@ -1019,20 +1021,7 @@ impl Checked {
             return Err(errors.clone());
         }
         let files = self.named_sources();
-        let (Some(root), Some(root_ty)) = (self.root, self.root_ty) else {
-            return Err(Diagnostics {
-                files,
-                items: vec![FileDiagnostic {
-                    file: None,
-                    diagnostic: Diagnostic::error(
-                        "E0710",
-                        Span { start: 0, end: 0 },
-                        "a library root has no value",
-                    )
-                    .with_help("call a function of the program through `Program::function`"),
-                }],
-            });
-        };
+        let (root, root_ty) = self.rooted()?;
         let mut fields = Vec::with_capacity(paths.len());
         let mut errors = Vec::new();
         for path in paths {
@@ -1072,14 +1061,35 @@ impl Checked {
         if failed && eval.wholes.used && !eval.is_cancelled() {
             (eval, result) = run(opts, true);
         }
+        self.evaluated(eval, result, files)
+    }
+
+    /// Returns the root struct, which a library root does not have.
+    fn rooted(&self) -> Result<(StructId, TypeId), Diagnostics> {
+        self.root.zip(self.root_ty).ok_or_else(|| {
+            self.diagnostics([FileDiagnostic {
+                file: None,
+                diagnostic: Diagnostic::error(
+                    "E0710",
+                    Span { start: 0, end: 0 },
+                    "a library root has no value",
+                )
+                .with_help("call a function of the program through `Program::function`"),
+            }])
+        })
+    }
+
+    /// Returns what `eval` made of the root, with the texts of `files`.
+    fn evaluated(
+        &self,
+        mut eval: Eval<'_>,
+        result: R<(Value, SpanTree, Vec<finish::Symbol>)>,
+        files: Vec<NamedSource>,
+    ) -> Result<Evaluated, Diagnostics> {
         let record = eval.take_record();
         match result {
             Ok((value, spans, symbols)) if eval.tables.errors.is_empty() => {
-                let def = self.types.structure(root);
-                let at = SourceSpan {
-                    file: def.file,
-                    span: def.span,
-                };
+                let at = eval.root_span();
                 if let Err(Stop::Stop(stop)) = eval.check_cancelled(at) {
                     let mut items = eval.tables.errors;
                     items.push(*stop);
@@ -1113,13 +1123,13 @@ impl Checked {
                 })
             }
             Err(Stop::Return(_)) => {
-                let def = self.types.structure(root);
+                let at = eval.root_span();
                 let mut items = eval.tables.errors;
                 items.push(FileDiagnostic {
-                    file: Some(def.file),
+                    file: Some(at.file),
                     diagnostic: Diagnostic::error(
                         "E0600",
-                        def.span,
+                        at.span,
                         "internal error: a `try` returned past its function",
                     ),
                 });
@@ -1268,6 +1278,9 @@ pub(crate) struct Tables {
     /// input, found before evaluation starts, and merge conflicts. `run`
     /// stops after the phase that reported them.
     pub(crate) errors: Vec<FileDiagnostic>,
+    /// The path to the part of a document that failed to convert, the
+    /// innermost step first.
+    pub(crate) reading: Vec<String>,
     /// The attributes being finalized, innermost last.
     pub(crate) finalizing: Vec<NodeId>,
     pub(crate) selection: Selection,
@@ -1303,6 +1316,7 @@ impl Tables {
             part_ids,
             key_steps,
             errors,
+            reading,
             finalizing,
             selection,
             looped,
@@ -1319,6 +1333,7 @@ impl Tables {
             && part_ids.is_empty()
             && key_steps.is_none()
             && errors.is_empty()
+            && reading.is_empty()
             && finalizing.is_empty()
             && selection.is_empty()
             && looped.is_empty()

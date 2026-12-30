@@ -22,6 +22,16 @@ pub struct Node {
     pub data: Data,
 }
 
+impl Node {
+    /// Returns the entry of a table named `key`.
+    pub(crate) fn entry(&self, key: &str) -> Option<&Entry> {
+        match &self.data {
+            Data::Table(entries) => entries.iter().find(|entry| *entry.key == *key),
+            _ => None,
+        }
+    }
+}
+
 /// What a value of a document holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Data {

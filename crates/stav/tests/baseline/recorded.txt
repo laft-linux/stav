@@ -385,10 +385,10 @@ baseline/numbers.stav
   typed call required [2] | ok 9 steps 256 bytes | result=8418ade636 steps=fc3b3c2da6 bytes=3da833fca8 both=37ead96e21 string=4f11c6e44a length=4fc9341160 depth=9dae6a6c5a
   call required [0] | E0608 10 steps 17 bytes | result=da887f3b07 steps=afaca26fc8 bytes=4a12bfc5dc both=98428f0a39 string=01724a2e21 length=3e5e82e4b1 depth=b8fec00d84 cancel=913962160a
   typed call required [0] | E0608 10 steps 17 bytes | result=da887f3b07 steps=afaca26fc8 bytes=4a12bfc5dc both=98428f0a39 string=7ab1209121 length=3e5e82e4b1 depth=9c35e2a976
-  call documents ["{\"a\": 1, \"b\": [1, 2.5, null]}", "[t]\na = 1"] | ok 131 steps 9350 bytes | result=e0c0ddb734 steps=024ee61c72 bytes=d37c873978 both=0c0445a8fb string=6b1be6eb1d length=d5bd3bf6e0 depth=243d91f35d cancel=eab25a8847
-  call documents ["{", "="] | ok 39 steps 2269 bytes | result=0334a50b0c steps=9ea3bec876 bytes=ff795e6995 both=0599362abf string=b20d254659 length=bfbbbb2ca3 depth=d47867449c cancel=b2bd022255
+  call documents ["{\"a\": 1, \"b\": [1, 2.5, null]}", "[t]\na = 1"] | ok 79 steps 6115 bytes | result=10f320777c steps=48859d7eec bytes=5c5ec2e1db both=1155c92efa string=08e03b041a length=1f09b51124 depth=3527c1ca8b cancel=eab25a8847
+  call documents ["{", "="] | ok 27 steps 1454 bytes | result=2e6f1d0dc6 steps=4aefabc3e4 bytes=77a2eaf14b both=75b78e4a8a string=0cc17642c8 length=ff422d44ea depth=0bce5f25c3 cancel=b2bd022255
   call typed_document ["{\"a\": 1, \"b\": [\"x\", \"x\"]}"] | ok 39 steps 2645 bytes | result=673a267682 steps=a859641601 bytes=6a7d73430a both=1d2dbd76c4 string=b8c5f445d2 length=be0e8a24aa depth=4d55880508 cancel=1a4e9045df
-  call typed_document ["{\"a\": 90}"] | E0803 11 steps 434 bytes | result=3f6de7e93f steps=783fa708b1 bytes=0b86575f45 both=59c97dd54b string=946e53672f length=e49a365a52 depth=036fbd364d cancel=36ade419ab
+  call typed_document ["{\"a\": 90}"] | E0803 11 steps 434 bytes | result=cecdfa5b44 steps=783fa708b1 bytes=0b86575f45 both=59c97dd54b string=946e53672f length=e49a365a52 depth=036fbd364d cancel=36ade419ab
   call typed_document ["{\"a\": \"x\"}"] | ok 14 steps 1078 bytes | result=a929d1aa78 steps=2209586244 bytes=ff6f4b4622 both=82f0df80a5 string=4220713aa6 length=d1c23369f4 depth=082bafcaf8 cancel=2bfb35c6a5
 baseline/operators.stav
   validate | ok 0 steps 0 bytes | result=515cd5d725 steps=1ab163cf0b bytes=6c5e07b1ae both=af1349b9f5 string=254d39b7d1 length=3007e8ebb3 depth=95d3acf8d0
@@ -539,7 +539,7 @@ baseline/sums.stav
   call reports [5] | E0803 13 steps 417 bytes | result=43e32153d8 steps=dccb5ca754 bytes=f304d75e77 both=8b378aa419 string=33f7bc837d length=b599f9ecfb depth=84f5c4f70d cancel=9a1300e8ef
   call decoded [] | ok 14 steps 1829 bytes | result=aa805c97e4 steps=a39d11d66c bytes=31facb8ee0 both=2434cb25fa string=c7c6972eec length=9b666fb12d depth=e4d43e619c cancel=4cf5db04fe
   call parsed ["{\"n\": 3, \"kind\": \"idle\"}"] | ok 45 steps 3071 bytes | result=d1b4715bfc steps=4e654250c8 bytes=2f16c07743 both=803ce8706c string=944548830a length=b77f6ebf82 depth=6b4ec3c18b cancel=4fa4178813
-  call parsed ["{\"n\": 300}"] | E0803 10 steps 435 bytes | result=b2fc8cf729 steps=0949577205 bytes=59aa0278fe both=9855936515 string=2bde045c49 length=825297b0e8 depth=42811abd01 cancel=0342ff1086
+  call parsed ["{\"n\": 300}"] | E0803 10 steps 435 bytes | result=1ac6f158a2 steps=0949577205 bytes=59aa0278fe both=9855936515 string=2bde045c49 length=825297b0e8 depth=42811abd01 cancel=0342ff1086
   call parsed ["{"] | ok 15 steps 897 bytes | result=df2ec210f9 steps=38d7e883d4 bytes=adcffc6bef both=cb7c3f38fe string=bb598f6228 length=a92b5de8ee depth=6f32252ff6 cancel=d093c624ce
 baseline/unchecked.stav
   eval | E0619 2 steps 0 bytes | result=47455a9068 steps=e7b36e78e1 bytes=c77ca6679a both=af1349b9f5 string=02e53e917c length=41232d45fe depth=1e26b8b511
