@@ -216,12 +216,13 @@ impl Session {
         if from > 0 {
             typed = typed.after_command(from);
         }
-        let program = if from == 0 && is_declaration(text) {
-            Program::declaring(&self.texts, &typed, None)
+        let (program, binding) = if from == 0 && is_declaration(text) {
+            (Program::declaring(&self.texts, &typed), None)
         } else {
-            Program::typing(&self.texts, &typed)
+            let (program, binding) = Program::typing(&self.texts, &typed);
+            (program, Some(binding))
         };
-        let (offset, binding) = program.place(cursor)?;
+        let offset = program.place(cursor)?;
         let (host, mut root) = self.host_and_root(&program);
         root.packages = packages(&self.dir, &Asked::default()).ok().flatten();
         let checked = analyze(&host, &root);
@@ -237,7 +238,7 @@ impl Session {
         let found = checked.complete(file, offset).into_iter();
         let names = found
             .map(|completion| completion.label)
-            .filter(|name| name.starts_with(word) && Some(name.as_str()) != binding)
+            .filter(|name| name.starts_with(word) && Some(name) != binding.as_ref())
             .collect();
         Some((cursor - word.len(), names))
     }

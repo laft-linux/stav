@@ -2,10 +2,9 @@
 //!
 //! The session is a library that the command owns. Its text is the texts
 //! that checked, in the order they were typed or loaded, and it is read from
-//! disk for no other name. An expression is checked as a binding after them,
-//! so its type is inferred as it is in a file, and a function that returns
-//! the binding as `Data` gives its value. [`Program`] composes the text and
-//! moves every diagnostic back to the text that the user knows.
+//! disk for no other name. An expression is checked and evaluated with the
+//! names of that program. [`Program`] composes the text and moves every
+//! diagnostic back to the text that the user knows.
 
 #[cfg(unix)]
 mod edit;
@@ -17,8 +16,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use stav::{
-    CallOptions, Checked, Diagnostics, Host, ImportRoot, Limits, LoadError, Loader, RelPath,
-    RootSpec, Signature, Value,
+    CallOptions, CheckOptions, Checked, CheckedExpression, Diagnostics, Expression, Host,
+    ImportRoot, Limits, LoadError, Loader, RelPath, RootSpec, Value,
 };
 
 use self::input::{Input, Reader};
@@ -141,12 +140,24 @@ enum Failure {
 
 impl Failure {
     /// Reports why `program` has no result.
-    fn report(&self, program: &Program<'_>, emitter: &Emitter) -> io::Result<()> {
+    /// `typed` is the expression that was evaluated, if one was.
+    fn report(
+        &self,
+        program: &Program<'_>,
+        typed: Option<&Text>,
+        emitter: &Emitter,
+    ) -> io::Result<()> {
         match self {
             Self::Reported => Ok(()),
-            Self::Wrong(errors) => emitter.diagnostics(&program.shown(errors)),
+            Self::Wrong(errors) => emitter.diagnostics(&program.shown(errors, typed)),
         }
     }
+}
+
+/// Returns whether the only error is that a value has no data form, which is
+/// found before anything is evaluated.
+fn is_no_data(errors: &Diagnostics) -> bool {
+    errors.iter().all(|found| found.diagnostic.code == "E0412")
 }
 
 /// What an input asked the session to do.
@@ -276,25 +287,17 @@ impl Session {
             return self.refuse(&errors, emitter);
         }
         let name = text.first_binding().filter(|_| echo);
-        let mut program = Program::declaring(&self.texts, &text, name.as_deref());
-        let mut checked = self.check(&program, emitter)?;
-        // A binding that holds a function or a part has no data form, and
-        // the session keeps it without printing it.
-        if let Err(Failure::Wrong(errors)) = &checked
-            && program.lacks_data_form(errors)
-        {
-            program = Program::declaring(&self.texts, &text, None);
-            checked = self.check(&program, emitter)?;
-        }
-        let warnings = match &checked {
-            Ok(checked) => program.shown(checked.warnings()),
-            Err(_) => Diagnostics::default(),
-        };
-        let value = match checked.and_then(|checked| self.evaluate(*checked, &program)) {
-            Ok(value) => value,
+        let program = Program::declaring(&self.texts, &text);
+        let checked = self.check(&program, emitter)?;
+        let value = checked.and_then(|checked| {
+            let warnings = program.shown(checked.warnings(), None);
+            Ok((self.first_value(*checked, name)?, warnings))
+        });
+        let (value, warnings) = match value {
+            Ok(found) => found,
             Err(failure) => {
                 self.failed = true;
-                return failure.report(&program, emitter);
+                return failure.report(&program, None, emitter);
             }
         };
         emitter.diagnostics(&warnings)?;
@@ -305,41 +308,64 @@ impl Session {
         }
     }
 
+    /// Evaluates every binding of a program, and returns the value of the
+    /// binding `name`. One that holds a function or a part has no data form,
+    /// and the session keeps it without printing it.
+    fn first_value(
+        &self,
+        checked: Checked,
+        name: Option<String>,
+    ) -> Result<Option<Value>, Failure> {
+        if let Some(name) = name {
+            match self.evaluate(self.expression(&checked, &name)?) {
+                Err(Failure::Wrong(errors)) if is_no_data(&errors) => {}
+                value => return value.map(Some),
+            }
+        }
+        checked.prepare(&self.limits).map_err(Failure::Wrong)?;
+        Ok(None)
+    }
+
     /// Checks and evaluates `text` as an expression, and prints its value.
     fn value(&mut self, text: &Text, emitter: &Emitter) -> io::Result<()> {
-        if let Err(errors) = text.parse_expression() {
-            return self.refuse(&errors, emitter);
-        }
-        let program = Program::evaluating(&self.texts, text);
+        let program = Program::of(&self.texts);
         let checked = self.check(&program, emitter)?;
-        match checked.and_then(|checked| self.evaluate(*checked, &program)) {
-            Ok(Some(value)) => self.print(&value, false),
-            Ok(None) => Ok(()),
+        let value = checked.and_then(|checked| self.expression(&checked, text.code()));
+        match value.and_then(|expression| self.evaluate(expression)) {
+            Ok(value) => self.print(&value, false),
             Err(failure) => {
                 self.failed = true;
-                failure.report(&program, emitter)
+                failure.report(&program, Some(text), emitter)
             }
         }
     }
 
     /// Checks `text` as an expression, and prints its type.
     fn type_of(&mut self, text: &Text, emitter: &Emitter) -> io::Result<()> {
-        if let Err(errors) = text.parse_expression() {
-            return self.refuse(&errors, emitter);
-        }
-        let program = Program::typing(&self.texts, text);
-        match self.check(&program, emitter)? {
-            Ok(checked) => {
-                let ty = program
-                    .type_of(&checked)
-                    .expect("a checked binding has a type");
-                writeln!(io::stdout().lock(), "{ty}")
-            }
+        let program = Program::of(&self.texts);
+        let checked = self.check(&program, emitter)?;
+        match checked.and_then(|checked| self.expression(&checked, text.code())) {
+            Ok(expression) => writeln!(io::stdout().lock(), "{}", expression.ty()),
             Err(failure) => {
                 self.failed = true;
-                failure.report(&program, emitter)
+                failure.report(&program, Some(text), emitter)
             }
         }
+    }
+
+    /// Checks `text` as an expression with the names of the session.
+    fn expression(&self, checked: &Checked, text: &str) -> Result<CheckedExpression, Failure> {
+        checked
+            .with_expression(&Expression::new(text), &CheckOptions::default())
+            .map_err(Failure::Wrong)
+    }
+
+    /// Evaluates every binding of the session, and then the expression.
+    fn evaluate(&self, expression: CheckedExpression) -> Result<Value, Failure> {
+        let ready = expression.prepare(&self.limits).map_err(Failure::Wrong)?;
+        ready
+            .call(&CallOptions::from(&self.limits), Vec::new())
+            .map_err(Failure::Wrong)
     }
 
     /// Reports the syntax errors of a text.
@@ -382,24 +408,6 @@ impl Session {
         root.entry_display_paths.insert(entry, SESSION.into());
         root.profile = self.profile.into();
         (host, root)
-    }
-
-    /// Evaluates every binding of `program`, and returns the value that it
-    /// asks for, if it asks for one.
-    fn evaluate(&self, checked: Checked, program: &Program<'_>) -> Result<Option<Value>, Failure> {
-        let ready = checked.prepare(&self.limits).map_err(Failure::Wrong)?;
-        let Some(result) = program.result() else {
-            return Ok(None);
-        };
-        let function = ready
-            .function_dyn(result, &Signature::new())
-            .expect("a checked program declares the function that it asks for");
-        let mut options = CallOptions::default();
-        options.limits = self.limits;
-        function
-            .call(&options, Vec::new())
-            .map(Some)
-            .map_err(Failure::Wrong)
     }
 
     /// Writes a value to standard output in the chosen format.

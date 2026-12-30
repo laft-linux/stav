@@ -617,7 +617,7 @@ stav> :type fn(n: Int) -> Int = n + 1
 Fn(Int) -> Int
 ```
 
-An expression is checked as a top-level binding of the session, so its type is inferred as it is in a file. Its value is printed as a `Data` value, which is why a printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later construct uses it. Each construct evaluates the bindings of the session again, so they count towards its limits. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
+An expression is checked as the body of a function at the end of the session, so its type is inferred as it is in a file. `:type` writes the type without its refinements. A printed struct is an object of its fields, a variant with a payload is an object with one entry, and a variant without one is its name, as `toJson` writes them. A value with no data form, such as a function or a part, is reported when it is printed; a `let` that binds one is kept without printing it, and a later construct uses it. Each construct evaluates the bindings of the session again, so they count towards its limits. A `let` whose value the chosen format cannot express, such as an `Int` printed as TOML, is kept and printed by nothing.
 
 The session is a library, so an attribute statement such as `x = 1` does not fit it; change a value with `e with { ... }`, or bind the new value to another name.
 

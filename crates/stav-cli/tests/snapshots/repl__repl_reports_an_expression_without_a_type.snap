@@ -27,10 +27,10 @@ error[E0210]: expected `)`, found `2`
 1 │ :type (1 2
   │          ^
 
-error[E0210]: expected a declaration or a statement, found `2`
-  ┌─ <repl>:1:10
+error[E0210]: expected the end of the expression, found `,`
+  ┌─ <repl>:1:8
   │
 1 │ :type 1, 2
-  │          ^
+  │        ^
 
 error: `:types` is not a command, and `:help` lists the commands
