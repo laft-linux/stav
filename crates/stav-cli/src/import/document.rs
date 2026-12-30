@@ -5,7 +5,7 @@ use std::rc::Rc;
 use stav::{Diagnostic, Span};
 
 /// The number of levels of objects and lists that a document may have.
-pub(crate) const MAX_DEPTH: usize = 200;
+pub(crate) const MAX_DEPTH: usize = stav::internal::MAX_DEPTH;
 
 /// The entries of an object in the order of the document, each key once.
 pub(crate) type Object = Vec<(Rc<str>, Value)>;

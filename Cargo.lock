@@ -960,6 +960,8 @@ dependencies = [
  "serde_json",
  "stacker",
  "toml",
+ "toml_datetime",
+ "toml_parser",
 ]
 
 [[package]]
@@ -994,7 +996,6 @@ dependencies = [
  "stav-lsp",
  "tar",
  "toml",
- "toml_parser",
  "unicode-width",
  "ureq",
 ]

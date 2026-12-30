@@ -1,35 +1,112 @@
 use super::*;
 
+/// Reads the root of a document without a limit on its memory.
+fn root(text: &str) -> Result<Node, Box<Diagnostic>> {
+    match read(text, u64::MAX) {
+        Ok((root, _)) => Ok(root),
+        Err(Unread::Refused(refusal)) => Err(refusal),
+        Err(Unread::TooLarge) => panic!("{text} takes too much memory"),
+    }
+}
+
 /// Returns the text that the refusal of `text` points at, and its message.
 fn refused(text: &str) -> (&str, String) {
-    let refusal = read(text).expect_err(text);
+    let refusal = root(text).expect_err(text);
     (&text[refusal.span.range()], refusal.message)
 }
 
 /// Returns the document of `text` as JSON, with its keys in order.
 fn json(text: &str) -> String {
-    let document = read(text).unwrap_or_else(|refusal| panic!("{text}\n{refusal:?}"));
-    json_of(&Value::Object(document))
+    json_of(&root(text).unwrap_or_else(|refusal| panic!("{text}\n{refusal:?}")))
 }
 
-fn json_of(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Int(value) => value.to_string(),
-        Value::Float(value) => format!("{value:?}"),
-        Value::Str(text) => format!("{text:?}"),
-        Value::List(items) => {
+fn json_of(node: &Node) -> String {
+    match &node.data {
+        Data::Bool(value) => value.to_string(),
+        Data::Int(value) => value.to_string(),
+        Data::Float(value) => format!("{value:?}"),
+        Data::Str(text) | Data::Time(text) => format!("{text:?}"),
+        Data::List(items) => {
             let items: Vec<_> = items.iter().map(json_of).collect();
             format!("[{}]", items.join(","))
         }
-        Value::Object(entries) => {
+        Data::Table(entries) => {
             let entries = entries.iter();
             let entries: Vec<_> = entries
-                .map(|(key, value)| format!("{key}:{}", json_of(value)))
+                .map(|entry| format!("{}:{}", entry.key, json_of(&entry.node)))
                 .collect();
             format!("{{{}}}", entries.join(","))
         }
+    }
+}
+
+/// Returns the path of every key with the text at the place of its value.
+fn places(text: &str) -> Vec<(String, &str)> {
+    fn inside<'t>(text: &'t str, node: &Node, path: &str, out: &mut Vec<(String, &'t str)>) {
+        out.push((path.to_owned(), &text[node.span.range()]));
+        match &node.data {
+            Data::List(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    inside(text, item, &format!("{path}.{i}"), out);
+                }
+            }
+            Data::Table(entries) => {
+                for entry in entries {
+                    inside(text, &entry.node, &format!("{path}.{}", entry.key), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    inside(text, &root(text).unwrap(), "", &mut out);
+    out
+}
+
+#[test]
+fn every_value_knows_where_it_is_written() {
+    let text =
+        "a = 'x'\nb.c = [1, { d = 2 }]\n[p.q]\n[p]\n[[l.m]]\n[[l.m]]\nk = 1979-05-27\n[r.s]\n[r.t]";
+    let found = places(text);
+    let found: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(path, at)| (path.as_str(), *at))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("", ""),
+            (".a", "'x'"),
+            (".b", "b"),
+            (".b.c", "[1, { d = 2 }]"),
+            (".b.c.0", "1"),
+            (".b.c.1", "{ d = 2 }"),
+            (".b.c.1.d", "2"),
+            (".p", "[p]"),
+            (".p.q", "[p.q]"),
+            (".l", "[[l.m]]"),
+            (".l.m", "[[l.m]]"),
+            (".l.m.0", "[[l.m]]"),
+            (".l.m.1", "[[l.m]]"),
+            (".l.m.1.k", "1979-05-27"),
+            (".r", "[r.s]"),
+            (".r.s", "[r.s]"),
+            (".r.t", "[r.t]"),
+        ]
+    );
+}
+
+#[test]
+fn reading_stops_when_it_takes_more_memory_than_allowed() {
+    let long = format!("# {}\na = 1", "x".repeat(1_000_000));
+    assert!(read(&long, 10_000).is_ok());
+    for text in [
+        format!("a = [{}]", "0,".repeat(1000)),
+        format!("a{}", " ".repeat(3) + &"=".repeat(1000)),
+        (0..200).map(|i| format!("[t{i}]\n")).collect(),
+        format!("a = '{}'", "x".repeat(10_000)),
+    ] {
+        assert!(matches!(read(&text, 10_000), Err(Unread::TooLarge)));
     }
 }
 
@@ -220,7 +297,7 @@ fn a_refusal_points_at_its_reason() {
     ] {
         assert_eq!(refused(text), (at, message.to_owned()), "{text}");
     }
-    let refusal = read("a = 1\nb = [\nc = 2").unwrap_err();
+    let refusal = root("a = 1\nb = [\nc = 2").unwrap_err();
     assert_eq!(refusal.span.start, 12, "the first of the errors");
 }
 
@@ -243,13 +320,13 @@ fn a_key_or_table_that_is_defined_twice_is_refused() {
         ("a = []\n[[a]]", "a", 0),
         ("a = {}\n[a]", "a", 0),
     ] {
-        let refusal = read(text).expect_err(text);
+        let refusal = root(text).expect_err(text);
         assert_eq!(refusal.message, "the document defines this key twice");
         assert_eq!(&text[refusal.span.range()], at, "{text}");
         assert_eq!(refusal.labels[0].span.start, first, "{text}");
         assert!(first < refusal.span.start, "{text}");
     }
-    assert!(read("a.a = 1\nb.a = 1\nc = [{a = 1}, {a = 1}]\n[[d]]\na = 1\n[[d]]\na = 1").is_ok());
+    assert!(root("a.a = 1\nb.a = 1\nc = [{a = 1}, {a = 1}]\n[[d]]\na = 1\n[[d]]\na = 1").is_ok());
 }
 
 #[test]
@@ -266,7 +343,7 @@ fn a_key_adds_only_to_a_table_that_is_open_to_it() {
         ("[a.b.c]\n[a]\nb.c.d = 1", table),
         ("[[a.b]]\n[a]\nb.c = 1", table),
     ] {
-        let refusal = read(text).expect_err(text);
+        let refusal = root(text).expect_err(text);
         assert_eq!(refusal.message, message, "{text}");
         assert!(refusal.labels[0].span.start < refusal.span.start, "{text}");
     }
@@ -278,7 +355,7 @@ fn nesting_is_limited_before_the_stack_is() {
     let read_on_a_small_stack = |text: String| {
         std::thread::Builder::new()
             .stack_size(4 * 1024 * 1024)
-            .spawn(move || read(&text).map(|_| ()).map_err(|refusal| refusal.message))
+            .spawn(move || root(&text).map(|_| ()).map_err(|refusal| refusal.message))
             .unwrap()
             .join()
             .unwrap()
@@ -305,5 +382,5 @@ fn nesting_is_limited_before_the_stack_is() {
         }
     }
     let headers = format!("[[a]]\n[[a{}]]", ".a".repeat(99)) + &"\n[[a.b]]".repeat(3);
-    assert!(read(&headers).is_ok());
+    assert!(root(&headers).is_ok());
 }

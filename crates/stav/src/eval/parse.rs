@@ -5,13 +5,10 @@ use super::val::Val;
 use super::{Eval, R};
 use crate::check::builtins::Builtin;
 use crate::check::types::{SumId, Type, TypeId, Types};
-use crate::span::SourceSpan;
+use crate::document::toml::read as read_toml;
+use crate::document::{Data, Node, Unread};
+use crate::span::{SourceSpan, Span};
 use crate::value::{AttrPath, Value, drop_all};
-
-/// The bytes of values a TOML decoder builds at most per byte of document.
-/// They are counted before the document is read, because the decoder
-/// builds a tree of its own first.
-const TOML_BYTES_PER_BYTE: u64 = 512;
 
 /// The size of one value of a decoded document.
 const NODE: u64 = size_of::<Value>() as u64;
@@ -40,8 +37,7 @@ impl Eval<'_> {
         self.charge(len / 64 + 1, at)?;
         let decoded = match b {
             Builtin::ParseToml => {
-                self.allocate(len.saturating_mul(TOML_BYTES_PER_BYTE), at)?;
-                super::grow(|| toml_document(text, self.depth))
+                super::grow(|| toml_document(text, self.depth, self.value_budget()))
             }
             _ => super::grow(|| {
                 json_document(text, self.depth, self.value_budget(), &self.c.types, parsed)
@@ -729,66 +725,75 @@ fn last_values(entries: KeptEntries) -> Vec<(String, Value)> {
     out
 }
 
-/// Reads a TOML document into values, or gives the path and the reason of
-/// the first value that no Stav type holds.
-fn toml_document(text: &str, depth: u32) -> Result<(Value, Spent), DocError> {
-    let value: toml::Value = toml::from_str(text)
-        .map_err(|e| DocError::Syntax(format!("invalid TOML: {}", e.to_string().trim_end())))?;
-    let mut values = 0;
-    let value = from_toml(&value, &mut Vec::new(), &mut values, depth)?;
-    Ok((value, Spent { bytes: 0, values }))
+/// Reads a TOML document into values, or gives the reason why it has none.
+fn toml_document(text: &str, depth: u32, budget: u64) -> Result<(Value, Spent), DocError> {
+    let (root, bytes) = read_toml(text, budget).map_err(|unread| match unread {
+        Unread::Refused(refused) => DocError::Syntax(placed(text, refused.span, &refused.message)),
+        Unread::TooLarge => DocError::TooLarge,
+    })?;
+    let mut spent = Spent { bytes, values: 0 };
+    let value = plain(root, &mut Vec::new(), &mut spent, depth)?;
+    match spent.bytes > budget {
+        true => Err(DocError::TooLarge),
+        false => Ok((value, spent)),
+    }
 }
 
-/// Converts a decoded TOML value, counting the values it holds, or names
-/// its first datetime.
-fn from_toml(
-    value: &toml::Value,
+/// Converts a value of a document, counting what it builds, or names its
+/// first date or time.
+fn plain(
+    node: Node,
     path: &mut Vec<String>,
-    values: &mut u64,
+    spent: &mut Spent,
     depth: u32,
 ) -> Result<Value, DocError> {
     if depth == 0 {
         return Err(DocError::TooDeep);
     }
-    *values += 1;
-    Ok(match value {
-        toml::Value::String(s) => Value::Str(s.clone()),
-        toml::Value::Integer(i) => Value::Int(*i),
-        toml::Value::Float(f) => {
-            if f.is_finite() {
-                Value::Float(*f)
-            } else {
-                return Err(DocError::NoType(no_type(path, "the float is not finite")));
-            }
-        }
-        toml::Value::Boolean(b) => Value::Bool(*b),
-        toml::Value::Datetime(d) => {
+    spent.values += 1;
+    spent.bytes = spent.bytes.saturating_add(NODE);
+    Ok(match node.data {
+        Data::Bool(value) => Value::Bool(value),
+        Data::Int(value) => Value::Int(value),
+        Data::Float(value) => Value::Float(value),
+        Data::Str(text) => Value::Str(text),
+        Data::Time(text) => {
             return Err(DocError::NoType(no_type(
                 path,
-                format!("a datetime (`{d}`) has no Stav type"),
+                format!("a datetime (`{text}`) has no Stav type"),
             )));
         }
-        toml::Value::Array(items) => {
+        Data::List(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
+            for (i, item) in items.into_iter().enumerate() {
                 path.push(i.to_string());
-                let converted = super::grow(|| from_toml(item, path, values, depth - 1));
+                out.push(plain(item, path, spent, depth - 1)?);
                 path.pop();
-                out.push(converted?);
             }
             Value::List(out)
         }
-        toml::Value::Table(table) => {
-            let mut out = Vec::with_capacity(table.len());
-            for (key, item) in table.iter() {
+        Data::Table(entries) => {
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let key = entry.key.to_string();
+                spent.bytes = spent.bytes.saturating_add(KEY + key.len() as u64);
                 path.push(key.clone());
-                let converted = super::grow(|| from_toml(item, path, values, depth - 1));
+                out.push((key, plain(entry.node, path, spent, depth - 1)?));
                 path.pop();
-                out.push((key.clone(), converted?));
             }
             Value::Map(out)
         }
     })
+}
+
+/// Returns `message` after the line and the column of `span` in `text`. The
+/// column counts the characters of the line.
+fn placed(text: &str, span: Span, message: &str) -> String {
+    let before = &text[..span.start];
+    let line = before.matches('\n').count() + 1;
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let column = before[start..].chars().count() + 1;
+    format!("line {line}, column {column}: {message}")
 }
 
 type Entries = Vec<(String, Value)>;

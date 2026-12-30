@@ -2,7 +2,7 @@
 //! a network crate cannot be added unnoticed: a check must never reach the
 //! network, and fetching lives in the `stav` command. `blake3` is here for
 //! the tree hash of a package by path, which a check computes itself, and
-//! `toml` for the `parseToml` builtin. On Unix, `libc` supplies `O_NONBLOCK`
+//! `toml_parser` with `toml_datetime` read TOML documents. On Unix, `libc` supplies `O_NONBLOCK`
 //! so opening a package source replaced by a FIFO cannot block. On Linux,
 //! `rustix` identifies procfs links without opening their targets. On Windows,
 //! `normpath` expands short names to identify the selected package entry.
@@ -28,7 +28,8 @@ fn the_direct_dependencies_are_the_reviewed_ones() {
             "serde",
             "serde_json",
             "stacker",
-            "toml",
+            "toml_datetime",
+            "toml_parser",
         ]),
         "the dependencies of `stav` changed; review the list by hand, since the crate must hold no network code"
     );

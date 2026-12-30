@@ -507,15 +507,11 @@ fn toml_scalars_and_errors() {
             "a = 1",
             Err("at `a`, expected `List<Int>`, found an `Int`"),
         ),
-        (
-            "Int",
-            "a = ",
-            Err("invalid TOML: TOML parse error at line 1, column 5"),
-        ),
+        ("Int", "a = ", Err("line 1, column 5: ")),
         (
             "Int",
             "a = 1\na = 2",
-            Err("invalid TOML: TOML parse error at line 2, column 1"),
+            Err("line 2, column 1: the document defines this key twice"),
         ),
         (
             "Data",
@@ -984,15 +980,37 @@ r = len(toJson(mk(1)))
 }
 
 #[test]
-fn a_toml_document_has_the_depth_the_format_allows() {
+fn a_long_comment_in_a_toml_document_takes_no_memory_for_values() {
+    let document = format!("# {}\na = 1\n", "x".repeat(1_200_000));
+    assert_eq!(toml_field("Int", &document), Ok(Value::Int(1)));
+}
+
+#[test]
+fn a_toml_document_that_builds_too_much_is_refused() {
+    let source = format!(
+        "struct Root {{ r: Result<Data, Str> }}\nr = parseToml(\"a = [{}]\")\n",
+        "0,".repeat(20_000)
+    );
+    let mut limits = Limits::default();
+    limits.value_bytes = 1_000_000;
+    let errors = check_source(&source).unwrap().eval(&limits).unwrap_err();
+    let codes: Vec<&str> = errors.iter().map(|d| d.diagnostic.code).collect();
+    assert_eq!(codes, ["E0612"]);
+}
+
+#[test]
+fn a_toml_document_has_at_most_200_levels() {
     let inline = |level: usize| format!("a = {}0{}", "[".repeat(level), "]".repeat(level));
-    ok(parsed("Toml", "Data", &inline(80))
+    ok(parsed("Toml", "Data", &inline(199))
         .get("r")
         .expect("the attribute is in the value"));
-    let error = err(parsed("Toml", "Data", &inline(81))
+    let error = err(parsed("Toml", "Data", &inline(200))
         .get("r")
         .expect("the attribute is in the value"));
-    assert!(error.starts_with("invalid TOML:"), "{error}");
+    assert_eq!(
+        error,
+        "line 1, column 204: the document is nested deeper than 200 levels"
+    );
     ok(parsed(
         "Json",
         "Data",

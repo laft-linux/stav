@@ -68,6 +68,7 @@ mod check;
 mod data;
 mod de;
 mod diagnostic;
+mod document;
 mod edition;
 mod eval;
 mod explain;
@@ -139,6 +140,14 @@ pub use syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};
 pub use token::{Token, TokenKind};
 pub use tree::tree_hash;
 pub use value::{AttrPath, AttrPathError, Value, string_literal};
+
+/// What the `stav` command shares with this crate. It is no part of the API of
+/// the crate and changes without notice.
+#[doc(hidden)]
+pub mod internal {
+    pub use crate::document::toml::read as read_toml;
+    pub use crate::document::{Data, Entry, MAX_DEPTH, Node, Unread};
+}
 
 /// Compiles the Rust examples of the repository's README as doctests.
 #[cfg(doctest)]
