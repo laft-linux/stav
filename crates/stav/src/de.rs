@@ -15,13 +15,18 @@ use serde::forward_to_deserialize_any;
 
 use crate::value::Value;
 
-/// Why a value could not be converted to a Rust type.
+/// Why a value could not be converted to a Rust type, or a Rust value to a
+/// [`Value`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvertError {
     message: String,
 }
 
 impl ConvertError {
+    pub(crate) fn new(message: String) -> Self {
+        Self { message }
+    }
+
     /// Returns what went wrong.
     pub fn message(&self) -> &str {
         &self.message

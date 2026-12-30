@@ -21,7 +21,8 @@
 //! files and the import roots. [`check`] loads and type checks the program,
 //! [`Checked::eval`] evaluates it into an [`Evaluated`] value, and
 //! [`Evaluated::get`] converts an attribute into any type that implements
-//! [`serde::Deserialize`]. Every failure is reported as [`Diagnostics`].
+//! [`serde::Deserialize`]. [`to_value`] converts in the other direction, for
+//! the arguments of a call. Every failure is reported as [`Diagnostics`].
 //!
 //! ```
 //! use serde::Deserialize;
@@ -87,6 +88,7 @@ mod parser;
 mod record;
 mod regular_expression;
 mod render;
+mod ser;
 mod span;
 mod syntax;
 mod token;
@@ -136,6 +138,7 @@ pub use packages::{PackageError, Packages};
 pub use parser::{Ending, MAX_DEPTH, Parsed, ending, parse, unfinished_since};
 pub use record::{Call, Digest, Input, Record};
 pub use render::{Format, RenderError};
+pub use ser::to_value;
 pub use span::{SourceSpan, Span};
 pub use syntax::{NodeKind, SyntaxElement, SyntaxNode, SyntaxToken, SyntaxTree};
 pub use token::{Token, TokenKind};
