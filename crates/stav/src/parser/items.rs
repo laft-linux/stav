@@ -1,6 +1,6 @@
 //! Files, declarations, statements and types.
 
-use super::{Hint, Parser, is_closer, is_name, is_string_start};
+use super::{Fragment, Hint, Parser, is_closer, is_name, is_string_start};
 use crate::eval::grow;
 use crate::lexer::lex;
 use crate::span::Span;
@@ -49,6 +49,33 @@ impl Parser<'_> {
             if !matches!(self.current(), T::Newline | T::Comma | T::Eof) {
                 self.expected("a line break");
                 self.skip_to_separator();
+            }
+        }
+        self.flush();
+        self.finish_node();
+    }
+
+    /// Parses one expression or one type, and reports what follows it.
+    pub(super) fn fragment(&mut self, fragment: Fragment) {
+        self.builder.start_node(NodeKind::File, 0);
+        let end = match fragment {
+            Fragment::Expression => "the end of the expression",
+            Fragment::Type => "the end of the type",
+        };
+        while self.at(T::Newline) {
+            self.bump();
+        }
+        match fragment {
+            Fragment::Expression => self.expr(),
+            Fragment::Type => self.type_(),
+        }
+        while self.at(T::Newline) {
+            self.bump();
+        }
+        if !self.at(T::Eof) {
+            self.expected(end);
+            while !self.at(T::Eof) {
+                self.bump_error();
             }
         }
         self.flush();

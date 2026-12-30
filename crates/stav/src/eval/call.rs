@@ -575,11 +575,11 @@ impl<'c> Eval<'c> {
         let Some(unit) = self.file_unit(file) else {
             return Err(self.bug(file, at, "a function has no unit"));
         };
-        let body = self
-            .tree(file)
-            .node(global.node)
-            .and_then(ast::FnDecl::cast)
-            .and_then(ast::FnDecl::body);
+        let node = self.tree(file).node(global.node);
+        let body = node.and_then(|node| match ast::FnDecl::cast(node) {
+            Some(decl) => decl.body(),
+            None => ast::Expr::cast(node),
+        });
         let Some(body) = body else {
             return Err(self.bug(file, at, "a function has no body"));
         };

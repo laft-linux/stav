@@ -38,7 +38,8 @@ mod items;
 
 use crate::ast::SourceFile;
 use crate::diagnostic::{Diagnostic, Proposal};
-use crate::lexer::{lex_file, needs_double_quotes, readable};
+use crate::edition::Edition;
+use crate::lexer::{lex_file, lex_fragment, needs_double_quotes, readable};
 use crate::span::Span;
 use crate::syntax::{Builder, Checkpoint, NodeKind, SyntaxTree};
 use crate::token::{TokenKind, Tokens};
@@ -113,9 +114,51 @@ pub(crate) fn parse_watched(
     let (source, too_large) = readable(source);
     let (tokens, mut diagnostics, edition) = lex_file(source, watch);
     diagnostics.extend(too_large);
+    parse_tokens(source, (tokens, diagnostics, edition), watch, |parser| {
+        parser.file()
+    })
+}
+
+/// A part of the grammar that a text can hold alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fragment {
+    /// One expression.
+    Expression,
+    /// One type.
+    Type,
+}
+
+/// Parses `source` as one `fragment` of the edition `edition`, whatever its
+/// comments say. The root of the tree is a file whose only child is the node
+/// of the fragment.
+///
+/// # Errors
+///
+/// Returns [`Stopped`] when `watch` stopped the parser.
+pub(crate) fn parse_fragment(
+    source: &str,
+    fragment: Fragment,
+    edition: Edition,
+    watch: &Watch<'_>,
+) -> Result<Parsed, Stopped> {
+    let (source, too_large) = readable(source);
+    let (tokens, mut diagnostics) = lex_fragment(source, edition, watch);
+    diagnostics.extend(too_large);
+    let lexed = (tokens, diagnostics, Some(edition));
+    let (parsed, _) = parse_tokens(source, lexed, watch, |parser| parser.fragment(fragment))?;
+    Ok(parsed)
+}
+
+/// Builds the tree of the tokens of `source` with the production `root`.
+fn parse_tokens(
+    source: &str,
+    (tokens, mut diagnostics, edition): (Tokens, Vec<Diagnostic>, Option<Edition>),
+    watch: &Watch<'_>,
+    root: impl FnOnce(&mut Parser<'_>),
+) -> Result<(Parsed, Vec<Proposal>), Stopped> {
     watch.finished()?;
     let mut parser = Parser::new(source, tokens, watch);
-    parser.file();
+    root(&mut parser);
     watch.finished()?;
     parser.drop_hints_for_bound_words();
     let Parser {

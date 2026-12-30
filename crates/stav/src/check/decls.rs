@@ -182,7 +182,8 @@ pub(crate) struct Global {
     pub(crate) file: FileId,
     /// The span of the name.
     pub(crate) span: Span,
-    /// The node index of the declaration.
+    /// The node index of the declaration, or that of the body of a function
+    /// without one, which only an added expression is.
     pub(crate) node: usize,
     pub(crate) kind: GlobalKind,
 }

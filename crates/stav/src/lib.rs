@@ -108,11 +108,12 @@ pub use call::{
     Program, Signature,
 };
 pub use check::{
-    CheckOptions, Checked, Completion, CompletionKind, Description, Edit, FieldName, FileId, Fix,
-    Highlight, HighlightKind, Host, HostModule, ImplicitRefs, ImportRoot, LoadError, Loader,
-    MAX_SOURCE_LEN, MAX_SOURCE_LIMIT, MemoryLoader, Occurrence, Profile, RelPath, RenameError,
-    RootSpec, SchemaField, SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, SignatureHelp,
-    Source, SymbolType, ValueSource, analyze, check, check_with, is_builtin_type_name,
+    CheckOptions, Checked, CheckedExpression, Completion, CompletionKind, Description, Edit,
+    Expression, FieldName, FileId, Fix, FunctionType, Highlight, HighlightKind, Host, HostModule,
+    ImplicitRefs, ImportRoot, LoadError, Loader, MAX_SOURCE_LEN, MAX_SOURCE_LIMIT, MemoryLoader,
+    Occurrence, PreparedExpression, Profile, RelPath, RenameError, RootSpec, SchemaField,
+    SchemaIndex, SchemaStruct, SchemaSum, SchemaVariant, SignatureHelp, Source, SymbolType,
+    ValueSource, analyze, check, check_with, is_builtin_type_name,
 };
 pub use data::{DataError, DataReader, Lenient};
 pub use de::ConvertError;

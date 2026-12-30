@@ -1194,6 +1194,11 @@ impl Types {
         self.written(id, true, SHOWN)
     }
 
+    /// Returns [`Types::render_plain`] of the type, cut to `limit` bytes.
+    pub(crate) fn render_cut(&self, id: TypeId, limit: usize) -> String {
+        self.written(id, true, limit)
+    }
+
     /// Writes the type up to about `limit` bytes, and leaves out its
     /// refinements if `plain` is set. Names of types can be far longer than
     /// the program, so nothing past the limit is put together.

@@ -500,6 +500,67 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 
 An evaluation also keeps where every attribute came from, which `Evaluated::spans`, `Evaluated::contributions` and `Evaluated::priority` read. A host that only reads the value sets `without_origins` in the options, and the evaluation then takes less time and memory.
 
+### Evaluate an expression
+
+An application can offer a prompt in which a user tries an expression with the names of the configuration. `checked.with_expression(&expression, &options)` checks one. The expression sees the declarations and the imports of the first entry file, the prelude and the built-in functions, and the parameters that the application adds. `prepare` evaluates the top-level bindings, and `call` gives the value for the arguments. A prepared expression can be called again whenever the state of the application changes:
+
+```rust
+use std::error::Error;
+
+use stav::{
+    Arg, CallOptions, CheckOptions, Expression, Host, ImportRoot, Limits, MemoryLoader, RootSpec,
+    Source, Value,
+};
+
+const PRELUDE: &str = r#"
+struct Window { title: Str, floating: Bool = false }
+type Action = close | go(to: Int)
+struct Root { gap: Int = 0 }
+"#;
+
+const MAIN: &str = r#"
+fn tiled(windows: List<Window>) -> List<Str> =
+  [for w in windows if !w.floating -> w.title]
+
+gap = 4
+"#;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut host = Host::new(MemoryLoader::new().with_file("app/main.stav", MAIN));
+    host.prelude.push(Source::new("prelude.stav", PRELUDE));
+    let root = RootSpec::new("Root", vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    let checked = stav::check(&host, &root)?;
+
+    let expression = Expression::new("len(tiled(windows))").param("windows", "List<Window>");
+    let expression = checked.with_expression(&expression, &CheckOptions::default())?;
+    assert_eq!(expression.ty(), "Int");
+
+    let limits = Limits::default();
+    let prepared = expression.prepare(&limits)?;
+    let window = Value::Map(vec![("title".into(), Value::Str("mail".into()))]);
+    let windows = Value::List(vec![window.clone(), window]);
+    let count = prepared.call(&CallOptions::from(&limits), vec![Arg::Value(windows)])?;
+    assert_eq!(count, Value::Int(2));
+
+    let action = Expression::new("close").expect("Action");
+    let action = checked.with_expression(&action, &CheckOptions::default())?;
+    assert_eq!(action.ty(), "Action");
+
+    let wrong = Expression::new("tield([])");
+    let errors = checked.with_expression(&wrong, &CheckOptions::default()).unwrap_err();
+    let error = &errors.iter().next().expect("the name is wrong").diagnostic;
+    assert_eq!((error.span.start, error.span.end), (0, 5));
+    assert_eq!(error.help.as_deref(), Some("did you mean `tiled`?"));
+    Ok(())
+}
+```
+
+An error in the expression has the file `<expression>` and a place that counts from the start of its text. `expect` gives the type to check against, which a variant such as `close` and an empty `[]` need. A wrong parameter or type is [E0826](/reference/error-codes#e0826).
+
+`ty` gives the type for a prompt that shows it, without refinements and cut after 4,096 bytes, and `function` its parts when it is a function. A function is no value, so `prepare` refuses it with [E0412](/reference/error-codes#e0412). An application that wants to call a function that the user named adds a parameter for the argument and checks `(name)(argument)`.
+
+Each expression checks the whole program once more. That is fast enough for something that a person types, and it reads no file.
+
 ## Source from somebody else
 
 A plugin or a file from the network may be written to cost as much as it can. Stav has no recursion that runs forever, no ambient access and no panics, but each step takes time and memory. These bound it:

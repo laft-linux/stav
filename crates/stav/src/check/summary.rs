@@ -315,6 +315,7 @@ impl Program {
                 Role::Entry => "entry",
                 Role::Module => "module",
                 Role::Part => "part",
+                Role::Expression => "expression",
             };
             let _ = writeln!(out, "file {i} {} ({role})", file.name);
             for link in &file.imports {

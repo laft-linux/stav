@@ -11,7 +11,7 @@ use crate::check::address::AddressError;
 use crate::check::decls::GlobalKind;
 use crate::check::load::Origin;
 use crate::check::types::{GlobalId, Type, TypeId};
-use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, NamedSource};
+use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, NamedSource};
 use crate::eval::frozen::Frozen;
 use crate::eval::input::{Failure, Input};
 use crate::eval::val::Val;
@@ -335,6 +335,12 @@ impl fmt::Display for Param {
             ParamKind::Declared(text) => f.write_str(text),
         }
     }
+}
+
+/// Returns whether a call can return a value of the type `ty`: it holds no
+/// function, part or capability.
+pub(crate) fn has_data_form(checked: &Checked, ty: TypeId) -> bool {
+    !type_contains_opaque(checked, ty) && !holds_no_value(checked, ty)
 }
 
 /// Returns whether `ty` holds an opaque type anywhere.
@@ -824,7 +830,27 @@ impl Program {
             global,
             address: address.to_owned(),
             params,
+            added: false,
         })
+    }
+
+    /// Calls the function `global` that an expression is checked as, with
+    /// `params`, which are its own.
+    pub(crate) fn call_added(
+        &self,
+        global: GlobalId,
+        params: &[(String, TypeId)],
+        opts: &CallOptions<'_>,
+        args: Vec<Arg>,
+    ) -> Result<Value, Diagnostics> {
+        let function = FunctionDyn {
+            program: self,
+            global,
+            address: self.checked.globals[global.index()].name.clone(),
+            params: params.to_vec(),
+            added: true,
+        };
+        function.call(opts, args)
     }
 
     /// Evaluates the top-level bindings a call reads and then calls `global`
@@ -1038,6 +1064,8 @@ pub struct FunctionDyn<'p> {
     global: GlobalId,
     address: String,
     params: Vec<(String, TypeId)>,
+    /// Whether this is an expression that a host added.
+    added: bool,
 }
 
 /// One argument of a dynamic call: a value, or a capability.
@@ -1188,7 +1216,7 @@ impl FunctionDyn<'_> {
             record: eval.take_record(),
         };
         let mut values = std::mem::take(&mut eval.tables.args);
-        for ((_, ty), arg) in self.params.iter().zip(args) {
+        for ((name, ty), arg) in self.params.iter().zip(args) {
             let converted = match arg {
                 Arg::Value(value) => eval.host_argument(*ty, value, at),
                 Arg::Capability(capability) if self.takes(*ty, capability) => {
@@ -1204,14 +1232,44 @@ impl FunctionDyn<'_> {
                         record: eval.take_record(),
                     });
                 }
-                Err(Failure::Stopped(stop)) => return Err(stopped(eval, stop)),
+                Err(Failure::Stopped(stop)) => {
+                    return Err(stopped(eval, self.violated(name, *ty, stop, at)));
+                }
             };
             if let Err(stop) = eval.refine(*ty, &value, at) {
-                return Err(stopped(eval, stop));
+                return Err(stopped(eval, self.violated(name, *ty, stop, at)));
             }
             values.push(value);
         }
         Ok(values)
+    }
+
+    /// Names the parameter in the error of an argument of an expression that
+    /// violates its type. An argument has no place in the text of the
+    /// expression, while that of a function is shown at its declaration.
+    fn violated(&self, name: &str, ty: TypeId, mut stop: Stop, at: SourceSpan) -> Stop {
+        if self.added
+            && let Stop::Stop(error) = &mut stop
+            && matches!(error.diagnostic.code, "E0803" | "E0806")
+            && (error.file, error.diagnostic.span) == (Some(at.file), at.span)
+        {
+            let found = &mut error.diagnostic;
+            let own = |label: &Label| (label.file, label.span) == (Some(at.file), at.span);
+            let detail = found.labels.iter().find(|label| own(label));
+            let detail = detail.map_or(&found.message, |label| &label.message);
+            found.message = self.unfit(name, ty, detail);
+            found.code = "E0824";
+        }
+        stop
+    }
+
+    /// Returns the message for an argument that does not fit for `detail`.
+    fn unfit(&self, name: &str, ty: TypeId, detail: &str) -> String {
+        let shown = self.program.checked.types.show_plain(ty);
+        format!(
+            "the value for the parameter `{name}` of `{}` does not fit `{shown}`: {detail}",
+            self.address
+        )
     }
 
     /// Returns whether a parameter of the type `ty` takes this capability.
@@ -1299,19 +1357,12 @@ impl FunctionDyn<'_> {
                 };
             }
         };
-        let shown = self.program.checked.types.show_plain(ty);
+        let message = self.unfit(name, ty, &detail);
         Diagnostics {
             files: files.to_vec(),
             items: vec![FileDiagnostic {
                 file: Some(at.file),
-                diagnostic: Diagnostic::error(
-                    "E0824",
-                    at.span,
-                    format!(
-                        "the value for the parameter `{name}` of `{}` does not fit `{shown}`: {detail}",
-                        self.address
-                    ),
-                ),
+                diagnostic: Diagnostic::error("E0824", at.span, message),
             }],
         }
     }

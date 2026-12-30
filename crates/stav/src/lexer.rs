@@ -202,28 +202,23 @@ pub(crate) fn lex_as(source: &str, edition: Edition) -> Tokens {
     finished(source, edition, &Watch::never()).tokens
 }
 
+/// Splits `source` into tokens as an expression or a type of `edition`, where
+/// no statement starts, and returns the lexical errors too.
+pub(crate) fn lex_fragment(
+    source: &str,
+    edition: Edition,
+    watch: &Watch<'_>,
+) -> (Tokens, Vec<Diagnostic>) {
+    let mut lexer = Lexer::new(source, edition, watch);
+    lexer.block_labels.scope.statements = false;
+    lexer.run();
+    lexer.diagnostics.sort_by_key(|d| d.span.start);
+    (lexer.tokens, lexer.diagnostics)
+}
+
 /// Lexes `source` under `edition` and returns the finished lexer.
 fn finished<'a>(source: &'a str, edition: Edition, watch: &'a Watch<'a>) -> Lexer<'a> {
-    let mut lexer = Lexer {
-        src: source,
-        watch,
-        edition,
-        bytes: source.as_bytes(),
-        pos: 0,
-        tokens: Tokens::with_capacity(expected_tokens(source)),
-        diagnostics: Vec::new(),
-        modes: Vec::new(),
-        single_line_from: None,
-        layout_splits: Vec::new(),
-        label_line: None,
-        block_labels: BlockLabels {
-            scope: LabelScope {
-                statements: true,
-                ..LabelScope::default()
-            },
-            ..BlockLabels::default()
-        },
-    };
+    let mut lexer = Lexer::new(source, edition, watch);
     lexer.run();
     lexer
 }
@@ -468,6 +463,30 @@ struct Line {
 }
 
 impl<'a> Lexer<'a> {
+    /// Returns a lexer at the start of `source`.
+    fn new(source: &'a str, edition: Edition, watch: &'a Watch<'a>) -> Self {
+        Self {
+            src: source,
+            watch,
+            edition,
+            bytes: source.as_bytes(),
+            pos: 0,
+            tokens: Tokens::with_capacity(expected_tokens(source)),
+            diagnostics: Vec::new(),
+            modes: Vec::new(),
+            single_line_from: None,
+            layout_splits: Vec::new(),
+            label_line: None,
+            block_labels: BlockLabels {
+                scope: LabelScope {
+                    statements: true,
+                    ..LabelScope::default()
+                },
+                ..BlockLabels::default()
+            },
+        }
+    }
+
     fn run(&mut self) {
         if let Some(cr) = self.src.find('\r') {
             // One error covers every carriage return in the file, because

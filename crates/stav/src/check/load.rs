@@ -75,6 +75,8 @@ pub(crate) enum Role {
     Module,
     /// A part file, loaded through `include "path"` or as an implicit part.
     Part,
+    /// An expression that a host adds to a checked program, or one of its types.
+    Expression,
 }
 
 /// An `import` of a file, resolved.
@@ -1123,7 +1125,7 @@ fn load_error(name: &str, error: LoadError) -> Diagnostic {
 pub(crate) fn file_kind(role: Role) -> FileKind {
     match role {
         Role::Entry => FileKind::Entry,
-        Role::Prelude | Role::Module => FileKind::Library,
+        Role::Prelude | Role::Module | Role::Expression => FileKind::Library,
         Role::Part => FileKind::Part,
     }
 }

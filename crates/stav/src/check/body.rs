@@ -1360,6 +1360,21 @@ impl<'p> Checker<'p> {
         }
     }
 
+    /// Binds the parameters of a function in the scope of its body.
+    pub(super) fn bind_params(
+        &mut self,
+        cx: &mut Cx,
+        params: &[super::types::ParamDef],
+    ) -> Vec<super::model::LocalId> {
+        let mut binds = Vec::with_capacity(params.len());
+        for param in params {
+            let id = self.local(cx, param.span, &param.name, param.ty, Vec::new());
+            cx.scope.push((param.name.clone(), Binding::Local(id)));
+            binds.push(id);
+        }
+        binds
+    }
+
     fn fn_body(&mut self, g: super::types::GlobalId) {
         let global = &self.globals[g.index()];
         let GlobalKind::Fn(sig) = &global.kind else {
@@ -1397,12 +1412,7 @@ impl<'p> Checker<'p> {
         let mut cx = Cx::new(unit, file, SelfMode::Forbidden("a function body"), owner);
         cx.unchecked = defaults.unchecked.take();
         cx.return_ty = Some(ret);
-        let mut binds = Vec::new();
-        for param in params.iter() {
-            let id = self.local(&cx, param.span, &param.name, param.ty, Vec::new());
-            cx.scope.push((param.name.clone(), Binding::Local(id)));
-            binds.push(id);
-        }
+        let binds = self.bind_params(&mut cx, &params);
         if let GlobalKind::Fn(sig) = &mut self.globals[g.index()].kind {
             sig.binds = binds;
         }

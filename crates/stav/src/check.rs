@@ -16,6 +16,7 @@ mod complete;
 pub(crate) mod contents;
 pub(crate) mod decls;
 mod expr;
+mod expression;
 mod facts;
 mod first;
 mod fixes;
@@ -46,6 +47,7 @@ use std::sync::Arc;
 
 pub use complete::{Completion, CompletionKind};
 pub use decls::is_builtin_type_name;
+pub use expression::{CheckedExpression, Expression, FunctionType, PreparedExpression};
 pub use fixes::Fix;
 pub use highlight::{Highlight, HighlightKind};
 pub use host::{
@@ -1178,10 +1180,10 @@ impl Cx {
     }
 }
 
-/// The state of a checking run.
 /// How many diagnostics of one check, or of one document, may suggest a name.
 pub(crate) const SUGGESTIONS: usize = 100;
 
+/// The state of a checking run.
 struct Checker<'p> {
     program: &'p Program,
     watch: &'p Watch<'p>,
@@ -1506,8 +1508,9 @@ impl<'p> Checker<'p> {
     /// Returns the first loaded file with the text of `file`, which is
     /// another one when a file is both imported and an entry or a part.
     fn first_role(&self, file: FileId) -> FileId {
-        let origin = &self.program.file(file).origin;
-        if matches!(origin, Origin::Host(_)) {
+        let loaded = self.program.file(file);
+        let origin = &loaded.origin;
+        if matches!(origin, Origin::Host(_)) || loaded.role == Role::Expression {
             return file;
         }
         self.program

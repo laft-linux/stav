@@ -154,6 +154,7 @@ The first digits of a code name the area it belongs to.
 | [E0821](#e0821) | a capability that reaches a rendered value |
 | [E0824](#e0824) | an argument of a dynamic call that does not fit its parameter |
 | [E0825](#e0825) | a persisted continuation that no longer names a function of the expected type |
+| [E0826](#e0826) | a parameter or a type that a host gives an expression is wrong |
 | [W0101](#w0101) | a doc comment that documents nothing |
 | [W0116](#w0116) | a `${name}` in a string that names a binding |
 | [W0301](#w0301) | a declaration that shadows a built-in type name |
@@ -2708,7 +2709,7 @@ Handle the condition the host reported, or fix the host function.
 
 ### E0619
 
-An evaluation needs the value of a field that the host leaves opaque. A host marks fields opaque when it evaluates a root before it knows their types, and then evaluates only the attributes it selects. What the root writes for an opaque field is not checked, and neither is any right-hand side, `let` value, function body, default or statement head that reads one, or that builds a value of a struct holding one. The evaluation stops when a selected attribute needs an opaque field, through `self`, through its contributions or by containing it, or when it runs an unchecked function, default or statement. A data document that sets or lacks an opaque field is refused at that place. A statement runs in every evaluation, whichever attributes are selected. The message names the selected attribute and the opaque field, and the labels show where the field is read. The `stav` command leaves no field opaque, so only programs that a host evaluates can report this.
+An evaluation needs the value of a field that the host leaves opaque. A host marks fields opaque when it evaluates a root before it knows their types, and then evaluates only the attributes it selects. What the root writes for an opaque field is not checked, and neither is any right-hand side, `let` value, function body, default or statement head that reads one, or that builds a value of a struct holding one. The evaluation stops when a selected attribute needs an opaque field, through `self`, through its contributions or by containing it, or when it runs an unchecked function, default or statement. A data document that sets or lacks an opaque field is refused at that place, and so is an expression that an application checks and that reads one. A statement runs in every evaluation, whichever attributes are selected. The message names the selected attribute and the opaque field, and the labels show where the field is read. The `stav` command leaves no field opaque, so only programs that a host evaluates can report this.
 
 Compute the selected attribute without the opaque field, or move what reads the field into an attribute that the host does not select.
 
@@ -3416,6 +3417,14 @@ A host resumed an exchange from a continuation it persisted, and the function th
 The code belongs to no source file: the host reports it, as `stav fetch` reports its own lock errors, because the failure is a name from an earlier run of the program.
 
 Resume from a continuation of the current program, or start the exchange again from its entry function.
+
+### E0826
+
+An application checked an expression, such as one that was typed at a prompt, and gave it a parameter or an expected type that is wrong. The name of a parameter has to be an identifier that is given once. A type is written as in the first entry file, so a type of a module needs the name that the file imports the module as. The message names the parameter and says what is wrong with its type.
+
+The error is in the application and not in the expression, so it has no file. The `stav` command gives no parameters and never reports it.
+
+Correct the name or the type in the application.
 
 ## Warnings
 
