@@ -293,7 +293,7 @@ error[E0434]: non-exhaustive `match` on `Level`
 
 ## Options
 
-`Option<T>` holds `none` or a value of `T`. A `T` is accepted wherever an `Option<T>` is expected, so there is no constructor to write. `a ?? b` unwraps an option or falls back to `b`, and `a?.field` reads a field of an optional struct.
+`Option<T>` holds `none` or a value of `T`. A `T` is accepted wherever an `Option<T>` is expected, so there is no constructor to write. `a ?? b` unwraps an option or falls back to `b`, and `a?.field` reads a field of an optional struct. The `??` operator also takes the value of a [`Result`](/reference/types#results-and-errors) or falls back.
 
 <!-- file: options.stav -->
 

@@ -30,7 +30,7 @@ The prefix operators `!`, `-` and `try` bind tighter than every binary operator,
 | `try e` | an `Option<T>` or a `Result<T, E>` | the value inside `ok` or the present `Option`. An `err` or `none` returns from the enclosing function ([results and errors](/reference/types#results-and-errors)). |
 | `a.f` | a struct, or an import alias | the field, or the declaration of the module |
 | `a?.f` | an `Option` of a struct | the field wrapped in an `Option`, or `none` when `a` is `none` |
-| `a ?? b` | `Option<T>` and `T` | the value inside `a`, or `b` when `a` is `none` |
+| `a ?? b` | an `Option<T>` or a `Result<T, E>`, and a `T` | the value inside `a`, or `b` when `a` is `none` or an `err`. `b` is evaluated only then ([fallbacks](/reference/types#fallbacks)). |
 | `a[i]` | `List<T>` and `Int`, or `Map<K, V>` and `K` | the element. An index out of range or a missing key is [E0604](/reference/error-codes#e0604). Use [`get`](/reference/builtins) for an `Option` instead. |
 | `xs[i..j]` | a `List<T>`, `Str` or `Bytes`, with `Int` bounds | the slice from `i` up to `j`, without `j`. Either bound may be left out, and `xs[..]` is a copy of `xs`. Bounds outside `0 <= i <= j <= len(xs)` are [E0604](/reference/error-codes#e0604). |
 | `a with { f = v }` | a struct | a copy of `a` with the fields in the braces replaced. The result has the type of `a`, and a name that is no field of it is [E0302](/reference/error-codes#e0302). |

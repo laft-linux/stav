@@ -886,6 +886,37 @@ struct Root {
 
 `try f(x)?.name` applies to the whole postfix chain, so it is `try (f(x)?.name)`. Write `(try f(x)).name` to read the field of the unwrapped value.
 
+### Fallbacks
+
+`a ?? b` gives the value inside an `ok` or a present `Option`, and `b` for an `err` or `none`. The right side is evaluated only when it is needed, and it can be another `Option` or `Result` with a fallback of its own. The value of the `err` is dropped. Use `try` to pass it on, or [`match`](/reference/expressions#match) to read it.
+
+[`parseJson`, `parseToml` and `fromData`](/reference/builtins#json-and-toml) on the left of `??` read the type that the whole expression is expected to have. Where nothing is expected, they read the type of the right side. A value that has this type and violates a refinement or a `check` clause is an error and has no fallback:
+
+<!-- file: fallbacks.stav -->
+
+```stav
+struct Theme { name: Str = "light", size: Int = 12 }
+
+let old = r#"{"name": "dark"}"#
+let new = "size = "
+
+struct Root {
+  theme: Theme = parseToml(new) ?? parseJson(old) ?? {}
+  sizes: Map<Str, Int> = parseJson("[]") ?? {}
+  next:  Int = (parseJson("7") ?? 0) + 1
+}
+```
+
+<!-- run: eval -o yaml fallbacks.stav -->
+
+```yaml
+theme:
+  name: dark
+  size: 12
+sizes: {}
+next: 8
+```
+
 ## Refinements
 
 `T where p1 && p2` narrows the values of `T` with one or more predicates.
