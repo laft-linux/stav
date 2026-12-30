@@ -2189,3 +2189,63 @@ fn a_call_is_not_affected_by_one_that_failed_on_the_same_thread() {
     assert!(failed.is_err(), "a division by zero stops the call");
     assert_eq!((fewest(), within(1_000)), alone);
 }
+
+#[test]
+fn the_functions_of_a_program_are_listed_as_a_host_calls_them() {
+    let main = "import \"./moves.stav\" as moves\nimport \"./moves.stav\" as again\nimport \"./other.stav\" as other\n\n\
+                ## Opens a program.\n## It waits.\nfn open(name: Name where nonEmpty, wait: Option<Int> = none) -> List<Name> = [name]\n\
+                fn first<T>(xs: List<T>) -> Option<T> = none\n\
+                fn later() -> Fn() -> Int = fn() = 1\n\
+                fn handler(f: Fn(Int) -> Int) -> Int = f(1)\n\
+                fn both() -> Int = 1\n";
+    let more = "import \"./other.stav\" as other\nfn both() -> Int = 2\nfn close() -> Int = 0\n";
+    let loader = MemoryLoader::new()
+        .with_file("app/main.stav", main)
+        .with_file("app/more.stav", more)
+        .with_file(
+            "app/moves.stav",
+            "import \"./deep.stav\" as deep\nfn left(n: Int) -> Int = deep.down(n)\n",
+        )
+        .with_file("app/deep.stav", "fn down(n: Int) -> Int = n\n")
+        .with_file("app/other.stav", "fn up() -> Int = 1\n");
+    let mut host = Host::new(loader);
+    host.prelude.push(stav::Source::new(
+        "prelude.stav",
+        "type Name = Str\nfn helper() -> Int = 1\n",
+    ));
+    let root = RootSpec::library(
+        vec!["app/main.stav".into(), "app/more.stav".into()],
+        vec![ImportRoot::new("app")],
+    );
+    let checked = check(&host, &root).expect("the program checks");
+    let found = checked.functions();
+    let shown: Vec<String> = found
+        .iter()
+        .map(|function| {
+            let params: Vec<String> = function
+                .params
+                .iter()
+                .map(|param| format!("{}: {}", param.name, param.ty))
+                .collect();
+            format!(
+                "{}({}) -> {}",
+                function.address,
+                params.join(", "),
+                function.result
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "open(name: Str, wait: Option<Int>) -> List<Str>",
+            "close() -> Int",
+            "moves.left(n: Int) -> Int",
+            "other.up() -> Int",
+        ]
+    );
+    assert_eq!(found[0].doc.as_deref(), Some("Opens a program.\nIt waits."));
+    let place = found[0].definition;
+    let source = checked.source(place.file).expect("the entry file");
+    assert_eq!(&source[place.span.range()], "open");
+}

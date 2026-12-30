@@ -29,8 +29,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use stav::{
-    AttrPath, Format, Host, HostModule, HostValues, ImplicitRefs, ImportRoot, Limits, MemoryLoader,
-    Priority, Profile, RootSpec, Severity, Source, Span, SymbolType, Value, check,
+    AttrPath, Checked, Format, Host, HostModule, HostValues, ImplicitRefs, ImportRoot, Limits,
+    MemoryLoader, Param, Priority, Profile, RootSpec, Severity, Signature, Source, Span,
+    SymbolType, Value, check,
 };
 
 const ROOT_DIR: &str = "app";
@@ -2688,4 +2689,65 @@ fn a_complete_symbol_type_refuses_an_unlisted_value_at_run_time() {
         .expect_err("`Bogus` is not a value of `Cat`");
     let codes: Vec<&str> = errors.iter().map(|d| d.diagnostic.code).collect();
     assert_eq!(codes, ["E0613"]);
+}
+
+#[test]
+fn a_handle_calls_exactly_the_functions_that_are_listed() {
+    let (mut listed, mut refused) = (0, 0);
+    for path in every_fixture() {
+        let text = fs::read_to_string(&path).expect("a readable fixture");
+        let fixture = fixture(&text);
+        let Ok(checked) = check(&fixture.host, &fixture.root) else {
+            continue;
+        };
+        let functions = checked.functions();
+        let declared = entry_functions(&checked, &fixture.root);
+        let Ok(program) = checked.prepare(&fixture.limits) else {
+            continue;
+        };
+        let name = path.display();
+        for function in &functions {
+            let expect = dynamic(function.params.len());
+            let handle = program
+                .function_dyn(&function.address, &expect)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let types: Vec<&str> = function.params.iter().map(|p| p.ty.as_str()).collect();
+            assert_eq!(handle.params(), types, "{name}: {}", function.address);
+            listed += 1;
+        }
+        for (address, params) in declared {
+            if functions.iter().any(|found| found.address == address) {
+                continue;
+            }
+            let found = program.function_dyn(&address, &dynamic(params));
+            let never = |ty: &String| ty.starts_with("Fn(") || ty.starts_with("Part<");
+            let callable = found.is_ok_and(|handle| !handle.params().iter().any(never));
+            assert!(!callable, "{name}: `{address}` is not listed");
+            refused += 1;
+        }
+    }
+    assert!(listed > 100 && refused > 10, "{listed} and {refused}");
+}
+
+fn dynamic(params: usize) -> Signature {
+    (0..params).fold(Signature::new(), |signature, _| {
+        signature.param(Param::Dynamic)
+    })
+}
+
+/// Returns the name and the number of parameters of each function that the
+/// entry files declare.
+fn entry_functions(checked: &Checked, root: &RootSpec) -> Vec<(String, usize)> {
+    let mut found = Vec::new();
+    for (file, name) in checked.files() {
+        let entry = root.entries.iter().any(|path| path == Path::new(name));
+        let tree = checked.syntax(file).expect("the file has a tree");
+        for item in tree.children().filter(|_| entry) {
+            if let Some(function) = stav::ast::FnDecl::cast(item) {
+                let name = function.name().expect("a name").text().to_owned();
+                found.push((name, function.params().map_or(0, |p| p.params().count())));
+            }
+        }
+    }
+    found
 }

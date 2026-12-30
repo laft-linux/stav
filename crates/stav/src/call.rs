@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 
 use crate::check::Checked;
 use crate::check::address::AddressError;
-use crate::check::decls::GlobalKind;
+use crate::check::decls::{FnSig, GlobalKind};
 use crate::check::load::Origin;
 use crate::check::types::{GlobalId, Type, TypeId};
 use crate::diagnostic::{Diagnostic, Diagnostics, FileDiagnostic, Label, NamedSource};
@@ -782,31 +782,17 @@ impl Program {
                 address: address.to_owned(),
             });
         };
-        if !sig.type_params.is_empty() {
-            return Err(LookupError::Generic {
-                address: address.to_owned(),
-            });
-        }
+        callable(checked, sig, address)?;
         let params: Vec<(String, TypeId)> = sig
             .params
             .iter()
             .map(|param| (param.name.clone(), param.ty))
             .collect();
         let ret = sig.ret;
-        if type_contains_opaque(checked, ret) {
-            return Err(LookupError::ReturnsCapability {
-                address: address.to_owned(),
-            });
-        }
         let declared: Vec<TypeId> = params.iter().map(|(_, ty)| *ty).collect();
         let found = declared_signature(checked, &declared, ret);
         if expect.body.returns.contains_opaque() {
             return Err(LookupError::ReturnsCapability {
-                address: address.to_owned(),
-            });
-        }
-        if holds_no_value(checked, ret) {
-            return Err(LookupError::ReturnsNoValue {
                 address: address.to_owned(),
             });
         }
@@ -1382,6 +1368,22 @@ impl FunctionDyn<'_> {
             }],
         }
     }
+}
+
+/// Returns the reason why no dynamic handle can call the function at
+/// `address`, whatever its parameters are.
+pub(crate) fn callable(checked: &Checked, sig: &FnSig, address: &str) -> Result<(), LookupError> {
+    let address = || address.to_owned();
+    if !sig.type_params.is_empty() {
+        return Err(LookupError::Generic { address: address() });
+    }
+    if type_contains_opaque(checked, sig.ret) {
+        return Err(LookupError::ReturnsCapability { address: address() });
+    }
+    if holds_no_value(checked, sig.ret) {
+        return Err(LookupError::ReturnsNoValue { address: address() });
+    }
+    Ok(())
 }
 
 /// Returns the function that `address` names among the entry files.

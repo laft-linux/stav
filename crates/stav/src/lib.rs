@@ -75,6 +75,7 @@ mod eval;
 mod explain;
 mod fix;
 mod format;
+mod functions;
 mod host_builder;
 mod host_directive;
 mod host_fn;
@@ -126,6 +127,7 @@ pub use edition::{Edition, edition};
 pub use eval::{Contribution, Document, DocumentFormat, Evaluated, HostValues, Limits, Priority};
 pub use explain::explain;
 pub use format::format;
+pub use functions::{FunctionInfo, ParamInfo};
 pub use host_builder::HostBuilder;
 pub use host_directive::{HostDirective, HostRef, host_directive};
 pub use host_fn::{

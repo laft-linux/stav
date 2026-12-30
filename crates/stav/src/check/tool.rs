@@ -545,7 +545,7 @@ impl Checked {
         })
     }
 
-    pub(super) fn describe_global(&self, global: GlobalId) -> Option<Description> {
+    pub(crate) fn describe_global(&self, global: GlobalId) -> Option<Description> {
         let def = self.globals.get(global.index())?;
         let node = self.program.file(def.file).parsed.tree.node(def.node)?;
         let render = |ty: TypeId| self.types.render(ty);
