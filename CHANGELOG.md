@@ -1,4 +1,36 @@
 
+## [0.8.0](https://github.com/laft-linux/stav/compare/v0.7.0...v0.8.0) - 2026-12-30
+
+### ⛰️  Features
+
+- *(caps)* Report the paths that a check looks at - ([355aefa](https://github.com/laft-linux/stav/commit/355aefa99c88dc4f4f5b767379a4aed043ab7d84))
+- *(schema)* [**breaking**] Show the default of a field and allow later fields - ([e79eb5a](https://github.com/laft-linux/stav/commit/e79eb5a3c773cac02a0aac5b881f5c086eabc129))
+
+  `SchemaIndex`, `SchemaStruct`, `SchemaField`, `SchemaSum`, `SchemaVariant` and `Description` are now `#[non_exhaustive]`. A host reads them as before, but cannot build one, and a pattern on one needs `..`.
+
+- List the functions of a program that a host can call - ([2c3c901](https://github.com/laft-linux/stav/commit/2c3c90110ab511c9e965b798e988ddcae2f25bad))
+- Convert Rust values to Stav values through serde - ([da84484](https://github.com/laft-linux/stav/commit/da844845293e8a0d1def62e98296cc357a6bee91))
+- Let `??` fall back for the err of a Result - ([9a51d51](https://github.com/laft-linux/stav/commit/9a51d51fce67bf9d3c6d429f6a7952cfe0083f10))
+- Check and evaluate an expression in a program - ([1516d13](https://github.com/laft-linux/stav/commit/1516d13a5ba95a3fb65b5b81f6a6f70cefd11574))
+- [**breaking**] Evaluate TOML documents against a schema - ([2d7586a](https://github.com/laft-linux/stav/commit/2d7586a0864f51a0df722096a25748958aea2ca8))
+
+  The reasons that `parseToml`, `parseJson` and `fromData` give in an `err` have new texts. Those of `parseToml` start with the line and the column, and a misspelled name comes with a suggestion.
+
+
+### 🐛 Bug Fixes
+
+- Report an opaque field that a host call reads - ([c6adf15](https://github.com/laft-linux/stav/commit/c6adf1574dd17e18a942af43fa0a3c90b6f845d8))
+- Report a literal where a function is needed - ([95d1aff](https://github.com/laft-linux/stav/commit/95d1aff30c2dbf77b00934429cfbfaf766110cd3))
+
+### 🚜 Refactor
+
+- *(repl)* Evaluate expressions through the library - ([be92b6d](https://github.com/laft-linux/stav/commit/be92b6d3689c207b05d713b21070ca17f002db3c))
+- Read TOML with one reader that knows places - ([0f17832](https://github.com/laft-linux/stav/commit/0f178322c8abd29a8c12194a678dff8a6c619086))
+
+### 📚 Documentation
+
+- Describe fallbacks for a Result - ([22cd03c](https://github.com/laft-linux/stav/commit/22cd03cfd1cb1d4f589f1112a5e879b64853e944))
+
 ## [0.7.0](https://github.com/laft-linux/stav/compare/v0.6.0...v0.7.0) - 2026-12-28
 
 ### ⛰️  Features
