@@ -219,7 +219,7 @@ A field with a host symbol type uses a word when the type accepts words and the 
 
 A missing hidden default, a reference, a `FnName` type or a path from another import root produces [E0807](/reference/error-codes#e0807).
 
-A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field and whether it is hidden, and a value passed in `HostValues` names the fields as they are written.
+A field declared with a key, as `content_type: Str as "Content-Type"`, is in the `Value` under that key, and a `hidden` field is in no value, so a path that names one is `E0805`. Paths still use the names as written: `value_at`, `get`, `spans` and `priority` take `content_type`. A Rust struct therefore renames such a field as it renames a map key, with `#[serde(rename = "Content-Type")]`. `Checked::schema()` lists the key of every field, whether it is hidden and the text of its default, and a value passed in `HostValues` names the fields as they are written.
 
 ### Read data documents
 
@@ -500,6 +500,106 @@ A `Param::Dynamic` parameter accepts whatever the function declares, and `Param:
 
 An evaluation also keeps where every attribute came from, which `Evaluated::spans`, `Evaluated::contributions` and `Evaluated::priority` read. A host that only reads the value sets `without_origins` in the options, and the evaluation then takes less time and memory.
 
+### Values from Rust types
+
+`stav::to_value` turns a Rust type into a `Value` through serde, so a host derives `Serialize` for what it passes instead of building the value by hand. The result is a `Value` too, and `Deserialize` reads it into a Rust type:
+
+```rust
+use serde::{Deserialize, Serialize};
+use stav::{
+    Arg, CallOptions, Host, ImportRoot, Limits, MemoryLoader, Param, RootSpec, Signature,
+};
+
+#[derive(Serialize)]
+struct Window {
+    title: String,
+    workspace: Option<u32>,
+    state: State,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Tiled,
+    Floating { width: u32, height: u32 },
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct Rule {
+    opacity: f64,
+    border: u32,
+}
+
+const RULES: &str = r#"
+type State = tiled | floating(width: Int, height: Int)
+struct Window { title: Str, workspace: Option<Int>, state: State, urgent: Bool = false }
+struct Rule { opacity: Float, border: Int }
+
+fn rule(window: Window) -> Rule = Rule {
+  opacity = if window.urgent { 1.0 } else { 0.9 }
+  border  = match window.state { tiled => 2, floating(..) => 0 }
+}
+"#;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let host = Host::new(MemoryLoader::new().with_file("config/rules.stav", RULES));
+    let root = RootSpec::library(vec!["config/rules.stav".into()], vec![ImportRoot::new("config")]);
+    let program = stav::check(&host, &root)?.prepare(&Limits::default())?;
+    let rule = program.function_dyn("rule", &Signature::new().param(Param::Dynamic))?;
+
+    let window = Window {
+        title: "notes".to_owned(),
+        workspace: None,
+        state: State::Floating { width: 640, height: 480 },
+    };
+    let argument = Arg::Value(stav::to_value(&window)?);
+    let found = rule.call(&CallOptions::default(), vec![argument])?;
+    assert_eq!(Rule::deserialize(&found)?, Rule { opacity: 0.9, border: 0 });
+#     let tiled = Window { state: State::Tiled, ..window };
+#     let found = rule.call(&CallOptions::default(), vec![Arg::Value(stav::to_value(&tiled)?)])?;
+#     assert_eq!(Rule::deserialize(&found)?.border, 2);
+    Ok(())
+}
+```
+
+The conversion does not know the Stav type. The call checks the value against it, matches the fields of structs and payloads by name, and fills a field of a struct that is left out from its default. A payload needs every field, also one with a default or an `Option` type. A field that the struct does not declare is `E0824`, so `#[serde(skip)]` one that only the host needs. An integer that `Int` does not hold is an error of the conversion with the path of the integer, and an integer never becomes a `Float`. A variant needs names for its payload, so `Floating(u32, u32)` does not convert. An argument names a field as the declaration does, and a result has it [under its key](#write-values-as-stav), so a type with a renamed field needs one name for each direction, as in `#[serde(rename(serialize = "content_type", deserialize = "Content-Type"))]`.
+
+`HostValues` takes the same values for the declarations of [host modules](#what-a-host-can-add).
+
+### The functions that a host can call
+
+A menu, a completion or a check of a key binding needs to know which functions there are. `Checked::functions` lists every function that a dynamic handle can call, with its address, its parameters, the type of its result, its doc comment and the place of its name. For a file such as
+
+```stav
+struct Window { title: Str }
+
+## Closes the window.
+fn close(window: Window) -> List<Str> = ["close #{window.title}"]
+
+fn columns(count: Int) -> Int = count
+```
+
+a host finds the functions that take a window:
+
+```rust
+# use stav::{Host, ImportRoot, MemoryLoader, RootSpec};
+# fn main() -> Result<(), stav::Diagnostics> {
+# let source = "struct Window { title: Str }\n\n## Closes the window.\nfn close(window: Window) -> List<Str> = [\"close #{window.title}\"]\n\nfn columns(count: Int) -> Int = count\n";
+# let host = Host::new(MemoryLoader::new().with_file("config/keys.stav", source));
+# let root = RootSpec::library(vec!["config/keys.stav".into()], vec![ImportRoot::new("config")]);
+let checked = stav::check(&host, &root)?;
+let mut actions = checked.functions();
+actions.retain(|function| function.params.len() == 1 && function.params[0].ty == "Window");
+
+assert_eq!(actions.len(), 1);
+assert_eq!(actions[0].address, "close");
+assert_eq!(actions[0].doc.as_deref(), Some("Closes the window."));
+# Ok(())
+# }
+```
+
+The functions of the entry files come first, then those of the modules that they import. A function that no handle can call is not listed, such as one with type parameters or one that returns a function.
+
 ### Evaluate an expression
 
 An application can offer a prompt in which a user tries an expression with the names of the configuration. `checked.with_expression(&expression, &options)` checks one. The expression sees the declarations and the imports of the first entry file, the prelude and the built-in functions, and the parameters that the application adds. `prepare` evaluates the top-level bindings, and `call` gives the value for the arguments. A prepared expression can be called again whenever the state of the application changes:
@@ -777,6 +877,36 @@ fn main() {
     }
 }
 ```
+
+### Watching the files of a program
+
+A host that reloads a program has to watch every file that a check asked for. That includes a file that does not exist yet and the files of a check that failed. `stav_caps::ReportingLoader` wraps another loader and reports each path before the loader looks at it:
+
+```rust
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use stav::{Host, ImportRoot, RootSpec};
+use stav_caps::{DiskLoader, Looked, ReportingLoader};
+
+fn main() {
+    let paths = Rc::new(RefCell::new(BTreeSet::<PathBuf>::new()));
+    let watched = Rc::clone(&paths);
+    let report = move |looked: Looked<'_>| {
+        watched.borrow_mut().insert(looked.path().to_owned());
+    };
+    let host = Host::new(ReportingLoader::new(DiskLoader::default(), None, report));
+    let root = RootSpec::new("Root", vec!["config/main.stav".into()], vec![ImportRoot::new("config")]);
+    let checked = stav::check(&host, &root);
+    // The file does not exist, and its path is reported all the same.
+    assert!(checked.is_err());
+    assert!(paths.borrow().contains(&PathBuf::from("config/main.stav")));
+}
+```
+
+A path is reported before it is read, so a host that takes the modification time of the file at that moment does not miss a change during the check. Waiting for the next change is up to the host.
 
 ### The size of a source file
 
