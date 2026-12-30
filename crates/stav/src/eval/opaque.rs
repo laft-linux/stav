@@ -21,6 +21,8 @@ pub(crate) enum Phase {
     Shapes,
     /// Computing the attributes that the selected attributes need.
     Needs,
+    /// Running a function that the host calls.
+    Call,
 }
 
 /// The selected attributes, and why each needed attribute is needed.
@@ -81,6 +83,12 @@ impl Eval<'_> {
             .with_help(format!(
                 "compute the default without `{field}`, which this evaluation leaves opaque"
             )),
+            Phase::Call => Diagnostic::error(
+                "E0619",
+                at.span,
+                format!("the call reads the opaque field `{field}`"),
+            )
+            .with_help(format!("call a function that does not need `{field}`")),
             Phase::Statements => Diagnostic::error(
                 "E0619",
                 at.span,

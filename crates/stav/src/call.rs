@@ -856,7 +856,7 @@ impl Program {
         if let Err(stop) = eval.globals_in_order(false) {
             return Err(self.stopped(eval, stop));
         }
-        let result = eval.call_global(global, &values, at);
+        let result = eval.call_from_host(global, &values, at);
         values.clear();
         eval.tables.args = values;
         result.map_err(|stop| self.stopped(eval, stop))

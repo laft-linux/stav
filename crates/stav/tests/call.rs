@@ -2249,3 +2249,33 @@ fn the_functions_of_a_program_are_listed_as_a_host_calls_them() {
     let source = checked.source(place.file).expect("the entry file");
     assert_eq!(&source[place.span.range()], "open");
 }
+
+#[test]
+fn a_function_that_reads_an_opaque_field_cannot_be_called() {
+    let main = "struct Sys { package: Int = 1, n: Int = 2 }\nfn read(n: Int) -> Int = Sys {}.package + n\n\
+                fn other() -> Int = read(1)\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", main));
+    let mut root = RootSpec::library(vec!["app/main.stav".into()], vec![ImportRoot::new("app")]);
+    root.opaque.push(stav::FieldName::new("Sys", "package"));
+    let program = check(&host, &root)
+        .expect("the program checks")
+        .prepare(&Limits::default())
+        .expect("no binding reads the field");
+    for (address, args) in [("read", vec![Arg::Value(Value::Int(1))]), ("other", vec![])] {
+        let signature = args
+            .iter()
+            .fold(Signature::new(), |found, _| found.param(Param::Dynamic));
+        let function = program
+            .function_dyn(address, &signature)
+            .expect("a function");
+        let errors = function
+            .call(&CallOptions::default(), args)
+            .expect_err("no value");
+        let shown: Vec<_> = errors
+            .iter()
+            .map(|found| (found.diagnostic.code, found.diagnostic.message.as_str()))
+            .collect();
+        let message = "the call reads the opaque field `Sys.package`";
+        assert_eq!(shown, [("E0619", message)], "{address}");
+    }
+}

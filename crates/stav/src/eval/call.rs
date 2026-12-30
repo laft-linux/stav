@@ -9,6 +9,7 @@ use super::body::Written;
 use super::env::{Env, Slot, bind};
 use super::expr::Cx;
 use super::merge::Frame;
+use super::opaque::Phase;
 use super::val::{FnVal, MapVal, Seq, StructVal, Val, VariantVal};
 use super::{Called, Eval, R, grow};
 use crate::ast;
@@ -366,6 +367,16 @@ impl<'c> Eval<'c> {
             values.push(value);
         }
         Ok((values, given))
+    }
+
+    /// Calls the function `g` for the host, or stops with `E0619` when its
+    /// body reads an opaque field.
+    pub(crate) fn call_from_host(&mut self, g: GlobalId, args: &[Val], at: SourceSpan) -> R<Val> {
+        self.phase = Phase::Call;
+        match self.unchecked_fn(g) {
+            Some(read) => Err(self.entered(read)),
+            None => self.call_global(g, args, at),
+        }
     }
 
     /// Stops with `E0619` when the body of the function `g`, called at
