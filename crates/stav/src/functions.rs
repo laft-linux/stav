@@ -9,8 +9,8 @@ use crate::check::{Checked, address};
 use crate::span::SourceSpan;
 
 /// A function that a host can call, as [`Checked::functions`] lists it.
-#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FunctionInfo {
     /// The address that [`Program::function_dyn`](crate::Program::function_dyn)
     /// and a value of the type `FnName` take: the name of a function of an
@@ -28,8 +28,8 @@ pub struct FunctionInfo {
 }
 
 /// A parameter of a [`FunctionInfo`].
-#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParamInfo {
     /// The name of the parameter.
     pub name: String,

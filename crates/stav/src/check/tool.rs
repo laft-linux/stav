@@ -16,6 +16,7 @@ use super::load::FileId;
 
 /// What a name or an expression of a checked program stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Description {
     /// The declaration as it would be written, or the type of the value
     /// where no declaration is named: `fn add(a: Int, b: Int) -> Int`,

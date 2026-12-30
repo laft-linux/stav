@@ -1164,6 +1164,34 @@ fn doc_comments_attach_only_directly_before_their_item() {
     assert_eq!(codes, ["W0101", "W0101"]);
 }
 
+#[test]
+fn the_schema_has_every_default_as_it_is_written() {
+    let source = "let base = 2\ntype Move = by(steps: Int = base * 2, far: Bool) | stay\n\
+                  struct Area {\n  width: Int\n  half: Int = self.width / 2\n  gap: Option<Int>\n  \
+                  keys: Map<Str, Int> = {\n    \"a\" = 1\n  }\n}\nstruct Root { n: Int = 0 }\n";
+    let host = Host::new(MemoryLoader::new().with_file("app/main.stav", source));
+    let checked = check(&host, &app_root()).expect("the program checks");
+    let schema = checked.schema();
+    let defaults = |fields: &[stav::SchemaField]| -> Vec<Option<String>> {
+        fields.iter().map(|field| field.default.clone()).collect()
+    };
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        defaults(&schema.structs[0].fields),
+        [
+            None,
+            some("self.width / 2"),
+            None,
+            some("{\n    \"a\" = 1\n  }")
+        ]
+    );
+    let payload = schema.sums[0].variants[0].fields.as_ref();
+    assert_eq!(
+        defaults(payload.expect("a payload")),
+        [some("base * 2"), None]
+    );
+}
+
 /// Returns the program of `count` lines that each read an unknown name.
 fn unknown_names(count: usize) -> String {
     let mut text = String::from("struct Root { n: Int = 1 }\n");

@@ -7,6 +7,7 @@ use super::types::{FieldDef, ParamDef};
 /// Every struct and sum type a checked program declares, with the doc
 /// comments of the declarations, their fields and their variants.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaIndex {
     /// The structs, in the order they were declared.
     pub structs: Vec<SchemaStruct>,
@@ -16,6 +17,7 @@ pub struct SchemaIndex {
 
 /// A declared struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaStruct {
     /// The name of the struct.
     pub name: String,
@@ -29,6 +31,7 @@ pub struct SchemaStruct {
 
 /// A field of a struct or a payload field of a variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaField {
     /// The name of the field.
     pub name: String,
@@ -39,6 +42,9 @@ pub struct SchemaField {
     /// Whether a value must set the field: it has neither a default nor an
     /// `Option` type.
     pub required: bool,
+    /// The default as it is written, for example `self.width / 2`. It is an
+    /// expression that can read other names, not a value.
+    pub default: Option<String>,
     /// The block kind of a `block kind` clause.
     pub block: Option<String>,
     /// The key declared with `as`. The evaluated struct uses the declared
@@ -51,6 +57,7 @@ pub struct SchemaField {
 
 /// A declared sum type.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaSum {
     /// The name of the sum type.
     pub name: String,
@@ -64,6 +71,7 @@ pub struct SchemaSum {
 
 /// A variant of a sum type.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SchemaVariant {
     /// The name of the variant.
     pub name: String,
@@ -83,11 +91,16 @@ impl Checked {
                 .unwrap_or_default()
                 .to_owned()
         };
+        let default = |file: FileId, node: Option<usize>| {
+            let node = self.program.file(file).parsed.tree.node(node?)?;
+            Some(node.text().to_owned())
+        };
         let field = |file: FileId, f: &FieldDef| SchemaField {
             name: f.name.clone(),
             ty: text(file, f.ty_span),
             doc: f.doc.clone(),
             required: f.is_required(&self.types),
+            default: default(file, f.default),
             block: f.block.clone(),
             key: (!f.hidden).then(|| f.key.clone()).flatten(),
             hidden: f.hidden,
@@ -97,6 +110,7 @@ impl Checked {
             ty: text(file, p.ty_span),
             doc: None,
             required: p.default.is_none() && self.types.unwrap_option(p.ty).is_none(),
+            default: default(file, p.default),
             block: None,
             key: None,
             hidden: false,
